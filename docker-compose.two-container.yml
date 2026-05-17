@@ -2,7 +2,7 @@
 #
 # QUICK START:
 #   docker compose -f docker-compose.two-container.yml up -d
-#   Open http://localhost:9191
+#   Open http://localhost:8787
 #
 # This runs the agent and web UI in separate containers connected via shared
 # Docker volumes. The WebUI installs the agent's Python dependencies from the
@@ -52,9 +52,9 @@ services:
     command: gateway run
     ports:
       # Gateway API — exposed on localhost only.
-      # Other containers on intellect-net reach it via http://intellect-agent:6513.
+      # Other containers on intellect-net reach it via http://intellect-agent:8642.
       # Remove 127.0.0.1: to expose on the host network (e.g. for remote clients).
-      - "127.0.0.1:6513:6513"
+      - "127.0.0.1:8642:8642"
     volumes:
       # Persist config, state, sessions, skills, memory across restarts
       - intellect-home:/home/intellect/.intellect
@@ -81,27 +81,29 @@ services:
       - intellect-net
 
   intellect-webui:
-    image: ghcr.io/ontoweb/intellect-webui:latest
+    image: ghcr.io/nesquena/intellect-webui:latest
     container_name: intellect-webui
     depends_on:
       - intellect-agent
     ports:
-      - "127.0.0.1:9191:9191"
+      - "127.0.0.1:8787:8787"
     volumes:
       # Same intellect home as the agent — shares config, sessions, state
       - intellect-home:/home/intellectwebui/.intellect
       # Agent source mounted where docker_init.bash expects it.
-      # At startup the init script runs:
-      #   uv pip install /home/intellectwebui/.intellect/intellect-agent
-      # which installs the agent and all its Python dependencies.
-      - intellect-agent-src:/home/intellectwebui/.intellect/intellect-agent
+      # Mounted read-only — the WebUI only reads this volume to install
+      # the agent's Python dependencies at startup (`uv pip install`).
+      # Read-only enforces that defence-in-depth at the kernel layer.
+      - intellect-agent-src:/home/intellectwebui/.intellect/intellect-agent:ro
       # Workspace directory — browse and edit files from the WebUI.
       # Adapt the host path to your project directory.
       # Override with: INTELLECT_WORKSPACE=/your/path docker compose up
-      - ${INTELLECT_WORKSPACE:-~/workspace}:/workspace
+      # ${HOME} is used rather than `~` so the default resolves the same way
+      # across Linux, macOS, WSL2, and Docker Desktop on Windows.
+      - ${INTELLECT_WORKSPACE:-${HOME}/workspace}:/workspace
     environment:
       - INTELLECT_WEBUI_HOST=0.0.0.0
-      - INTELLECT_WEBUI_PORT=9191
+      - INTELLECT_WEBUI_PORT=8787
       - INTELLECT_WEBUI_STATE_DIR=/home/intellectwebui/.intellect/webui
       # Match your host user's UID/GID for correct file permissions.
       # In two-container setups the WebUI auto-detects UID/GID from the shared
@@ -129,5 +131,17 @@ networks:
     driver: bridge
 
 volumes:
+  # IMPORTANT — upgrading the agent image:
+  #   The `intellect-agent-src` volume is initialised from the agent image's
+  #   `/opt/intellect` on first `up`, and Docker reuses the volume verbatim on
+  #   later runs — even after `docker pull` of a newer agent image. After
+  #   upgrading the agent image, run:
+  #
+  #     docker compose down
+  #     docker volume rm <project>_intellect-agent-src
+  #     docker compose pull
+  #     docker compose up -d
+  #
+  #   The full procedure (and why) is documented in docs/docker.md.
   intellect-home:
   intellect-agent-src:

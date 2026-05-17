@@ -9,7 +9,7 @@ This is the comprehensive Docker reference. For a 5-minute quickstart, see the [
 | **Single-container** (recommended) | You just want chat working. WebUI runs the agent in-process. | `docker-compose.yml` |
 | **Two-container** | You want isolation between gateway (CLI/Telegram/cron) and chat UI. | `docker-compose.two-container.yml` |
 | **Three-container** | Two-container PLUS the dashboard for monitoring. | `docker-compose.three-container.yml` |
-| **All-in-one image** (community fork — third-party, not maintained by us) | Podman 3.4 / multi-arch / supervisord-style preference. | [sunnysktsang/intellect-suite](https://github.com/sunnysktsang/intellect-suite) — see [#1399](https://gitee.com/ontoweb/intellect-webui/issues/1399) for the original discussion |
+| **All-in-one image** (community fork — third-party, not maintained by us) | Podman 3.4 / multi-arch / supervisord-style preference. | [sunnysktsang/intellect-suite](https://github.com/sunnysktsang/intellect-suite) — see [#1399](https://github.com/nesquena/intellect-webui/issues/1399) for the original discussion |
 
 If something stops working, **start with the single-container setup** — it's the simplest path and fixes most permission/UID/path-mismatch issues by construction.
 
@@ -34,12 +34,12 @@ those tools in a dev-only Dockerfile instead of reintroducing passwordless sudo 
 ## 5-minute quickstart (single container)
 
 ```bash
-git clone https://gitee.com/ontoweb/intellect-webui
+git clone https://github.com/nesquena/intellect-webui
 cd intellect-webui
 cp .env.docker.example .env
 # Edit .env if needed (most users can skip this on Linux)
 docker compose up -d
-open http://localhost:9191
+open http://localhost:8787
 ```
 
 That's it. Your existing `~/.intellect` directory is mounted, your `~/workspace` is browsable, and the WebUI auto-detects your UID/GID from the mounted volume.
@@ -155,7 +155,7 @@ The two- and three-container setups use **named Docker volumes** (not bind mount
                           │              │
       ┌──────────────┐    │              │    ┌──────────────┐
       │ intellect-agent │────┘              └────│ intellect-webui │
-      │  (port 6513) │                        │  (port 9191) │
+      │  (port 8642) │                        │  (port 8787) │
       └──────────────┘                        └──────────────┘
               │                                       ↑
               │ rw                                    │ ro
@@ -166,7 +166,50 @@ The two- and three-container setups use **named Docker volumes** (not bind mount
       └─────────────────────────┘
 ```
 
-The WebUI container doesn't ship with the agent's Python deps — at startup it runs `uv pip install /home/intellectwebui/.intellect/intellect-agent` to install them from the shared volume.
+The WebUI container doesn't ship with the agent's Python deps — at startup it runs `uv pip install /home/intellectwebui/.intellect/intellect-agent` to install them from the shared volume. The WebUI mount is read-only; the agent container is the only writer.
+
+## Upgrading the agent container
+
+The `intellect-agent-src` named volume is initialised from the agent image's `/opt/intellect` on first `up`. Docker reuses the volume verbatim on every subsequent `up` — **even after `docker pull` of a newer agent image**. The cached volume content masks the new image's source tree, so a fresh `docker pull` of `nousresearch/intellect-agent:latest` does not by itself give you the new agent code, dependencies, or entrypoint.
+
+This is the root cause of [#1416](https://github.com/nesquena/intellect-webui/issues/1416): the symptom looked like a missing entrypoint, but the entrypoint was actually present in the new image and hidden behind the stale named volume.
+
+To upgrade the agent image cleanly, drop the source volume before recreating:
+
+```bash
+# Two-container setup
+docker compose -f docker-compose.two-container.yml down
+docker volume rm <project>_intellect-agent-src
+docker compose -f docker-compose.two-container.yml pull
+docker compose -f docker-compose.two-container.yml up -d
+
+# Three-container setup
+docker compose -f docker-compose.three-container.yml down
+docker volume rm <project>_intellect-agent-src
+docker compose -f docker-compose.three-container.yml pull
+docker compose -f docker-compose.three-container.yml up -d
+```
+
+Replace `<project>` with your Compose project name (the parent directory by default; check with `docker volume ls`). The `intellect-home` volume (config, sessions, state) is left untouched — only `intellect-agent-src` (the agent's installed Python source) is recreated.
+
+> The single-container setup (`docker-compose.yml`) does not use `intellect-agent-src` and is not affected by this upgrade pattern — pulling a newer WebUI image and `docker compose up -d --force-recreate` is sufficient.
+
+## What the multi-container setup isolates (and what it doesn't)
+
+The two- and three-container setups give you **process, network, and resource isolation** between the gateway and the chat UI:
+
+- Each service has its own PID namespace and lifecycle — the agent process can crash without taking down the chat UI and vice versa.
+- The gateway API (port 8642) is bound by the agent service only; the WebUI cannot bind it. Other containers reach the gateway via the `intellect-net` Docker network.
+- Resource limits (`deploy.resources.limits` in `docker-compose.three-container.yml`) apply per service, so you can cap the agent independently of the dashboard.
+- Restart policies, log streams, and container health checks are scoped per service.
+
+What multi-container does **not** isolate:
+
+- **Filesystem boundary.** Both services share `intellect-home` (config, sessions, state), and the WebUI mounts the agent's installed source from `intellect-agent-src`. The WebUI mount is read-only (since v0.51.84), but the agent service still has write access, and both services share the home volume.
+- **UID/GID boundary.** Both services default to `${UID:-1000}` so files written by one are readable by the other. If you align them to different UIDs you'll get permission errors on the shared volume.
+- **Trust boundary on the agent source.** The WebUI installs Python dependencies from the shared `intellect-agent-src` volume at startup. The read-only mount means a compromised WebUI cannot rewrite the agent source, but it does run code from that volume.
+
+If you need **filesystem isolation** between the chat UI and the agent (e.g. you don't trust the WebUI to read agent state), the multi-container setup is not enough — run the agent on a separate host and connect the WebUI to it via the gateway HTTP API. If you don't need any boundary, the single-container setup is simpler.
 
 ## Bind-mount migration (advanced)
 
@@ -205,6 +248,7 @@ volumes:
 
 ## Related issues
 
+- #1416 — agent-image upgrade requires removing `intellect-agent-src` named volume (see [Upgrading the agent container](#upgrading-the-agent-container))
 - #1389 — `INTELLECT_HOME_MODE` override (fixed in v0.50.254 — agent honors `INTELLECT_SKIP_CHMOD` and `INTELLECT_HOME_MODE`)
 - #1399 — UID alignment in compose files (fixed in v0.50.260 via PR #1428 + this guide)
 - #858 — two-container `/opt/intellect` path confusion
@@ -212,7 +256,7 @@ volumes:
 - #668 — auto-detect UID/GID from mounted volume
 - #569 — UID/GID detection priority order
 
-If you hit a new failure mode not covered here, please [open an issue](https://gitee.com/ontoweb/intellect-webui/issues/new) with:
+If you hit a new failure mode not covered here, please [open an issue](https://github.com/nesquena/intellect-webui/issues/new) with:
 
 1. Which compose file you used
 2. The error from `docker logs intellect-webui`
