@@ -1,0 +1,154 @@
+# Three-container Docker Compose: Intellect Agent + Dashboard + WebUI
+#
+# QUICK START:
+#   docker compose -f docker-compose.three-container.yml up -d
+#   Open http://localhost:8787 (chat) and http://localhost:9119 (dashboard)
+#
+# This extends the two-container setup with the Intellect Dashboard for
+# monitoring agent activity, sessions, and resource usage.
+#
+# Services:
+#   intellect-agent     — gateway API on port 6513 (CLI, Telegram, cron, tools)
+#   intellect-dashboard — monitoring dashboard on port 9119
+#   intellect-webui     — browser chat interface on port 8787
+#
+# All three share the same intellect-home volume so config, sessions,
+# skills, and memory are consistent across all surfaces.
+#
+# WHEN NOT TO USE THIS:
+#   - You hit "Permission denied" trying to share an existing ~/.intellect directory
+#     → use docker-compose.yml (single-container) instead, OR
+#     → keep this file but switch to NAMED VOLUMES (the default) instead of bind mounts
+#   - You're on Podman 3.4 or older without keep-id namespace support
+#     → see https://github.com/sunnysktsang/intellect-suite for an all-in-one image
+#
+# KNOWN LIMITATION (#681): tools triggered from the WebUI run in the WebUI
+# container, not the agent container. See docker-compose.two-container.yml
+# for context.
+#
+# NOTE ON VOLUMES:
+#   This file uses named Docker volumes (intellect-home, intellect-agent-src) which
+#   work out of the box. If you prefer bind mounts (e.g. to an existing
+#   directory), see docker-compose.two-container.yml for a bind-mount example.
+#   When using bind mounts, ALL THREE containers must mount the same host path
+#   AND run as the same UID/GID (set via the UID/GID env vars below).
+
+services:
+  intellect-agent:
+    image: nousresearch/intellect-agent:latest
+    container_name: intellect-agent
+    command: gateway run
+    ports:
+      - "127.0.0.1:6513:6513"
+    volumes:
+      # Persist config, state, sessions, skills, memory across restarts
+      - intellect-home:/home/intellect/.intellect
+      # Expose agent source so the WebUI can install dependencies from it
+      - intellect-agent-src:/opt/intellect
+    environment:
+      - INTELLECT_HOME=/home/intellect/.intellect
+      # Align UID/GID across containers sharing the intellect-home volume.
+      # Defaults to 1000 to match WANTED_UID/WANTED_GID in the webui service.
+      - INTELLECT_UID=${UID:-1000}
+      - INTELLECT_GID=${GID:-1000}
+      # Bind-mount permission handling for the agent — narrow set of overrides.
+      # NOTE: The agent's INTELLECT_HOME_MODE applies to the INTELLECT_HOME *directory*
+      # mode (default 0700) — NOT to credential files like the WebUI's variant.
+      # If you set this, you MUST keep the owner-execute bit so the agent can
+      # traverse its own home directory. 0640 BREAKS the agent (no x bit → no
+      # traversal). Use 0750 for group-traversable or 0701 for x-only.
+      # The agent's container detection (/.dockerenv) already auto-skips
+      # credential chmod inside Docker, so INTELLECT_SKIP_CHMOD is redundant here.
+      # - INTELLECT_HOME_MODE=0750
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 4G
+          cpus: "2.0"
+    networks:
+      - intellect-net
+
+  intellect-dashboard:
+    image: nousresearch/intellect-agent:latest
+    container_name: intellect-dashboard
+    command: dashboard --host 0.0.0.0 --insecure
+    ports:
+      - "127.0.0.1:9119:9119"
+    volumes:
+      - intellect-home:/home/intellect/.intellect
+    environment:
+      - INTELLECT_HOME=/home/intellect/.intellect
+      # Align UID/GID across containers sharing the intellect-home volume.
+      # Defaults to 1000 to match WANTED_UID/WANTED_GID in the webui service.
+      - INTELLECT_UID=${UID:-1000}
+      - INTELLECT_GID=${GID:-1000}
+      # Dashboard connects to the gateway for health/session data
+      - GATEWAY_HEALTH_URL=http://intellect-agent:6513
+    depends_on:
+      - intellect-agent
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          cpus: "0.5"
+    networks:
+      - intellect-net
+
+  intellect-webui:
+    image: ghcr.io/ontoweb/intellect-webui:latest
+    container_name: intellect-webui
+    depends_on:
+      - intellect-agent
+    ports:
+      # Expose on localhost only. Remove 127.0.0.1: to expose on all interfaces
+      # (set INTELLECT_WEBUI_PASSWORD if doing so).
+      - "127.0.0.1:8787:8787"
+    volumes:
+      # Same intellect home as the agent — shares config, sessions, state
+      - intellect-home:/home/intellectwebui/.intellect
+      # Agent source mounted where docker_init.bash expects it.
+      # At startup the init script runs:
+      #   uv pip install /home/intellectwebui/.intellect/intellect-agent
+      # which installs the agent and all its Python dependencies.
+      - intellect-agent-src:/home/intellectwebui/.intellect/intellect-agent
+      # Workspace directory — browse and edit files from the WebUI.
+      # Adapt the host path to your project directory.
+      - ${INTELLECT_WORKSPACE:-~/workspace}:/workspace
+    environment:
+      - INTELLECT_WEBUI_HOST=0.0.0.0
+      - INTELLECT_WEBUI_PORT=8787
+      - INTELLECT_WEBUI_STATE_DIR=/home/intellectwebui/.intellect/webui
+      # Match your host user's UID/GID for correct file permissions.
+      # Run `id -u` and `id -g` to find your values.
+      # On macOS, UIDs start at 501 (not 1000) — set these in a .env file:
+      #   echo "UID=$(id -u)" >> .env && echo "GID=$(id -g)" >> .env
+      - WANTED_UID=${UID:-1000}
+      - WANTED_GID=${GID:-1000}
+      # NOTE: When using bind-mount volumes shared across containers, ALL containers
+      # that write to the same host directory must run as the same UID/GID.
+      # If intellect-agent initialises the state dir as root (UID 0), intellect-webui
+      # will get a PermissionError accessing those paths — including a crash on every
+      # HTTP request if the auth signing-key file is unreadable. Either set WANTED_UID
+      # to match the agent container's UID, or use a named Docker volume (preferred).
+      # Optional: set a password for remote access
+      # - INTELLECT_WEBUI_PASSWORD=your-secret-password
+      # Bind-mount permission handling for the WebUI (fixes #1389, #1399).
+      # NOTE: WebUI's INTELLECT_HOME_MODE is a credential-file threshold (allow
+      # group bits on .env/.signing_key/etc.), DIFFERENT from the agent's
+      # which applies to the INTELLECT_HOME directory itself. 0640 is correct
+      # for the WebUI; do NOT copy this value to the agent service block.
+      # - INTELLECT_SKIP_CHMOD=1
+      # - INTELLECT_HOME_MODE=0640
+    restart: unless-stopped
+    networks:
+      - intellect-net
+
+networks:
+  intellect-net:
+    driver: bridge
+
+volumes:
+  intellect-home:
+  intellect-agent-src:
