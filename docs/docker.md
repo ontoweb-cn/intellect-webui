@@ -39,7 +39,7 @@ cd intellect-webui
 cp .env.docker.example .env
 # Edit .env if needed (most users can skip this on Linux)
 docker compose up -d
-open http://localhost:8787
+open http://localhost:9191
 ```
 
 That's it. Your existing `~/.intellect` directory is mounted, your `~/workspace` is browsable, and the WebUI auto-detects your UID/GID from the mounted volume.
@@ -155,7 +155,7 @@ The two- and three-container setups use **named Docker volumes** (not bind mount
                           │              │
       ┌──────────────┐    │              │    ┌──────────────┐
       │ intellect-agent │────┘              └────│ intellect-webui │
-      │  (port 6513) │                        │  (port 8787) │
+      │  (port 6513) │                        │  (port 9191) │
       └──────────────┘                        └──────────────┘
               │                                       ↑
               │ rw                                    │ ro

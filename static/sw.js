@@ -34,7 +34,7 @@ const SHELL_ASSETS = [
   './static/workspace.js' + VQ,
   './static/terminal.js' + VQ,
   './static/onboarding.js' + VQ,
-  './static/favicon.svg',
+  './static/logo.png',
   './static/favicon-32.png',
   './manifest.json',
 ];

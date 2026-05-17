@@ -155,7 +155,7 @@ cd intellect-webui
 cp .env.docker.example .env
 # Edit .env if your host UID isn't 1000 (e.g. macOS where UIDs start at 501)
 docker compose up -d
-# Open http://localhost:8787
+# Open http://localhost:9191
 ```
 
 The container auto-detects your UID/GID from the mounted `~/.intellect` volume so files written by the agent stay readable by you on the host.
@@ -176,7 +176,7 @@ docker run -d \
   -v ~/.intellect:/home/intellectwebui/.intellect \
   -e INTELLECT_WEBUI_STATE_DIR=/home/intellectwebui/.intellect/webui \
   -v ~/workspace:/workspace \
-  -p 127.0.0.1:8787:8787 \
+  -p 127.0.0.1:9191:9191 \
   ghcr.io/ontoweb/intellect-webui:latest
 ```
 
@@ -189,7 +189,7 @@ docker run -d \
   -v ~/.intellect:/home/intellectwebui/.intellect \
   -e INTELLECT_WEBUI_STATE_DIR=/home/intellectwebui/.intellect/webui \
   -v ~/workspace:/workspace \
-  -p 127.0.0.1:8787:8787 \
+  -p 127.0.0.1:9191:9191 \
   intellect-webui
 ```
 
@@ -223,7 +223,7 @@ Both compose files use **named Docker volumes** by default, which solves the UID
 For the deep dive on each of these, see [`docs/docker.md`](docs/docker.md).
 
 > **Note:** By default, Docker Compose binds to `127.0.0.1` (localhost only).
-> To expose on a network, change the port to `"8787:8787"` in `docker-compose.yml`
+> To expose on a network, change the port to `"9191:9191"` in `docker-compose.yml`
 > and set `INTELLECT_WEBUI_PASSWORD` to enable authentication.
 
 ---
@@ -236,7 +236,7 @@ For the deep dive on each of these, see [`docs/docker.md`](docs/docker.md).
 | Python executable | Agent venv first, then `.venv` in this repo, then system `python3` |
 | State directory | `INTELLECT_WEBUI_STATE_DIR` env, then `~/.intellect/webui` |
 | Default workspace | `INTELLECT_WEBUI_DEFAULT_WORKSPACE` env, then `~/workspace`, then state dir |
-| Port | `INTELLECT_WEBUI_PORT` env or first argument, default `8787` |
+| Port | `INTELLECT_WEBUI_PORT` env or first argument, default `9191` |
 
 If discovery finds everything, nothing else is required.
 
@@ -265,7 +265,7 @@ Full list of environment variables:
 | `INTELLECT_WEBUI_AGENT_DIR` | auto-discovered | Path to the intellect-agent checkout |
 | `INTELLECT_WEBUI_PYTHON` | auto-discovered | Python executable |
 | `INTELLECT_WEBUI_HOST` | `127.0.0.1` | Bind address (`0.0.0.0` for all IPv4, `::` for all IPv6, `::1` for IPv6 loopback) |
-| `INTELLECT_WEBUI_PORT` | `8787` | Port |
+| `INTELLECT_WEBUI_PORT` | `9191` | Port |
 | `INTELLECT_WEBUI_STATE_DIR` | `~/.intellect/webui` | Where sessions and state are stored |
 | `INTELLECT_WEBUI_DEFAULT_WORKSPACE` | `~/workspace` | Default workspace |
 | `INTELLECT_WEBUI_DEFAULT_MODEL` | *(provider default)* | Optional model override; leave unset to use the active Intellect provider default |
@@ -290,10 +290,10 @@ ssh -N -L <local-port>:127.0.0.1:<remote-port> <user>@<server-host>
 Example:
 
 ```bash
-ssh -N -L 8787:127.0.0.1:8787 user@your.server.com
+ssh -N -L 9191:127.0.0.1:9191 user@your.server.com
 ```
 
-Then open `http://localhost:8787` in your local browser.
+Then open `http://localhost:9191` in your local browser.
 
 `start.sh` will print this command for you automatically when it detects you
 are running over SSH.
@@ -320,7 +320,7 @@ so it works well as a daily-driver agent interface from your phone.
 INTELLECT_WEBUI_HOST=0.0.0.0 INTELLECT_WEBUI_PASSWORD=your-secret ./start.sh
 ```
 
-3. Open `http://<server-tailscale-ip>:8787` in your phone's browser
+3. Open `http://<server-tailscale-ip>:9191` in your phone's browser
    (find your server's Tailscale IP in the Tailscale app or with
    `tailscale ip -4` on the server).
 
@@ -340,7 +340,7 @@ If you prefer to launch the server directly:
 
 ```bash
 cd /path/to/intellect-agent          # or wherever sys.path can find Intellect modules
-INTELLECT_WEBUI_PORT=8787 venv/bin/python /path/to/intellect-webui/server.py
+INTELLECT_WEBUI_PORT=9191 venv/bin/python /path/to/intellect-webui/server.py
 ```
 
 Note: use the agent venv Python (or any Python environment that has the Intellect agent dependencies installed). System Python will be missing `openai`, `httpx`, and other required packages.
@@ -348,7 +348,7 @@ Note: use the agent venv Python (or any Python environment that has the Intellec
 Health check:
 
 ```bash
-curl http://127.0.0.1:8787/health
+curl http://127.0.0.1:9191/health
 ```
 
 ---

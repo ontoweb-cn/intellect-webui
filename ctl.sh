@@ -73,7 +73,7 @@ _find_python() {
 
 _parse_launch_binding() {
   CTL_HOST="${INTELLECT_WEBUI_HOST:-127.0.0.1}"
-  CTL_PORT="${INTELLECT_WEBUI_PORT:-8787}"
+  CTL_PORT="${INTELLECT_WEBUI_PORT:-9191}"
   local arg next_is_host=0 saw_port=0
   for arg in "$@"; do
     if (( next_is_host )); then
@@ -297,7 +297,7 @@ status_cmd() {
   ensure_home
   _load_state_if_present
   local host="${HOST:-${INTELLECT_WEBUI_HOST:-127.0.0.1}}"
-  local port="${PORT:-${INTELLECT_WEBUI_PORT:-8787}}"
+  local port="${PORT:-${INTELLECT_WEBUI_PORT:-9191}}"
   local log_path="${LOG_FILE}"
   local pid uptime health
 

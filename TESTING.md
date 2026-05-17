@@ -5,8 +5,8 @@
 > Each section is written as a step-by-step test procedure with expected outcomes.
 > A browser agent (e.g. Claude with Chrome access) can execute this plan directly.
 >
-> Prerequisites: SSH tunnel is active on port 8787. Open http://localhost:8787 in browser.
-> Server health check: curl http://127.0.0.1:8787/health should return {"status":"ok"}.
+> Prerequisites: SSH tunnel is active on port 9191. Open http://localhost:9191 in browser.
+> Server health check: curl http://127.0.0.1:9191/health should return {"status":"ok"}.
 >
 > Automated coverage: 5303 tests collected via `pytest tests/ --collect-only -q`. Tests run on every PR via GitHub Actions on Python 3.11, 3.12, and 3.13. The suite covers the bootstrap/static wizard, real provider config persistence (`config.yaml` + `.env`), the `/api/onboarding/*` backend, the onboarding skip/existing-config guard, CSS regression coverage for thinking/tool card animation, streaming session persistence, mobile layout breakpoints, locale parity across 11 languages, and hundreds of issue/PR-pinned regression tests.
 > Run: `pytest tests/ -v --timeout=60`
@@ -32,7 +32,7 @@ Work through sections in order. Each section builds on the previous.
 ### T1.1: Fresh Load Shows Empty State
 SETUP: Clear localStorage (DevTools > Application > Local Storage > delete intellect-webui-session) or open in incognito.
 STEPS:
-  1. Navigate to http://localhost:8787
+  1. Navigate to http://localhost:9191
 EXPECT:
   - Dark background
   - Sidebar begins directly with the icon tab row; there is no dedicated branding header
@@ -533,7 +533,7 @@ FAIL: Sidebar causes layout overflow or blocks chat.
 ### T11.3: Structured Log Output
 SETUP: SSH access to the server.
 STEPS:
-  1. In a terminal: tail -f ~/.intellect/webui/bootstrap-8787.log
+  1. In a terminal: tail -f ~/.intellect/webui/bootstrap-9191.log
      (or tail -f ~/.intellect/webui.log when launched through `ctl.sh`)
   2. In browser: perform any action (load page, send message, click file)
 EXPECT:
@@ -611,7 +611,7 @@ Manual-only tests (not covered by automation):
 
 If you are a Claude agent with browser access, follow these instructions:
 
-1. Navigate to http://localhost:8787 (assumes SSH tunnel is active from your Mac).
+1. Navigate to http://localhost:9191 (assumes SSH tunnel is active from your Mac).
 2. Execute tests in order. For each test:
    a. Follow SETUP instructions.
    b. Perform each STEP using browser tools (click, type, navigate).
@@ -819,7 +819,7 @@ Manual-only (not covered by automation):
 
 ### T18.1: UI Loads and CSS Renders Correctly After Relocation
 STEPS:
-  1. Open http://localhost:8787
+  1. Open http://localhost:9191
 EXPECT:
   - Dark background, correct colors, sidebar visible
   - Open DevTools Network tab: verify style.css loads from /static/style.css (not inline)
@@ -1785,7 +1785,7 @@ Each has automated API-level tests in `tests/test_sprint{N}.py`.
 - No fixed mobile bottom nav; chat transcript and composer use the reclaimed vertical space.
 - All touch targets are at least 44px (session items, buttons, icons).
 - Desktop viewport (>640px): no hamburger or mobile overlay; desktop layout unchanged.
-- Docker: `docker compose up -d` starts server on port 8787.
+- Docker: `docker compose up -d` starts server on port 9191.
 - Docker: session data persists across container restarts (named volume).
 
 ### Sprint 22: Multi-Profile Support

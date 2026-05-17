@@ -7,7 +7,7 @@ Issue #1458 reports: under launchd / systemd / supervisord with KeepAlive=true
 or Restart=always, bootstrap.py exits after spawning the server child via
 ``Popen + wait_for_health``. The supervisor sees the parent exit, marks the
 program as "completed," and respawns it — but the original server child is
-still holding port 8787 in a detached process group. The new bootstrap fails
+still holding port 9191 in a detached process group. The new bootstrap fails
 to bind, exits non-zero, supervisor respawns again, loops until something
 crashes the orphan and frees the port.
 

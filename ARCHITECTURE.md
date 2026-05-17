@@ -99,7 +99,7 @@ State directory (runtime data, separate from source):
 
 Log file:
 
-    ~/.intellect/webui/bootstrap-8787.log   start.sh/bootstrap background server log
+    ~/.intellect/webui/bootstrap-9191.log   start.sh/bootstrap background server log
     ~/.intellect/webui.log                  ctl.sh daemon log
 
 ---
@@ -108,14 +108,14 @@ Log file:
 
 - Python interpreter: <agent-dir>/venv/bin/python
 - The venv has all Intellect agent dependencies (run_agent, tools/*, cron/*)
-- Server binds to 127.0.0.1:8787 (localhost only, not public internet)
-- Access from Mac: SSH tunnel: ssh -N -L 8787:127.0.0.1:8787 <user>@<your-server>
+- Server binds to 127.0.0.1:9191 (localhost only, not public internet)
+- Access from Mac: SSH tunnel: ssh -N -L 9191:127.0.0.1:9191 <user>@<your-server>
 - The server imports Intellect modules via sys.path.insert(0, parent_dir)
 
 Environment variables controlling behavior:
 
     INTELLECT_WEBUI_HOST              Bind address (default: 127.0.0.1)
-    INTELLECT_WEBUI_PORT              Port (default: 8787)
+    INTELLECT_WEBUI_PORT              Port (default: 9191)
     INTELLECT_WEBUI_DEFAULT_WORKSPACE Default workspace path for new sessions
     INTELLECT_WEBUI_STATE_DIR         Where sessions/ folder lives
     INTELLECT_CONFIG_PATH             Path to ~/.intellect/config.yaml
@@ -130,7 +130,7 @@ Test isolation environment variables (set by conftest.py):
     INTELLECT_WEBUI_TEST_STATE_DIR=~/.intellect/webui-test-* Optional pinned test state
     INTELLECT_WEBUI_DEFAULT_WORKSPACE=.../test-workspace  Isolated test workspace
 
-Tests NEVER talk to the production server (port 8787).
+Tests NEVER talk to the production server (port 9191).
 The test state dir is wiped before each test session and deleted after.
 See: <repo>/tests/conftest.py
 
@@ -784,7 +784,7 @@ Replacing with marked.js + DOMPurify is a future improvement (not blocking).
 
 ### Phase G: Observability -- MOSTLY COMPLETE
 
-1. Structured JSON logging: COMPLETE (Sprint 1). Per-request JSON is printed to the active launcher log (`~/.intellect/webui/bootstrap-8787.log` for `start.sh`, `~/.intellect/webui.log` for `ctl.sh`).
+1. Structured JSON logging: COMPLETE (Sprint 1). Per-request JSON is printed to the active launcher log (`~/.intellect/webui/bootstrap-9191.log` for `start.sh`, `~/.intellect/webui.log` for `ctl.sh`).
 2. Enhanced /health: COMPLETE (Sprint 7). Returns `active_streams`, `uptime_seconds`.
 3. GET /api/debug/stats: NOT YET IMPLEMENTED. Low priority.
 
@@ -891,18 +891,18 @@ The api() helper:
 ## 12. Common Debugging Commands
 
     # Server health and session count
-    curl -s http://127.0.0.1:8787/health | python3 -m json.tool
+    curl -s http://127.0.0.1:9191/health | python3 -m json.tool
 
     # Tail the server log live
-    tail -f ~/.intellect/webui/bootstrap-8787.log
+    tail -f ~/.intellect/webui/bootstrap-9191.log
     tail -f ~/.intellect/webui.log  # when launched through ctl.sh
 
     # List all sessions (metadata only)
-    curl -s http://127.0.0.1:8787/api/sessions | python3 -m json.tool
+    curl -s http://127.0.0.1:9191/api/sessions | python3 -m json.tool
 
     # Inspect a full session with messages
     SID=your_session_id_here
-    curl -s "http://127.0.0.1:8787/api/session?session_id=$SID" | python3 -m json.tool
+    curl -s "http://127.0.0.1:9191/api/session?session_id=$SID" | python3 -m json.tool
 
     # Kill and restart server cleanly
     pkill -f "python.*server.py"
@@ -923,7 +923,7 @@ The api() helper:
     venv/bin/python -c "from tools.approval import _pending; print(_pending)"
 
     # Check active SSE streams (requires server access)
-    curl -s http://127.0.0.1:8787/health  # streams not exposed yet, add in Phase G
+    curl -s http://127.0.0.1:9191/health  # streams not exposed yet, add in Phase G
 
     # Find all sessions with messages (not Untitled empty)
     ls ~/.intellect/webui/sessions/ | xargs -I{} python3 -c "
@@ -1205,7 +1205,7 @@ will be working on this codebase. Read this before touching any file.
 3. Check the Sprint Log (Section 15) to understand what was recently changed.
 4. Run the relevant test slice first to confirm baseline, for example:
    venv/bin/python -m pytest tests/test_regressions.py -q
-5. Check server health: curl -s http://127.0.0.1:8787/health
+5. Check server health: curl -s http://127.0.0.1:9191/health
 
 ### Making Changes
 
@@ -1215,7 +1215,7 @@ was found before replacing it.
 
 After any change:
     venv/bin/python -m py_compile server.py             # syntax check
-    curl -s http://127.0.0.1:8787/health                # server still alive
+    curl -s http://127.0.0.1:9191/health                # server still alive
     venv/bin/python -m pytest tests/ -v                 # tests still pass
 
 ### Critical Rules (do NOT regress these)

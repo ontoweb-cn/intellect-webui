@@ -22,7 +22,7 @@ The WSL launcher supports these environment variables:
 | `INTELLECT_WEBUI_REPO` | repo containing the script | WebUI checkout to start |
 | `INTELLECT_WEBUI_LOG_DIR` | `$HOME/.intellect/webui/logs` | Autostart and WebUI logs |
 | `INTELLECT_WEBUI_HOST` | `127.0.0.1` | Host passed through to `start.sh` / `bootstrap.py` |
-| `INTELLECT_WEBUI_PORT` | `8787` | WebUI port and health-check port |
+| `INTELLECT_WEBUI_PORT` | `9191` | WebUI port and health-check port |
 | `INTELLECT_WEBUI_HEALTH_URL` | `http://127.0.0.1:$INTELLECT_WEBUI_PORT/health` | URL used to decide whether WebUI is already running |
 | `INTELLECT_WEBUI_PID_FILE` | `$INTELLECT_WEBUI_LOG_DIR/intellect-webui.pid` | pid file used for duplicate prevention |
 | `INTELLECT_WEBUI_REQUIRE_AGENT_PROCESS` | `0` | Optional: set to `1` only if your local setup requires a separate Intellect process before WebUI starts |
@@ -38,7 +38,7 @@ Run it manually to verify your paths and logs:
 
 ```bash
 scripts/wsl/intellect_webui_autostart.sh
-curl -fsS http://127.0.0.1:8787/health
+curl -fsS http://127.0.0.1:9191/health
 ```
 
 Logs are written to:
@@ -64,7 +64,7 @@ fi
 Open a new WSL terminal and check:
 
 ```bash
-curl -fsS http://127.0.0.1:8787/health
+curl -fsS http://127.0.0.1:9191/health
 ```
 
 If you open several WSL terminals, the launcher should still start only one WebUI process because the lock, health check, and pid file all converge on "already running".

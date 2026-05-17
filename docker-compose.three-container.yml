@@ -2,7 +2,7 @@
 #
 # QUICK START:
 #   docker compose -f docker-compose.three-container.yml up -d
-#   Open http://localhost:8787 (chat) and http://localhost:9119 (dashboard)
+#   Open http://localhost:9191 (chat) and http://localhost:9119 (dashboard)
 #
 # This extends the two-container setup with the Intellect Dashboard for
 # monitoring agent activity, sessions, and resource usage.
@@ -10,7 +10,7 @@
 # Services:
 #   intellect-agent     — gateway API on port 6513 (CLI, Telegram, cron, tools)
 #   intellect-dashboard — monitoring dashboard on port 9119
-#   intellect-webui     — browser chat interface on port 8787
+#   intellect-webui     — browser chat interface on port 9191
 #
 # All three share the same intellect-home volume so config, sessions,
 # skills, and memory are consistent across all surfaces.
@@ -104,7 +104,7 @@ services:
     ports:
       # Expose on localhost only. Remove 127.0.0.1: to expose on all interfaces
       # (set INTELLECT_WEBUI_PASSWORD if doing so).
-      - "127.0.0.1:8787:8787"
+      - "127.0.0.1:9191:9191"
     volumes:
       # Same intellect home as the agent — shares config, sessions, state
       - intellect-home:/home/intellectwebui/.intellect
@@ -118,7 +118,7 @@ services:
       - ${INTELLECT_WORKSPACE:-~/workspace}:/workspace
     environment:
       - INTELLECT_WEBUI_HOST=0.0.0.0
-      - INTELLECT_WEBUI_PORT=8787
+      - INTELLECT_WEBUI_PORT=9191
       - INTELLECT_WEBUI_STATE_DIR=/home/intellectwebui/.intellect/webui
       # Match your host user's UID/GID for correct file permissions.
       # Run `id -u` and `id -g` to find your values.
