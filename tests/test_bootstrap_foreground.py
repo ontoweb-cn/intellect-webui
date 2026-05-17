@@ -380,7 +380,7 @@ class TestForegroundEnvAndCwd:
     def test_foreground_exports_resolved_env_vars(self, setup, monkeypatch, clean_env):
         bs, agent_dir = setup
         monkeypatch.setattr(sys, "argv", [
-            "bootstrap.py", "--foreground", "--host", "0.0.0.0", "9119"
+            "bootstrap.py", "--foreground", "--host", "0.0.0.0", "9009"
         ])
         monkeypatch.setattr(os, "chdir", lambda p: None)
 
@@ -394,7 +394,7 @@ class TestForegroundEnvAndCwd:
         # Post-execv server.py inherits these — verify we set them on os.environ
         # (not just a local copy).
         assert os.environ["INTELLECT_WEBUI_HOST"] == "0.0.0.0"
-        assert os.environ["INTELLECT_WEBUI_PORT"] == "9119"
+        assert os.environ["INTELLECT_WEBUI_PORT"] == "9009"
         assert os.environ["INTELLECT_WEBUI_AGENT_DIR"] == str(agent_dir)
         # state-dir was already set by the fixture; verify it survived.
         assert "INTELLECT_WEBUI_STATE_DIR" in os.environ

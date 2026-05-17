@@ -2,14 +2,14 @@
 #
 # QUICK START:
 #   docker compose -f docker-compose.three-container.yml up -d
-#   Open http://localhost:9191 (chat) and http://localhost:9119 (dashboard)
+#   Open http://localhost:9191 (chat) and http://localhost:9009 (dashboard)
 #
 # This extends the two-container setup with the Intellect Dashboard for
 # monitoring agent activity, sessions, and resource usage.
 #
 # Services:
 #   intellect-agent     — gateway API on port 6513 (CLI, Telegram, cron, tools)
-#   intellect-dashboard — monitoring dashboard on port 9119
+#   intellect-dashboard — monitoring dashboard on port 9009
 #   intellect-webui     — browser chat interface on port 9191
 #
 # All three share the same intellect-home volume so config, sessions,
@@ -74,7 +74,7 @@ services:
     container_name: intellect-dashboard
     command: dashboard --host 0.0.0.0 --insecure
     ports:
-      - "127.0.0.1:9119:9119"
+      - "127.0.0.1:9009:9009"
     volumes:
       - intellect-home:/home/intellect/.intellect
     environment:

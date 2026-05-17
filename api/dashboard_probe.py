@@ -1,6 +1,6 @@
 """Safe server-side probe for the official Intellect Agent dashboard.
 
-The official `intellect dashboard` binds to 127.0.0.1:9119 by default and exposes
+The official `intellect dashboard` binds to 127.0.0.1:9009 by default and exposes
 GET /api/status as a public, read-only identity/status endpoint.  Keep all
 probing server-side to avoid browser CORS/mixed-content failures, and only allow
 loopback targets so a user-controlled setting cannot become an SSRF primitive.
@@ -16,7 +16,7 @@ from urllib.parse import urlparse
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_DASHBOARD_PORT = 9119
+DEFAULT_DASHBOARD_PORT = 9009
 DEFAULT_DASHBOARD_TIMEOUT = 0.5
 DEFAULT_DASHBOARD_TARGETS = (("127.0.0.1", DEFAULT_DASHBOARD_PORT), ("localhost", DEFAULT_DASHBOARD_PORT))
 _DASHBOARD_ENABLED_VALUES = {"auto", "always", "never"}

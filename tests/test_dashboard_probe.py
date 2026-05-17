@@ -50,14 +50,14 @@ def test_probe_uses_official_dashboard_status_fingerprint(monkeypatch):
     from api import dashboard_probe
 
     monkeypatch.setattr(dashboard_probe.urllib.request, "urlopen", fake_urlopen)
-    result = dashboard_probe.probe_official_dashboard("127.0.0.1", 9119, timeout=0.25)
+    result = dashboard_probe.probe_official_dashboard("127.0.0.1", 9009, timeout=0.25)
 
     assert result["running"] is True
     assert result["host"] == "127.0.0.1"
-    assert result["port"] == 9119
-    assert result["url"] == "http://127.0.0.1:9119"
+    assert result["port"] == 9009
+    assert result["url"] == "http://127.0.0.1:9009"
     assert result["version"] == "0.12.0"
-    assert calls == [("http://127.0.0.1:9119/api/status", 0.25)]
+    assert calls == [("http://127.0.0.1:9009/api/status", 0.25)]
 
 
 def test_probe_rejects_non_dashboard_json(monkeypatch):
@@ -67,7 +67,7 @@ def test_probe_rejects_non_dashboard_json(monkeypatch):
     from api import dashboard_probe
 
     monkeypatch.setattr(dashboard_probe.urllib.request, "urlopen", fake_urlopen)
-    result = dashboard_probe.probe_official_dashboard("localhost", 9119, timeout=0.25)
+    result = dashboard_probe.probe_official_dashboard("localhost", 9009, timeout=0.25)
 
     assert result == {"running": False}
 
@@ -79,7 +79,7 @@ def test_probe_failure_and_timeout_are_safe_false(monkeypatch):
     from api import dashboard_probe
 
     monkeypatch.setattr(dashboard_probe.urllib.request, "urlopen", fake_urlopen)
-    result = dashboard_probe.probe_official_dashboard("127.0.0.1", 9119, timeout=0.01)
+    result = dashboard_probe.probe_official_dashboard("127.0.0.1", 9009, timeout=0.01)
 
     assert result == {"running": False}
 
@@ -90,13 +90,13 @@ def test_dashboard_target_validation_allows_only_loopback_base_urls():
     assert normalize_dashboard_url("") is None
     assert normalize_dashboard_url("http://127.0.0.1:9120") == ("127.0.0.1", 9120, "http", "http://127.0.0.1:9120")
     assert normalize_dashboard_url("https://localhost:9443") == ("localhost", 9443, "https", "https://localhost:9443")
-    assert normalize_dashboard_url("http://[::1]:9119") == ("::1", 9119, "http", "http://[::1]:9119")
+    assert normalize_dashboard_url("http://[::1]:9009") == ("::1", 9009, "http", "http://[::1]:9009")
 
     for bad in (
-        "http://example.com:9119",
+        "http://example.com:9009",
         "http://169.254.169.254:80",
-        "http://127.0.0.1:9119/api/status",
-        "http://user:***@127.0.0.1:9119",
+        "http://127.0.0.1:9009/api/status",
+        "http://user:***@127.0.0.1:9009",
         "file:///etc/passwd",
         "http://127.0.0.1:99999",
     ):
@@ -121,7 +121,7 @@ def test_status_tries_default_loopback_targets_until_dashboard_found(monkeypatch
     def fake_probe(host, port, timeout=0.5, scheme="http"):
         attempts.append((host, port, timeout, scheme))
         if host == "localhost":
-            return {"running": True, "host": host, "port": port, "url": "http://localhost:9119", "version": "0.12.0"}
+            return {"running": True, "host": host, "port": port, "url": "http://localhost:9009", "version": "0.12.0"}
         return {"running": False}
 
     monkeypatch.setattr(dashboard_probe, "probe_official_dashboard", fake_probe)
@@ -129,7 +129,7 @@ def test_status_tries_default_loopback_targets_until_dashboard_found(monkeypatch
 
     assert result["running"] is True
     assert result["host"] == "localhost"
-    assert attempts == [("127.0.0.1", 9119, 0.5, "http"), ("localhost", 9119, 0.5, "http")]
+    assert attempts == [("127.0.0.1", 9009, 0.5, "http"), ("localhost", 9009, 0.5, "http")]
 
 
 def test_status_honors_never_and_strict_override(monkeypatch):
@@ -144,7 +144,7 @@ def test_status_honors_never_and_strict_override(monkeypatch):
         "enabled": "never",
     }
 
-    result = dashboard_probe.get_dashboard_status(config_data={"webui": {"dashboard": {"url": "http://example.com:9119"}}})
+    result = dashboard_probe.get_dashboard_status(config_data={"webui": {"dashboard": {"url": "http://example.com:9009"}}})
     assert result["running"] is False
     assert "invalid" in result["error"]
 
@@ -172,7 +172,7 @@ def test_dashboard_status_route_returns_safe_payload(monkeypatch):
     monkeypatch.setattr(
         dashboard_probe,
         "get_dashboard_status",
-        lambda: {"running": True, "host": "127.0.0.1", "port": 9119, "url": "http://127.0.0.1:9119", "version": "0.12.0"},
+        lambda: {"running": True, "host": "127.0.0.1", "port": 9009, "url": "http://127.0.0.1:9009", "version": "0.12.0"},
     )
 
     handler = _FakeHandler()
@@ -184,8 +184,8 @@ def test_dashboard_status_route_returns_safe_payload(monkeypatch):
     assert handler.json_body() == {
         "running": True,
         "host": "127.0.0.1",
-        "port": 9119,
-        "url": "http://127.0.0.1:9119",
+        "port": 9009,
+        "url": "http://127.0.0.1:9009",
         "version": "0.12.0",
     }
 
@@ -204,7 +204,7 @@ def test_dashboard_config_roundtrip_writes_profile_config_yaml(tmp_path, monkeyp
     assert "dashboard:" in (tmp_path / "config.yaml").read_text(encoding="utf-8")
 
     try:
-        save_dashboard_config({"enabled": "auto", "url": "http://example.com:9119"})
+        save_dashboard_config({"enabled": "auto", "url": "http://example.com:9009"})
     except ValueError:
         pass
     else:
