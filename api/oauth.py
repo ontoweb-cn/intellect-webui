@@ -40,7 +40,6 @@ CODEX_FLOW_MAX_WAIT_SECONDS = 15 * 60
 _ALLOWED_ONBOARDING_OAUTH_PROVIDERS = {"openai-codex", "anthropic", "claude", "claude-code"}
 _ANTHROPIC_PROVIDER_ALIASES = {"anthropic", "claude", "claude-code"}
 _REJECTED_ONBOARDING_OAUTH_PROVIDERS = {
-    "nous",
     "qwen-oauth",
     "gemini-cli",
     "google-gemini-cli",
@@ -57,6 +56,53 @@ ANTHROPIC_PUBLIC_LINK_ERROR = "Claude Code credential linking failed. Check serv
 _OAUTH_FLOWS: dict[str, dict[str, Any]] = {}
 _OAUTH_FLOWS_LOCK = threading.Lock()
 _ANTHROPIC_ENV_KEYS = ("ANTHROPIC_TOKEN", "ANTHROPIC_API_KEY")
+
+# ── OAuth provider catalog (Phase 1: list + disconnect) ─────────────────────
+
+_OAUTH_PROVIDER_CATALOG: tuple[dict[str, Any], ...] = (
+    {
+        "id": "anthropic",
+        "name": "Anthropic (Claude API)",
+        "flow": "pkce",
+        "cli_command": "intellect auth add anthropic",
+        "docs_url": "https://docs.claude.com/en/api/getting-started",
+    },
+    {
+        "id": "claude-code",
+        "name": "Claude Code (subscription)",
+        "flow": "external",
+        "cli_command": "claude setup-token",
+        "docs_url": "https://docs.claude.com/en/docs/claude-code",
+    },
+    {
+        "id": "openai-codex",
+        "name": "OpenAI Codex (ChatGPT)",
+        "flow": "device_code",
+        "cli_command": "intellect auth add openai-codex",
+        "docs_url": "https://platform.openai.com/docs",
+    },
+    {
+        "id": "qwen-oauth",
+        "name": "Qwen (via Qwen CLI)",
+        "flow": "external",
+        "cli_command": "intellect auth add qwen-oauth",
+        "docs_url": "https://github.com/QwenLM/qwen-code",
+    },
+    {
+        "id": "minimax-oauth",
+        "name": "MiniMax (OAuth)",
+        "flow": "device_code",
+        "cli_command": "intellect auth add minimax-oauth",
+        "docs_url": "https://www.minimax.io",
+    },
+    {
+        "id": "xai-oauth",
+        "name": "xAI Grok (SuperGrok)",
+        "flow": "external",
+        "cli_command": "intellect auth add xai-oauth",
+        "docs_url": "https://accounts.x.ai",
+    },
+)
 
 
 def _clear_process_anthropic_env_values() -> None:
@@ -768,3 +814,802 @@ def start_codex_device_code():
 
 def poll_codex_token(device_code, interval=5):
     yield {"status": "error", "error": "Use /api/onboarding/oauth/poll with flow_id"}
+
+
+# ── Phase 1: OAuth provider management endpoints ────────────────────────────
+
+import base64
+import hashlib
+import secrets
+
+
+def _truncate_token(value: str | None, visible: int = 6) -> str:
+    """Return ``…XXXXXX`` (last N chars) for safe UI display. Strips JWT prefix."""
+    if not value:
+        return ""
+    s = str(value)
+    if "." in s and s.count(".") >= 2:
+        s = s.rsplit(".", 1)[-1]
+    if len(s) <= visible:
+        return s
+    return f"…{s[-visible:]}"
+
+
+def _resolve_oauth_provider_status(provider_id: str) -> dict[str, Any]:
+    """Check whether an OAuth provider is authenticated, with token previews."""
+    status: dict[str, Any] = {
+        "logged_in": False,
+        "source": None,
+        "source_label": None,
+        "token_preview": None,
+        "expires_at": None,
+        "has_refresh_token": False,
+    }
+    home = _get_active_intellect_home()
+
+    if provider_id == "anthropic":
+        # 1) Intellect-managed PKCE file
+        try:
+            from agent.anthropic_adapter import _INTELLECT_OAUTH_FILE
+            if _INTELLECT_OAUTH_FILE.exists():
+                data = json.loads(_INTELLECT_OAUTH_FILE.read_text(encoding="utf-8"))
+                if isinstance(data, dict) and data.get("accessToken"):
+                    status.update(
+                        logged_in=True,
+                        source="intellect_pkce",
+                        source_label="Intellect PKCE OAuth",
+                        token_preview=_truncate_token(data.get("accessToken")),
+                        has_refresh_token=bool(data.get("refreshToken")),
+                    )
+                    return status
+        except Exception:
+            pass
+        # 2) Claude Code credentials (linked)
+        creds = _read_claude_code_credentials()
+        if creds:
+            status.update(
+                logged_in=True,
+                source="claude_code",
+                source_label="Claude Code linked",
+                token_preview=_truncate_token(creds.get("token") or creds.get("accessToken")),
+                has_refresh_token=bool(creds.get("refreshToken")),
+            )
+            return status
+        # 3) auth.json credential_pool marker
+        auth = _read_auth_json(home / "auth.json")
+        entries = auth.get("credential_pool", {}).get("anthropic", [])
+        if isinstance(entries, list):
+            for e in entries:
+                if isinstance(e, dict) and (e.get("source") == "claude_code_linked" or e.get("auth_type") == "oauth"):
+                    status.update(
+                        logged_in=True,
+                        source=e.get("source") or "credential_pool",
+                        source_label=e.get("label") or "Credential pool",
+                        has_refresh_token=bool(e.get("refresh_token")),
+                    )
+                    return status
+        return status
+
+    if provider_id == "claude-code":
+        creds = _read_claude_code_credentials()
+        if creds:
+            status.update(
+                logged_in=True,
+                source="claude_code",
+                source_label="Claude Code",
+                token_preview=_truncate_token(creds.get("token") or creds.get("accessToken")),
+                has_refresh_token=bool(creds.get("refreshToken")),
+            )
+        return status
+
+    if provider_id == "openai-codex":
+        auth = _read_auth_json(home / "auth.json")
+        entries = auth.get("credential_pool", {}).get("openai-codex", [])
+        if isinstance(entries, list):
+            for e in entries:
+                if isinstance(e, dict) and (e.get("access_token") or e.get("refresh_token")):
+                    status.update(
+                        logged_in=True,
+                        source=e.get("source") or "device_code",
+                        source_label=e.get("label") or "Codex OAuth",
+                        token_preview=_truncate_token(e.get("access_token")),
+                        has_refresh_token=bool(e.get("refresh_token")),
+                    )
+                    return status
+        # Fall back to CLI auth
+        try:
+            from intellect_cli.auth import get_codex_auth_status
+            raw = get_codex_auth_status()
+            if raw.get("logged_in"):
+                status.update(
+                    logged_in=True,
+                    source=raw.get("source") or "codex",
+                    source_label=raw.get("auth_mode") or "Codex OAuth",
+                    token_preview=_truncate_token(raw.get("api_key")),
+                    has_refresh_token=False,
+                )
+        except Exception:
+            pass
+        return status
+
+    if provider_id == "qwen-oauth":
+        try:
+            from intellect_cli.auth import get_qwen_auth_status
+            raw = get_qwen_auth_status()
+            if raw.get("logged_in"):
+                status.update(
+                    logged_in=True,
+                    source="qwen_cli",
+                    source_label=raw.get("auth_store_path") or "Qwen CLI",
+                    token_preview=_truncate_token(raw.get("access_token")),
+                    expires_at=raw.get("expires_at"),
+                    has_refresh_token=bool(raw.get("has_refresh_token")),
+                )
+        except Exception:
+            pass
+        return status
+
+    if provider_id == "minimax-oauth":
+        try:
+            from intellect_cli.auth import get_minimax_oauth_auth_status
+            raw = get_minimax_oauth_auth_status()
+            if raw.get("logged_in"):
+                status.update(
+                    logged_in=True,
+                    source="minimax_oauth",
+                    source_label=f"MiniMax ({raw.get('region', 'global')})",
+                    token_preview=None,
+                    expires_at=raw.get("expires_at"),
+                    has_refresh_token=True,
+                )
+        except Exception:
+            pass
+        return status
+
+    if provider_id == "xai-oauth":
+        # auth.json provider state
+        try:
+            from intellect_cli.auth import _load_provider_state as _lp
+            state = _lp(home / "auth.json", "xai-oauth")
+            tokens = state.get("tokens", {}) if isinstance(state, dict) else {}
+            if tokens.get("access_token"):
+                status.update(
+                    logged_in=True,
+                    source="xai_oauth",
+                    source_label="xAI Grok OAuth",
+                    token_preview=_truncate_token(tokens.get("access_token")),
+                    has_refresh_token=bool(tokens.get("refresh_token")),
+                )
+                return status
+        except Exception:
+            pass
+        # credential_pool fallback
+        auth = _read_auth_json(home / "auth.json")
+        entries = auth.get("credential_pool", {}).get("xai-oauth", [])
+        if isinstance(entries, list):
+            for e in entries:
+                if isinstance(e, dict) and (e.get("access_token") or e.get("refresh_token")):
+                    status.update(
+                        logged_in=True,
+                        source="credential_pool",
+                        source_label="auth.json credential pool",
+                        token_preview=_truncate_token(e.get("access_token")),
+                        has_refresh_token=bool(e.get("refresh_token")),
+                    )
+                    return status
+        return status
+
+    return status
+
+
+def list_oauth_providers() -> dict[str, Any]:
+    """Enumerate every OAuth-capable provider with current status."""
+    providers = []
+    for p in _OAUTH_PROVIDER_CATALOG:
+        st = _resolve_oauth_provider_status(p["id"])
+        providers.append({
+            "id": p["id"],
+            "name": p["name"],
+            "flow": p["flow"],
+            "cli_command": p["cli_command"],
+            "docs_url": p["docs_url"],
+            "status": st,
+        })
+    return {"providers": providers}
+
+
+def _remove_credential_pool_entries(provider_id: str, source_filter: str | None = None) -> bool:
+    """Remove entries from auth.json credential_pool. Returns True if anything was deleted."""
+    home = _get_active_intellect_home()
+    auth_path = home / "auth.json"
+    auth = _read_auth_json(auth_path)
+    pool = auth.get("credential_pool")
+    if not isinstance(pool, dict):
+        return False
+    entries = pool.get(provider_id)
+    if not isinstance(entries, list):
+        return False
+    original_len = len(entries)
+    if source_filter:
+        entries = [e for e in entries if not (isinstance(e, dict) and e.get("source") == source_filter)]
+    else:
+        entries = []
+    if len(entries) == original_len:
+        return False
+    if entries:
+        pool[provider_id] = entries
+    else:
+        pool.pop(provider_id, None)
+    auth["updated_at"] = _now_iso()
+    _write_auth_json(auth, auth_path)
+    try:
+        from api.config import invalidate_credential_pool_cache
+        invalidate_credential_pool_cache(provider_id)
+    except Exception:
+        pass
+    return True
+
+
+def disconnect_oauth_provider(provider_id: str) -> dict[str, Any]:
+    """Disconnect an OAuth provider by clearing stored credentials."""
+    valid_ids = {p["id"] for p in _OAUTH_PROVIDER_CATALOG}
+    if provider_id not in valid_ids:
+        raise ValueError(f"Unknown provider: {provider_id}. Valid: {', '.join(sorted(valid_ids))}")
+
+    if provider_id in {"anthropic", "claude-code"}:
+        try:
+            from agent.anthropic_adapter import _INTELLECT_OAUTH_FILE
+            if _INTELLECT_OAUTH_FILE.exists():
+                _INTELLECT_OAUTH_FILE.unlink()
+        except Exception:
+            pass
+        try:
+            _remove_anthropic_link_marker(_get_active_intellect_home())
+        except Exception:
+            pass
+        _remove_credential_pool_entries("anthropic", "manual:dashboard_pkce")
+        _remove_credential_pool_entries("anthropic", "claude_code_linked")
+        try:
+            from api.config import invalidate_credential_pool_cache
+            invalidate_credential_pool_cache("anthropic")
+        except Exception:
+            pass
+        logger.info("oauth/disconnect: %s", provider_id)
+        return {"ok": True, "provider": provider_id}
+
+    # For other providers, try CLI helper first, then manual credential_pool removal.
+    try:
+        from intellect_cli.auth import clear_provider_auth
+        cleared = clear_provider_auth(provider_id)
+        logger.info("oauth/disconnect: %s (cleared=%s)", provider_id, cleared)
+        return {"ok": bool(cleared), "provider": provider_id}
+    except Exception:
+        cleared = _remove_credential_pool_entries(provider_id)
+        logger.info("oauth/disconnect: %s (pool_cleared=%s)", provider_id, cleared)
+        return {"ok": cleared, "provider": provider_id}
+
+
+# ── PKCE helpers ─────────────────────────────────────────────────────────────
+
+_OAUTH_SESSION_TTL_SECONDS = 15 * 60
+_oauth_sessions: dict[str, dict[str, Any]] = {}
+_oauth_sessions_lock = threading.Lock()
+
+ANTHROPIC_OAUTH_AUTHORIZE_URL = "https://claude.ai/oauth/authorize"
+
+
+def _generate_pkce_pair() -> tuple[str, str]:
+    """Generate (code_verifier, code_challenge) pair (S256 method)."""
+    verifier = base64.urlsafe_b64encode(secrets.token_bytes(32)).rstrip(b"=").decode()
+    digest = hashlib.sha256(verifier.encode()).digest()
+    challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
+    return verifier, challenge
+
+
+def _get_anthropic_oauth_constants() -> tuple[str, str, str, str] | None:
+    """Return (client_id, token_url, redirect_uri, scopes) from agent adapter, or None."""
+    try:
+        from agent.anthropic_adapter import (
+            _OAUTH_CLIENT_ID,
+            _OAUTH_TOKEN_URL,
+            _OAUTH_REDIRECT_URI,
+            _OAUTH_SCOPES,
+        )
+        return (_OAUTH_CLIENT_ID, _OAUTH_TOKEN_URL, _OAUTH_REDIRECT_URI, _OAUTH_SCOPES)
+    except ImportError:
+        return None
+
+
+def _gc_oauth_sessions() -> None:
+    """Drop expired sessions. Called opportunistically on /start."""
+    cutoff = time.time() - _OAUTH_SESSION_TTL_SECONDS
+    with _oauth_sessions_lock:
+        stale = [sid for sid, sess in _oauth_sessions.items()
+                 if sess.get("created_at", 0) < cutoff]
+        for sid in stale:
+            _oauth_sessions.pop(sid, None)
+
+
+def _new_oauth_session(provider_id: str, flow: str) -> tuple[str, dict[str, Any]]:
+    """Create + register a new OAuth session, return (session_id, session_dict)."""
+    sid = uuid.uuid4().hex
+    sess = {
+        "session_id": sid,
+        "provider": provider_id,
+        "flow": flow,
+        "created_at": time.time(),
+        "status": "pending",
+        "error_message": None,
+    }
+    with _oauth_sessions_lock:
+        _oauth_sessions[sid] = sess
+    return sid, sess
+
+
+def _set_oauth_session_error(session_id: str, message: str) -> None:
+    """Mark a session as errored."""
+    with _oauth_sessions_lock:
+        sess = _oauth_sessions.get(session_id)
+        if sess:
+            sess["status"] = "error"
+            sess["error_message"] = message
+
+
+# ── Anthropic PKCE flow ─────────────────────────────────────────────────────
+
+def _start_anthropic_pkce() -> dict[str, Any]:
+    """Begin PKCE flow for Anthropic. Returns the auth_url the UI should open."""
+    consts = _get_anthropic_oauth_constants()
+    if consts is None:
+        raise RuntimeError("Anthropic OAuth not available (missing adapter)")
+
+    client_id, _token_url, redirect_uri, scopes = consts
+    verifier, challenge = _generate_pkce_pair()
+    sid, sess = _new_oauth_session("anthropic", "pkce")
+    sess["verifier"] = verifier
+    sess["state"] = verifier
+
+    params = {
+        "code": "true",
+        "client_id": client_id,
+        "response_type": "code",
+        "redirect_uri": redirect_uri,
+        "scope": scopes,
+        "code_challenge": challenge,
+        "code_challenge_method": "S256",
+        "state": verifier,
+    }
+    auth_url = f"{ANTHROPIC_OAUTH_AUTHORIZE_URL}?{urllib.parse.urlencode(params)}"
+    return {
+        "session_id": sid,
+        "flow": "pkce",
+        "auth_url": auth_url,
+        "expires_in": _OAUTH_SESSION_TTL_SECONDS,
+    }
+
+
+def _save_anthropic_oauth_creds(access_token: str, refresh_token: str, expires_at_ms: int) -> None:
+    """Persist Anthropic PKCE creds to file and credential pool."""
+    import uuid as _uuid
+    try:
+        from agent.anthropic_adapter import _INTELLECT_OAUTH_FILE
+    except ImportError:
+        _INTELLECT_OAUTH_FILE = Path(_get_active_intellect_home()) / ".anthropic_oauth.json"
+
+    payload = {
+        "accessToken": access_token,
+        "refreshToken": refresh_token,
+        "expiresAt": expires_at_ms,
+    }
+    oauth_file = Path(_INTELLECT_OAUTH_FILE)
+    oauth_file.parent.mkdir(parents=True, exist_ok=True)
+    oauth_file.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+    # Also write to auth.json credential pool for runtime resolution.
+    home = _get_active_intellect_home()
+    auth_path = home / "auth.json"
+    auth = _read_auth_json(auth_path)
+    auth.setdefault("version", 1)
+    pool = auth.setdefault("credential_pool", {})
+    if not isinstance(pool, dict):
+        pool = {}
+        auth["credential_pool"] = pool
+    entries = pool.setdefault("anthropic", [])
+    if not isinstance(entries, list):
+        entries = []
+        pool["anthropic"] = entries
+
+    entries[:] = [e for e in entries if not (
+        isinstance(e, dict) and e.get("source") in {"manual:dashboard_pkce", "dashboard_pkce"}
+    )]
+
+    now_iso = _now_iso()
+    entry = {
+        "id": "anthropic-pkce-" + _uuid.uuid4().hex[:12],
+        "label": "Anthropic PKCE (WebUI)",
+        "auth_type": "oauth",
+        "priority": 0,
+        "source": "manual:dashboard_pkce",
+        "access_token": access_token,
+        "refresh_token": refresh_token,
+        "expires_at_ms": expires_at_ms,
+        "created_at": now_iso,
+        "updated_at": now_iso,
+    }
+    entries.insert(0, entry)
+    auth["updated_at"] = now_iso
+    _write_auth_json(auth, auth_path)
+    try:
+        from api.config import invalidate_credential_pool_cache
+        invalidate_credential_pool_cache("anthropic")
+    except Exception:
+        pass
+
+
+def _submit_anthropic_pkce(session_id: str, code_input: str) -> dict[str, Any]:
+    """Exchange authorization code for tokens. Persists on success."""
+    consts = _get_anthropic_oauth_constants()
+    if consts is None:
+        raise RuntimeError("Anthropic OAuth not available (missing adapter)")
+    client_id, token_url, redirect_uri, _scopes = consts
+
+    with _oauth_sessions_lock:
+        sess = _oauth_sessions.get(session_id)
+    if not sess or sess["provider"] != "anthropic" or sess["flow"] != "pkce":
+        raise ValueError("Unknown or expired session")
+    if sess["status"] != "pending":
+        return {"ok": False, "status": sess["status"], "message": sess.get("error_message")}
+
+    parts = code_input.strip().split("#", 1)
+    code = parts[0].strip()
+    if not code:
+        return {"ok": False, "status": "error", "message": "No code provided"}
+
+    exchange_data = json.dumps({
+        "grant_type": "authorization_code",
+        "client_id": client_id,
+        "code": code,
+        "state": sess.get("state", ""),
+        "redirect_uri": redirect_uri,
+        "code_verifier": sess["verifier"],
+    }).encode()
+
+    req = urllib.request.Request(
+        token_url,
+        data=exchange_data,
+        headers={
+            "Content-Type": "application/json",
+            "User-Agent": "intellect-webui/1.0",
+        },
+        method="POST",
+    )
+
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            result = json.loads(resp.read().decode())
+    except Exception as e:
+        with _oauth_sessions_lock:
+            sess["status"] = "error"
+            sess["error_message"] = f"Token exchange failed: {e}"
+        return {"ok": False, "status": "error", "message": sess["error_message"]}
+
+    access_token = result.get("access_token", "")
+    refresh_token = result.get("refresh_token", "")
+    expires_in = int(result.get("expires_in") or 3600)
+    if not access_token:
+        with _oauth_sessions_lock:
+            sess["status"] = "error"
+            sess["error_message"] = "No access token returned"
+        return {"ok": False, "status": "error", "message": sess["error_message"]}
+
+    expires_at_ms = int(time.time() * 1000) + (expires_in * 1000)
+    try:
+        _save_anthropic_oauth_creds(access_token, refresh_token, expires_at_ms)
+    except Exception as e:
+        with _oauth_sessions_lock:
+            sess["status"] = "error"
+            sess["error_message"] = f"Save failed: {e}"
+        return {"ok": False, "status": "error", "message": sess["error_message"]}
+
+    with _oauth_sessions_lock:
+        sess["status"] = "approved"
+    logger.info("oauth/pkce: anthropic login completed (session=%s)", session_id)
+    return {"ok": True, "status": "approved"}
+
+
+# ── Device code flow (Codex + MiniMax) ──────────────────────────────────────
+
+_CODEX_WORKER_USER_CODE_TIMEOUT_SECONDS = 10
+
+
+def _codex_device_start_only(session_id: str) -> dict[str, Any]:
+    """Start a Codex device-code flow without starting a background worker.
+    The caller spawns the worker separately. Returns the user-facing display fields.
+    """
+    device = _request_codex_user_code()
+    user_code = str(device.get("user_code") or "").strip()
+    device_auth_id = str(device.get("device_auth_id") or "").strip()
+    if not user_code or not device_auth_id:
+        raise RuntimeError("Device code response missing required fields")
+
+    interval = max(3, int(device.get("interval") or 5))
+    expires_in = int(device.get("expires_in") or CODEX_FLOW_MAX_WAIT_SECONDS)
+    expires_at = time.time() + min(max(expires_in, 60), CODEX_FLOW_MAX_WAIT_SECONDS)
+
+    with _oauth_sessions_lock:
+        sess = _oauth_sessions.get(session_id)
+        if sess:
+            sess["user_code"] = user_code
+            sess["device_auth_id"] = device_auth_id
+            sess["verification_url"] = CODEX_VERIFICATION_URI
+            sess["expires_at"] = expires_at
+            sess["interval"] = interval
+
+    return {
+        "session_id": session_id,
+        "flow": "device_code",
+        "user_code": user_code,
+        "verification_url": CODEX_VERIFICATION_URI,
+        "expires_in": expires_in,
+        "poll_interval": interval,
+    }
+
+
+def _codex_oauth_runtime_worker(session_id: str) -> None:
+    """Run the full Codex device-code flow in a background thread.
+    Polls for authorization, exchanges code for tokens, and persists credentials.
+    """
+    intellect_home = _get_active_intellect_home()
+    try:
+        with _oauth_sessions_lock:
+            sess = _oauth_sessions.get(session_id)
+        if not sess:
+            return
+
+        interval = max(1, int(sess.get("interval") or 5))
+        device_auth_id = str(sess.get("device_auth_id") or "")
+        user_code = str(sess.get("user_code") or "")
+
+        while True:
+            with _oauth_sessions_lock:
+                sess = dict(_oauth_sessions.get(session_id) or {})
+            if sess.get("status") != "pending":
+                return
+            if float(sess.get("expires_at") or 0) <= time.time():
+                _set_oauth_session_error(session_id, "Device code expired")
+                return
+
+            time.sleep(max(1, interval))
+
+            with _oauth_sessions_lock:
+                live = dict(_oauth_sessions.get(session_id) or {})
+            if live.get("status") != "pending":
+                return
+
+            code_resp = _poll_codex_authorization(device_auth_id, user_code)
+            if code_resp is None:
+                continue
+            authorization_code = str(code_resp.get("authorization_code") or "").strip()
+            code_verifier = str(code_resp.get("code_verifier") or "").strip()
+            if not authorization_code or not code_verifier:
+                _set_oauth_session_error(session_id, "Device auth response missing fields")
+                return
+            tokens = _exchange_codex_authorization(authorization_code, code_verifier)
+            _persist_codex_credentials(intellect_home, tokens)
+            with _oauth_sessions_lock:
+                sess = _oauth_sessions.get(session_id)
+                if sess:
+                    sess["status"] = "approved"
+            logger.info("oauth/device: codex login completed (session=%s)", session_id)
+            return
+    except Exception as exc:
+        logger.warning("Codex OAuth runtime worker failed: %s", exc)
+        _set_oauth_session_error(session_id, str(exc))
+
+
+def _poll_oauth_session(provider_id: str, session_id: str) -> dict[str, Any]:
+    """Poll the status of an in-flight OAuth session."""
+    with _oauth_sessions_lock:
+        sess = _oauth_sessions.get(session_id)
+    if not sess or sess["provider"] != provider_id:
+        raise KeyError(f"Session not found: {session_id}")
+    return {
+        "session_id": session_id,
+        "status": sess.get("status", "error"),
+        "error_message": sess.get("error_message"),
+        "expires_at": sess.get("expires_at"),
+    }
+
+
+def _cancel_oauth_session(session_id: str) -> dict[str, Any]:
+    """Cancel an in-flight OAuth session."""
+    with _oauth_sessions_lock:
+        sess = _oauth_sessions.pop(session_id, None)
+        # Also check legacy flows dict for backward compat
+        flow = _OAUTH_FLOWS.pop(session_id, None)
+    if sess:
+        sess["status"] = "cancelled"
+    if flow:
+        flow["status"] = "cancelled"
+        _drop_sensitive_flow_fields(flow)
+    return {"ok": True, "session_id": session_id}
+
+
+# ── OAuth route dispatchers ─────────────────────────────────────────────────
+
+def _start_oauth_login(provider_id: str) -> dict[str, Any]:
+    """Start an OAuth login flow based on the provider's flow type."""
+    _gc_oauth_sessions()
+    catalog_entry = next((p for p in _OAUTH_PROVIDER_CATALOG if p["id"] == provider_id), None)
+    if catalog_entry is None:
+        raise ValueError(f"Unknown provider: {provider_id}")
+
+    flow = catalog_entry["flow"]
+    if flow == "external":
+        raise ValueError(
+            f"{provider_id} uses an external CLI. Run `{catalog_entry['cli_command']}` manually."
+        )
+    if flow == "pkce":
+        if provider_id == "anthropic":
+            return _start_anthropic_pkce()
+        if provider_id == "xai-oauth":
+            raise ValueError("xAI Grok OAuth in-browser flow is not yet supported. Use CLI.")
+        raise ValueError(f"PKCE flow not implemented for {provider_id}")
+    if flow == "device_code":
+        if provider_id == "openai-codex":
+            sid, _sess = _new_oauth_session("openai-codex", "device_code")
+            # Start the device flow in the background; the worker writes user_code into the session.
+            threading.Thread(
+                target=_codex_oauth_runtime_worker,
+                args=(sid,),
+                daemon=True,
+                name=f"oauth-codex-{sid[:6]}",
+            ).start()
+            # Populate session with initial device data from a blocking call.
+            return _codex_device_start_only(sid)
+        if provider_id == "minimax-oauth":
+            return _start_minimax_device_flow()
+        raise ValueError(f"Device code flow not supported for {provider_id}")
+    raise ValueError(f"Unsupported flow type: {flow}")
+
+
+# ── MiniMax OAuth provider ───────────────────────────────────────────────────
+
+MINIMAX_OAUTH_CLIENT_ID = "78257093-7e40-4613-99e0-527b14b39113"
+MINIMAX_OAUTH_GLOBAL_BASE = "https://api.minimax.io"
+MINIMAX_OAUTH_GLOBAL_INFERENCE = "https://api.minimax.io/anthropic"
+MINIMAX_OAUTH_SCOPE = "group_id profile model.completion"
+
+
+def _start_minimax_device_flow() -> dict[str, Any]:
+    """Start a MiniMax device-code OAuth flow."""
+    try:
+        from intellect_cli.auth import (
+            _minimax_pkce_pair,
+            _minimax_request_user_code,
+        )
+        import httpx
+    except ImportError as e:
+        raise RuntimeError(f"MiniMax OAuth requires intellect_cli.auth: {e}")
+
+    verifier, challenge, state = _minimax_pkce_pair()
+    portal_base_url = (
+        os.environ.get("MINIMAX_PORTAL_BASE_URL") or MINIMAX_OAUTH_GLOBAL_BASE
+    ).rstrip("/")
+    client_id = os.environ.get("MINIMAX_OAUTH_CLIENT_ID") or MINIMAX_OAUTH_CLIENT_ID
+
+    with httpx.Client(
+        timeout=httpx.Timeout(15.0),
+        headers={"Accept": "application/json"},
+        follow_redirects=True,
+    ) as client:
+        device_data = _minimax_request_user_code(
+            client=client,
+            portal_base_url=portal_base_url,
+            client_id=client_id,
+            code_challenge=challenge,
+            state=state,
+        )
+
+    sid, sess = _new_oauth_session("minimax-oauth", "device_code")
+    sess["user_code"] = str(device_data["user_code"])
+    sess["code_verifier"] = verifier
+    sess["state"] = state
+    sess["portal_base_url"] = portal_base_url
+    sess["client_id"] = client_id
+    verify_key = next(
+        (k for k in ("verification_uri", "verification_url") if k in device_data), None
+    )
+    sess["verification_url"] = str(device_data[verify_key]) if verify_key else portal_base_url
+
+    expired_in_raw = int(device_data["expired_in"])
+    if expired_in_raw > 1_000_000_000_000:
+        expires_at_ts = expired_in_raw / 1000.0
+        expires_in_seconds = max(0, int(expires_at_ts - time.time()))
+    else:
+        expires_at_ts = time.time() + expired_in_raw
+        expires_in_seconds = expired_in_raw
+    sess["expires_at"] = expires_at_ts
+    sess["expired_in_raw"] = expired_in_raw
+
+    interval_raw = device_data.get("interval")
+    sess["interval_ms"] = int(interval_raw) if interval_raw is not None else None
+
+    threading.Thread(
+        target=_run_minimax_poller,
+        args=(sid,),
+        daemon=True,
+        name=f"oauth-minimax-{sid[:6]}",
+    ).start()
+
+    return {
+        "session_id": sid,
+        "flow": "device_code",
+        "user_code": str(device_data["user_code"]),
+        "verification_url": sess["verification_url"],
+        "expires_in": expires_in_seconds,
+        "poll_interval": max(2, (sess.get("interval_ms") or 2000) // 1000),
+    }
+
+
+def _run_minimax_poller(session_id: str) -> None:
+    """Background poller that drives a MiniMax OAuth flow to completion."""
+    try:
+        from intellect_cli.auth import (
+            _minimax_poll_token,
+            _minimax_resolve_token_expiry_unix,
+            _minimax_save_auth_state,
+        )
+        import httpx
+    except ImportError:
+        _set_oauth_session_error(session_id, "MiniMax poller requires intellect_cli.auth")
+        return
+
+    with _oauth_sessions_lock:
+        sess = _oauth_sessions.get(session_id)
+    if not sess:
+        return
+
+    try:
+        with httpx.Client(
+            timeout=httpx.Timeout(15.0),
+            headers={"Accept": "application/json"},
+            follow_redirects=True,
+        ) as client:
+            token_data = _minimax_poll_token(
+                client=client,
+                portal_base_url=sess["portal_base_url"],
+                client_id=sess["client_id"],
+                user_code=sess["user_code"],
+                code_verifier=sess["code_verifier"],
+                expired_in=sess["expired_in_raw"],
+                interval_ms=sess.get("interval_ms"),
+            )
+
+        now = datetime.now(timezone.utc)
+        expires_at_ts = _minimax_resolve_token_expiry_unix(
+            int(token_data["expired_in"]), now=now,
+        )
+        expires_in_s = max(0, int(expires_at_ts - now.timestamp()))
+        auth_state = {
+            "provider": "minimax-oauth",
+            "region": "global",
+            "portal_base_url": sess["portal_base_url"],
+            "inference_base_url": MINIMAX_OAUTH_GLOBAL_INFERENCE,
+            "client_id": sess["client_id"],
+            "scope": MINIMAX_OAUTH_SCOPE,
+            "token_type": token_data.get("token_type", "Bearer"),
+            "access_token": token_data["access_token"],
+            "refresh_token": token_data["refresh_token"],
+            "resource_url": token_data.get("resource_url"),
+            "obtained_at": now.isoformat(),
+            "expires_at": datetime.fromtimestamp(expires_at_ts, tz=timezone.utc).isoformat(),
+            "expires_in": expires_in_s,
+        }
+        _minimax_save_auth_state(auth_state)
+        with _oauth_sessions_lock:
+            sess["status"] = "approved"
+        logger.info("oauth/device: minimax login completed (session=%s)", session_id)
+    except Exception as e:
+        logger.warning("minimax poller failed (session=%s): %s", session_id, e)
+        _set_oauth_session_error(session_id, str(e))

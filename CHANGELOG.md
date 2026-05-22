@@ -2,6 +2,50 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **Member sign-out** — Sign out now clears the chat pane and session list immediately, then redirects to `/login?signed_out=1`. If the member session ends without navigation (e.g. expired cookies), the app detects the missing member and redirects instead of leaving a blank avatar on the chat page.
+
+- **Session deep-link auth** — Unauthenticated visits to `/session/<id>` redirect to `/login?next=…` at the server when members mode is on (instead of loading the app shell and bouncing in a redirect loop). Login no longer auto-returns to `?next=` after `signed_out=1`. Fixed the redirect loop caused by relative `login?next=` resolving to `/session/login` (RFC 3986) and re-triggering the gate; session deeplink redirects now use `../login?next=…`.
+
+- **Member identity on concurrent WebUI requests** — `resolve_member_id()` no longer falls back to the global on-disk dashboard session file (last login wins). Per-request member/team context now comes only from cookies and headers, which fixes session stamping and list isolation when multiple members use the same WebUI process.
+
+### Added
+
+- **Member/team session isolation** — WebUI session list, search, load, and duplicate paths filter by the signed-in member and active team (same rules as intellect-agent dashboard `session_visibility`). New sessions are stamped with `member_id` / `team_id`; legacy sessions without those fields are hidden from scoped members; profile admins still see all.
+
+### Changed
+
+- **Title bar layout** — Left: logo + configurable `dashboard_title` (default **Intellect Agent Harness**, set in Settings → Preferences). Center: session/panel context (no logo). Removed top-bar current-team display (team switch stays in the account menu).
+
+- **Nav profile icons** — Agent Profiles rail/sidebar/composer chip use Lucide `user-round-pen`; Members use `user`; Teams use `users` (replacing star / user-plus-style glyphs).
+
+- **Title-bar account menu** — Top-right avatar (initials or uploaded portrait) opens a dropdown for personal info (username, password, avatar), team switching, disable auth (single-user only), and sign out. Profile data and avatars are stored under WebUI `STATE_DIR` (`/api/user/profile`, `/api/user/profile/avatar`). Password/disable-auth/sign-out controls removed from Settings → System.
+
+- **Members and teams (embedded agent stack)** — WebUI implements `/api/members/*` and `/api/teams/*` by calling intellect-agent `MembershipStore` and `members_oauth` directly on port 9119 (not an HTTP proxy to `intellect dashboard`). Unified **`/login`**: single-user (`members.enabled: false`) shows WebUI access password only; multi-user shows Member OAuth + invite redeem, with localhost-only member id + WebUI password dev form. Multi-user production ignores WebUI password when a member session is present. Includes account/team chrome, Members/Teams panels, Settings members/OAuth setup card, `X-Intellect-Team`, and chat `INTELLECT_MEMBER` / `INTELLECT_TEAM` injection. See `docs/members-oauth-webui.md`.
+
+### Fixed
+
+- **Sidebar session switch races** — Clicking another session then quickly returning to the current one no longer leaves an empty or stale transcript. `loadSession()` reloads when an in-flight switch cleared the pane; `_ensureMessagesLoaded()` validates session identity and ignores stale tail-window responses; the sidebar highlight follows `_loadingSessionId` during loads.
+
+- **Team switch refreshes chat** — Changing the active team (account menu or Teams panel) now reloads the session list and active conversation with `X-Intellect-Team`, refreshes the workspace tree, and clears the saved session id on member sign-out. Member sign-out also clears the WebUI auth cookie and forces the login form (not auto-continue). Teams panel **Use** buttons use delegated click handlers (fixes broken inline `onclick` quoting).
+
+- **Member OAuth callback on loopback** — WebUI always sends `http://localhost:<port>/api/members/oauth/callback` for loopback clients (canonicalizes `127.0.0.1` / `::1`), matching typical Gitee app registration; `/login` login-context now includes `oauth_callback_uri`. Gitee provider preset disables PKCE (classic confidential OAuth).
+
+- **pytest `test_server` fixture (macOS / proxied environments)** — Run `server.py` from the WebUI repo root, free the auto-derived test port with `lsof` on macOS (Linux still uses `fuser`), bypass `HTTP(S)_PROXY` for loopback health checks and test HTTP calls, and include server stderr in the startup failure message.
+
+### Documentation
+
+- **`docs/webui-vs-dashboard.md`** — Feature matrix comparing Intellect WebUI (chat-first, port 9119) with the intellect-agent web dashboard (`intellect dashboard`, port 9009): WebUI-only, shared, and dashboard-only surfaces, plus when to use each. Chinese translation: `docs/webui-vs-dashboard.zh-CN.md`.
+
+### Changed
+
+- **Removed Official Intellect Dashboard link** — Dropped nav-rail/mobile Dashboard shortcut, Settings control, `webui.dashboard` config, and `/api/dashboard/*` probe routes. Use `intellect dashboard` on port 9009 directly when needed.
+
+- **Default WebUI port `9119`** — Documentation, Docker, bootstrap, and OAuth callback examples now use port **9119** (was 9191). Set `INTELLECT_WEBUI_PORT` to override.
+
+- **intellect-agent v0.3 — Ontoweb portal** — Replace the WebUI's `nous` / Nous Portal branding with canonical `ontoweb` / Ontoweb Portal (`@ontoweb:` model hints, `(via Ontoweb)` model labels, picker groups, providers card, OAuth lists). Legacy `provider: nous`, `@nous:` hints, and `auth.json` entries under `nous` are normalized in memory at read time (scheme A: no automatic rewrite of saved config or sessions). Removed the `nous` theme skin (legacy Nous Research visual identity; legacy skin values map to `default`).
+
 ## [v0.51.84] — 2026-05-17 — Release BH (stage-377 — 1-PR Docker hygiene — agent-image upgrade docs + read-only WebUI source mount + chown prune widening)
 
 ### Changed

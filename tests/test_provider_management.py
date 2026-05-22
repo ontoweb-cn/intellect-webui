@@ -134,7 +134,7 @@ class TestGetProviders:
             config._cfg_mtime = old_mtime
 
     def test_oauth_providers_not_configurable(self, monkeypatch, tmp_path):
-        """OAuth providers (copilot, nous, openai-codex) should not be configurable."""
+        """OAuth providers (copilot, openai-codex) should not be configurable."""
         _install_fake_intellect_cli(monkeypatch)
         monkeypatch.setattr(profiles, "get_active_intellect_home", lambda: tmp_path)
 
@@ -151,7 +151,7 @@ class TestGetProviders:
         try:
             result = get_providers()
             for p in result["providers"]:
-                if p["id"] in ("copilot", "nous", "openai-codex"):
+                if p["id"] in ("copilot", "openai-codex"):
                     assert p["configurable"] is False, f"{p['id']} should not be configurable"
                 # ollama-cloud is now configurable (uses OLLAMA_API_KEY)
                 if p["id"] == "ollama-cloud":

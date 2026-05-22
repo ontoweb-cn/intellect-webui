@@ -5,7 +5,7 @@ returning a sibling-version model when the user's session model is unique.
 The pre-fix logic stripped the trailing version segment from the target
 (e.g. ``gpt-5.5`` → base ``gpt.5``) and matched against any option that
 ``startsWith(base)`` or ``includes(base)``. That over-matched: ``gpt.5.5``
-returned ``@nous:openai/gpt-5.4-mini`` because ``gpt.5.4.mini`` starts
+returned ``@openrouter:openai/gpt-5.4-mini`` because ``gpt.5.4.mini`` starts
 with ``gpt.5``.
 
 The fix: use the FULL normalized target as the prefix when the stripped
@@ -78,12 +78,12 @@ def _find(driver_path, model_id: str, options: list[str]):
 class TestNoFalseSiblingVersionMatch:
     def test_gpt_5_5_does_not_match_gpt_5_4_mini(self, driver_path):
         """The exact bug from #1188: session model gpt-5.5 should NOT
-        resolve to @nous:openai/gpt-5.4-mini just because both share
+        resolve to @openrouter:openai/gpt-5.4-mini just because both share
         the gpt.5 prefix once the trailing version is stripped."""
         got = _find(
             driver_path,
             "gpt-5.5",
-            ["@nous:openai/gpt-5.4-mini", "@nous:anthropic/claude-opus-4.6"],
+            ["@openrouter:openai/gpt-5.4-mini", "@openrouter:anthropic/claude-opus-4.6"],
         )
         assert got is None, (
             "gpt-5.5 must not fuzzy-match gpt-5.4-mini (#1188)"
@@ -94,7 +94,7 @@ class TestNoFalseSiblingVersionMatch:
         got = _find(
             driver_path,
             "claude-opus-4.7",
-            ["@nous:anthropic/claude-opus-4.6"],
+            ["@openrouter:anthropic/claude-opus-4.6"],
         )
         assert got is None, (
             "claude-opus-4.7 must not fuzzy-match claude-opus-4.6"
@@ -109,45 +109,45 @@ class TestPreservedFuzzyMatches:
         got = _find(
             driver_path,
             "gpt-5.5",
-            ["@nous:openai/gpt-5.5", "@nous:openai/gpt-5.4-mini"],
+            ["@openrouter:openai/gpt-5.5", "@openrouter:openai/gpt-5.4-mini"],
         )
-        assert got == "@nous:openai/gpt-5.5"
+        assert got == "@openrouter:openai/gpt-5.5"
 
     def test_bare_root_gpt_matches_versioned_option(self, driver_path):
         """Short root targets still fall back to the looser prefix match."""
-        got = _find(driver_path, "gpt", ["@nous:openai/gpt-5.4-mini"])
-        assert got == "@nous:openai/gpt-5.4-mini"
+        got = _find(driver_path, "gpt", ["@openrouter:openai/gpt-5.4-mini"])
+        assert got == "@openrouter:openai/gpt-5.4-mini"
 
     def test_short_target_gpt_5_falls_back_to_bare_root(self, driver_path):
         """When base after stripping is a bare root (length ≤ 4),
         fall back so user-typed shorthand still resolves."""
-        got = _find(driver_path, "gpt-5", ["@nous:openai/gpt-5.4-mini"])
-        assert got == "@nous:openai/gpt-5.4-mini"
+        got = _find(driver_path, "gpt-5", ["@openrouter:openai/gpt-5.4-mini"])
+        assert got == "@openrouter:openai/gpt-5.4-mini"
 
     def test_bare_root_claude_matches(self, driver_path):
         got = _find(
-            driver_path, "claude", ["@nous:anthropic/claude-opus-4.6"]
+            driver_path, "claude", ["@openrouter:anthropic/claude-opus-4.6"]
         )
-        assert got == "@nous:anthropic/claude-opus-4.6"
+        assert got == "@openrouter:anthropic/claude-opus-4.6"
 
     def test_target_without_version_suffix_still_matches(self, driver_path):
         """claude-opus has no trailing version → base === target → useBase
         path → still finds claude-opus-4.6 via prefix."""
         got = _find(
-            driver_path, "claude-opus", ["@nous:anthropic/claude-opus-4.6"]
+            driver_path, "claude-opus", ["@openrouter:anthropic/claude-opus-4.6"]
         )
-        assert got == "@nous:anthropic/claude-opus-4.6"
+        assert got == "@openrouter:anthropic/claude-opus-4.6"
 
     def test_exact_match_short_circuits(self, driver_path):
         got = _find(
             driver_path,
             "gpt-5.4-mini",
-            ["@nous:openai/gpt-5.4-mini", "@nous:openai/gpt-5.5"],
+            ["@openrouter:openai/gpt-5.4-mini", "@openrouter:openai/gpt-5.5"],
         )
-        assert got == "@nous:openai/gpt-5.4-mini"
+        assert got == "@openrouter:openai/gpt-5.4-mini"
 
     def test_unrelated_target_returns_null(self, driver_path):
         got = _find(
-            driver_path, "mistral-large", ["@nous:openai/gpt-5.4-mini"]
+            driver_path, "mistral-large", ["@openrouter:openai/gpt-5.4-mini"]
         )
         assert got is None

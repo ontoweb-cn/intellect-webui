@@ -48,7 +48,9 @@ def _resolve_session_ttl() -> int:
 # ── Public paths (no auth required) ─────────────────────────────────────────
 PUBLIC_PATHS = frozenset({
     '/login', '/health', '/favicon.ico', '/sw.js',
-    '/api/auth/login', '/api/auth/status',
+    '/api/auth/login', '/api/auth/status', '/api/auth/login-context',
+    '/api/members/status',
+    '/api/members/oauth/providers',
     '/manifest.json', '/manifest.webmanifest',
     '/session/manifest.json', '/session/manifest.webmanifest',
 })
@@ -375,6 +377,112 @@ def invalidate_session(cookie_value) -> None:
             _save_sessions(_sessions)
 
 
+def is_loopback_host(host: str) -> bool:
+    """True when host is localhost / loopback (member dev login)."""
+    raw = (host or "").strip().lower()
+    if raw.startswith("[") and raw.endswith("]"):
+        raw = raw[1:-1]
+    if ":" in raw and not raw.startswith("::"):
+        raw = raw.rsplit(":", 1)[0]
+    return raw in {"127.0.0.1", "localhost", "::1"}
+
+
+def is_loopback_client(handler) -> bool:
+    return is_loopback_host((handler.client_address or ("127.0.0.1", 0))[0])
+
+
+def _multi_user_members_enabled() -> bool:
+    try:
+        from api.members import agent_membership_available, load_members_config
+
+        if not agent_membership_available():
+            return False
+        from agent.membership import is_members_enabled
+
+        return is_members_enabled(load_members_config())
+    except Exception:
+        return False
+
+
+def _members_flag_from_config() -> bool:
+    """Best-effort read of members.enabled without requiring agent imports."""
+    try:
+        if _multi_user_members_enabled():
+            return True
+    except Exception:
+        pass
+    try:
+        from api.config import _get_config_path
+        import yaml
+
+        path = _get_config_path()
+        if not path.exists():
+            return False
+        raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        members = raw.get("members") if isinstance(raw.get("members"), dict) else {}
+        return bool(members.get("enabled"))
+    except Exception:
+        return False
+
+
+def build_login_context(handler, parsed) -> dict:
+    """Public login page context (single-user vs multi-user modes)."""
+    from api.members import agent_membership_available, resolve_member_id
+
+    webui_auth = is_auth_enabled()
+    webui_logged_in = False
+    if webui_auth:
+        cv = parse_cookie(handler)
+        webui_logged_in = bool(cv and verify_session(cv))
+
+    mode = "legacy"
+    members_block: dict = {"enabled": False}
+    actor: str | None = None
+    agent_ok = agent_membership_available()
+
+    if agent_ok:
+        from agent.membership import is_members_enabled
+        from api.members import get_status, load_members_config
+
+        config = load_members_config()
+        if is_members_enabled(config):
+            mode = "multi_user"
+            status = get_status(handler, parsed)
+            actor = status.get("actor_member_id")
+            members_block = {
+                "enabled": True,
+                "teams_enabled": bool(status.get("teams_enabled")),
+                "oauth_enabled": bool(status.get("oauth_enabled")),
+                "oauth_required": bool(status.get("oauth_required")),
+                "oauth_providers": status.get("oauth_providers") or [],
+                "oauth_callback_uri": status.get("oauth_callback_uri"),
+            }
+    else:
+        members_block["agent_available"] = False
+        if _members_flag_from_config():
+            members_block["enabled"] = True
+            members_block["config_enabled"] = True
+
+    show_local = mode == "multi_user" and is_loopback_client(handler)
+    ready = False
+    if mode == "legacy":
+        ready = (not webui_auth) or webui_logged_in
+    else:
+        ready = bool(actor)
+
+    return {
+        "mode": mode,
+        "webui_auth_enabled": webui_auth,
+        "webui_logged_in": webui_logged_in,
+        "member_logged_in": bool(actor),
+        "actor_member_id": actor,
+        "show_local_dev_form": show_local,
+        "login_complete": ready,
+        "agent_available": agent_ok,
+        "members": members_block,
+    }
+
+
 def parse_cookie(handler) -> str | None:
     """Extract the auth cookie from the request headers."""
     cookie_header = handler.headers.get('Cookie', '')
@@ -397,6 +505,19 @@ def check_auth(handler, parsed) -> bool:
     # Public paths don't require auth
     if parsed.path in PUBLIC_PATHS or parsed.path.startswith('/static/') or parsed.path.startswith('/session/static/'):
         return True
+    if parsed.path.startswith('/api/members/oauth/'):
+        return True
+    if parsed.path == '/api/members/redeem':
+        return True
+    # Multi-user: member OAuth / redeem session satisfies the WebUI gate (production).
+    if _multi_user_members_enabled():
+        try:
+            from api.members import resolve_member_id
+
+            if resolve_member_id(handler, parsed):
+                return True
+        except Exception:
+            pass
     # Check session cookie
     cookie_val = parse_cookie(handler)
     if cookie_val and verify_session(cookie_val):
@@ -428,14 +549,9 @@ def check_auth(handler, parsed) -> bool:
         # one path-with-query string and `searchParams.get('next')` returns
         # the full original URL (the browser auto-decodes once).
         # (Opus pre-release advisor finding for v0.50.258.)
-        import urllib.parse as _urlparse
-        _path_with_query = parsed.path or '/'
-        if parsed.query:
-            _path_with_query += '?' + parsed.query
-        # safe='/' keeps path separators readable; everything else (including
-        # `?`, `&`, `=`) gets percent-encoded.
-        _next = _urlparse.quote(_path_with_query, safe='/')
-        handler.send_header('Location', 'login?next=' + _next)
+        from api.helpers import login_redirect_location
+
+        handler.send_header('Location', login_redirect_location(parsed))
         handler.end_headers()
     return False
 
@@ -471,6 +587,11 @@ def _is_secure_context(handler=None) -> bool:
 
 def set_auth_cookie(handler, cookie_value) -> None:
     """Set the auth cookie on the response."""
+    handler.send_header('Set-Cookie', webui_auth_cookie_line(handler, cookie_value))
+
+
+def webui_auth_cookie_line(handler, cookie_value: str) -> str:
+    """Set-Cookie line for the WebUI session cookie."""
     cookie = http.cookies.SimpleCookie()
     cookie[COOKIE_NAME] = cookie_value
     cookie[COOKIE_NAME]['httponly'] = True
@@ -479,7 +600,7 @@ def set_auth_cookie(handler, cookie_value) -> None:
     cookie[COOKIE_NAME]['max-age'] = str(_resolve_session_ttl())
     if _is_secure_context(handler):
         cookie[COOKIE_NAME]['secure'] = True
-    handler.send_header('Set-Cookie', cookie[COOKIE_NAME].OutputString())
+    return cookie[COOKIE_NAME].OutputString()
 
 
 def clear_auth_cookie(handler) -> None:

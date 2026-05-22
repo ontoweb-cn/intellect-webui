@@ -77,12 +77,12 @@ RUN echo "__version__ = '${INTELLECT_VERSION}'" > /apptoo/api/_version.py
 
 # Default to binding all interfaces (required for container networking)
 ENV INTELLECT_WEBUI_HOST=0.0.0.0
-ENV INTELLECT_WEBUI_PORT=9191
+ENV INTELLECT_WEBUI_PORT=9119
 
-EXPOSE 9191
+EXPOSE 9119
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD curl -f http://localhost:9191/health || exit 1
+  CMD curl -f http://localhost:9119/health || exit 1
 
 # docker_init.bash performs root-only bind-mount setup, then drops to intellectwebui
 # before starting the WebUI server. The production image does not ship sudo.

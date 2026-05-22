@@ -64,7 +64,7 @@ def _load_repo_dotenv() -> None:
 _load_repo_dotenv()
 
 DEFAULT_HOST = os.getenv("INTELLECT_WEBUI_HOST", "127.0.0.1")
-DEFAULT_PORT = int(os.getenv("INTELLECT_WEBUI_PORT", "9191"))
+DEFAULT_PORT = int(os.getenv("INTELLECT_WEBUI_PORT", "9119"))
 # Set INTELLECT_WEBUI_SKIP_ONBOARDING=1 to bypass the first-run wizard when
 # the environment is already fully configured (e.g. managed hosting).
 

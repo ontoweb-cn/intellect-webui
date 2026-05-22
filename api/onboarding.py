@@ -196,7 +196,7 @@ _PROVIDER_CATEGORIES = [
 ]
 
 _UNSUPPORTED_PROVIDER_NOTE = (
-    "Advanced provider flows such as Nous Portal and GitHub Copilot are still "
+    "Advanced provider flows such as GitHub Copilot are still "
     "terminal-first. OpenAI Codex and Anthropic Claude Code can be authenticated in this onboarding flow "
     "when your Intellect config selects the corresponding provider."
 )
@@ -593,7 +593,13 @@ def _provider_api_key_present(
     # var names and can check os.environ for a valid key.
     # Exclude known OAuth/token-flow providers — those are handled separately by
     # _provider_oauth_authenticated() and should not be short-circuited here.
-    _known_oauth = {"openai-codex", "copilot", "copilot-acp", "qwen-oauth", "nous", "anthropic"}
+    _known_oauth = {
+        "openai-codex",
+        "copilot",
+        "copilot-acp",
+        "qwen-oauth",
+        "anthropic",
+    }
     if provider not in _SUPPORTED_PROVIDER_SETUPS and provider not in _known_oauth:
         try:
             from intellect_cli.auth import get_auth_status as _gas
@@ -641,7 +647,13 @@ def _provider_oauth_authenticated(provider: str, intellect_home: "Path") -> bool
     if not provider:
         return False
 
-    _known_oauth_providers = {"openai-codex", "copilot", "copilot-acp", "qwen-oauth", "nous", "anthropic"}
+    _known_oauth_providers = {
+        "openai-codex",
+        "copilot",
+        "copilot-acp",
+        "qwen-oauth",
+        "anthropic",
+    }
     if provider not in _known_oauth_providers:
         return False
 
@@ -950,7 +962,7 @@ def apply_onboarding_setup(body: dict) -> dict:
     base_url = _normalize_base_url(str(body.get("base_url") or ""))
 
     if provider not in _SUPPORTED_PROVIDER_SETUPS:
-        # Unsupported providers (openai-codex, copilot, nous, etc.) are already
+        # Unsupported providers (openai-codex, copilot, etc.) are already
         # configured via the CLI. Just mark onboarding as complete and let the
         # user through — the agent is already set up, no further setup needed.
         save_settings({"onboarding_completed": True})

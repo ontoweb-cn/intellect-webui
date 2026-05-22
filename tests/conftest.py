@@ -18,6 +18,7 @@ import os
 import pathlib
 import shutil
 import subprocess
+import sys
 import time
 import urllib.request
 import urllib.error
@@ -115,8 +116,10 @@ def _discover_python(agent_dir) -> str:
 INTELLECT_AGENT = _discover_agent_dir()
 VENV_PYTHON  = _discover_python(INTELLECT_AGENT)
 
-# Work dir: agent dir if found, else repo root
+# Legacy workdir label (bootstrap foreground tests); the test server always
+# runs server.py from the WebUI repo root so static assets and imports resolve.
 WORKDIR = str(INTELLECT_AGENT) if INTELLECT_AGENT else str(REPO_ROOT)
+SERVER_CWD = str(REPO_ROOT)
 
 # ── Agent availability detection ─────────────────────────────────────────────
 # Tests that require intellect-agent modules (cron, skills, approval, chat/stream)
@@ -413,13 +416,45 @@ def pytest_collection_modifyitems(config, items):
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
 
+def _localhost_urlopener():
+    """urllib opener that never routes 127.0.0.1 through HTTP(S)_PROXY.
+
+    Corporate proxies often return 502 for localhost health checks, which made
+    the session-scoped test_server fixture time out even when server.py was up.
+    """
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def _free_test_port(port: int) -> None:
+    """Release stale listeners on *port* before starting the test server.
+
+    ``fuser -k`` is Linux-specific and is a no-op on macOS, leaving ghost
+    listeners that break the next pytest session.
+    """
+    try:
+        if sys.platform == "darwin":
+            subprocess.run(
+                ["sh", "-c", f"lsof -ti :{port} | xargs kill -9 2>/dev/null || true"],
+                capture_output=True,
+                timeout=5,
+            )
+        else:
+            subprocess.run(
+                ["fuser", "-k", f"{port}/tcp"],
+                capture_output=True,
+                timeout=5,
+            )
+    except Exception:
+        pass
+
+
 def _post(base, path, body=None):
     data = json.dumps(body or {}).encode()
     req = urllib.request.Request(
         base + path, data=data, headers={"Content-Type": "application/json"}
     )
     try:
-        with urllib.request.urlopen(req, timeout=10) as r:
+        with _localhost_urlopener().open(req, timeout=10) as r:
             return json.loads(r.read())
     except urllib.error.HTTPError as e:
         try:
@@ -429,15 +464,36 @@ def _post(base, path, body=None):
 
 
 def _wait_for_server(base, timeout=20):
+    opener = _localhost_urlopener()
     deadline = time.time() + timeout
     while time.time() < deadline:
         try:
-            with urllib.request.urlopen(base + "/health", timeout=2) as r:
+            with opener.open(base + "/health", timeout=2) as r:
                 if json.loads(r.read()).get("status") == "ok":
                     return True
         except Exception:
             time.sleep(0.3)
     return False
+
+
+_REAL_URLOPEN = urllib.request.urlopen
+
+
+def _urlopen_via_test_server(url, data=None, timeout=None, **kwargs):
+    """Route loopback requests around HTTP(S)_PROXY; pass everything else through."""
+    from urllib.parse import urlparse
+
+    target = url.full_url if isinstance(url, urllib.request.Request) else url
+    host = (urlparse(target).hostname or "").lower()
+    if host in ("127.0.0.1", "localhost", "::1"):
+        opener = _localhost_urlopener()
+        if isinstance(url, urllib.request.Request):
+            return opener.open(url, timeout=timeout)
+        return opener.open(url, data=data, timeout=timeout)
+    return _REAL_URLOPEN(url, data=data, timeout=timeout, **kwargs)
+
+
+urllib.request.urlopen = _urlopen_via_test_server
 
 
 # ── Session-scoped test server ────────────────────────────────────────────────
@@ -451,14 +507,8 @@ def test_server():
     # Kill any leftover process on the test port before starting.
     # Stale servers from QA harness runs or prior test sessions cause
     # conftest to think the server is already up, producing false failures.
-    try:
-        import subprocess as _sp
-        _sp.run(['fuser', '-k', f'{TEST_PORT}/tcp'],
-                capture_output=True, timeout=5)
-    except Exception:
-        pass
-    import time as _time
-    _time.sleep(0.5)  # brief pause to let the port release
+    _free_test_port(TEST_PORT)
+    time.sleep(0.5)  # brief pause to let the port release
 
     # Clean slate
     if TEST_STATE_DIR.exists():
@@ -535,6 +585,9 @@ def test_server():
     # Without this, the subprocess can make outbound requests that the
     # pytest-side block can't see.
     env["INTELLECT_WEBUI_TEST_NETWORK_BLOCK"] = "1"
+    # Keep loopback out of any inherited proxy so server-side self-checks behave.
+    env.setdefault("NO_PROXY", "127.0.0.1,localhost")
+    env.setdefault("no_proxy", "127.0.0.1,localhost")
     env.update({
         "INTELLECT_WEBUI_PORT":              str(TEST_PORT),
         "INTELLECT_WEBUI_HOST":              "127.0.0.1",
@@ -560,20 +613,25 @@ def test_server():
 
     proc = subprocess.Popen(
         [VENV_PYTHON, str(SERVER_SCRIPT)],
-        cwd=WORKDIR,
+        cwd=SERVER_CWD,
         env=env,
         stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
     )
 
-    if not _wait_for_server(TEST_BASE, timeout=20):
+    if not _wait_for_server(TEST_BASE, timeout=30):
         proc.kill()
+        try:
+            _stderr_tail = proc.stderr.read().decode("utf-8", errors="replace")[-4000:]
+        except Exception:
+            _stderr_tail = "(could not read server stderr)"
         pytest.fail(
-            f"Test server on port {TEST_PORT} did not start within 20s.\n"
+            f"Test server on port {TEST_PORT} did not start within 30s.\n"
             f"  server.py : {SERVER_SCRIPT}\n"
             f"  python    : {VENV_PYTHON}\n"
             f"  agent dir : {INTELLECT_AGENT}\n"
-            f"  workdir   : {WORKDIR}\n"
+            f"  cwd       : {SERVER_CWD}\n"
+            f"  stderr (tail):\n{_stderr_tail}\n"
         )
 
     yield proc

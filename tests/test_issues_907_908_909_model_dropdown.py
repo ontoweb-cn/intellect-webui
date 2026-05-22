@@ -112,24 +112,23 @@ class TestIssue909InjectedModelLabel:
     def test_label_helper_uses_catalog_when_available(self):
         from api.config import _get_label_for_model
         existing_groups = [
-            {"provider": "Nous", "models": [
-                {"id": "minimax/minimax-m2.7", "label": "Minimax M2.7 (Nous)"}
+            {"provider": "OpenRouter", "models": [
+                {"id": "minimax/minimax-m2.7", "label": "Minimax M2.7"}
             ]}
         ]
         label = _get_label_for_model('minimax/minimax-m2.7', existing_groups)
-        assert label == "Minimax M2.7 (Nous)", (
+        assert label == "Minimax M2.7", (
             "_get_label_for_model should prefer catalog label over generated one"
         )
 
     def test_label_helper_strips_at_prefix_for_lookup(self):
         from api.config import _get_label_for_model
         existing_groups = [
-            {"provider": "Nous", "models": [
+            {"provider": "OpenRouter", "models": [
                 {"id": "minimax/minimax-m2.7", "label": "Minimax M2.7"}
             ]}
         ]
-        # @nous:minimax/minimax-m2.7 should match minimax/minimax-m2.7 in catalog
-        label = _get_label_for_model('@nous:minimax/minimax-m2.7', existing_groups)
+        label = _get_label_for_model('@openrouter:minimax/minimax-m2.7', existing_groups)
         assert label == "Minimax M2.7", (
             "_get_label_for_model must strip @provider: prefix before catalog lookup"
         )

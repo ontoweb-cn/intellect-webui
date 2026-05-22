@@ -7,7 +7,8 @@ SESSIONS_JS = (REPO / "static" / "sessions.js").read_text(encoding="utf-8")
 
 def _function_body(src: str, signature: str) -> str:
     start = src.index(signature)
-    brace = src.index("{", start)
+    paren = src.index(")", start)
+    brace = src.index("{", paren)
     depth = 0
     for i in range(brace, len(src)):
         if src[i] == "{":
@@ -28,7 +29,7 @@ def test_clicking_current_session_is_noop_before_load_session_side_effects():
     load_session = _function_body(SESSIONS_JS, "async function loadSession")
 
     current_idx = load_session.index("const currentSid = S.session ? S.session.session_id : null")
-    noop_idx = load_session.index("if(currentSid===sid) return")
+    noop_idx = load_session.index("if (currentSid === sid && !force) {")
     loading_idx = load_session.index("_loadingSessionId = sid")
     stop_idx = load_session.index("stopApprovalPolling")
 
@@ -36,6 +37,8 @@ def test_clicking_current_session_is_noop_before_load_session_side_effects():
         "clicking the already-open sidebar row must be a no-op before loadSession() "
         "mutates loading/runtime state or scroll-affecting UI"
     )
+    assert "abortedSwitchToOther" in load_session
+    assert "messagesMissing" in load_session
 
 
 def test_scroll_to_bottom_settles_across_late_markdown_layout_growth():

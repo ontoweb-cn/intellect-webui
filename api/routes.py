@@ -2313,6 +2313,22 @@ _LOGIN_LOCALE = {
         "btn": "Sign in",
         "invalid_pw": "Invalid password",
         "conn_failed": "Connection failed",
+        "member_title": "Member sign-in",
+        "member_subtitle": "Use your organization account to access this Intellect profile.",
+        "invite_label": "Invite code (optional)",
+        "redeem_btn": "Redeem invite",
+        "redeem_code_required": "Enter an invite code",
+        "local_dev_title": "Local development",
+        "local_dev_hint": "localhost only — member ID plus WebUI access password.",
+        "member_id_placeholder": "Member id",
+        "local_dev_btn": "Local sign in",
+        "member_id_required": "Enter a member id",
+        "continue_btn": "Continue",
+        "signed_in_as": "Signed in as {id}",
+        "no_oauth_providers": "No OAuth providers configured.",
+        "or_divider": "or",
+        "members_agent_unavailable": "Members are enabled in config.yaml but intellect-agent is unavailable. Restart WebUI with intellect-agent on PYTHONPATH.",
+        "oauth_callback_register": "Register this callback URL in your OAuth app (e.g. Gitee):",
     },
     "fr": {
         "lang": "fr-FR",
@@ -2358,6 +2374,15 @@ _LOGIN_LOCALE = {
         "btn": "\u767b\u5f55",
         "invalid_pw": "\u5bc6\u7801\u9519\u8bef",
         "conn_failed": "\u8fde\u63a5\u5931\u8d25",
+        "member_title": "\u6210\u5458\u767b\u5f55",
+        "member_subtitle": "\u4f7f\u7528\u7ec4\u7ec7\u8d26\u53f7\u8bbf\u95ee\u6b64 Intellect \u914d\u7f6e\u3002",
+        "invite_label": "\u9080\u8bf7\u7801\uff08\u53ef\u9009\uff09",
+        "redeem_btn": "\u5151\u6362\u9080\u8bf7\u7801",
+        "local_dev_title": "\u672c\u5730\u5f00\u53d1",
+        "local_dev_hint": "\u4ec5 localhost \u2014 \u6210\u5458 ID + WebUI \u8bbf\u95ee\u5bc6\u7801\u3002",
+        "member_id_placeholder": "\u6210\u5458 ID",
+        "local_dev_btn": "\u672c\u5730\u767b\u5f55",
+        "continue_btn": "\u7ee7\u7eed",
     },
     "zh-Hant": {
         "lang": "zh-TW",
@@ -2367,6 +2392,14 @@ _LOGIN_LOCALE = {
         "btn": "\u767b\u5f55",
         "invalid_pw": "\u5bc6\u78bc\u932f\u8aa4",
         "conn_failed": "\u9023\u63a5\u5931\u6557",
+        "member_title": "\u6210\u54e1\u767b\u5165",
+        "member_subtitle": "\u4f7f\u7528\u7d44\u7e54\u5e33\u865f\u5b58\u53d6\u6b64 Intellect \u914d\u7f6e\u3002",
+        "invite_label": "\u9080\u8acb\u78bc\uff08\u9078\u586b\uff09",
+        "redeem_btn": "\u514c\u63db\u9080\u8acb\u78bc",
+        "local_dev_title": "\u672c\u5730\u958b\u767c",
+        "member_id_placeholder": "\u6210\u54e1 ID",
+        "local_dev_btn": "\u672c\u5730\u767b\u5165",
+        "continue_btn": "\u7e7c\u7e8c",
     },
     # Strings mirror static/i18n.js login_* keys for the corresponding locale.
     # See issue #1442. When adding a new locale to LOCALES in i18n.js, also add
@@ -2441,6 +2474,15 @@ def _resolve_login_locale_key(raw_lang: str | None) -> str:
             return key
     return "en"
 
+
+def _merged_login_strings(raw_lang: str | None) -> dict[str, str]:
+    """Locale strings for /login; missing multi-user keys fall back to English."""
+    key = _resolve_login_locale_key(raw_lang)
+    merged = dict(_LOGIN_LOCALE["en"])
+    merged.update(_LOGIN_LOCALE.get(key, {}))
+    return merged
+
+
 # ── Login page (self-contained, no external deps) ────────────────────────────
 _LOGIN_PAGE_HTML = """<!doctype html>
 <html lang="{{LANG}}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -2448,34 +2490,69 @@ _LOGIN_PAGE_HTML = """<!doctype html>
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
 body{background:#1a1a2e;color:#e8e8f0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;
-  height:100vh;display:flex;align-items:center;justify-content:center}
+  min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px}
 .card{background:#16213e;border:1px solid rgba(255,255,255,.08);border-radius:16px;padding:36px 32px;
-  width:320px;text-align:center;box-shadow:0 8px 32px rgba(0,0,0,.3)}
+  width:100%;max-width:400px;text-align:center;box-shadow:0 8px 32px rgba(0,0,0,.3)}
 .logo{width:64px;height:64px;margin:0 auto 12px}
 .logo img{width:100%;height:100%;border-radius:14px;object-fit:contain}
 h1{font-size:18px;font-weight:600;margin-bottom:4px}
-.sub{font-size:12px;color:#8888aa;margin-bottom:24px}
+.sub{font-size:12px;color:#8888aa;margin-bottom:20px;line-height:1.45}
 input{width:100%;padding:10px 14px;border-radius:10px;border:1px solid rgba(255,255,255,.1);
-  background:rgba(255,255,255,.04);color:#e8e8f0;font-size:14px;outline:none;margin-bottom:14px;
+  background:rgba(255,255,255,.04);color:#e8e8f0;font-size:14px;outline:none;margin-bottom:10px;
   transition:border-color .15s}
 input:focus{border-color:rgba(124,185,255,.5);box-shadow:0 0 0 3px rgba(124,185,255,.1)}
 button{width:100%;padding:10px;border-radius:10px;border:none;background:rgba(124,185,255,.15);
   border:1px solid rgba(124,185,255,.3);color:#7cb9ff;font-size:14px;font-weight:600;cursor:pointer;
-  transition:all .15s}
+  transition:all .15s;margin-top:4px}
 button:hover{background:rgba(124,185,255,.25)}
-.err{color:#e94560;font-size:12px;margin-top:10px;display:none}
+button.oauth-btn{margin-bottom:8px}
+button:disabled{opacity:.45;cursor:not-allowed}
+.err{color:#e94560;font-size:12px;margin-top:10px;display:none;text-align:left}
+.section{margin-bottom:16px;text-align:left}
+.section-title{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:#8888aa;margin-bottom:8px}
+.divider{height:1px;background:rgba(255,255,255,.08);margin:16px 0}
+.hint{font-size:11px;color:#8888aa;margin-bottom:8px;line-height:1.4}
+.continue-box{text-align:left;margin-bottom:16px;padding:12px;border-radius:10px;border:1px solid rgba(255,255,255,.1)}
+.continue-box p{font-size:13px;margin-bottom:10px}
+.hidden{display:none!important}
 </style></head><body>
 <div class="card">
   <div class="logo"><img src="static/logo.png" alt="{{BOT_NAME}}"></div>
-  <h1>{{BOT_NAME}}</h1>
-  <p class="sub">{{LOGIN_SUBTITLE}}</p>
-  <form id="login-form" data-invalid-pw="{{LOGIN_INVALID_PW}}" data-conn-failed="{{LOGIN_CONN_FAILED}}">
-    <input type="password" id="pw" placeholder="{{LOGIN_PLACEHOLDER}}" autofocus>
-    <button type="submit">{{LOGIN_BTN}}</button>
-  </form>
+  <div id="login-continue" class="continue-box hidden">
+    <p id="login-continue-text"></p>
+    <button type="button" id="login-continue-btn">{{LOGIN_CONTINUE_BTN}}</button>
+  </div>
+  <div id="login-single" class="hidden">
+    <h1>{{BOT_NAME}}</h1>
+    <p class="sub">{{LOGIN_SUBTITLE}}</p>
+    <form id="login-form" data-invalid-pw="{{LOGIN_INVALID_PW}}" data-conn-failed="{{LOGIN_CONN_FAILED}}">
+      <input type="password" id="pw" placeholder="{{LOGIN_PLACEHOLDER}}" autocomplete="current-password">
+      <button type="submit">{{LOGIN_BTN}}</button>
+    </form>
+  </div>
+  <div id="login-multi" class="hidden">
+    <h1 id="login-multi-title">{{LOGIN_MEMBER_TITLE}}</h1>
+    <p class="sub" id="login-multi-sub">{{LOGIN_MEMBER_SUBTITLE}}</p>
+    <div id="login-oauth-providers"></div>
+    <div class="section" id="login-invite-section">
+      <div class="section-title">{{LOGIN_INVITE_LABEL}}</div>
+      <input type="text" id="login-invite-code" placeholder="FAM-…" autocomplete="off">
+      <button type="button" id="login-redeem-btn">{{LOGIN_REDEEM_BTN}}</button>
+    </div>
+    <div id="login-local-dev" class="hidden">
+      <div class="divider"></div>
+      <div class="section-title">{{LOGIN_LOCAL_DEV_TITLE}}</div>
+      <p class="hint">{{LOGIN_LOCAL_DEV_HINT}}</p>
+      <form id="login-local-form">
+        <input type="text" id="login-member-id" placeholder="{{LOGIN_MEMBER_ID_PLACEHOLDER}}" autocomplete="username">
+        <input type="password" id="login-local-pw" placeholder="{{LOGIN_PLACEHOLDER}}" autocomplete="current-password">
+        <button type="submit">{{LOGIN_LOCAL_DEV_BTN}}</button>
+      </form>
+    </div>
+  </div>
   <div class="err" id="err"></div>
 </div>
-<!-- Keep login.js relative so subpath mounts load it under the current scope. -->
+<script>window.__LOGIN_I18N__={{LOGIN_I18N_JSON}};window.__LOGIN_CONTEXT__={{LOGIN_CONTEXT_JSON}};</script>
 <script src="static/login.js?v={{WEBUI_VERSION}}"></script>
 </body></html>"""
 
@@ -3260,6 +3337,18 @@ def _serve_manifest(handler) -> bool:
 def handle_get(handler, parsed) -> bool:
     """Handle all GET routes. Returns True if handled, False for 404."""
 
+    if parsed.path.startswith("/api/members") or parsed.path.startswith("/api/teams"):
+        from api import members as members_api
+
+        if members_api.handle_get(handler, parsed):
+            return True
+
+    if parsed.path.startswith("/api/user/"):
+        from api import user_profile as user_profile_api
+
+        if user_profile_api.handle_get(handler, parsed):
+            return True
+
     if parsed.path.startswith("/session/static/"):
         # Strip the leading "/session" so _serve_static() sees a path that
         # starts with "/static/" (its required prefix). _serve_static enforces
@@ -3275,6 +3364,14 @@ def handle_get(handler, parsed) -> bool:
     # See #2226.
     if parsed.path in ("/session/manifest.json", "/session/manifest.webmanifest"):
         return _serve_manifest(handler)
+
+    # Mis-resolved auth redirect (relative login?next= from /session/<id> → /session/login).
+    if parsed.path == "/session/login":
+        from api.helpers import redirect
+
+        loc = "../login" + ("?" + parsed.query if parsed.query else "")
+        redirect(handler, loc)
+        return True
 
     if parsed.path in ("/", "/index.html") or parsed.path.startswith("/session/"):
         try:
@@ -3300,12 +3397,15 @@ def handle_get(handler, parsed) -> bool:
         _settings = load_settings()
         _bn = _html.escape(_settings.get("bot_name") or "Intellect")
         _lang = _settings.get("language", "en")
-        _login_strings = _LOGIN_LOCALE[
-            _resolve_login_locale_key(_lang)
-        ]
+        _login_strings = _merged_login_strings(_lang)
+        from api.auth import build_login_context
         from urllib.parse import quote
         from api.updates import WEBUI_VERSION
         version_token = quote(WEBUI_VERSION, safe="")
+        _i18n_json = json.dumps(_login_strings, ensure_ascii=False).replace("<", "\\u003c")
+        _ctx_json = json.dumps(
+            build_login_context(handler, parsed), ensure_ascii=False
+        ).replace("<", "\\u003c")
         _page = (
             _LOGIN_PAGE_HTML.replace("{{BOT_NAME}}", _bn)
             .replace("{{BOT_NAME_INITIAL}}", _bn[0].upper())
@@ -3321,8 +3421,52 @@ def handle_get(handler, parsed) -> bool:
             .replace(
                 "{{LOGIN_CONN_FAILED}}", _html.escape(_login_strings["conn_failed"])
             )
+            .replace(
+                "{{LOGIN_MEMBER_TITLE}}",
+                _html.escape(_login_strings.get("member_title", "Member sign-in")),
+            )
+            .replace(
+                "{{LOGIN_MEMBER_SUBTITLE}}",
+                _html.escape(_login_strings.get("member_subtitle", "")),
+            )
+            .replace(
+                "{{LOGIN_INVITE_LABEL}}",
+                _html.escape(_login_strings.get("invite_label", "Invite code")),
+            )
+            .replace(
+                "{{LOGIN_REDEEM_BTN}}",
+                _html.escape(_login_strings.get("redeem_btn", "Redeem invite")),
+            )
+            .replace(
+                "{{LOGIN_LOCAL_DEV_TITLE}}",
+                _html.escape(_login_strings.get("local_dev_title", "Local development")),
+            )
+            .replace(
+                "{{LOGIN_LOCAL_DEV_HINT}}",
+                _html.escape(_login_strings.get("local_dev_hint", "")),
+            )
+            .replace(
+                "{{LOGIN_MEMBER_ID_PLACEHOLDER}}",
+                _html.escape(_login_strings.get("member_id_placeholder", "Member id")),
+            )
+            .replace(
+                "{{LOGIN_LOCAL_DEV_BTN}}",
+                _html.escape(_login_strings.get("local_dev_btn", "Local sign in")),
+            )
+            .replace(
+                "{{LOGIN_CONTINUE_BTN}}",
+                _html.escape(_login_strings.get("continue_btn", "Continue")),
+            )
+            .replace("{{LOGIN_I18N_JSON}}", _i18n_json)
+            .replace("{{LOGIN_CONTEXT_JSON}}", _ctx_json)
         )
         return t(handler, _page, content_type="text/html; charset=utf-8")
+
+    if parsed.path == "/api/auth/login-context":
+        from api.auth import build_login_context
+
+        j(handler, build_login_context(handler, parsed))
+        return True
 
     if parsed.path == "/api/auth/status":
         from api.auth import is_auth_enabled, parse_cookie, verify_session
@@ -3409,21 +3553,6 @@ def handle_get(handler, parsed) -> bool:
 
     if parsed.path == "/api/models/live":
         return _handle_live_models(handler, parsed)
-
-    if parsed.path == "/api/dashboard/status":
-        from api import dashboard_probe
-
-        j(handler, dashboard_probe.get_dashboard_status())
-        return True
-
-    if parsed.path == "/api/dashboard/config":
-        from api import dashboard_probe
-
-        try:
-            j(handler, dashboard_probe.get_dashboard_config())
-        except ValueError as exc:
-            bad(handler, str(exc), status=400)
-        return True
 
     # ── Providers (GET) ──
     if parsed.path == "/api/providers":
@@ -3868,6 +3997,9 @@ def handle_get(handler, parsed) -> bool:
                 scoped = [s for s in merged
                           if _profiles_match(s.get("profile"), active_profile)]
                 other_profile_count = len(merged) - len(scoped)
+            from api.session_visibility import apply_member_scope_to_session_rows
+
+            scoped = apply_member_scope_to_session_rows(scoped)
             diag.stage("messaging_dedupe")
             scoped = _keep_latest_messaging_session_per_source(scoped)
             if show_cli_sessions:
@@ -3998,8 +4130,8 @@ def handle_get(handler, parsed) -> bool:
                         "current_sha": "abc1234",
                         "latest_sha": "def5678",
                         "branch": "master",
-                        "repo_url": "https://github.com/nesquena/intellect-webui",
-                        "compare_url": "https://github.com/nesquena/intellect-webui/compare/abc1234...def5678",
+                        "repo_url": "https://gitee.com/ontoweb/intellect-webui",
+                        "compare_url": "https://gitee.com/ontoweb/intellect-webui/compare/abc1234...def5678",
                     },
                     "agent": {
                         "name": "agent",
@@ -4092,6 +4224,24 @@ def handle_get(handler, parsed) -> bool:
             return bad(handler, str(e))
         except KeyError as e:
             return bad(handler, str(e), 404)
+
+    # ── OAuth provider management (GET) ──
+    if parsed.path == "/api/providers/oauth":
+        from api.oauth import list_oauth_providers
+        return j(handler, list_oauth_providers(), extra_headers={"Cache-Control": "no-store"})
+
+    if parsed.path.startswith("/api/providers/oauth/") and "/poll/" in parsed.path:
+        rest = parsed.path[len("/api/providers/oauth/"):]
+        parts = rest.split("/")
+        if len(parts) == 3 and parts[1] == "poll":
+            from api.oauth import _poll_oauth_session
+            try:
+                return j(handler, _poll_oauth_session(parts[0], parts[2]),
+                         extra_headers={"Cache-Control": "no-store"})
+            except KeyError as e:
+                return bad(handler, str(e), 404)
+            except ValueError as e:
+                return bad(handler, str(e), 400)
 
     # ── Cron API (GET) ──
     # All cron handlers touch cron.jobs which resolves INTELLECT_HOME from
@@ -4309,6 +4459,13 @@ def handle_get(handler, parsed) -> bool:
 def handle_post(handler, parsed) -> bool:
     """Handle all POST routes. Returns True if handled, False for 404."""
     diag = RequestDiagnostics.maybe_start("POST", parsed.path, logger=logger)
+    if parsed.path.startswith("/api/members") or parsed.path.startswith("/api/teams"):
+        from api import members as members_api
+
+        if members_api.handle_post(handler, parsed):
+            if diag:
+                diag.finish()
+            return True
     if parsed.path == "/api/csp-report":
         if diag:
             diag.stage("csp_report")
@@ -4326,6 +4483,14 @@ def handle_post(handler, parsed) -> bool:
         finally:
             if diag:
                 diag.finish()
+
+    if parsed.path.startswith("/api/user/"):
+        from api import user_profile as user_profile_api
+
+        if user_profile_api.handle_post(handler, parsed):
+            if diag:
+                diag.finish()
+            return True
 
     if parsed.path == "/api/upload":
         return handle_upload(handler)
@@ -4356,18 +4521,6 @@ def handle_post(handler, parsed) -> bool:
         if result is False:
             return _kanban_unknown_endpoint(handler, parsed, "POST")
         return True
-    if parsed.path == "/api/dashboard/config":
-        from api import dashboard_probe
-
-        try:
-            j(handler, dashboard_probe.save_dashboard_config(body))
-        except ValueError as exc:
-            bad(handler, str(exc), status=400)
-        except Exception as exc:
-            logger.exception("dashboard config save failed")
-            bad(handler, str(exc), status=500)
-        return True
-
     if parsed.path == "/api/session/new":
         try:
             workspace = str(resolve_trusted_workspace(body.get("workspace"))) if body.get("workspace") else None
@@ -4405,6 +4558,9 @@ def handle_post(handler, parsed) -> bool:
             project_id=body.get("project_id") or None,
             worktree_info=worktree_info,
         )
+        from api.session_visibility import stamp_session_member_context
+
+        stamp_session_member_context(s)
         return j(handler, {"session": s.compact() | {"messages": s.messages}})
 
     if parsed.path == "/api/session/duplicate":
@@ -4413,10 +4569,7 @@ def handle_post(handler, parsed) -> bool:
             if not sid:
                 return bad(handler, "session_id is required")
 
-            session = Session.load(sid)
-            if not session:
-                # 404, not 400 — missing resource, not a malformed request.
-                return bad(handler, "Session not found", status=404)
+            session = get_session(sid)
 
             # Deep-copy mutable lists so the duplicate is *actually* independent.
             # `Session.__init__` does `self.messages = messages or []` — plain
@@ -4441,6 +4594,8 @@ def handle_post(handler, parsed) -> bool:
                 archived=False,
                 project_id=session.project_id,
                 profile=session.profile,
+                member_id=getattr(session, "member_id", None),
+                team_id=getattr(session, "team_id", None),
                 input_tokens=session.input_tokens,
                 output_tokens=session.output_tokens,
                 estimated_cost=session.estimated_cost,
@@ -4468,6 +4623,8 @@ def handle_post(handler, parsed) -> bool:
             copied_session.save()
 
             return j(handler, {"session": copied_session.compact() | {"messages": copied_session.messages}})
+        except KeyError:
+            return bad(handler, "Session not found", status=404)
         except Exception as e:
             return bad(handler, str(e))
 
@@ -5226,6 +5383,10 @@ def handle_post(handler, parsed) -> bool:
 
         if "bot_name" in body:
             body["bot_name"] = (str(body["bot_name"]) or "").strip() or "Intellect"
+        if "dashboard_title" in body:
+            body["dashboard_title"] = (
+                (str(body["dashboard_title"]) or "").strip() or "Intellect Agent Harness"
+            )
 
         auth_enabled_before = is_auth_enabled()
         current_cookie = parse_cookie(handler)
@@ -5309,6 +5470,31 @@ def handle_post(handler, parsed) -> bool:
             return j(handler, cancel_onboarding_oauth_flow(body), extra_headers={"Cache-Control": "no-store"})
         except ValueError as e:
             return bad(handler, str(e))
+
+    # ── OAuth provider management (POST) ──
+    if parsed.path.endswith("/start") and parsed.path.startswith("/api/providers/oauth/"):
+        provider_id = parsed.path[len("/api/providers/oauth/"):].rstrip("/").rsplit("/start")[0]
+        from api.oauth import _start_oauth_login
+        try:
+            return j(handler, _start_oauth_login(provider_id),
+                     extra_headers={"Cache-Control": "no-store"})
+        except ValueError as e:
+            return bad(handler, str(e))
+        except RuntimeError as e:
+            return bad(handler, str(e), 500)
+
+    if parsed.path.endswith("/submit") and parsed.path.startswith("/api/providers/oauth/"):
+        provider_id = parsed.path[len("/api/providers/oauth/"):].rstrip("/").rsplit("/submit")[0]
+        from api.oauth import _submit_anthropic_pkce
+        try:
+            session_id = str((body or {}).get("session_id") or "").strip()
+            code = str((body or {}).get("code") or "").strip()
+            return j(handler, _submit_anthropic_pkce(session_id, code),
+                     extra_headers={"Cache-Control": "no-store"})
+        except ValueError as e:
+            return bad(handler, str(e))
+        except RuntimeError as e:
+            return bad(handler, str(e), 500)
 
     if parsed.path == "/api/onboarding/setup":
         # Writing API keys to disk - restrict to local/private networks unless auth is active.
@@ -5712,13 +5898,53 @@ def handle_post(handler, parsed) -> bool:
         from api.auth import (
             verify_password,
             create_session,
-            set_auth_cookie,
             is_auth_enabled,
+            is_loopback_client,
+            webui_auth_cookie_line,
         )
         from api.auth import _check_login_rate, _record_login_attempt
+        from api.helpers import j_with_cookies
+        from api.members import (
+            agent_membership_available,
+            load_members_config,
+            member_session_cookie_lines,
+        )
+        from agent.membership import is_members_enabled, validate_member_id
+
+        member_id_raw = str(body.get("member_id") or "").strip()
+        password = body.get("password", "")
+
+        if member_id_raw and not is_loopback_client(handler):
+            return bad(handler, "Local member login is only available on localhost", status=403)
 
         if not is_auth_enabled():
+            if member_id_raw and agent_membership_available() and is_members_enabled(load_members_config()):
+                if not is_loopback_client(handler):
+                    return bad(handler, "Local member login is only available on localhost", status=403)
+                try:
+                    mid = validate_member_id(member_id_raw)
+                except ValueError as exc:
+                    return bad(handler, str(exc))
+                store = None
+                from api.members import _store
+
+                store = _store()
+                try:
+                    row = store.get_member(mid)
+                    if not row:
+                        store.create_member(mid, status="active")
+                    elif row.get("status") != "active":
+                        return bad(handler, f"Member {mid!r} is not active")
+                finally:
+                    store.close()
+                j_with_cookies(
+                    handler,
+                    {"ok": True, "member_id": mid},
+                    cookies=member_session_cookie_lines(mid),
+                )
+                return True
             return j(handler, {"ok": True, "message": "Auth not enabled"})
+
         client_ip = handler.client_address[0]
         if not _check_login_rate(client_ip):
             return j(
@@ -5726,18 +5952,37 @@ def handle_post(handler, parsed) -> bool:
                 {"error": "Too many attempts. Try again in a minute."},
                 status=429,
             )
-        password = body.get("password", "")
         if not verify_password(password):
             _record_login_attempt(client_ip)
             return bad(handler, "Invalid password", 401)
-        cookie_val = create_session()
-        handler.send_response(200)
-        handler.send_header("Content-Type", "application/json")
-        handler.send_header("Cache-Control", "no-store")
-        _security_headers(handler)
-        set_auth_cookie(handler, cookie_val)
-        handler.end_headers()
-        handler.wfile.write(json.dumps({"ok": True}).encode())
+
+        cookies = [webui_auth_cookie_line(handler, create_session())]
+        payload: dict = {"ok": True}
+
+        if member_id_raw:
+            if not agent_membership_available() or not is_members_enabled(load_members_config()):
+                return bad(handler, "Members feature is disabled", status=404)
+            if not is_loopback_client(handler):
+                return bad(handler, "Local member login is only available on localhost", status=403)
+            try:
+                mid = validate_member_id(member_id_raw)
+            except ValueError as exc:
+                return bad(handler, str(exc))
+            from api.members import _store
+
+            store = _store()
+            try:
+                row = store.get_member(mid)
+                if not row:
+                    store.create_member(mid, status="active")
+                elif row.get("status") != "active":
+                    return bad(handler, f"Member {mid!r} is not active")
+            finally:
+                store.close()
+            cookies.extend(member_session_cookie_lines(mid))
+            payload["member_id"] = mid
+
+        j_with_cookies(handler, payload, cookies=cookies)
         return True
 
     if parsed.path == "/api/auth/logout":
@@ -5794,6 +6039,11 @@ def handle_delete(handler, parsed) -> bool:
     """Handle all DELETE routes. Returns True if handled, False for 404."""
     if not _check_csrf(handler):
         return j(handler, {"error": "Cross-origin request rejected"}, status=403)
+    if parsed.path.startswith("/api/members"):
+        from api import members as members_api
+
+        if members_api.handle_delete(handler, parsed):
+            return True
     body = read_body(handler)
     if parsed.path.startswith("/api/kanban/"):
         from api.kanban_bridge import handle_kanban_delete
@@ -5802,6 +6052,24 @@ def handle_delete(handler, parsed) -> bool:
         if result is False:
             return _kanban_unknown_endpoint(handler, parsed, "DELETE")
         return True
+
+    # ── OAuth provider management (DELETE) ──
+    if parsed.path.startswith("/api/providers/oauth/"):
+        from api.oauth import disconnect_oauth_provider, _cancel_oauth_session
+        rest = parsed.path[len("/api/providers/oauth/"):]
+        # DELETE /api/providers/oauth/sessions/{session_id}
+        if rest.startswith("sessions/") and len(rest) > 9:
+            session_id = rest[len("sessions/"):]
+            result = _cancel_oauth_session(session_id)
+            return j(handler, result)
+        # DELETE /api/providers/oauth/{provider_id}
+        if "/" not in rest and rest:
+            provider_id = rest
+            try:
+                return j(handler, disconnect_oauth_provider(provider_id))
+            except ValueError as e:
+                return bad(handler, str(e), 400)
+
     return False
 
 # ── GET route helpers ─────────────────────────────────────────────────────────
@@ -5873,20 +6141,22 @@ def _handle_session_export(handler, parsed):
 
 
 def _handle_sessions_search(handler, parsed):
+    from api.session_visibility import apply_member_scope_to_session_rows
+
     qs = parse_qs(parsed.query)
     q = qs.get("q", [""])[0].lower().strip()
     content_search = qs.get("content", ["1"])[0] == "1"
     depth = int(qs.get("depth", ["5"])[0])
     if not q:
         safe_sessions = []
-        for s in all_sessions():
+        for s in apply_member_scope_to_session_rows(all_sessions()):
             item = dict(s)
             if isinstance(item.get("title"), str):
                 item["title"] = _redact_text(item["title"])
             safe_sessions.append(item)
         return j(handler, {"sessions": safe_sessions})
     results = []
-    for s in all_sessions():
+    for s in apply_member_scope_to_session_rows(all_sessions()):
         title_match = q in (s.get("title") or "").lower()
         if title_match:
             item = dict(s, match_type="title")
@@ -6977,23 +7247,6 @@ def _handle_live_models(handler, parsed):
             ids = [m["id"] for m in _pm.get(provider, [])]
         if not ids:
             return _finish({"provider": provider, "models": [], "count": 0})
-
-        # For Nous Portal, apply the same featured-set cap that
-        # /api/models uses so background enrichment via _fetchLiveModels()
-        # doesn't undo the dropdown trim — otherwise a 397-model catalog
-        # would still flood the picker after the initial render finished
-        # the cap. The full list is returned via the main /api/models
-        # endpoint's extra_models field for /model autocomplete; the live
-        # endpoint is purely a dropdown-enrichment surface, so it should
-        # match the dropdown's visibility budget. (#1567)
-        if provider == "nous":
-            try:
-                from api.config import _build_nous_featured_set
-                _default_model = (cfg.get("model", {}) or {}).get("model") if isinstance(cfg.get("model"), dict) else None
-                _featured, _ = _build_nous_featured_set(ids, selected_model_id=_default_model)
-                ids = _featured
-            except Exception:
-                logger.debug("Failed to apply Nous featured-set cap for /api/models/live")
 
         # Normalise to {id, label} — provider_model_ids() returns plain string IDs.
         # For ollama-cloud use the shared Ollama formatter (handles `:variant` suffix).

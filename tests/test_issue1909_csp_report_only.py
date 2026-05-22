@@ -74,7 +74,7 @@ def test_csp_report_endpoint_accepts_report_uri_payload_without_csrf(monkeypatch
     routes._CSP_REPORT_RATE_LIMIT.clear()
     payload = {
         "csp-report": {
-            "document-uri": "http://127.0.0.1:9191/",
+            "document-uri": "http://127.0.0.1:9119/",
             "violated-directive": "script-src-elem",
             "blocked-uri": "inline",
         }
@@ -99,7 +99,7 @@ def test_csp_report_endpoint_accepts_report_to_array_payload():
     payload = [
         {
             "type": "csp-violation",
-            "url": "http://127.0.0.1:9191/",
+            "url": "http://127.0.0.1:9119/",
             "body": {"blockedURL": "https://example.invalid/script.js"},
         }
     ]

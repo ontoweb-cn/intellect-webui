@@ -38,13 +38,20 @@ let _logsSeverityFilter = 'all';
 const APP_TITLEBAR_KEYS = {
   chat: 'tab_chat', tasks: 'tab_tasks', skills: 'tab_skills',
   memory: 'tab_memory', workspaces: 'tab_workspaces',
-  profiles: 'tab_profiles', todos: 'tab_todos', insights: 'tab_insights', logs: 'tab_logs', settings: 'tab_settings',
+  profiles: 'tab_profiles', members: 'tab_members', teams: 'tab_teams', todos: 'tab_todos', insights: 'tab_insights', logs: 'tab_logs', settings: 'tab_settings',
 };
 
 /**
  * Update the top app titlebar to reflect the current page or selected conversation.
  * On the chat panel, a selected session's title takes precedence over the page name.
  */
+function applyDashboardTitle(title) {
+  const el = document.getElementById('appTitlebarBrandTitle');
+  const value = (title || window._dashboardTitle || 'Intellect Agent Harness').trim() || 'Intellect Agent Harness';
+  window._dashboardTitle = value;
+  if (el) el.textContent = value;
+}
+
 function syncAppTitlebar() {
   const titleEl = document.getElementById('appTitlebarTitle');
   const subEl = document.getElementById('appTitlebarSub');
@@ -224,7 +231,7 @@ async function switchPanel(name, opts = {}) {
   // showing-<name> class on <main>; no class means chat (the default).
   const mainEl = document.querySelector('main.main');
   if (mainEl) {
-    ['settings','skills','memory','tasks','kanban','workspaces','profiles','insights','logs'].forEach(p => {
+    ['settings','skills','memory','tasks','kanban','workspaces','profiles','members','teams','insights','logs'].forEach(p => {
       mainEl.classList.toggle('showing-' + p, nextPanel === p);
     });
   }
@@ -235,6 +242,8 @@ async function switchPanel(name, opts = {}) {
   if (nextPanel === 'memory') await loadMemory();
   if (nextPanel === 'workspaces') await loadWorkspacesPanel();
   if (nextPanel === 'profiles') await loadProfilesPanel();
+  if (nextPanel === 'members') await loadMembersPanel();
+  if (nextPanel === 'teams') await loadTeamsPanel();
   if (nextPanel === 'todos') loadTodos();
   if (nextPanel === 'insights') await loadInsights();
   if (nextPanel === 'logs') await loadLogs();
@@ -5287,6 +5296,8 @@ function _preferencesPayloadFromUi(){
   if(busyInputModeSel) payload.busy_input_mode=busyInputModeSel.value;
   const botNameField=$('settingsBotName');
   if(botNameField) payload.bot_name=botNameField.value;
+  const dashboardTitleField=$('settingsDashboardTitle');
+  if(dashboardTitleField) payload.dashboard_title=dashboardTitleField.value;
   return payload;
 }
 
@@ -5346,11 +5357,9 @@ async function _autosavePreferencesSettings(payload){
     // guard, autosaving a checkbox right after a user typed in the password
     // field would silently dismiss the password edit. (Opus pre-release
     // review of v0.50.250, SHOULD-FIX Q1.)
-    const pwField=$('settingsPassword');
-    const pwDirty=!!(pwField&&pwField.value);
     const modelSel=$('settingsModel');
     const modelDirty=!!(modelSel&&((modelSel.value||'')!==(_settingsIntellectDefaultModelOnOpen||'')));
-    if(!pwDirty&&!modelDirty){
+    if(!modelDirty){
       _settingsDirty=false;
       const bar=$('settingsUnsavedBar');
       if(bar) bar.style.display='none';
@@ -5468,9 +5477,8 @@ async function loadSettingsPanel(){
       _settingsIntellectDefaultModelOnOpen=(models&&models.default_model)||'';
       // Use the smart matcher so a saved bare form like "anthropic/claude-opus-4.6"
       // (what the CLI's `intellect model` command writes) still selects the matching
-      // `@nous:anthropic/claude-opus-4.6` option on a Nous setup. Without this, the
-      // picker renders blank for any user whose default was persisted without the
-      // @-prefix — CLI-first users, legacy installs, etc.
+      // @provider:prefixed option. Without this, the picker renders blank for any user
+      // whose default was persisted without the @-prefix.
       if(typeof _applyModelToDropdown==='function'){
         _applyModelToDropdown(_settingsIntellectDefaultModelOnOpen, modelSel, (models&&models.active_provider)||window._activeProvider||null);
       }else{
@@ -5623,38 +5631,16 @@ async function loadSettingsPanel(){
         botNameTimer=setTimeout(_schedulePreferencesAutosave,500);
       },{once:false});
     }
-    // Password field: always blank (we don't send hash back)
-    const pwField=$('settingsPassword');
-    if(pwField){pwField.value='';pwField.addEventListener('input',_markSettingsDirty,{once:false});}
-    // #1560: when INTELLECT_WEBUI_PASSWORD env var is set, the settings password
-    // field silently no-ops. Disable it + reveal the lock banner so the UI
-    // tells the truth before a user tries (and the backend now also returns
-    // 409 as defense-in-depth).
-    const pwEnvLocked=!!settings.password_env_var;
-    const pwLockBanner=$('settingsPasswordEnvLock');
-    if(pwField){
-      pwField.disabled=pwEnvLocked;
-      if(pwEnvLocked){
-        pwField.value='';
-        pwField.placeholder=t('password_env_var_locked_placeholder')||pwField.placeholder;
-      }
-    }
-    if(pwLockBanner) pwLockBanner.style.display=pwEnvLocked?'block':'none';
-    // Show auth buttons only when auth is active
-    try{
-      const authStatus=await api('/api/auth/status');
-      _setSettingsAuthButtonsVisible(!!authStatus.auth_enabled);
-    }catch(e){}
-    // #1560: env-var-locked password also disables the Disable Auth button —
-    // clearing settings.password_hash is silent no-op when the env var is set,
-    // and the backend now returns 409 anyway, so don't offer the action.
-    // Sign Out remains available since it only clears the session cookie.
-    if(pwEnvLocked){
-      const disableBtn=$('btnDisableAuth');
-      if(disableBtn) disableBtn.style.display='none';
+    const dashboardTitleField=$('settingsDashboardTitle');
+    if(dashboardTitleField){
+      dashboardTitleField.value=settings.dashboard_title||'Intellect Agent Harness';
+      let dashboardTitleTimer=null;
+      dashboardTitleField.addEventListener('input',()=>{
+        if(dashboardTitleTimer) clearTimeout(dashboardTitleTimer);
+        dashboardTitleTimer=setTimeout(_schedulePreferencesAutosave,500);
+      },{once:false});
     }
     _syncIntellectPanelSessionActions();
-    if(typeof loadDashboardSettings==='function') loadDashboardSettings();
     loadProvidersPanel(); // load provider cards in background
     loadPluginsPanel(); // load plugin/hook visibility in background
     switchSettingsSection(_settingsSection);
@@ -5749,6 +5735,17 @@ async function loadProvidersPanel(){
     list.style.display='';
     for(const p of providers){
       list.appendChild(_buildProviderCard(p));
+    }
+    // OAuth providers section
+    const oauthSection = document.createElement('div');
+    oauthSection.className = 'oauth-providers-section';
+    oauthSection.innerHTML = '<h3 class="provider-section-title">' + esc(t('providers_oauth_title') || 'OAuth Providers') + '</h3>';
+    const oauthContainer = document.createElement('div');
+    oauthContainer.className = 'oauth-providers-panel';
+    oauthSection.appendChild(oauthContainer);
+    list.appendChild(oauthSection);
+    if (typeof renderOAuthProvidersPanel === 'function') {
+      renderOAuthProvidersPanel(oauthContainer);
     }
   }catch(e){
     list.innerHTML='<div style="color:var(--error);padding:12px;font-size:13px">Failed to load providers: '+esc(e.message||String(e))+'</div>';
@@ -6008,10 +6005,9 @@ function _buildProviderCard(p){
   // Use the is_oauth flag from the backend — it reflects _OAUTH_PROVIDERS in providers.py.
   // key_source can be 'oauth' (intellect auth), 'config_yaml' (token in config.yaml), or 'none'.
   const isOauth=p.is_oauth===true;
-  // models_total reflects the complete catalog (e.g. 396 for a large-tier
-  // Nous Portal account). The "models" array may be trimmed to a featured
-  // subset for UI scannability — fall back to its length only when the
-  // server didn't supply models_total (older builds, custom providers).
+  // models_total reflects the complete catalog size. The "models" array may
+  // be trimmed to a featured subset for UI scannability — fall back to its
+  // length only when the server didn't supply models_total.
   const modelCount=Number.isFinite(p.models_total)
     ? p.models_total
     : (Array.isArray(p.models) ? p.models.length : 0);
@@ -6122,12 +6118,10 @@ function _buildProviderCard(p){
       tag.textContent=m.id||m.label||m;
       modelList.appendChild(tag);
     }
-    // When the rendered list is a strict subset of the total catalog (Nous
-    // Portal large-tier accounts hit this with ~400-model catalogs), show
+    // When the rendered list is a strict subset of the total catalog, show
     // a "+N more" trailing pill so the user knows the picker is intentionally
-    // capped — and they can still reach the full catalog via the /model
-    // slash command (its autocomplete consumes the un-trimmed list from
-    // /api/models's extra_models field). #1567.
+    // capped and they can still reach the full catalog via the /model
+    // slash command autocomplete.
     const totalCount=Number.isFinite(p.models_total)?p.models_total:renderedModels.length;
     const hiddenCount=Math.max(0, totalCount - renderedModels.length);
     if(hiddenCount>0){
@@ -6267,13 +6261,6 @@ async function _refreshProviderModels(providerId, btn){
   }
 }
 
-function _setSettingsAuthButtonsVisible(active){
-  const signOutBtn=$('btnSignOut');
-  if(signOutBtn) signOutBtn.style.display=active?'':'none';
-  const disableBtn=$('btnDisableAuth');
-  if(disableBtn) disableBtn.style.display=active?'':'none';
-}
-
 function _applySavedSettingsUi(saved, body, opts){
   const {sendKey,showTokenUsage,showQuotaChip,showTps,fadeTextEffect,showCliSessions,theme,skin,language,sidebarDensity,fontSize}=opts;
   window._sendKey=sendKey||'enter';
@@ -6293,6 +6280,8 @@ function _applySavedSettingsUi(saved, body, opts){
   window._busyInputMode=body.busy_input_mode||'queue';
   window._sessionEndlessScrollEnabled=!!body.session_endless_scroll;
   window._botName=body.bot_name||'Intellect';
+  window._dashboardTitle=body.dashboard_title||'Intellect Agent Harness';
+  if(typeof applyDashboardTitle==='function') applyDashboardTitle(window._dashboardTitle);
   if(typeof applyBotName==='function') applyBotName();
   if(typeof setLocale==='function') setLocale(language);
   if(typeof applyLocaleToDOM==='function') applyLocaleToDOM();
@@ -6300,7 +6289,6 @@ function _applySavedSettingsUi(saved, body, opts){
     if(showCliSessions) startGatewaySSE();
     else if(typeof stopGatewaySSE==='function') stopGatewaySSE();
   }
-  _setSettingsAuthButtonsVisible(!!saved.auth_enabled);
   _settingsDirty=false;
   _settingsThemeOnOpen=theme;
   _settingsSkinOnOpen=skin||'default';
@@ -6377,7 +6365,6 @@ async function saveSettings(andClose){
   const showTps=!!($('settingsShowTps')||{}).checked;
   const fadeTextEffect=!!($('settingsFadeTextEffect')||{}).checked;
   const showCliSessions=!!($('settingsShowCliSessions')||{}).checked;
-  const pw=($('settingsPassword')||{}).value;
   const theme=($('settingsTheme')||{}).value||'dark';
   const skin=($('settingsSkin')||{}).value||'default';
   const fontSize=($('settingsFontSize')||{}).value||localStorage.getItem('intellect-font-size')||'default';
@@ -6412,27 +6399,8 @@ async function saveSettings(andClose){
   body.auto_title_refresh_every=(($('settingsAutoTitleRefresh')||{}).value||'0');
   const botName=(($('settingsBotName')||{}).value||'').trim();
   body.bot_name=botName||'Intellect';
-  // Password: only act if the field has content; blank = leave auth unchanged
-  if(pw && pw.trim()){
-    try{
-      const saved=await api('/api/settings',{method:'POST',body:JSON.stringify({...body,_set_password:pw.trim()})});
-      if(modelChanged && model){
-        try{
-          await api('/api/default-model',{method:'POST',body:JSON.stringify({model})});
-          body.default_model=model;
-        }catch(_modelErr){
-          if(typeof showToast==='function') showToast('Failed to update default model — settings saved');
-        }
-      }
-      _applySavedSettingsUi(saved, body, {sendKey,showTokenUsage,showQuotaChip,showTps,fadeTextEffect,showCliSessions,theme,skin,language,sidebarDensity,fontSize});
-      showToast(t(saved.auth_just_enabled?'settings_saved_pw':'settings_saved_pw_updated'));
-      _settingsDirty=false;
-      _resetSettingsPanelState();
-      if(!andClose) _pendingSettingsTargetPanel = null;
-      if(andClose) _hideSettingsPanel();
-      return;
-    }catch(e){showToast(t('settings_save_failed')+e.message);return;}
-  }
+  const dashboardTitle=(($('settingsDashboardTitle')||{}).value||'').trim();
+  body.dashboard_title=dashboardTitle||'Intellect Agent Harness';
   try{
     const saved=await api('/api/settings',{method:'POST',body:JSON.stringify(body)});
     if(modelChanged && model){
@@ -6456,8 +6424,15 @@ async function saveSettings(andClose){
 
 async function signOut(){
   try{
+    if(typeof fetchMembersStatus==='function'){
+      const status=await fetchMembersStatus();
+      if(status&&status.enabled&&typeof memberSignOut==='function') return memberSignOut();
+    }
+  }catch(e){/* fall through to legacy sign-out */}
+  try{
+    if(typeof clearChatUiForSignOut==='function') clearChatUiForSignOut();
     await api('/api/auth/logout',{method:'POST',body:'{}'});
-    window.location.href='login';
+    window.location.replace(new URL('login',document.baseURI||location.href).href);
   }catch(e){
     showToast(t('sign_out_failed')+e.message);
   }
@@ -6469,11 +6444,7 @@ async function disableAuth(){
   try{
     await api('/api/settings',{method:'POST',body:JSON.stringify({_clear_password:true})});
     showToast(t('auth_disabled'));
-    // Hide both auth buttons since auth is now off
-    const disableBtn=$('btnDisableAuth');
-    if(disableBtn) disableBtn.style.display='none';
-    const signOutBtn=$('btnSignOut');
-    if(signOutBtn) signOutBtn.style.display='none';
+    if(typeof refreshUserProfileChrome==='function') void refreshUserProfileChrome();
   }catch(e){
     showToast(t('disable_auth_failed')+e.message);
   }
@@ -6795,8 +6766,45 @@ function loadGatewayStatus(){
 const _origSwitchSettings=switchSettingsSection;
 switchSettingsSection=function(name){
   _origSwitchSettings(name);
-  if(name==='system'){loadMcpServers();loadMcpTools();loadGatewayStatus();}
+  if(name==='system'){loadMcpServers();loadMcpTools();loadGatewayStatus();loadMembersSetupCard();}
 };
+
+async function loadMembersSetupCard(){
+  const card=$('membersSetupCard');
+  if(!card) return;
+  try{
+    const s=await api('/api/members/status');
+    if(!s||!s.enabled){
+      card.innerHTML=`<div style="color:var(--muted);font-size:12px">${esc(t('members_setup_off')||'Members disabled (members.enabled: false).')}</div>`;
+      return;
+    }
+    const origin=(typeof location!=='undefined'&&location.origin)?location.origin.replace(/\/$/,''):'http://127.0.0.1:9119';
+    const suggestedBase=origin;
+    const suggested=`${origin}/api/members/oauth/callback`;
+    const mode=esc(s.mode||'');
+    const oauthOn=s.oauth_enabled?esc(t('members_setup_oauth_on')||'OAuth on'):esc(t('members_setup_oauth_off')||'OAuth off');
+    const actor=s.actor_member_id?esc(s.actor_member_id):esc(t('member_not_signed_in')||'Not signed in');
+    const teamsLine=s.teams_enabled
+      ? `<div style="font-size:12px;margin-top:6px">${esc(t('members_setup_teams_on')||'Teams enabled')}</div>`
+      : '';
+    const oauthHint=s.oauth_enabled?`
+      <div class="members-setup-callback" style="margin-top:10px;padding:10px;background:var(--code-bg);border:1px solid var(--border2);border-radius:6px;font-size:12px;line-height:1.5">
+        <div style="font-weight:600;margin-bottom:4px">${esc(t('members_setup_callback_title')||'OAuth callback URL')}</div>
+        <code style="word-break:break-all">${esc(suggested)}</code>
+        <div style="color:var(--muted);margin-top:6px">${esc(t('members_setup_callback_base')||'config.yaml base (no path):')} <code>${esc(suggestedBase)}</code></div>
+        <div style="color:var(--muted);margin-top:6px">${esc(t('members_setup_callback_hint')||'Set members.oauth.callback_base_url to the base URL above when behind a reverse proxy. Must match Gitee/GitHub app settings exactly (including localhost vs 127.0.0.1 and port).')}</div>
+      </div>`:'';
+    card.innerHTML=`
+      <div style="font-size:12px;display:flex;flex-direction:column;gap:4px">
+        <span>${esc(t('members_setup_mode')||'Mode')}: <strong>${mode}</strong></span>
+        <span>${oauthOn}</span>
+        <span>${esc(t('members_setup_actor')||'Signed in as')}: <code>${actor}</code></span>
+        ${teamsLine}
+      </div>${oauthHint}`;
+  }catch(e){
+    card.innerHTML=`<div style="color:var(--muted);font-size:12px">${esc(t('members_setup_unavailable')||'Members API unavailable (intellect-agent required).')}</div>`;
+  }
+}
 
 // ── Checkpoints / Rollback ──────────────────────────────────────────────────
 

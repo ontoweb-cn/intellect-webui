@@ -2763,7 +2763,7 @@ def _run_agent_streaming(
     # MCP discovery moved to AFTER the per-profile INTELLECT_HOME mutation below
     # (was here at v0.51.30) — the previous placement always read the default
     # profile's mcp_servers because os.environ['INTELLECT_HOME'] hadn't been
-    # rewritten yet.  See https://gitee.com/ontoweb/intellect-webui/issues/1968.
+    # rewritten yet.
 
     # Sprint 10: create a cancel event for this stream
     cancel_event = threading.Event()
@@ -3018,6 +3018,7 @@ def _run_agent_streaming(
         # first-time module initialisation (which can be slow) does not
         # block other concurrent sessions waiting on _ENV_LOCK (#2024).
         _prewarm_skill_tool_modules()
+        _member_env_snapshot: dict[str, Optional[str]] = {}
         # Still set process-level env as fallback for tools that bypass thread-local
         # Acquire lock only for the env mutation, then release before the agent runs.
         # The finally block re-acquires to restore — keeping critical sections short
@@ -3036,6 +3037,11 @@ def _run_agent_streaming(
             os.environ['INTELLECT_SESSION_KEY'] = session_id
             os.environ['INTELLECT_SESSION_ID'] = session_id
             os.environ['INTELLECT_SESSION_PLATFORM'] = 'webui'
+            try:
+                from api.members import push_member_runtime_env
+                _member_env_snapshot = push_member_runtime_env()
+            except Exception:
+                _member_env_snapshot = {}
             if _profile_home:
                 os.environ['INTELLECT_HOME'] = _profile_home
                 # Patch module-level caches to match the active profile.
@@ -4715,6 +4721,11 @@ def _run_agent_streaming(
                 else: os.environ['INTELLECT_SESSION_PLATFORM'] = old_session_platform
                 if old_intellect_home is None: os.environ.pop('INTELLECT_HOME', None)
                 else: os.environ['INTELLECT_HOME'] = old_intellect_home
+                try:
+                    from api.members import pop_member_runtime_env
+                    pop_member_runtime_env(_member_env_snapshot)
+                except Exception:
+                    pass
 
     except Exception as e:
         print('[webui] stream error:\n' + traceback.format_exc(), flush=True)

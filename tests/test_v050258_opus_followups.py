@@ -41,25 +41,18 @@ REPO = Path(__file__).resolve().parents[1]
 
 def test_login_redirect_uses_path_only_safe_encoding():
     """The check_auth redirect must encode `?` and `&` so multi-param query
-    strings round-trip correctly. Negative pattern guards revert to the
-    original `safe='/:@!$&\'()*+,;=?'` shape."""
-    src = (REPO / "api" / "auth.py").read_text(encoding="utf-8")
+    strings round-trip correctly."""
+    auth_src = (REPO / "api" / "auth.py").read_text(encoding="utf-8")
+    helpers_src = (REPO / "api" / "helpers.py").read_text(encoding="utf-8")
 
-    redirect_idx = src.find("login?next=")
-    assert redirect_idx != -1, "login redirect missing"
-    block = src[max(0, redirect_idx - 1200) : redirect_idx + 600]
-
-    # Must use safe='/' (path-separators only).
-    assert "safe='/'" in block, (
-        "check_auth must encode `?` and `&` in the next= parameter so multi-param "
-        "query strings round-trip. safe='/' is the correct encoding shape."
+    assert "login_redirect_location(parsed)" in auth_src, "login redirect helper missing"
+    assert "def login_redirect_location" in helpers_src
+    assert 'safe="/"' in helpers_src or "safe='/'" in helpers_src, (
+        "login_redirect_location must encode `?` and `&` in the next= parameter "
+        "so multi-param query strings round-trip. safe='/' is the correct encoding shape."
     )
-
-    # Must NOT use the broad safe set that keeps `?` and `&` literal.
-    assert "safe='/:@!$&\\'()*+,;=?'" not in block, (
-        "check_auth must not use the broad safe='/:@!$&\\'()*+,;=?' encoding — "
-        "that keeps `?` and `&` literal, which truncates multi-param queries "
-        "and creates a parser-divergence footgun."
+    assert "safe='/:@!$&\\'()*+,;=?'" not in helpers_src, (
+        "login_redirect_location must not use the broad safe='/:@!$&\\'()*+,;=?' encoding"
     )
 
 
@@ -67,13 +60,13 @@ def test_login_redirect_uses_path_only_safe_encoding():
 
 
 def _build_redirect_like_check_auth(path: str, query: str) -> str:
-    """Mirror api.auth.check_auth's redirect construction so we can assert
-    the round-trip without spinning up a server."""
-    _path_with_query = path or "/"
-    if query:
-        _path_with_query += "?" + query
-    _next = _urlparse.quote(_path_with_query, safe="/")
-    return "login?next=" + _next
+    """Mirror api.helpers.login_redirect_location for non-session paths."""
+    from urllib.parse import ParseResult
+
+    from api.helpers import login_redirect_location
+
+    parsed = ParseResult("", "", path or "/", "", query or "", "")
+    return login_redirect_location(parsed)  # type: ignore[arg-type]
 
 
 def _browser_searchparams_get_next(location: str) -> str:

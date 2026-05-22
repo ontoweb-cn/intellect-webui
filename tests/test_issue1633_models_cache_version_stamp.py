@@ -354,8 +354,7 @@ def test_docker_update_scenario_invalidates_old_cache(isolated_cache, with_runti
         "active_provider": "nous",
         "default_model": "anthropic/claude-sonnet-4.6",
         "configured_model_badges": {"anthropic/claude-sonnet-4.6": "Anthropic"},
-        # The pre-fix Nous group with only 4 models (the v0.50.281 bug)
-        "groups": [{"name": "Nous Portal", "models": ["a", "b", "c", "d"]}],
+        "groups": [{"name": "OpenRouter", "models": ["a", "b", "c", "d"]}],
     }
     config._save_models_cache_to_disk(old_cache)
     on_disk = json.load(open(isolated_cache))

@@ -188,13 +188,13 @@ class TestStartShReadonlyEnvFilterBehavioral:
     def test_normal_env_still_loads(self, tmp_path):
         """A .env without readonly vars must still load all keys."""
         env_contents = textwrap.dedent("""\
-            INTELLECT_WEBUI_PORT=9191
+            INTELLECT_WEBUI_PORT=9119
             SOME_KEY=hello
             ANOTHER=world
         """)
         result = self._run_loader(env_contents, tmp_path)
         assert "EXIT_OK" in result.stdout
-        assert "PORT=9191" in result.stdout
+        assert "PORT=9119" in result.stdout
         assert "SOME=hello" in result.stdout
         assert "ANOTHER=world" in result.stdout
 

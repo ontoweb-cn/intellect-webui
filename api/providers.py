@@ -689,9 +689,11 @@ _PROVIDER_ENV_VAR_ALIASES: dict[str, tuple[str, ...]] = {
 _OAUTH_PROVIDERS = frozenset({
     "copilot",
     "copilot-acp",
-    "nous",
     "openai-codex",
     "qwen-oauth",
+    "claude-code",
+    "minimax-oauth",
+    "xai-oauth",
 })
 
 # SECTION: Helper functions
@@ -1444,7 +1446,7 @@ def get_provider_quota(provider_id: str | None = None, *, refresh: bool = False)
 
 def _provider_is_oauth(provider_id: str) -> bool:
     """Check whether a provider uses OAuth/token flows (managed by CLI)."""
-    return provider_id in _OAUTH_PROVIDERS
+    return (provider_id or "").strip().lower() in _OAUTH_PROVIDERS
 
 
 # ── OpenRouter cost-history snapshot helpers (#692) ──────────────────────────
@@ -1866,35 +1868,11 @@ def get_providers() -> dict[str, Any]:
             if live_models:
                 models = live_models
                 models_total = len(models)
-        # Nous Portal: prefer the live catalog so the providers card matches
+        # Ontoweb Portal: prefer the live catalog so the providers card matches
         # the dropdown picker (#1538). Same fallback shape as the static-only
         # case below — when intellect_cli is unavailable or its lookup raises,
         # we keep the four-entry curated list.
         #
-        # On large-tier accounts (#1567 reporter Deor saw 396 entries), we
-        # render the same featured subset the picker uses so the providers
-        # card body doesn't become a 396-pill wall. The full count is still
-        # reported via models_total — surfaced in the header line as
-        # "396 models · OAuth" by static/panels.js — so the user knows the
-        # complete catalog is reachable (via /model autocomplete or a future
-        # "show all" disclosure if added).
-        if pid == "nous":
-            try:
-                from intellect_cli.models import provider_model_ids as _provider_model_ids
-
-                live_ids = _provider_model_ids("nous") or []
-                if live_ids:
-                    # Lazy-import to avoid circular dep with api.config.
-                    from api.config import _format_nous_label, _build_nous_featured_set
-
-                    featured_ids, _extras = _build_nous_featured_set(live_ids)
-                    models = [
-                        {"id": f"@nous:{mid}", "label": _format_nous_label(mid)}
-                        for mid in featured_ids
-                    ]
-                    models_total = len(live_ids)
-            except Exception:
-                logger.debug("Failed to load Nous Portal models from intellect_cli")
         # LM Studio: fetch live locally-loaded models so the providers card
         # matches what's actually available on the user's server (#WebUI).
         if pid == "lmstudio":
@@ -1916,13 +1894,7 @@ def get_providers() -> dict[str, Any]:
                     models = models + [{"id": k, "label": k} for k in cfg_models.keys()]
                 elif isinstance(cfg_models, list):
                     models = models + [{"id": k, "label": k} for k in cfg_models]
-                # Recompute models_total when config.yaml contributes additional
-                # entries on top of the live/static catalog. For non-Nous
-                # providers models_total still equals len(models); for Nous
-                # we keep the live count (which already includes any models
-                # surfaced in the curated featured slice).
-                if pid != "nous":
-                    models_total = len(models)
+                models_total = len(models)
 
         providers.append({
             "id": pid,
@@ -1933,13 +1905,6 @@ def get_providers() -> dict[str, Any]:
             "key_source": key_source,
             "auth_error": auth_error,
             "models": models,
-            # models_total reflects the complete catalog size (e.g. 396 for
-            # an enterprise Nous Portal account), even when "models" is
-            # trimmed to a featured subset for UI scannability. The frontend
-            # uses this for the header text "396 models · OAuth" so users
-            # know the full catalog exists and is reachable via the slash
-            # command. For providers that don't trim, models_total ==
-            # len(models) and the frontend behaves identically to before.
             "models_total": models_total,
         })
 

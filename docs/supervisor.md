@@ -28,7 +28,7 @@ That works for an interactive shell run (``./start.sh`` returns to your
 prompt with the server alive in the background). It is **broken** under any
 process supervisor: the supervisor sees its tracked PID exit, marks the job
 as completed, and respawns ``bootstrap.py``. The respawn fails to bind port
-9191 (the orphaned server still has it), exits non-zero, supervisor
+9119 (the orphaned server still has it), exits non-zero, supervisor
 respawns again — loop.
 
 In foreground mode, ``bootstrap.py`` does its setup work and then calls
@@ -216,10 +216,10 @@ If the Web UI keeps getting respawned and you suspect the double-fork loop:
 
 ```bash
 # Check the running PID for the server
-lsof -iTCP:9191 -sTCP:LISTEN
+lsof -iTCP:9119 -sTCP:LISTEN
 
 # Get its parent — should be the supervisor itself, NOT init (PID 1)
-PID=$(lsof -tiTCP:9191 -sTCP:LISTEN)
+PID=$(lsof -tiTCP:9119 -sTCP:LISTEN)
 ps -p "$PID" -o pid,ppid,cmd
 ps -p "$(ps -o ppid= -p "$PID" | tr -d ' ')" -o pid,cmd
 ```
@@ -261,7 +261,7 @@ Minimal macOS launchd watchdog script:
 #!/usr/bin/env bash
 set -euo pipefail
 LABEL="com.example.intellect-webui"
-BASE="http://127.0.0.1:9191"
+BASE="http://127.0.0.1:9119"
 
 if ! curl -fsS --max-time 10 "$BASE/health?deep=1" >/dev/null; then
   launchctl kickstart -k "gui/$(id -u)/$LABEL"

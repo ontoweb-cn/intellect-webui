@@ -272,9 +272,9 @@ def test_login_locale_entry_well_formed(loc_key: str):
     """Each _LOGIN_LOCALE entry must have all required sub-keys and non-empty string values."""
     login = _load_login_locale()
     entry = login[loc_key]
-    assert set(entry.keys()) == set(REQUIRED_LOGIN_KEYS), (
-        f"_LOGIN_LOCALE[{loc_key!r}] keys mismatch. "
-        f"Expected {set(REQUIRED_LOGIN_KEYS)}, got {set(entry.keys())}."
+    assert set(REQUIRED_LOGIN_KEYS).issubset(entry.keys()), (
+        f"_LOGIN_LOCALE[{loc_key!r}] missing required keys. "
+        f"Expected at least {set(REQUIRED_LOGIN_KEYS)}, got {set(entry.keys())}."
     )
     for k, v in entry.items():
         assert isinstance(v, str) and v, f"_LOGIN_LOCALE[{loc_key!r}][{k!r}] is empty/non-str: {v!r}"

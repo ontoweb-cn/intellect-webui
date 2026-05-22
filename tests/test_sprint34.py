@@ -106,11 +106,6 @@ class TestProviderOAuthAuthenticated:
         _make_auth_json("some-random-provider", {"access_token": "tok"}, tmp_path)
         assert self._call("some-random-provider", tmp_path) is False
 
-    def test_nous_provider_recognized(self, tmp_path):
-        """nous is in the known OAuth set."""
-        _make_auth_json("nous", {"access_token": "nous_tok"}, tmp_path)
-        assert self._call("nous", tmp_path) is True
-
     def test_qwen_oauth_provider_recognized(self, tmp_path):
         """qwen-oauth is in the known OAuth set."""
         _make_auth_json("qwen-oauth", {"access_token": "qwen_tok"}, tmp_path)
@@ -264,7 +259,7 @@ def test_control_center_tab_highlight_on_open():
 
 class TestApplyOnboardingSetupUnsupportedProvider:
     """PR #323 / Issue #322: apply_onboarding_setup must not raise ValueError for
-    providers already configured via CLI (openai-codex, copilot, nous, etc.).
+    providers already configured via CLI (openai-codex, copilot, etc.).
     Instead it marks onboarding complete and returns current status.
     """
 
@@ -295,11 +290,6 @@ class TestApplyOnboardingSetupUnsupportedProvider:
     def test_copilot_does_not_raise(self):
         """apply_onboarding_setup with copilot must not raise ValueError."""
         result, _ = self._call("copilot")
-        assert result is not None
-
-    def test_nous_does_not_raise(self):
-        """apply_onboarding_setup with nous must not raise ValueError."""
-        result, _ = self._call("nous")
         assert result is not None
 
     def test_unsupported_provider_marks_onboarding_complete(self):

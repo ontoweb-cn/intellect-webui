@@ -93,6 +93,53 @@ def j(handler, payload, status: int=200, extra_headers: dict=None) -> None:
     handler.wfile.write(body)
 
 
+def login_redirect_location(parsed) -> str:
+    """Build a Location header value for redirect-to-login (subpath-safe).
+
+    Relative ``login?next=`` from ``/session/<id>`` resolves to ``/session/login``
+    per RFC 3986 (same-directory relative URL), which re-enters the session shell
+    and causes a redirect loop. Use ``../login`` when leaving a session deep-link.
+    """
+    import urllib.parse as _urlparse
+
+    from api.members import _is_session_deeplink_path
+
+    path = parsed.path or "/"
+    path_with_query = path
+    if parsed.query:
+        path_with_query += "?" + parsed.query
+    next_q = _urlparse.quote(path_with_query, safe="/")
+    prefix = "../login" if _is_session_deeplink_path(path) else "login"
+    return f"{prefix}?next={next_q}"
+
+
+def redirect(handler, location: str, status: int = 302, cookies: list[str] | None = None) -> None:
+    """Send an HTTP redirect with optional Set-Cookie headers."""
+    handler.send_response(status)
+    handler.send_header('Location', location)
+    handler.send_header('Cache-Control', 'no-store')
+    _security_headers(handler)
+    if cookies:
+        for line in cookies:
+            handler.send_header('Set-Cookie', line)
+    handler.end_headers()
+
+
+def j_with_cookies(handler, payload, status: int = 200, cookies: list[str] | None = None) -> None:
+    """JSON response with multiple Set-Cookie lines (dict extra_headers cannot)."""
+    body = _json.dumps(payload, ensure_ascii=False, indent=2).encode('utf-8')
+    handler.send_response(status)
+    handler.send_header('Content-Type', 'application/json; charset=utf-8')
+    handler.send_header('Content-Length', str(len(body)))
+    handler.send_header('Cache-Control', 'no-store')
+    _security_headers(handler)
+    if cookies:
+        for line in cookies:
+            handler.send_header('Set-Cookie', line)
+    handler.end_headers()
+    handler.wfile.write(body)
+
+
 def t(handler, payload, status: int=200, content_type: str='text/plain; charset=utf-8') -> None:
     """Send a plain text or HTML response."""
     body = payload if isinstance(payload, bytes) else str(payload).encode('utf-8')

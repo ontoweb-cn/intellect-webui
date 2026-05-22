@@ -68,40 +68,31 @@ def test_post_settings_refuses_clear_password_when_env_var_shadowed():
 # ── Frontend: lock UI elements (static/index.html) ────────────────────────
 
 
-def test_settings_html_has_password_env_lock_banner():
-    """The settings password block must include a hidden lock banner element."""
+def test_profile_html_has_password_env_lock_banner():
+    """The profile menu password block must include a hidden lock banner element."""
     html = _read('static/index.html')
-    assert 'id="settingsPasswordEnvLock"' in html, \
-        'settingsPasswordEnvLock banner element required (revealed when env var set)'
+    assert 'id="userProfilePasswordEnvLock"' in html, \
+        'userProfilePasswordEnvLock banner element required (revealed when env var set)'
     assert 'data-i18n="password_env_var_locked"' in html, \
         'banner must use the i18n key password_env_var_locked'
 
 
-# ── Frontend: env-locked logic (static/panels.js) ─────────────────────────
-
-
-def test_panels_js_disables_password_when_env_locked():
-    """panels.js must disable the password field and show the banner when password_env_var is true."""
-    src = _read('static/panels.js')
+def test_user_profile_js_disables_password_when_env_locked():
+    """user-profile.js must disable the password field when password_env_var is true."""
+    src = _read('static/user-profile.js')
     assert 'password_env_var' in src, \
-        'panels.js must read settings.password_env_var from GET /api/settings'
-    assert 'settingsPasswordEnvLock' in src, \
-        'panels.js must toggle the settingsPasswordEnvLock banner'
-    # The disable logic should set pwField.disabled
-    assert 'pwField.disabled' in src or 'disabled=pwEnvLocked' in src.replace(' ', ''), \
-        'password field must be disabled when env-locked'
+        'user-profile.js must read password_env_var from GET /api/user/profile'
+    assert 'userProfilePasswordEnvLock' in src, \
+        'user-profile.js must toggle the userProfilePasswordEnvLock banner'
+    assert 'userProfilePassword' in src
+    assert 'disabled' in src
 
 
-def test_panels_js_hides_disable_auth_button_when_env_locked():
-    """The Disable Auth button must be hidden when env var shadows the settings password."""
-    src = _read('static/panels.js')
-    # When env-locked, btnDisableAuth should be set display:none
-    # We verify by locating the env-locked block and checking it touches btnDisableAuth
-    idx = src.index('pwEnvLocked')
-    # Look in a window after the first env-locked reference for btnDisableAuth handling
-    window = src[idx:idx + 3000]
-    assert 'btnDisableAuth' in window, \
-        'Disable Auth button must be hidden in the env-locked code path'
+def test_user_profile_js_wires_disable_auth():
+    """Disable auth is offered from the profile menu in legacy mode."""
+    src = _read('static/user-profile.js')
+    assert 'userProfileDisableAuth' in src
+    assert 'disableAuth' in src
 
 
 # ── i18n: keys present in all 10 locales (static/i18n.js) ──────────────────

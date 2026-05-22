@@ -2,17 +2,28 @@ async function api(path,opts={}){
   // Strip leading slash so URL resolves relative to location.href (supports subpath mounts)
   const rel = path.startsWith('/') ? path.slice(1) : path;
   const url=new URL(rel,document.baseURI||location.href);
+  const headers={...(opts.headers||{})};
+  if(!headers['Content-Type']&&!headers['content-type'])headers['Content-Type']='application/json';
+  const teamId=typeof getWebuiActiveTeamId==='function'?getWebuiActiveTeamId():'';
+  if(teamId&&!headers['X-Intellect-Team'])headers['X-Intellect-Team']=teamId;
+  const fetchOpts={...opts,headers};
   // Retry up to 2 times on network errors (e.g. stale keep-alive after long idle).
   // Server errors (4xx/5xx) are NOT retried — only connection failures.
   let lastErr;
   for(let attempt=0;attempt<3;attempt++){
     try{
-      const res=await fetch(url.href,{credentials:'include',headers:{'Content-Type':'application/json'},...opts});
+      const res=await fetch(url.href,{credentials:'include',...fetchOpts});
       if(!res.ok){
         // 401 means the auth session expired. Redirect to login so the user can
         // re-authenticate. This is especially important for iOS PWA (standalone mode)
         // and for subpath mounts like /intellect/, where /login escapes to the site root.
-        if(res.status===401){window.location.href='login?next='+encodeURIComponent(window.location.pathname+window.location.search);return;}
+        if(res.status===401){
+          if(!/\/login(?:\?|$)/.test(window.location.pathname||'')){
+            if(typeof redirectToMemberLogin==='function') redirectToMemberLogin();
+            else window.location.href='login?next='+encodeURIComponent(window.location.pathname+window.location.search);
+          }
+          return;
+        }
         const text=await res.text();
         // Parse JSON error body and surface the human-readable message,
         // rather than showing raw JSON like {"error":"Profile 'x' does not exist."}

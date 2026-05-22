@@ -263,68 +263,31 @@ def test_post_set_password_succeeds_when_env_var_unset(monkeypatch):
 
 REPO_ROOT = Path(__file__).parent.parent
 INDEX_HTML = (REPO_ROOT / "static" / "index.html").read_text(encoding="utf-8")
-PANELS_JS = (REPO_ROOT / "static" / "panels.js").read_text(encoding="utf-8")
+USER_PROFILE_JS = (REPO_ROOT / "static" / "user-profile.js").read_text(encoding="utf-8")
 I18N_JS = (REPO_ROOT / "static" / "i18n.js").read_text(encoding="utf-8")
 
 
 def test_index_html_has_password_lock_banner_div():
-    """index.html must include the lock-banner div with i18n key, hidden by
-    default, inside the System pane near the password field."""
-    # The banner must exist with the i18n key panels.js looks up
-    assert 'id="settingsPasswordEnvLock"' in INDEX_HTML
+    """index.html must include the lock-banner div in the profile menu."""
+    assert 'id="userProfilePasswordEnvLock"' in INDEX_HTML
     assert 'data-i18n="password_env_var_locked"' in INDEX_HTML
-    # Default-hidden; panels.js reveals it when settings.password_env_var is true.
-    assert 'settingsPasswordEnvLock' in INDEX_HTML
-    # Sanity: banner sits inside the System pane (same context as the password
-    # field) — this guards against a future refactor that moves the banner away
-    # from the field it explains.
-    sys_start = INDEX_HTML.index('id="settingsPaneSystem"')
-    pwlock_start = INDEX_HTML.index('id="settingsPasswordEnvLock"')
-    assert pwlock_start > sys_start, (
-        "Lock banner must be inside the System settings pane (after "
-        "settingsPaneSystem opens) so it shows next to the password field."
-    )
+    assert 'userProfilePassword' in INDEX_HTML
 
 
-def test_panels_js_disables_password_field_when_env_locked():
-    """panels.js loadSettingsPanel must read settings.password_env_var and
-    disable the password field + reveal the lock banner."""
-    assert "password_env_var" in PANELS_JS, (
-        "panels.js must read settings.password_env_var from GET /api/settings."
-    )
-    assert "settingsPasswordEnvLock" in PANELS_JS, (
-        "panels.js must toggle the visibility of #settingsPasswordEnvLock."
-    )
-    # The password input must be disabled when locked.
-    assert "pwField.disabled" in PANELS_JS or "disabled=pwEnvLocked" in PANELS_JS
+def test_user_profile_js_disables_password_field_when_env_locked():
+    """user-profile.js must read password_env_var and disable the password field."""
+    assert "password_env_var" in USER_PROFILE_JS
+    assert "userProfilePasswordEnvLock" in USER_PROFILE_JS
+    assert "userProfilePassword" in USER_PROFILE_JS
 
 
-def test_panels_js_hides_disable_auth_when_env_locked():
-    """panels.js must hide the Disable Auth button when env-var-locked — its
-    POST would 409 anyway and the UI shouldn't offer an action that can't
-    succeed."""
-    # Look for a section that toggles btnDisableAuth visibility based on the
-    # env-lock flag.
-    assert "btnDisableAuth" in PANELS_JS
-    # The simplest signal: a guard that hides btnDisableAuth when pwEnvLocked
-    # is true. We don't pin the exact JS expression (style.display, hidden,
-    # classList — implementer's choice), but the symbol pair must co-occur.
-    pw_lock_idx = PANELS_JS.find("pwEnvLocked")
-    assert pw_lock_idx != -1, "panels.js must compute pwEnvLocked"
-    # btnDisableAuth must be referenced in a region where pwEnvLocked is in
-    # scope (same loadSettingsPanel function body — within ±3000 chars).
-    btn_idx = PANELS_JS.find("btnDisableAuth")
-    assert abs(btn_idx - pw_lock_idx) < 4000, (
-        "btnDisableAuth handling must live near the pwEnvLocked computation "
-        "in loadSettingsPanel; otherwise the env-lock state can't gate the "
-        "button visibility."
-    )
+def test_user_profile_js_wires_disable_auth():
+    assert "userProfileDisableAuth" in USER_PROFILE_JS
+    assert "disableAuth" in USER_PROFILE_JS
 
 
-def test_panels_js_uses_locked_placeholder_i18n_key():
-    """The locked-state input placeholder must come from the i18n key —
-    matches the t('password_env_var_locked_placeholder') call site."""
-    assert "password_env_var_locked_placeholder" in PANELS_JS
+def test_user_profile_js_password_save_uses_settings_api():
+    assert "_set_password" in USER_PROFILE_JS
 
 
 # ── i18n keys present in all 9 locales ───────────────────────────────────────

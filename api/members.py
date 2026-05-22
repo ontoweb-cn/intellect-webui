@@ -1,0 +1,1413 @@
+"""WebUI-native members/teams API (embeds intellect-agent membership stack).
+
+Routes mirror ``intellect_cli.dashboard_members_api`` but run on the WebUI
+``http.server`` handler. OAuth callbacks and member sessions use the same
+cookies and ``{INTELLECT_HOME}/.member-sessions`` files as the agent dashboard
+— no HTTP proxy to port 9009.
+"""
+
+from __future__ import annotations
+
+import http.cookies
+import json
+import logging
+import os
+import threading
+from types import SimpleNamespace
+from typing import Any, Optional
+from urllib.parse import parse_qs, urlparse
+
+from api.helpers import bad, j_with_cookies, login_redirect_location, redirect, read_body
+from api.helpers import j as json_response
+
+logger = logging.getLogger(__name__)
+
+_TEAM_HEADER = "X-Intellect-Team"
+_TOKEN_PREFIX = "imt_"
+_COOKIE_PATH = "/"
+
+_tls = threading.local()
+
+_MEMBER_PUBLIC_PREFIXES = (
+    "/api/members/status",
+    "/api/members/oauth/",
+    "/api/members/redeem",
+)
+
+_MEMBER_PUBLIC_EXACT = frozenset({
+    "/api/members/oauth/providers",
+})
+
+
+class _WebUIRequest:
+    """Minimal request adapter for agent.members_oauth callback_base_url()."""
+
+    def __init__(self, handler, parsed) -> None:
+        self._handler = handler
+        self._parsed = parsed
+        self.headers = handler.headers
+        self.client = SimpleNamespace(host=(handler.client_address or ("127.0.0.1", 0))[0])
+        self.app = SimpleNamespace(state=SimpleNamespace(url_prefix="", bound_host="127.0.0.1"))
+        host = (handler.headers.get("Host") or "127.0.0.1:9119").split(",")[0].strip()
+        scheme = "https" if handler.headers.get("X-Forwarded-Proto", "").strip().lower() == "https" else "http"
+        self.url = SimpleNamespace(scheme=scheme, netloc=host)
+
+    @property
+    def query_params(self) -> SimpleNamespace:
+        raw = parse_qs(self._parsed.query or "", keep_blank_values=True)
+
+        class _QP:
+            def get(self, key: str, default=None):
+                vals = raw.get(key)
+                if not vals:
+                    return default
+                return vals[0]
+
+        return _QP()
+
+    @property
+    def cookies(self) -> dict[str, str]:
+        out: dict[str, str] = {}
+        header = self.headers.get("Cookie", "")
+        if not header:
+            return out
+        jar = http.cookies.SimpleCookie()
+        try:
+            jar.load(header)
+        except http.cookies.CookieError:
+            return out
+        for key in jar:
+            out[key] = jar[key].value
+        return out
+
+
+def agent_membership_available() -> bool:
+    try:
+        from api.config import _INTELLECT_FOUND
+
+        if not _INTELLECT_FOUND:
+            return False
+        from agent.membership import MembershipStore  # noqa: F401
+
+        return True
+    except Exception:
+        return False
+
+
+def load_members_config() -> dict[str, Any]:
+    """Public config loader for auth/login integration."""
+    return _load_config()
+
+
+def member_session_cookie_lines(member_id: str) -> list[str]:
+    """Cookie lines for a new member browser session."""
+    from agent.members_oauth import get_oauth_config
+
+    config = _load_config()
+    oauth_cfg = get_oauth_config(config)
+    ttl = float(oauth_cfg.get("session_ttl_hours") or 168)
+    return _session_cookie_lines(member_id, ttl_hours=ttl)
+
+
+def is_loopback_client(handler) -> bool:
+    from api.auth import is_loopback_client as _loopback
+
+    return _loopback(handler)
+
+
+def _load_config() -> dict[str, Any]:
+    from intellect_cli.config import load_config
+
+    return load_config()
+
+
+def _store():
+    from agent.membership import MembershipStore
+
+    return MembershipStore()
+
+
+def _webui_return_to(path: Optional[str]) -> str:
+    from agent.members_oauth import sanitize_return_to
+
+    raw = sanitize_return_to(path)
+    if raw in ("/chat", "/members", "/teams"):
+        return "/"
+    return raw
+
+
+def _morsel(name: str, value: str, *, max_age: int | None = None) -> str:
+    c = http.cookies.SimpleCookie()
+    c[name] = value
+    c[name]["path"] = _COOKIE_PATH
+    c[name]["httponly"] = True
+    c[name]["samesite"] = "Lax"
+    if max_age is not None:
+        c[name]["max-age"] = str(max_age)
+    return c.output(header="").strip()
+
+
+def _request_bound_host() -> str:
+    return "127.0.0.1"
+
+
+def _request_client_host(handler) -> str:
+    return (handler.client_address or ("127.0.0.1", 0))[0]
+
+
+_OAUTH_CALLBACK_SUFFIX = "/api/members/oauth/callback"
+
+
+def _normalize_callback_base_url(raw: str) -> str:
+    """Strip trailing slash and accidental full callback path from config."""
+    base = str(raw or "").strip().rstrip("/")
+    lower = base.lower()
+    suffix = _OAUTH_CALLBACK_SUFFIX.lower()
+    if lower.endswith(suffix):
+        base = base[: -len(_OAUTH_CALLBACK_SUFFIX)].rstrip("/")
+    return base
+
+
+def _host_port_pair(host_or_url: str) -> tuple[str, int | None]:
+    from urllib.parse import urlparse
+
+    raw = str(host_or_url or "").strip()
+    if not raw:
+        return "", None
+    if "://" in raw:
+        parsed = urlparse(raw)
+        host = (parsed.hostname or "").lower()
+        return host, parsed.port
+    if raw.startswith("[") and "]" in raw:
+        host = raw[1 : raw.index("]")].lower()
+        rest = raw[raw.index("]") + 1 :]
+        if rest.startswith(":"):
+            port_s = rest[1:].split(",")[0].strip()
+            return host, int(port_s) if port_s.isdigit() else None
+        return host, None
+    if ":" in raw:
+        host, port_s = raw.rsplit(":", 1)
+        return host.lower(), int(port_s) if port_s.isdigit() else None
+    return raw.lower(), None
+
+
+def _canonical_loopback_netloc(host_header: str) -> str:
+    """Normalize loopback Host for OAuth redirect_uri (Gitee treats localhost ≠ 127.0.0.1)."""
+    host = (host_header or "localhost:9119").split(",")[0].strip()
+    h, port = _host_port_pair(host)
+    if h in {"127.0.0.1", "::1"}:
+        h = "localhost"
+    return f"{h}:{port}" if port else h
+
+
+def _request_public_base(handler, parsed) -> str:
+    req = _WebUIRequest(handler, parsed)
+    return f"{req.url.scheme}://{_canonical_loopback_netloc(handler.headers.get('Host') or '')}".rstrip("/")
+
+
+def webui_oauth_callback_uri(config: dict[str, Any], handler, parsed) -> str:
+    """OAuth redirect_uri for WebUI (normalizes callback_base_url misconfiguration)."""
+    from agent.members_oauth import callback_base_url, get_oauth_config
+
+    from api.auth import is_loopback_client
+
+    if is_loopback_client(handler):
+        return f"{_request_public_base(handler, parsed)}{_OAUTH_CALLBACK_SUFFIX}"
+
+    oauth = get_oauth_config(config)
+    override = _normalize_callback_base_url(str(oauth.get("callback_base_url") or ""))
+    if override:
+        return f"{override.rstrip('/')}{_OAUTH_CALLBACK_SUFFIX}"
+
+    req = _WebUIRequest(handler, parsed)
+    base = callback_base_url(config, req)
+    return f"{str(base).rstrip('/')}{_OAUTH_CALLBACK_SUFFIX}"
+
+
+def _oauth_status_fields(handler, parsed, config: dict[str, Any]) -> dict[str, Any]:
+    from agent.members_oauth import (
+        dashboard_member_login_required,
+        get_oauth_config,
+        is_oauth_enabled,
+        is_trusted_header_enabled,
+        list_enabled_providers,
+        oauth_require_for_dashboard,
+    )
+
+    oauth_on = is_oauth_enabled(config)
+    oauth_cfg = get_oauth_config(config)
+    required = oauth_require_for_dashboard(
+        config,
+        bound_host=_request_bound_host(),
+        client_host=_request_client_host(handler),
+    )
+    members_on = dashboard_member_login_required(config)
+    picker_allowed = (
+        bool(oauth_cfg.get("allow_picker_on_localhost", False))
+        and not members_on
+        and not required
+    )
+    fields = {
+        "oauth_enabled": oauth_on,
+        "oauth_required": required,
+        "member_login_required": members_on,
+        "allow_picker_on_localhost": picker_allowed,
+        "trusted_header_enabled": is_trusted_header_enabled(config),
+        "oauth_providers": list_enabled_providers(config) if oauth_on else [],
+    }
+    if oauth_on:
+        fields["oauth_callback_uri"] = webui_oauth_callback_uri(config, handler, parsed)
+    return fields
+
+
+def _try_resolve_trusted_header_member(handler, config: dict[str, Any]) -> Optional[str]:
+    from agent.members_oauth import (
+        OAuthError,
+        OAuthMemberNotLinkedError,
+        get_trusted_header_config,
+        is_trusted_header_enabled,
+        resolve_trusted_header_member,
+        trusted_header_upstream_allowed,
+    )
+
+    if not is_trusted_header_enabled(config):
+        return None
+    th_cfg = get_trusted_header_config(config)
+    if not trusted_header_upstream_allowed(th_cfg, client_host=_request_client_host(handler)):
+        return None
+    header_name = str(th_cfg.get("header") or "X-Forwarded-User").strip()
+    if not header_name:
+        return None
+    raw = handler.headers.get(header_name, "").strip()
+    if not raw:
+        return None
+    store = _store()
+    try:
+        return resolve_trusted_header_member(header_value=raw, config=config, store=store)
+    except OAuthMemberNotLinkedError:
+        return None
+    except OAuthError as exc:
+        logger.debug("trusted header auth rejected: %s", exc)
+        return None
+    finally:
+        store.close()
+
+
+def resolve_member_id(handler, parsed) -> Optional[str]:
+    if not agent_membership_available():
+        return None
+    from agent.member_session import member_session_cookie_name, resolve_member_session
+    from agent.members_oauth import is_oauth_enabled, oauth_require_for_dashboard
+    from agent.dashboard_session import member_cookie_name
+    from agent.membership import validate_member_id
+
+    config = _load_config()
+    req = _WebUIRequest(handler, parsed)
+    session_id = req.cookies.get(member_session_cookie_name(), "").strip()
+    if session_id:
+        data = resolve_member_session(session_id)
+        if data:
+            try:
+                return validate_member_id(str(data["member_id"]))
+            except ValueError:
+                pass
+
+    auth = handler.headers.get("Authorization", "")
+    if auth.startswith("Bearer "):
+        raw = auth[7:].strip()
+        if raw.startswith(_TOKEN_PREFIX):
+            store = _store()
+            try:
+                return store.resolve_api_token(raw)
+            finally:
+                store.close()
+
+    trusted = _try_resolve_trusted_header_member(handler, config)
+    if trusted:
+        return trusted
+
+    if oauth_require_for_dashboard(
+        config,
+        bound_host=_request_bound_host(),
+        client_host=_request_client_host(handler),
+    ) and is_oauth_enabled(config):
+        return None
+
+    cookie = req.cookies.get(member_cookie_name(), "").strip()
+    if cookie:
+        try:
+            return validate_member_id(cookie)
+        except ValueError:
+            pass
+    # Do not fall back to read_dashboard_session() here. That file is a single
+    # global slot (last localhost picker / OAuth login) and breaks per-request
+    # member isolation when multiple clients or sequential test logins share one
+    # WebUI process. Identity must come from this request's cookies/headers only.
+    return None
+
+
+def resolve_team_id(handler, parsed, *, member_id: Optional[str] = None) -> Optional[str]:
+    from agent.dashboard_session import team_cookie_name
+    from agent.membership import validate_team_id
+
+    header = handler.headers.get(_TEAM_HEADER, "").strip()
+    if header:
+        try:
+            tid = validate_team_id(header)
+        except ValueError:
+            return None
+        if member_id and not _member_has_team(member_id, tid):
+            return None
+        return tid
+    req = _WebUIRequest(handler, parsed)
+    cookie = req.cookies.get(team_cookie_name(), "").strip()
+    if cookie:
+        try:
+            tid = validate_team_id(cookie)
+        except ValueError:
+            return None
+        if member_id and not _member_has_team(member_id, tid):
+            return None
+        return tid
+    return None
+
+
+def _member_has_team(member_id: str, team_id: str) -> bool:
+    store = _store()
+    try:
+        m = store.get_membership(team_id, member_id)
+        return bool(m and m.get("status") == "active")
+    finally:
+        store.close()
+
+
+def _session_cookie_lines(
+    member_id: str,
+    *,
+    provider_id: str = "",
+    external_id: str = "",
+    ttl_hours: float = 168,
+) -> list[str]:
+    from agent.dashboard_session import member_cookie_name, write_dashboard_session
+    from agent.member_session import create_member_session, member_session_cookie_name
+
+    write_dashboard_session(member_id)
+    session_id = create_member_session(
+        member_id,
+        provider_id=provider_id,
+        external_id=external_id,
+        ttl_hours=ttl_hours,
+    )
+    max_age = int(max(float(ttl_hours), 0.01) * 3600)
+    lines = [
+        _morsel(member_cookie_name(), member_id, max_age=60 * 60 * 24 * 365),
+        _morsel(member_session_cookie_name(), session_id, max_age=max_age),
+    ]
+    return lines
+
+
+def _clear_session_cookie_lines(handler) -> list[str]:
+    from agent.dashboard_session import clear_dashboard_session, member_cookie_name, team_cookie_name
+    from agent.member_session import delete_member_session, member_session_cookie_name
+
+    clear_dashboard_session()
+    req = _WebUIRequest(handler, urlparse(handler.path))
+    sid = req.cookies.get(member_session_cookie_name(), "").strip()
+    if sid:
+        delete_member_session(sid)
+    expired = "Max-Age=0"
+    return [
+        f"{member_cookie_name()}=; Path={_COOKIE_PATH}; HttpOnly; SameSite=Lax; {expired}",
+        f"{member_session_cookie_name()}=; Path={_COOKIE_PATH}; HttpOnly; SameSite=Lax; {expired}",
+        f"{team_cookie_name()}=; Path={_COOKIE_PATH}; HttpOnly; SameSite=Lax; {expired}",
+    ]
+
+
+def _team_cookie_line(team_id: str) -> str:
+    from agent.dashboard_session import team_cookie_name
+
+    return _morsel(team_cookie_name(), team_id, max_age=60 * 60 * 24 * 365)
+
+
+def bind_request_member_context(handler, parsed) -> None:
+    """Resolve member/team for this HTTP request (thread-local)."""
+    _tls.member_id = None
+    _tls.team_id = None
+    _tls.runtime_context = None
+    _tls.session_scope = None
+    if not agent_membership_available():
+        return
+    from agent.membership import is_members_enabled, is_teams_enabled
+    from agent.members_team import TeamRequiredError, resolve_member_team_id
+    from agent.runtime_context import RuntimeContext, resolve_effective_member_id
+
+    config = _load_config()
+    if not is_members_enabled(config):
+        return
+    mid = resolve_member_id(handler, parsed)
+    tid = resolve_team_id(handler, parsed, member_id=mid) if mid else None
+    if tid is None and mid and is_teams_enabled(config):
+        store = _store()
+        try:
+            tid = resolve_member_team_id(mid, config, store=store, for_dashboard=True)
+        except TeamRequiredError:
+            tid = None
+        finally:
+            store.close()
+    member_resolved = resolve_effective_member_id(config=config, explicit_member_id=mid) if mid else None
+    ctx = RuntimeContext(member_id=member_resolved, team_id=tid)
+    _tls.member_id = mid
+    _tls.team_id = tid
+    _tls.runtime_context = ctx
+    try:
+        from agent.membership import is_members_enabled
+        from agent.session_visibility import SessionListScope, resolve_session_list_scope
+
+        if is_members_enabled(config):
+            store = _store()
+            try:
+                _tls.session_scope = resolve_session_list_scope(
+                    config=config,
+                    store=store,
+                    actor_member_id=mid,
+                    active_team_id=tid,
+                )
+            finally:
+                store.close()
+        else:
+            _tls.session_scope = SessionListScope(unrestricted=True)
+    except ImportError:
+        pass
+
+
+def get_request_session_scope():
+    return getattr(_tls, "session_scope", None)
+
+
+def clear_request_member_context() -> None:
+    _tls.member_id = None
+    _tls.team_id = None
+    _tls.runtime_context = None
+    _tls.session_scope = None
+
+
+def get_bound_runtime_context():
+    return getattr(_tls, "runtime_context", None)
+
+
+def push_member_runtime_env() -> dict[str, Optional[str]]:
+    """Apply INTELLECT_MEMBER/TEAM for agent runs; returns prior env snapshot."""
+    ctx = get_bound_runtime_context()
+    old = {
+        "INTELLECT_MEMBER": os.environ.get("INTELLECT_MEMBER"),
+        "INTELLECT_TEAM": os.environ.get("INTELLECT_TEAM"),
+    }
+    if not ctx or not ctx.member_id:
+        return old
+    os.environ["INTELLECT_MEMBER"] = str(ctx.member_id)
+    if ctx.team_id:
+        os.environ["INTELLECT_TEAM"] = str(ctx.team_id)
+    else:
+        os.environ.pop("INTELLECT_TEAM", None)
+    return old
+
+
+def pop_member_runtime_env(snapshot: dict[str, Optional[str]]) -> None:
+    for key, val in snapshot.items():
+        if val is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = val
+
+
+def _member_public_path(path: str, method: str) -> bool:
+    if path in _MEMBER_PUBLIC_EXACT:
+        return True
+    if method == "GET" and path.startswith("/api/members/oauth/"):
+        return True
+    if path == "/api/members/status":
+        return True
+    if path == "/api/members/redeem" and method == "POST":
+        return True
+    if path == "/api/members/session" and method in ("POST", "DELETE"):
+        return True
+    return False
+
+
+def member_access_required(handler, parsed) -> bool:
+    """True when an authenticated member must be present for this request."""
+    if not agent_membership_available():
+        return False
+    from agent.membership import is_members_enabled
+    from agent.members_oauth import oauth_require_for_dashboard
+
+    config = _load_config()
+    if not is_members_enabled(config):
+        return False
+    if _member_public_path(parsed.path, handler.command):
+        return False
+    if parsed.path.startswith("/api/members") or parsed.path.startswith("/api/teams"):
+        return parsed.path not in ("/api/members/status",) and not parsed.path.startswith(
+            "/api/members/oauth/"
+        )
+    if not oauth_require_for_dashboard(
+        config,
+        bound_host=_request_bound_host(),
+        client_host=_request_client_host(handler),
+    ):
+        return False
+    if parsed.path.startswith("/static/") or parsed.path.startswith("/session/static/"):
+        return False
+    if parsed.path in ("/", "/index.html", "/login", "/health", "/favicon.ico", "/sw.js"):
+        return False
+    if parsed.path.startswith("/session/") and handler.command == "GET":
+        return False
+    if parsed.path.startswith("/api/auth/"):
+        return False
+    if parsed.path.startswith("/api/onboarding/"):
+        return False
+    if not parsed.path.startswith("/api/"):
+        return False
+    return True
+
+
+def _is_session_deeplink_path(path: str) -> bool:
+    """True for GET /session/<session_id> app-shell routes (not static/manifest)."""
+    if not path or not path.startswith("/session/"):
+        return False
+    tail = path[len("/session/") :].split("?", 1)[0].strip("/")
+    if not tail:
+        return False
+    if tail in ("login", "manifest.json", "manifest.webmanifest"):
+        return False
+    if tail.startswith("static/"):
+        return False
+    return "/" not in tail
+
+
+def check_member_access(handler, parsed) -> bool:
+    """Gate API when member OAuth is required. Returns False if response sent."""
+    if (
+        handler.command == "GET"
+        and _is_session_deeplink_path(parsed.path or "")
+        and agent_membership_available()
+    ):
+        from agent.membership import is_members_enabled
+
+        if is_members_enabled(_load_config()) and not resolve_member_id(handler, parsed):
+            redirect(handler, login_redirect_location(parsed))
+            return False
+
+    if not member_access_required(handler, parsed):
+        return True
+    if resolve_member_id(handler, parsed):
+        return True
+    if parsed.path.startswith("/api/"):
+        json_response(handler, {"error": "Member login required"}, status=401)
+    else:
+        redirect(handler, login_redirect_location(parsed))
+    return False
+
+
+def _actor_capabilities(store, member_id: str) -> dict[str, bool]:
+    from agent.membership import Action, Resource, authorize
+
+    profile_admin = authorize(store=store, actor_member_id=member_id, action=Action.MEMBER_INVITE)
+    return {
+        "profile_admin": profile_admin,
+        "can_invite": profile_admin,
+        "can_create_team": authorize(
+            store=store, actor_member_id=member_id, action=Action.TEAM_CREATE
+        ),
+        "can_manage_tokens": True,
+    }
+
+
+def _member_public(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "display_name": row.get("display_name"),
+        "status": row.get("status"),
+        "profile_role": row.get("profile_role"),
+    }
+
+
+def _membership_team_public(row: dict[str, Any], *, actor: str, store) -> dict[str, Any]:
+    from agent.membership import Action, Resource, authorize, validate_team_id
+
+    tid = validate_team_id(str(row.get("id") or row.get("team_id")))
+    role = str(row.get("role") or "member")
+    status = str(row.get("membership_status") or row.get("status") or "active")
+    is_team_admin = role == "team_admin" or authorize(
+        store=store,
+        actor_member_id=actor,
+        action=Action.TEAM_APPROVE_JOIN,
+        resource=Resource(scope="team", id=tid),
+    )
+    return {
+        "id": tid,
+        "display_name": row.get("display_name"),
+        "team_status": row.get("team_status"),
+        "role": role,
+        "status": status,
+        "is_team_admin": is_team_admin,
+    }
+
+
+def get_status(handler, parsed) -> dict[str, Any]:
+    from agent.members_team import member_requires_team_selection
+    from agent.membership import is_members_enabled, is_teams_enabled, members_mode
+
+    config = _load_config()
+    enabled = is_members_enabled(config)
+    teams = is_teams_enabled(config)
+    actor = resolve_member_id(handler, parsed) if enabled else None
+    payload: dict[str, Any] = {
+        "enabled": enabled,
+        "teams_enabled": teams,
+        "mode": members_mode(config),
+        "actor_member_id": actor,
+        "active_team_id": resolve_team_id(handler, parsed, member_id=actor) if actor else None,
+        "agent_available": agent_membership_available(),
+    }
+    if enabled:
+        payload.update(_oauth_status_fields(handler, parsed, config))
+    if actor:
+        store = _store()
+        try:
+            payload["capabilities"] = _actor_capabilities(store, actor)
+            if teams:
+                payload["requires_team_selection"] = member_requires_team_selection(
+                    actor, config, store=store
+                )
+                explicit_tid = resolve_team_id(handler, parsed, member_id=actor)
+                if payload["requires_team_selection"] and not explicit_tid:
+                    payload["active_team_id"] = None
+        finally:
+            store.close()
+    elif teams:
+        payload["requires_team_selection"] = False
+    return payload
+
+
+def handle_get(handler, parsed) -> bool:
+    if not parsed.path.startswith("/api/members") and not parsed.path.startswith("/api/teams"):
+        return False
+    if not agent_membership_available():
+        if parsed.path == "/api/members/status":
+            json_response(
+                handler,
+                {
+                    "enabled": False,
+                    "teams_enabled": False,
+                    "mode": "legacy",
+                    "actor_member_id": None,
+                    "active_team_id": None,
+                    "agent_available": False,
+                },
+            )
+            return True
+        return bad(handler, "Members feature requires intellect-agent", status=503)
+
+    path = parsed.path
+
+    if path == "/api/members/status":
+        json_response(handler, get_status(handler, parsed))
+        return True
+
+    if path == "/api/members/oauth/providers":
+        from agent.members_oauth import list_enabled_providers
+        from agent.membership import is_members_enabled
+
+        config = _load_config()
+        if not is_members_enabled(config):
+            return bad(handler, "Members feature is disabled", status=404)
+        json_response(handler, {"providers": list_enabled_providers(config)})
+        return True
+
+    if path == "/api/members/oauth/authorize":
+        return _handle_oauth_authorize(handler, parsed)
+
+    if path == "/api/members/oauth/callback":
+        return _handle_oauth_callback(handler, parsed)
+
+    if path == "/api/members":
+        from agent.membership import is_members_enabled
+
+        config = _load_config()
+        if not is_members_enabled(config):
+            return bad(handler, "Members feature is disabled", status=404)
+        store = _store()
+        try:
+            rows = store.list_members()
+            json_response(handler, {"members": [_member_public(r) for r in rows]})
+        finally:
+            store.close()
+        return True
+
+    if path == "/api/members/me/identities":
+        return _require_actor(handler, parsed, _get_identities)
+
+    if path == "/api/members/tokens":
+        return _require_actor(handler, parsed, _get_tokens)
+
+    if path == "/api/members/me/teams":
+        return _require_actor(handler, parsed, _get_me_teams)
+
+    if path.startswith("/api/teams/") and path.count("/") >= 3:
+        parts = path.strip("/").split("/")
+        if len(parts) == 3 and parts[0] == "api" and parts[1] == "teams":
+            return _require_actor(handler, parsed, lambda h, p, a: _get_team_detail(h, p, a, parts[2]))
+
+    if path == "/api/teams":
+        return _require_actor(handler, parsed, _get_teams_list)
+
+    return False
+
+
+def handle_post(handler, parsed) -> bool:
+    if not parsed.path.startswith("/api/members") and not parsed.path.startswith("/api/teams"):
+        return False
+    if not agent_membership_available():
+        return bad(handler, "Members feature requires intellect-agent", status=503)
+
+    path = parsed.path
+    body = _read_json(handler)
+
+    if path == "/api/members/session":
+        return _post_session(handler, parsed, body)
+    if path == "/api/members/oauth/logout":
+        return _post_oauth_logout(handler)
+    if path == "/api/members/invites":
+        return _require_actor(handler, parsed, lambda h, p, a: _post_invite(h, p, a, body))
+    if path == "/api/members/redeem":
+        return _post_redeem(handler, body)
+    if path == "/api/members/tokens":
+        return _require_actor(handler, parsed, lambda h, p, a: _post_token(h, p, a, body))
+    if path == "/api/members/me/identities/link":
+        return _require_actor(handler, parsed, lambda h, p, a: _post_identity_link(h, p, a, body))
+    if path == "/api/members/active-team":
+        return _require_actor(handler, parsed, lambda h, p, a: _post_active_team(h, p, a, body))
+    if path == "/api/teams":
+        return _require_actor(handler, parsed, lambda h, p, a: _post_team_create(h, p, a, body))
+
+    if path.startswith("/api/teams/"):
+        parts = path.strip("/").split("/")
+        if len(parts) == 4 and parts[3] == "join":
+            return _require_actor(
+                handler, parsed, lambda h, p, a: _post_team_join(h, p, a, parts[2])
+            )
+        if len(parts) == 4 and parts[3] == "approve":
+            return _require_actor(
+                handler, parsed, lambda h, p, a: _post_team_approve(h, p, a, parts[2], body)
+            )
+        if len(parts) == 4 and parts[3] == "reject":
+            return _require_actor(
+                handler, parsed, lambda h, p, a: _post_team_reject(h, p, a, parts[2], body)
+            )
+
+    return False
+
+
+def handle_delete(handler, parsed) -> bool:
+    if not parsed.path.startswith("/api/members"):
+        return False
+    if not agent_membership_available():
+        return bad(handler, "Members feature requires intellect-agent", status=503)
+
+    path = parsed.path
+
+    if path == "/api/members/session":
+        j_with_cookies(handler, {"ok": True}, cookies=_clear_session_cookie_lines(handler))
+        return True
+
+    if path == "/api/members/active-team":
+        from agent.dashboard_session import team_cookie_name
+        from agent.membership import is_teams_enabled
+
+        config = _load_config()
+        if not is_teams_enabled(config):
+            return bad(handler, "Teams feature is disabled", status=404)
+        actor = resolve_member_id(handler, parsed)
+        if not actor:
+            return bad(handler, "Member login required", status=401)
+        expired = f"{team_cookie_name()}=; Path={_COOKIE_PATH}; HttpOnly; SameSite=Lax; Max-Age=0"
+        j_with_cookies(handler, {"ok": True}, cookies=[expired])
+        return True
+
+    if path.startswith("/api/members/me/identities/"):
+        parts = path[len("/api/members/me/identities/") :].strip("/").split("/", 1)
+        if len(parts) == 2:
+            return _require_actor(
+                handler,
+                parsed,
+                lambda h, p, a: _delete_identity(h, p, a, parts[0], parts[1]),
+            )
+
+    if path.startswith("/api/members/tokens/"):
+        token_id = path[len("/api/members/tokens/") :].strip("/")
+        if token_id:
+            return _require_actor(
+                handler, parsed, lambda h, p, a: _delete_token(h, p, a, token_id)
+            )
+
+    return False
+
+
+def _read_json(handler) -> dict[str, Any]:
+    try:
+        data = read_body(handler)
+        return data if isinstance(data, dict) else {}
+    except (json.JSONDecodeError, ValueError):
+        return {}
+
+
+def _require_actor(handler, parsed, fn) -> bool:
+    actor = resolve_member_id(handler, parsed)
+    if not actor:
+        return bad(handler, "Member login required", status=401)
+    fn(handler, parsed, actor)
+    return True
+
+
+def _handle_oauth_authorize(handler, parsed) -> bool:
+    from agent.members_oauth import OAuthError, build_oauth_authorize_url, is_oauth_enabled
+    from agent.members_oauth import sanitize_return_to
+
+    config = _load_config()
+    if not is_oauth_enabled(config):
+        return bad(handler, "Member OAuth is disabled", status=404)
+    req = _WebUIRequest(handler, parsed)
+    provider_id = str(req.query_params.get("provider") or "").strip()
+    if not provider_id:
+        return bad(handler, "Missing provider query parameter")
+    invite = str(req.query_params.get("invite") or "").strip() or None
+    return_to = _webui_return_to(req.query_params.get("return_to"))
+    redeem_member_id = str(req.query_params.get("member_id") or "").strip() or None
+    link_member_id = None
+    if str(req.query_params.get("link") or "").strip().lower() in {"1", "true", "yes"}:
+        link_member_id = resolve_member_id(handler, parsed)
+        if not link_member_id:
+            return bad(handler, "Login required to link OAuth identity", status=401)
+    try:
+        redirect_uri = webui_oauth_callback_uri(config, handler, parsed)
+        url, _state = build_oauth_authorize_url(
+            config,
+            provider_id=provider_id,
+            redirect_uri=redirect_uri,
+            invite_code=invite,
+            return_to=return_to,
+            link_member_id=link_member_id,
+            redeem_member_id=redeem_member_id,
+        )
+        redirect(handler, url)
+        return True
+    except OAuthError as exc:
+        return bad(handler, str(exc))
+
+
+def _handle_oauth_callback(handler, parsed) -> bool:
+    from agent.members_oauth import (
+        OAuthError,
+        OAuthMemberNotLinkedError,
+        exchange_code_for_tokens,
+        fetch_oauth_user_claims,
+        is_oauth_enabled,
+        oauth_error_redirect_path,
+        resolve_oauth_member,
+        resolve_provider,
+        verify_and_consume_oauth_state,
+    )
+    from agent.members_oauth import get_oauth_config
+
+    config = _load_config()
+    if not is_oauth_enabled(config):
+        return bad(handler, "Member OAuth is disabled", status=404)
+    req = _WebUIRequest(handler, parsed)
+    error = str(req.query_params.get("error") or "").strip()
+    if error:
+        desc = str(req.query_params.get("error_description") or error)
+        loc = oauth_error_redirect_path(None, message=desc)
+        redirect(handler, loc)
+        return True
+    code = str(req.query_params.get("code") or "").strip()
+    state = str(req.query_params.get("state") or "").strip()
+    if not code or not state:
+        loc = oauth_error_redirect_path(None, message="missing_code")
+        redirect(handler, loc)
+        return True
+    payload: dict[str, Any] = {}
+    try:
+        payload, code_verifier = verify_and_consume_oauth_state(state)
+        provider_id = str(payload.get("provider_id") or "")
+        provider = resolve_provider(config, provider_id)
+        redirect_uri = webui_oauth_callback_uri(config, handler, parsed)
+        tokens = exchange_code_for_tokens(
+            provider, code=code, redirect_uri=redirect_uri, code_verifier=code_verifier
+        )
+        claims = fetch_oauth_user_claims(provider, tokens)
+        store = _store()
+        try:
+            member_id = resolve_oauth_member(
+                provider_id,
+                claims,
+                store=store,
+                config=config,
+                invite_code=payload.get("invite"),
+                link_member_id=payload.get("link_member_id"),
+                redeem_member_id=payload.get("redeem_member_id"),
+            )
+        finally:
+            store.close()
+        return_to = _webui_return_to(payload.get("return_to"))
+        oauth_cfg = get_oauth_config(config)
+        ttl = float(oauth_cfg.get("session_ttl_hours") or 168)
+        cookies = _session_cookie_lines(
+            member_id,
+            provider_id=provider_id,
+            external_id=str(claims.get("sub") or ""),
+            ttl_hours=ttl,
+        )
+        redirect(handler, return_to, cookies=cookies)
+        return True
+    except OAuthMemberNotLinkedError as exc:
+        loc = oauth_error_redirect_path(payload, message=str(exc))
+        redirect(handler, loc)
+        return True
+    except OAuthError as exc:
+        logger.warning("OAuth callback failed: %s", exc)
+        loc = oauth_error_redirect_path(payload, message=str(exc))
+        redirect(handler, loc)
+        return True
+
+
+def _post_session(handler, parsed, body: dict[str, Any]) -> bool:
+    from agent.membership import is_members_enabled, validate_member_id
+
+    config = _load_config()
+    if not is_members_enabled(config):
+        return bad(handler, "Members feature is disabled", status=404)
+    if not is_loopback_client(handler):
+        return bad(
+            handler,
+            "Member picker login is disabled. Use OAuth or redeem an invite.",
+            status=403,
+        )
+    mid = validate_member_id(str(body.get("member_id") or ""))
+    store = _store()
+    try:
+        row = store.get_member(mid)
+        if not row:
+            store.create_member(mid, status="active")
+        elif row.get("status") != "active":
+            return bad(handler, f"Member {mid!r} is not active")
+    finally:
+        store.close()
+    oauth_cfg = {}
+    try:
+        from agent.members_oauth import get_oauth_config
+
+        oauth_cfg = get_oauth_config(config)
+    except Exception:
+        pass
+    ttl = float(oauth_cfg.get("session_ttl_hours") or 168)
+    j_with_cookies(
+        handler,
+        {"ok": True, "member_id": mid},
+        cookies=_session_cookie_lines(mid, ttl_hours=ttl),
+    )
+    return True
+
+
+def _post_oauth_logout(handler) -> bool:
+    j_with_cookies(handler, {"ok": True}, cookies=_clear_session_cookie_lines(handler))
+    return True
+
+
+def _post_redeem(handler, body: dict[str, Any]) -> bool:
+    from agent.membership import is_members_enabled
+
+    config = _load_config()
+    if not is_members_enabled(config):
+        return bad(handler, "Members feature is disabled", status=404)
+    code = str(body.get("code") or "").strip()
+    if not code:
+        return bad(handler, "Missing invite code")
+    store = _store()
+    try:
+        mid = store.redeem_invite(
+            code,
+            member_id=body.get("member_id"),
+            display_name=body.get("display_name"),
+        )
+    except ValueError as exc:
+        return bad(handler, str(exc))
+    finally:
+        store.close()
+    from agent.members_oauth import get_oauth_config
+
+    oauth_cfg = get_oauth_config(config)
+    ttl = float(oauth_cfg.get("session_ttl_hours") or 168)
+    j_with_cookies(
+        handler,
+        {"ok": True, "member_id": mid},
+        cookies=_session_cookie_lines(mid, ttl_hours=ttl),
+    )
+    return True
+
+
+def _post_invite(handler, parsed, actor: str, body: dict[str, Any]) -> None:
+    from agent.membership import Action, authorize
+
+    store = _store()
+    try:
+        if not authorize(store=store, actor_member_id=actor, action=Action.MEMBER_INVITE):
+            bad(handler, "Profile admin required", status=403)
+            return
+        code = store.create_invite(
+            actor,
+            reserved_member_id=body.get("member_id"),
+            ttl_hours=float(body.get("ttl_hours") or 168),
+        )
+        json_response(
+            handler,
+            {"code": code, "expires_in_hours": float(body.get("ttl_hours") or 168)},
+        )
+    finally:
+        store.close()
+
+
+def _get_identities(handler, parsed, actor: str) -> None:
+    from agent.members_oauth import format_member_identities
+
+    store = _store()
+    try:
+        json_response(handler, {"identities": format_member_identities(store, actor)})
+    finally:
+        store.close()
+
+
+def _post_identity_link(handler, parsed, actor: str, body: dict[str, Any]) -> None:
+    from agent.members_oauth import OAuthError, build_oauth_authorize_url, is_oauth_enabled
+
+    config = _load_config()
+    if not is_oauth_enabled(config):
+        bad(handler, "Member OAuth is disabled", status=404)
+        return
+    provider_id = str(body.get("provider") or "").strip()
+    if not provider_id:
+        bad(handler, "Missing provider")
+        return
+    return_to = _webui_return_to(body.get("return_to") or "/")
+    try:
+        redirect_uri = webui_oauth_callback_uri(config, handler, parsed)
+        authorize_url, _state = build_oauth_authorize_url(
+            config,
+            provider_id=provider_id,
+            redirect_uri=redirect_uri,
+            return_to=return_to,
+            link_member_id=actor,
+        )
+        json_response(handler, {"authorize_url": authorize_url})
+    except OAuthError as exc:
+        bad(handler, str(exc))
+
+
+def _delete_identity(handler, parsed, actor: str, provider_id: str, external_id: str) -> None:
+    from agent.members_oauth import OAuthError, assert_can_unlink_oauth_identity, _oauth_platform
+
+    config = _load_config()
+    platform = _oauth_platform(provider_id)
+    store = _store()
+    try:
+        assert_can_unlink_oauth_identity(
+            store,
+            config,
+            actor,
+            platform,
+            external_id,
+            bound_host=_request_bound_host(),
+            client_host=_request_client_host(handler),
+        )
+        if not store.unbind_identity(platform, external_id, member_id=actor):
+            bad(handler, "Identity not found", status=404)
+            return
+        json_response(handler, {"ok": True})
+    except OAuthError as exc:
+        bad(handler, str(exc))
+    finally:
+        store.close()
+
+
+def _get_tokens(handler, parsed, actor: str) -> None:
+    store = _store()
+    try:
+        tokens = store.list_api_tokens(actor)
+        json_response(
+            handler,
+            {
+                "tokens": [
+                    {
+                        "id": t["id"],
+                        "label": t.get("label"),
+                        "created_at": t.get("created_at"),
+                        "revoked_at": t.get("revoked_at"),
+                        "status": "revoked" if t.get("revoked_at") else "active",
+                    }
+                    for t in tokens
+                ]
+            },
+        )
+    finally:
+        store.close()
+
+
+def _post_token(handler, parsed, actor: str, body: dict[str, Any]) -> None:
+    from agent.membership import Action, Resource, authorize
+
+    store = _store()
+    try:
+        if not authorize(
+            store=store,
+            actor_member_id=actor,
+            action=Action.TOKEN_CREATE,
+            resource=Resource(scope="member", id=actor),
+        ):
+            bad(handler, "Not authorized", status=403)
+            return
+        token_id, raw = store.create_api_token(actor, label=body.get("label") or None)
+        json_response(handler, {"token_id": token_id, "bearer": raw})
+    finally:
+        store.close()
+
+
+def _delete_token(handler, parsed, actor: str, token_id: str) -> None:
+    from agent.membership import Action, Resource, authorize
+
+    store = _store()
+    try:
+        row = store.get_api_token(token_id)
+        if not row:
+            bad(handler, "Token not found", status=404)
+            return
+        owner = row.get("member_id")
+        if not authorize(
+            store=store,
+            actor_member_id=actor,
+            action=Action.TOKEN_REVOKE,
+            resource=Resource(scope="member", id=owner),
+        ):
+            bad(handler, "Not authorized", status=403)
+            return
+        if not store.revoke_api_token(token_id):
+            bad(handler, "Token already revoked", status=400)
+            return
+        json_response(handler, {"ok": True})
+    finally:
+        store.close()
+
+
+def _get_me_teams(handler, parsed, actor: str) -> None:
+    from agent.members_team import member_requires_team_selection
+    from agent.membership import is_teams_enabled
+
+    config = _load_config()
+    if not is_teams_enabled(config):
+        bad(handler, "Teams feature is disabled", status=404)
+        return
+    store = _store()
+    try:
+        rows = store.list_member_team_memberships(actor)
+        teams = [_membership_team_public(r, actor=actor, store=store) for r in rows]
+        active_team_id = resolve_team_id(handler, parsed, member_id=actor)
+        requires = member_requires_team_selection(actor, config, store=store)
+        if requires and not active_team_id:
+            active_team_id = None
+        elif not active_team_id:
+            active = [t for t in teams if t.get("status") == "active"]
+            if len(active) == 1:
+                active_team_id = str(active[0]["id"])
+        json_response(
+            handler,
+            {
+                "teams": teams,
+                "active_team_id": active_team_id,
+                "requires_team_selection": requires,
+            },
+        )
+    finally:
+        store.close()
+
+
+def _post_active_team(handler, parsed, actor: str, body: dict[str, Any]) -> None:
+    from agent.membership import is_teams_enabled, validate_team_id
+
+    config = _load_config()
+    if not is_teams_enabled(config):
+        bad(handler, "Teams feature is disabled", status=404)
+        return
+    tid = validate_team_id(str(body.get("team_id") or ""))
+    store = _store()
+    try:
+        m = store.get_membership(tid, actor)
+        if not m or m.get("status") != "active":
+            bad(handler, f"You are not an active member of team {tid!r}", status=403)
+            return
+    finally:
+        store.close()
+    j_with_cookies(handler, {"ok": True, "team_id": tid}, cookies=[_team_cookie_line(tid)])
+
+
+def _get_teams_list(handler, parsed, actor: str) -> None:
+    from agent.membership import Action, authorize, is_teams_enabled
+
+    config = _load_config()
+    if not is_teams_enabled(config):
+        bad(handler, "Teams feature is disabled", status=404)
+        return
+    scope = parse_qs(parsed.query or "").get("scope", [""])[0].strip().lower()
+    store = _store()
+    try:
+        if scope == "all":
+            if not authorize(store=store, actor_member_id=actor, action=Action.MEMBER_INVITE):
+                bad(handler, "Profile admin required", status=403)
+                return
+            teams = store.list_teams()
+        elif scope in {"", "mine"}:
+            teams = store.list_active_teams(actor)
+        else:
+            bad(handler, f"Unknown scope {scope!r}")
+            return
+        json_response(handler, {"teams": teams})
+    finally:
+        store.close()
+
+
+def _get_team_detail(handler, parsed, actor: str, team_id: str) -> None:
+    from agent.membership import Action, Resource, authorize, is_teams_enabled, validate_team_id
+
+    config = _load_config()
+    if not is_teams_enabled(config):
+        bad(handler, "Teams feature is disabled", status=404)
+        return
+    tid = validate_team_id(team_id)
+    store = _store()
+    try:
+        team = store.get_team(tid)
+        if not team:
+            bad(handler, "Team not found", status=404)
+            return
+        is_admin = authorize(
+            store=store,
+            actor_member_id=actor,
+            action=Action.TEAM_APPROVE_JOIN,
+            resource=Resource(scope="team", id=tid),
+        )
+        m = store.get_membership(tid, actor)
+        if not is_admin and (not m or m.get("status") != "active"):
+            bad(handler, "Not a member of this team", status=403)
+            return
+        memberships = store.list_team_memberships(tid)
+        pending = [x for x in memberships if x.get("status") == "pending"]
+        if not is_admin:
+            memberships = [x for x in memberships if x.get("member_id") == actor]
+            pending = []
+        json_response(
+            handler,
+            {
+                "team": team,
+                "memberships": memberships,
+                "pending": pending,
+                "can_approve": is_admin,
+            },
+        )
+    finally:
+        store.close()
+
+
+def _post_team_create(handler, parsed, actor: str, body: dict[str, Any]) -> None:
+    from agent.membership import Action, authorize, is_teams_enabled, validate_team_id
+
+    config = _load_config()
+    if not is_teams_enabled(config):
+        bad(handler, "Teams feature is disabled", status=404)
+        return
+    tid = validate_team_id(str(body.get("team_id") or ""))
+    name = (body.get("display_name") or "").strip() or tid
+    store = _store()
+    try:
+        if not authorize(store=store, actor_member_id=actor, action=Action.TEAM_CREATE):
+            bad(handler, "Profile admin required", status=403)
+            return
+        if store.get_team(tid):
+            bad(handler, f"Team {tid!r} already exists")
+            return
+        from agent.membership import _seed_team_tree
+
+        store.create_team(tid, display_name=name)
+        _seed_team_tree(tid)
+        store.create_member(actor, status="active")
+        store.upsert_membership(tid, actor, role="team_admin", status="active", approved_by=actor)
+        json_response(handler, {"ok": True, "team": store.get_team(tid)})
+    finally:
+        store.close()
+
+
+def _post_team_join(handler, parsed, actor: str, team_id: str) -> None:
+    from agent.membership import validate_team_id
+
+    tid = validate_team_id(team_id)
+    store = _store()
+    try:
+        store.request_team_join(tid, actor)
+        json_response(handler, {"ok": True, "status": "pending"})
+    except ValueError as exc:
+        bad(handler, str(exc))
+    finally:
+        store.close()
+
+
+def _post_team_approve(handler, parsed, actor: str, team_id: str, body: dict[str, Any]) -> None:
+    from agent.membership import Action, Resource, authorize, validate_member_id, validate_team_id
+
+    tid = validate_team_id(team_id)
+    target = validate_member_id(str(body.get("member_id") or ""))
+    store = _store()
+    try:
+        if not authorize(
+            store=store,
+            actor_member_id=actor,
+            action=Action.TEAM_APPROVE_JOIN,
+            resource=Resource(scope="team", id=tid),
+        ):
+            bad(handler, "Team admin required", status=403)
+            return
+        store.approve_team_join(tid, target, approved_by=actor)
+        json_response(handler, {"ok": True, "member_id": target, "status": "active"})
+    except ValueError as exc:
+        bad(handler, str(exc))
+    finally:
+        store.close()
+
+
+def _post_team_reject(handler, parsed, actor: str, team_id: str, body: dict[str, Any]) -> None:
+    from agent.membership import Action, Resource, authorize, validate_member_id, validate_team_id
+
+    tid = validate_team_id(team_id)
+    target = validate_member_id(str(body.get("member_id") or ""))
+    store = _store()
+    try:
+        if not authorize(
+            store=store,
+            actor_member_id=actor,
+            action=Action.TEAM_APPROVE_JOIN,
+            resource=Resource(scope="team", id=tid),
+        ):
+            bad(handler, "Team admin required", status=403)
+            return
+        store.reject_team_join(tid, target, rejected_by=actor)
+        json_response(handler, {"ok": True, "member_id": target, "status": "rejected"})
+    except ValueError as exc:
+        bad(handler, str(exc))
+    finally:
+        store.close()

@@ -37,12 +37,12 @@ class TestLiveModelPrefix:
             fn,
         )
         assert prefix_block, "@provider: prefix application not found"
-        # The block must prefix when portal-fetch is true and not already @-prefixed.
+        # The block must prefix when live-fetch is true and not already @-prefixed.
         # It must NOT check for slash presence — that's the bug.
         assert "!mid.includes('/')" not in prefix_block.group(0), (
             "The prefix application must NOT exclude slash-prefixed IDs — "
-            "portal catalogs return `minimax/minimax-m2.7` and similar that "
-            "need `@nous:` prefix to route through the configured portal (#854)"
+            "live catalogs return `minimax/minimax-m2.7` and similar that "
+            "need @provider: prefix to route correctly (#854)"
         )
 
     def test_portal_fetch_flag_semantics(self):

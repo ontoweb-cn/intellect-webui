@@ -412,6 +412,59 @@ function _markPollingCompletionUnreadTransitions(sessions) {
   }
 }
 
+function _sessionIdVisibleInSidebar(sid){
+  if(!sid) return false;
+  return (_allSessions||[]).some(s=>s&&s.session_id===sid);
+}
+
+/** Wipe in-memory chat state on sign-out (before redirect to /login). */
+function clearChatUiForSignOut(){
+  try{localStorage.removeItem('intellect-webui-session');}catch(e){}
+  if(typeof S!=='undefined'){
+    if(typeof cancelStream==='function'&&S.activeStreamId){void cancelStream();}
+    S.session=null;
+    S.messages=[];
+    S.toolCalls=[];
+  }
+  if(typeof clearLiveToolCards==='function') clearLiveToolCards();
+  if(typeof renderMessages==='function') renderMessages();
+  const empty=typeof $==='function'?$('emptyState'):document.getElementById('emptyState');
+  if(empty) empty.style.display='';
+  const msgInner=typeof $==='function'?$('msgInner'):document.getElementById('msgInner');
+  if(msgInner) msgInner.innerHTML='';
+  if(typeof syncTopbar==='function') syncTopbar();
+  if(typeof renderSessionList==='function') void renderSessionList();
+}
+if(typeof window!=='undefined') window.clearChatUiForSignOut=clearChatUiForSignOut;
+
+/** Reload sidebar + active chat after member/team context changes (multi-user). */
+async function refreshChatAfterMemberContextChange(opts={}){
+  const showToastMsg=opts.showToast!==false;
+  if(typeof renderSessionList==='function') await renderSessionList();
+
+  let sid=S.session&&S.session.session_id;
+  if(!_sessionIdVisibleInSidebar(sid)){
+    const first=(_allSessions||[]).find(s=>s&&s.session_id);
+    sid=first?first.session_id:null;
+  }
+
+  if(sid&&typeof loadSession==='function'){
+    await loadSession(sid,{force:true});
+  }else if(typeof newSession==='function'){
+    await newSession(false);
+    if(typeof renderSessionList==='function') await renderSessionList();
+  }
+
+  if(typeof syncTopbar==='function') syncTopbar();
+  if(S.session&&typeof loadDir==='function') loadDir('.');
+
+  if(showToastMsg&&typeof showToast==='function'){
+    const msg=(typeof t==='function'?(t('teams_context_refreshed')||''):'')||'Active team updated — chat refreshed.';
+    showToast(msg);
+  }
+}
+if(typeof window!=='undefined') window.refreshChatAfterMemberContextChange=refreshChatAfterMemberContextChange;
+
 async function newSession(flash, options={}){
   updateQueueBadge();
   S.toolCalls=[];
@@ -481,12 +534,20 @@ async function newSession(flash, options={}){
   // don't call renderSessionList here - callers do it when needed
 }
 
-async function loadSession(sid){
+async function loadSession(sid, options={}){
+  const force = Boolean(options && options.force);
   const currentSid = S.session ? S.session.session_id : null;
-  // Clicking the already-open session in the sidebar is a no-op. Reloading it
-  // tears down active pane state and can reset the long-session scroll window
-  // to the top even though the user did not navigate anywhere.
-  if(currentSid===sid) return;
+  const prevLoadingSessionId = _loadingSessionId;
+  const hasLocalMessages = !!(S.messages && S.messages.length > 0 && S.messages[0] && S.messages[0].role);
+  const msgCount = S.session ? Number(S.session.message_count || 0) : 0;
+  // Clicking the already-open session is a no-op when its transcript is loaded.
+  // Exception: another session's load cleared this pane (A→B then back to A while
+  // B is still in flight) — must reload, not return with an empty message array.
+  if (currentSid === sid && !force) {
+    const abortedSwitchToOther = prevLoadingSessionId && prevLoadingSessionId !== sid;
+    const messagesMissing = msgCount > 0 && !hasLocalMessages;
+    if (!abortedSwitchToOther && !messagesMissing) return;
+  }
   // Mark this session as the in-flight load. Subsequent loadSession() calls
   // will overwrite this; stale awaits use the mismatch to bail out (#1060).
   _loadingSessionId = sid;
@@ -502,12 +563,14 @@ async function loadSession(sid){
   if (currentSid && currentSid !== sid) {
     _saveComposerDraftNow(currentSid, ($('msg') || {}).value || '', S.pendingFiles ? [...S.pendingFiles] : []);
   }
-  if (currentSid !== sid) {
+  const mustResetPane = currentSid !== sid || (msgCount > 0 && !hasLocalMessages) || (force && currentSid === sid);
+  if (mustResetPane) {
     S.messages = [];
     S.toolCalls = [];
     _messagesTruncated = false;
     _oldestIdx = 0;
     _loadingOlder = false;
+    _bumpMessagesGeneration();
     const _msgInner = $('msgInner');
     if (_msgInner) _msgInner.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100%;color:var(--text-muted);font-size:14px;padding:40px;text-align:center;">Loading conversation...</div>';
   }
@@ -1165,14 +1228,17 @@ let _messagesTruncated = false;
 const _INITIAL_MSG_LIMIT = 30;
 
 async function _ensureMessagesLoaded(sid) {
-  // Already have messages? (e.g. from INFLIGHT restore path, already set)
+  // Already have messages for this session? (e.g. from INFLIGHT restore path)
   if (S.messages && S.messages.length > 0 && S.messages[0] && S.messages[0].role) {
-    return;
+    if (S.session && S.session.session_id === sid) return;
   }
   // Fetch session messages with a tail window for fast initial load.
   const data = await api(`/api/session?session_id=${encodeURIComponent(sid)}&messages=1&resolve_model=0&msg_limit=${_INITIAL_MSG_LIMIT}`);
   // Guard: api() may have redirected (401) and returned undefined.
   if (!data || !data.session) return;
+  // Stale? Session switched while the tail-window request was in flight.
+  if (_loadingSessionId !== null && _loadingSessionId !== sid) return;
+  if (!S.session || S.session.session_id !== sid) return;
   _messagesTruncated = !!data.session._messages_truncated;
   _oldestIdx = data.session._messages_offset || 0;
   const msgs = (data.session.messages || []).filter(m => m && m.role);
@@ -1189,6 +1255,7 @@ async function _ensureMessagesLoaded(sid) {
     S.toolCalls = [];
   }
   clearLiveToolCards();
+  _bumpMessagesGeneration();
   S.messages = msgs;
   if(S.session&&S.session.session_id===sid){
     S.session.message_count=Number(data.session.message_count || msgs.length);
@@ -2470,6 +2537,7 @@ function _sessionTitleTags(rawTitle){
 }
 
 function _activeSessionIdForSidebar(){
+  if(_loadingSessionId) return _loadingSessionId;
   if(S.session&&S.session.session_id) return S.session.session_id;
   if(typeof _sessionIdFromLocation==='function') return _sessionIdFromLocation();
   return null;

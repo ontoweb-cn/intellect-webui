@@ -3,8 +3,8 @@
 Mirrors the structure of test_1003_appearance_autosave.py to verify the
 preferences-panel autosave pattern is wired correctly:
 
-- All 14 preference fields use _schedulePreferencesAutosave (not _markSettingsDirty)
-- Password field MUST still call _markSettingsDirty (security: never autosave)
+- All 15 preference fields use _schedulePreferencesAutosave (not _markSettingsDirty)
+- Password controls live in the title-bar profile menu (not Settings autosave)
 - _preferencesPayloadFromUi covers all 14 fields
 - _setPreferencesAutosaveStatus uses the shared i18n keys
 - Status div exists in static/index.html
@@ -49,11 +49,12 @@ PREFERENCE_FIELDS_AUTOSAVE = [
     ("settingsAutoTitleRefresh", "auto_title_refresh_every"),
     ("settingsBusyInputMode", "busy_input_mode"),
     ("settingsBotName", "bot_name"),
+    ("settingsDashboardTitle", "dashboard_title"),
 ]
 
 
-def test_all_14_preference_fields_have_autosave_payload_entries():
-    """_preferencesPayloadFromUi must include all 14 preference fields."""
+def test_all_15_preference_fields_have_autosave_payload_entries():
+    """_preferencesPayloadFromUi must include all 15 preference fields."""
     block = _function_block(PANELS_JS, "_preferencesPayloadFromUi")
     for dom_id, field in PREFERENCE_FIELDS_AUTOSAVE:
         assert f"$('{dom_id}')" in block, \
@@ -71,7 +72,7 @@ def test_preference_fields_use_schedule_autosave_not_mark_dirty():
     # path. We check that for each non-password/non-model field, the dirty marker
     # has been replaced.
     for dom_id, _field in PREFERENCE_FIELDS_AUTOSAVE:
-        if dom_id == "settingsBotName":
+        if dom_id in ("settingsBotName", "settingsDashboardTitle"):
             # Bot name uses a 500ms wrapper that calls _schedulePreferencesAutosave
             # via setTimeout. The wrapper itself is in the loadSettingsPanel block.
             assert "_schedulePreferencesAutosave" in panel, \
@@ -91,30 +92,19 @@ def test_preference_fields_use_schedule_autosave_not_mark_dirty():
             f"{dom_id} should not call _markSettingsDirty (Phase 2 autosaves it)"
 
 
-def test_password_still_uses_mark_dirty():
-    """SECURITY INVARIANT: password field must NEVER autosave; it must still
-    call _markSettingsDirty so user explicitly clicks Save Settings."""
+def test_password_managed_in_profile_menu_not_settings():
+    """Password controls live in the title-bar profile menu, not Settings."""
     panel = _load_settings_panel_block()
-    idx = panel.find("$('settingsPassword')")
-    assert idx != -1, "settingsPassword field not loaded"
-    window = panel[idx:idx + 400]
-    assert "_markSettingsDirty" in window, \
-        "Password field MUST call _markSettingsDirty (security: never autosave passwords)"
-    assert "_schedulePreferencesAutosave" not in window, \
-        "Password field MUST NOT call _schedulePreferencesAutosave (security)"
+    assert "settingsPassword" not in panel
+    profile_js = (Path(__file__).parent.parent / "static" / "user-profile.js").read_text(encoding="utf-8")
+    assert "userProfilePassword" in profile_js
+    assert "_set_password" in profile_js
 
 
 def test_autosave_clears_dirty_flag_and_hides_unsaved_bar():
     """_autosavePreferencesSettings must clear the dirty flag and hide the
-    unsaved-changes bar on success — but ONLY when password and model are
-    not pending. Q1 from Opus pre-release review of v0.50.250."""
+    unsaved-changes bar on success — but ONLY when model is not pending."""
     block = _function_block(PANELS_JS, "_autosavePreferencesSettings")
-    # Must check pwField/modelSel state before clearing dirty + hiding bar
-    assert "settingsPassword" in block, (
-        "_autosavePreferencesSettings must check the password field before "
-        "clearing _settingsDirty (Opus SHOULD-FIX Q1: autosave was clobbering "
-        "pending password edits)"
-    )
     assert "settingsModel" in block, (
         "_autosavePreferencesSettings must check the model selector before "
         "clearing _settingsDirty (autosave was clobbering pending model changes)"
@@ -123,11 +113,10 @@ def test_autosave_clears_dirty_flag_and_hides_unsaved_bar():
         "_autosavePreferencesSettings must compare the model selector value "
         "against the on-open snapshot to detect a pending change"
     )
-    # The clear-and-hide block must be conditional, not unconditional
     compact = block.replace(" ", "").replace("\n", "")
-    assert "if(!pwDirty&&!modelDirty)" in compact or "if(pwDirty||modelDirty)" in compact, (
+    assert "if(!modelDirty)" in compact or "if(modelDirty)" in compact, (
         "_autosavePreferencesSettings must guard the dirty-clear and bar-hide "
-        "with a condition that defers when a manual field has pending edits"
+        "with a condition that defers when the model selector has pending edits"
     )
 
 

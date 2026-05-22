@@ -33,7 +33,7 @@ def test_onboarding_codex_oauth_routes_use_post_start_cancel_and_get_poll():
 def test_onboarding_oauth_rejects_unsupported_providers(monkeypatch):
     import api.oauth as oauth
 
-    for provider in ("nous", "qwen-oauth", "copilot", "bogus"):
+    for provider in ("qwen-oauth", "copilot", "bogus"):
         with pytest.raises(ValueError):
             oauth.start_onboarding_oauth_flow({"provider": provider})
 

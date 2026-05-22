@@ -30,9 +30,15 @@ def test_ui_401_redirect_helper_uses_relative_login_path():
 
 def test_server_auth_redirect_uses_relative_login_path_with_encoded_next():
     src = read("api/auth.py")
-    assert "handler.send_header('Location', 'login?next=' + _next)" in src
+    assert "login_redirect_location(parsed)" in src
     assert "handler.send_header('Location', '/login?next='" not in src
-    assert "safe='/'" in src, "the relative redirect must keep the existing next= encoding fix"
+
+
+def test_session_deeplink_auth_redirect_uses_parent_relative_login():
+    helpers = read("api/helpers.py")
+    assert "def login_redirect_location" in helpers
+    assert "../login" in helpers
+    assert "_is_session_deeplink_path" in helpers
 
 
 def test_direct_frontend_fetches_are_relative_to_current_mount():

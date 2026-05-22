@@ -604,3 +604,74 @@ class TestScrollPositionPreservation:
         assert target_idx >= 0 and scroll_idx >= 0 and pinned_idx >= 0 and target_idx < scroll_idx < pinned_idx, (
             "_scrollPinned = false must appear AFTER the older-history viewport-preserve scroll."
         )
+
+
+# ── 6. Session-switch race guards (aborted A→B→A, stale message fetch) ─────
+
+
+class TestSessionSwitchRaceGuards:
+    """Guards for sidebar session switching when loads overlap or abort."""
+
+    def _load_session_body(self) -> str:
+        start = SESSIONS_JS.index("async function loadSession")
+        paren = SESSIONS_JS.index(")", start)
+        brace = SESSIONS_JS.index("{", paren)
+        depth = 0
+        for i in range(brace, len(SESSIONS_JS)):
+            if SESSIONS_JS[i] == "{":
+                depth += 1
+            elif SESSIONS_JS[i] == "}":
+                depth -= 1
+                if depth == 0:
+                    return SESSIONS_JS[start : i + 1]
+        raise AssertionError("loadSession body not found")
+
+    def _ensure_messages_body(self) -> str:
+        start = SESSIONS_JS.index("async function _ensureMessagesLoaded")
+        paren = SESSIONS_JS.index(")", start)
+        brace = SESSIONS_JS.index("{", paren)
+        depth = 0
+        for i in range(brace, len(SESSIONS_JS)):
+            if SESSIONS_JS[i] == "{":
+                depth += 1
+            elif SESSIONS_JS[i] == "}":
+                depth -= 1
+                if depth == 0:
+                    return SESSIONS_JS[start : i + 1]
+        raise AssertionError("_ensureMessagesLoaded body not found")
+
+    def test_load_session_recovers_after_aborted_switch_to_other(self):
+        body = self._load_session_body()
+        assert "prevLoadingSessionId" in body
+        assert "abortedSwitchToOther" in body
+        assert "messagesMissing" in body
+        assert "mustResetPane" in body
+
+    def test_ensure_messages_loaded_checks_session_identity(self):
+        body = self._ensure_messages_body()
+        early_return = body[: body.index("const data = await api")]
+        assert "S.session.session_id === sid" in early_return, (
+            "_ensureMessagesLoaded early return must verify messages belong to sid"
+        )
+
+    def test_ensure_messages_loaded_bails_on_stale_response(self):
+        body = self._ensure_messages_body()
+        await_idx = body.index("const data = await api")
+        mutation_idx = body.index("S.messages = msgs")
+        stale_block = body[await_idx:mutation_idx]
+        assert "_loadingSessionId !== sid" in stale_block
+        assert "S.session.session_id !== sid" in stale_block
+        bump_idx = body.find("_bumpMessagesGeneration()")
+        assert bump_idx >= 0 and bump_idx < mutation_idx, (
+            "_ensureMessagesLoaded must bump generation before replacing S.messages"
+        )
+
+    def test_sidebar_highlight_prefers_in_flight_target(self):
+        fn_start = SESSIONS_JS.index("function _activeSessionIdForSidebar")
+        fn_end = SESSIONS_JS.index("\n}", fn_start) + 2
+        body = SESSIONS_JS[fn_start:fn_end]
+        loading_idx = body.find("_loadingSessionId")
+        session_idx = body.find("S.session.session_id")
+        assert loading_idx >= 0 and session_idx >= 0 and loading_idx < session_idx, (
+            "_activeSessionIdForSidebar should prefer _loadingSessionId while a switch is in flight"
+        )

@@ -247,7 +247,10 @@ class Handler(BaseHTTPRequestHandler):
             set_request_profile(cookie_profile)
         try:
             parsed = urlparse(self.path)
+            from api.members import bind_request_member_context, check_member_access, clear_request_member_context
+            bind_request_member_context(self, parsed)
             if not check_auth(self, parsed): return
+            if not check_member_access(self, parsed): return
             result = handle_get(self, parsed)
             if result is False:
                 return j(self, {'error': 'not found'}, status=404)
@@ -255,6 +258,7 @@ class Handler(BaseHTTPRequestHandler):
             print(f'[webui] ERROR {self.command} {self.path}\n' + traceback.format_exc(), flush=True)
             return j(self, {'error': 'Internal server error'}, status=500)
         finally:
+            clear_request_member_context()
             clear_request_profile()
 
     def _handle_write(self, route_func) -> None:
@@ -273,7 +277,10 @@ class Handler(BaseHTTPRequestHandler):
             _is_csp_report_post = (
                 parsed.path == "/api/csp-report" and self.command == "POST"
             )
+            from api.members import bind_request_member_context, check_member_access, clear_request_member_context
+            bind_request_member_context(self, parsed)
             if not _is_csp_report_post and not check_auth(self, parsed): return
+            if not _is_csp_report_post and not check_member_access(self, parsed): return
             result = route_func(self, parsed)
             if result is False:
                 return j(self, {'error': 'not found'}, status=404)
@@ -281,6 +288,7 @@ class Handler(BaseHTTPRequestHandler):
             print(f'[webui] ERROR {self.command} {self.path}\n' + traceback.format_exc(), flush=True)
             return j(self, {'error': 'Internal server error'}, status=500)
         finally:
+            clear_request_member_context()
             clear_request_profile()
 
     def do_POST(self) -> None:

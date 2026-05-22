@@ -1,3 +1,7 @@
+# Local pytest venvs (agent-created during CI/dev runs)
+.pytest-venv/
+.pytest-venv311/
+
 # Python cache
 __pycache__/
 *.pyc

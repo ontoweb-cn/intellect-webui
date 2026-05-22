@@ -1200,7 +1200,6 @@ const _SKINS=[
   {name:'Charizard',colors:['#FB923C','#F97316','#EA580C']},
   {name:'Sienna',   colors:['#D97757','#C06A49','#9A523A']},
   {name:'Catppuccin',colors:['#CBA6F7','#B4BEFE','#8839EF']},
-  {name:'Nous',     colors:['#4682B4','#3A6E9A','#2C5F88']},
 ];
 const _VALID_THEMES=new Set((_THEMES||[]).map(t=>t.value));
 const _VALID_SKINS=new Set((_SKINS||[]).map(s=>s.name.toLowerCase()));
@@ -1217,9 +1216,10 @@ let _onSystemThemeChange=null;
 function _normalizeAppearance(theme,skin){
   const rawTheme=typeof theme==='string'?theme.trim().toLowerCase():'';
   const rawSkin=typeof skin==='string'?skin.trim().toLowerCase():'';
+  const normalizedSkin=(rawSkin==='nous')?'default':rawSkin;
   const legacy=_LEGACY_THEME_MAP[rawTheme];
   const nextTheme=legacy?legacy.theme:(_VALID_THEMES.has(rawTheme)?rawTheme:'dark');
-  const nextSkin=_VALID_SKINS.has(rawSkin)?rawSkin:(legacy?legacy.skin:'default');
+  const nextSkin=_VALID_SKINS.has(normalizedSkin)?normalizedSkin:(legacy?legacy.skin:'default');
   return {theme:nextTheme,skin:nextSkin};
 }
 
@@ -1424,6 +1424,8 @@ function applyBotName(){
     window._busyInputMode=(s.busy_input_mode||'queue');
     window._sessionEndlessScrollEnabled=!!s.session_endless_scroll;
     window._botName=s.bot_name||'Intellect';
+    window._dashboardTitle=s.dashboard_title||'Intellect Agent Harness';
+    if(typeof applyDashboardTitle==='function') applyDashboardTitle(window._dashboardTitle);
     if(s.default_model) window._defaultModel=s.default_model;
     window._sessionJumpButtonsEnabled=!!s.session_jump_buttons;
     // Reconcile appearance: prefer localStorage (what the user last saw) over
@@ -1614,6 +1616,7 @@ function applyBotName(){
   await renderSessionList();
   // Start real-time gateway session sync if setting is enabled
   if(typeof startGatewaySSE==='function') startGatewaySSE();
+  if(typeof initMemberAuth==='function') await initMemberAuth();
 })().catch(e=>{
   console.error('[intellect] boot failed', e);
   try{S._bootReady=true;}catch(_){}

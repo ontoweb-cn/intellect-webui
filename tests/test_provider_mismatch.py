@@ -516,7 +516,7 @@ def test_non_openrouter_slash_model_provider_context_stays_unqualified():
 
     runtime_model = config.model_with_provider_context(
         "anthropic/claude-sonnet-4.6",
-        "nous",
+        "anthropic",
     )
 
     assert runtime_model == "anthropic/claude-sonnet-4.6"

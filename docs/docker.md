@@ -9,7 +9,7 @@ This is the comprehensive Docker reference. For a 5-minute quickstart, see the [
 | **Single-container** (recommended) | You just want chat working. WebUI runs the agent in-process. | `docker-compose.yml` |
 | **Two-container** | You want isolation between gateway (CLI/Telegram/cron) and chat UI. | `docker-compose.two-container.yml` |
 | **Three-container** | Two-container PLUS the dashboard for monitoring. | `docker-compose.three-container.yml` |
-| **All-in-one image** (community fork — third-party, not maintained by us) | Podman 3.4 / multi-arch / supervisord-style preference. | [sunnysktsang/intellect-suite](https://github.com/sunnysktsang/intellect-suite) — see [#1399](https://github.com/nesquena/intellect-webui/issues/1399) for the original discussion |
+| **All-in-one image** (community fork — third-party, not maintained by us) | Podman 3.4 / multi-arch / supervisord-style preference. | [sunnysktsang/intellect-suite](https://github.com/sunnysktsang/intellect-suite) — see [#1399](https://gitee.com/ontoweb/intellect-webui/issues/1399) for the original discussion |
 
 If something stops working, **start with the single-container setup** — it's the simplest path and fixes most permission/UID/path-mismatch issues by construction.
 
@@ -34,7 +34,7 @@ those tools in a dev-only Dockerfile instead of reintroducing passwordless sudo 
 ## 5-minute quickstart (single container)
 
 ```bash
-git clone https://github.com/nesquena/intellect-webui
+git clone https://gitee.com/ontoweb/intellect-webui
 cd intellect-webui
 cp .env.docker.example .env
 # Edit .env if needed (most users can skip this on Linux)
@@ -172,7 +172,7 @@ The WebUI container doesn't ship with the agent's Python deps — at startup it 
 
 The `intellect-agent-src` named volume is initialised from the agent image's `/opt/intellect` on first `up`. Docker reuses the volume verbatim on every subsequent `up` — **even after `docker pull` of a newer agent image**. The cached volume content masks the new image's source tree, so a fresh `docker pull` of `nousresearch/intellect-agent:latest` does not by itself give you the new agent code, dependencies, or entrypoint.
 
-This is the root cause of [#1416](https://github.com/nesquena/intellect-webui/issues/1416): the symptom looked like a missing entrypoint, but the entrypoint was actually present in the new image and hidden behind the stale named volume.
+This is the root cause of [#1416](https://gitee.com/ontoweb/intellect-webui/issues/1416): the symptom looked like a missing entrypoint, but the entrypoint was actually present in the new image and hidden behind the stale named volume.
 
 To upgrade the agent image cleanly, drop the source volume before recreating:
 
@@ -256,7 +256,7 @@ volumes:
 - #668 — auto-detect UID/GID from mounted volume
 - #569 — UID/GID detection priority order
 
-If you hit a new failure mode not covered here, please [open an issue](https://github.com/nesquena/intellect-webui/issues/new) with:
+If you hit a new failure mode not covered here, please [open an issue](https://gitee.com/ontoweb/intellect-webui/issues/new) with:
 
 1. Which compose file you used
 2. The error from `docker logs intellect-webui`

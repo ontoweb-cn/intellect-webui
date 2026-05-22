@@ -364,6 +364,7 @@ class Session:
                  messages=None, created_at=None, updated_at=None,
                  tool_calls=None, pinned: bool=False, archived: bool=False,
                  project_id: str=None, profile=None,
+                 member_id: str=None, team_id: str=None,
                  input_tokens: int=0, output_tokens: int=0, estimated_cost=None,
                  cache_read_tokens: int=0, cache_write_tokens: int=0,
                  personality=None,
@@ -401,6 +402,8 @@ class Session:
         self.archived = bool(archived)
         self.project_id = project_id or None
         self.profile = profile
+        self.member_id = str(member_id).strip() if member_id else None
+        self.team_id = str(team_id).strip() if team_id else None
         self.input_tokens = input_tokens or 0
         self.output_tokens = output_tokens or 0
         self.estimated_cost = estimated_cost
@@ -466,7 +469,7 @@ class Session:
         # Fields are listed in the order they should appear in the JSON file.
         METADATA_FIELDS = [
             'session_id', 'title', 'workspace', 'model', 'model_provider', 'created_at', 'updated_at',
-            'pinned', 'archived', 'project_id', 'profile',
+            'pinned', 'archived', 'project_id', 'profile', 'member_id', 'team_id',
             'input_tokens', 'output_tokens', 'estimated_cost',
             'cache_read_tokens', 'cache_write_tokens',
             'personality', 'active_stream_id',
@@ -629,6 +632,8 @@ class Session:
             'archived': self.archived,
             'project_id': self.project_id,
             'profile': self.profile,
+            'member_id': self.member_id,
+            'team_id': self.team_id,
             'input_tokens': self.input_tokens,
             'output_tokens': self.output_tokens,
             'estimated_cost': self.estimated_cost,
@@ -1197,6 +1202,15 @@ def _repair_stale_pending(session) -> bool:
         return False
 
 
+def _enforce_request_session_access(session, sid) -> None:
+    try:
+        from api.session_visibility import enforce_session_access
+
+        enforce_session_access(session, sid)
+    except ImportError:
+        pass
+
+
 def get_session(sid, metadata_only=False):
     """Load a session, optionally with metadata only (skipping the messages array).
 
@@ -1208,10 +1222,13 @@ def get_session(sid, metadata_only=False):
     with LOCK:
         if sid in SESSIONS:
             SESSIONS.move_to_end(sid)  # LRU: mark as recently used
-            return SESSIONS[sid]
+            cached = SESSIONS[sid]
+            _enforce_request_session_access(cached, sid)
+            return cached
     if metadata_only:
         s = Session.load_metadata_only(sid)
         if s:
+            _enforce_request_session_access(s, sid)
             return s
     else:
         s = Session.load(sid)
@@ -1237,6 +1254,7 @@ def get_session(sid, metadata_only=False):
                             SESSIONS.pop(sid, None)
             except Exception:
                 pass  # repair is best-effort
+        _enforce_request_session_access(s, sid)
         return s
     raise KeyError(sid)
 

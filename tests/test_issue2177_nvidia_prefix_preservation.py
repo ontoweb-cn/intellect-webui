@@ -6,7 +6,7 @@ The bug: when ``config_provider == "nvidia"`` and the model id is
 returned the bare name ``nemotron-3-super-120b-a12b``. NVIDIA NIM's inference
 endpoint then 404'd because it requires the full namespaced model id.
 
-Same bug class as #854 / #894 for the Nous portal. The fix moves the
+Same bug class as #854 / #894 for the ONTOWEB portal. The fix moves the
 ``_PORTAL_PROVIDERS`` guard to run BEFORE the prefix-strip so portal providers
 always preserve the full ``provider/model`` path regardless of whether the
 prefix happens to equal the config_provider name.
@@ -67,8 +67,7 @@ class TestNvidiaPortalPrefixPreservation:
         """Every static nvidia model in ``_PROVIDER_MODELS`` must resolve to itself.
 
         Pins the contract that the static dropdown list and the resolver agree on
-        the wire format — same invariant ``test_nous_portal_routing.py`` enforces
-        for the Nous portal.
+        the wire format.
         """
         nvidia_models = config._PROVIDER_MODELS.get("nvidia", [])
         assert nvidia_models, "nvidia must have at least one static model"
@@ -91,18 +90,13 @@ class TestPortalGuardOrdering:
     future refactor cannot quietly reintroduce the bug.
     """
 
-    def test_hypothetical_nous_self_prefix_preserved(self):
-        """``nous/<model>`` under nous provider must keep the prefix.
-
-        Latent bug shape — there's no shipped ``nous/<model>`` id today, but if
-        Nous ever serves a self-prefixed model the resolver must handle it the
-        same way it handles nvidia/.
-        """
-        model, provider, _ = _resolve("nous/intellect-3-something", "nous")
-        assert model == "nous/intellect-3-something", (
+    def test_hypothetical_opencode_self_prefix_preserved(self):
+        """``opencode-zen/<model>`` under opencode-zen provider must keep the prefix."""
+        model, provider, _ = _resolve("opencode-zen/something", "opencode-zen")
+        assert model == "opencode-zen/something", (
             f"prefix stripped: {model!r} — portal guard must preserve full id"
         )
-        assert provider == "nous"
+        assert provider == "opencode-zen"
 
     def test_anthropic_self_prefix_still_strips_for_anthropic(self):
         """Non-portal providers (anthropic) keep the existing strip behavior.

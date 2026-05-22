@@ -56,7 +56,7 @@ class TestGetProvidersOauthBlock:
 
         # Patch _provider_has_key to return our desired value
         with patch.object(prov_mod, "_provider_has_key", return_value=has_key_in_config), \
-             patch.object(prov_mod, "_provider_is_oauth", side_effect=lambda pid: pid in ("openai-codex", "nous", "copilot")), \
+             patch.object(prov_mod, "_provider_is_oauth", side_effect=lambda pid: pid in ("openai-codex", "copilot")), \
              patch.dict(sys.modules, {"intellect_cli.auth": fake_auth_module}), \
              patch.object(prov_mod, "get_config", return_value={}):
             result = prov_mod.get_providers()
@@ -131,7 +131,7 @@ class TestGetProvidersOauthBlock:
         bad_mod.get_auth_status = bad_get_auth_status
 
         with patch.object(prov_mod, "_provider_has_key", return_value=True), \
-             patch.object(prov_mod, "_provider_is_oauth", side_effect=lambda pid: pid in ("openai-codex", "nous", "copilot")), \
+             patch.object(prov_mod, "_provider_is_oauth", side_effect=lambda pid: pid in ("openai-codex", "copilot")), \
              patch.dict(sys.modules, {"intellect_cli.auth": bad_mod}), \
              patch.object(prov_mod, "get_config", return_value={}):
             result = prov_mod.get_providers()
@@ -260,7 +260,7 @@ class TestI18nNewKeys:
             result = prov_mod.get_providers()
 
         providers = {p["id"]: p for p in result["providers"]}
-        for pid in ("openai-codex", "nous", "copilot"):
+        for pid in ("openai-codex", "copilot"):
             p = providers.get(pid)
             if p is not None:
                 assert p["is_oauth"] is True, (
@@ -287,7 +287,7 @@ class TestProviderListFilter:
         filter_idx = self.JS.find("filter(p=>p.configurable)")
         assert filter_idx == -1, (
             "REGRESSION: The provider filter 'filter(p=>p.configurable)' is still present. "
-            "This excludes ALL OAuth providers (openai-codex, nous, copilot) from the "
+            "This excludes ALL OAuth providers (openai-codex, copilot) from the "
             "Settings → Providers panel. The filter must be 'filter(p=>p.configurable||p.is_oauth)'."
         )
         fixed_filter_idx = self.JS.find("filter(p=>p.configurable||p.is_oauth)")

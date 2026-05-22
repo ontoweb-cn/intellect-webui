@@ -104,7 +104,7 @@ Most LM Studio, Ollama, vLLM, llama-server, and TabbyAPI installs run this way.
 Use **Test connection** to verify the Base URL and populate the model list
 before continuing.
 
-Advanced provider flows such as Nous Portal and GitHub Copilot are still
+Advanced provider flows such as GitHub Copilot are still
 terminal-first. OpenAI Codex and Anthropic Claude Code OAuth can be started in
 the onboarding flow when your Intellect config selects the corresponding provider.
 If the wizard points you back to `intellect model`, use that CLI flow first, then
