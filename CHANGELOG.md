@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- **Member password setup** — OAuth or dev session logins without a member password now show a blocking in-app dialog to set one before using the WebUI. Members panel adds account password change (current + new + confirm).
+
 - **Member OAuth provider list** — `/login` and `/register` now list every configured provider, not just the first. Feishu/Lark entries using inline `app_secret` (instead of `client_secret`) are included, and `members.oauth.providers` may be a YAML dict keyed by provider id as well as a list.
 
 - **Gitee OAuth icon** — The built-in Gitee provider button no longer reuses the GitHub Octocat silhouette; it shows the Gitee mark on the brand red background.

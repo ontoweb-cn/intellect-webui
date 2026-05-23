@@ -27,6 +27,7 @@ Public APIs:
 - `POST /api/members/register` — invite-code registration
 - `POST /api/members/register/pending` — OAuth registration (returns `registration_token` for authorize URL)
 - `POST /api/members/login` — member id + password sign-in
+- `POST /api/members/me/password` — set or change member password (required on first login when none set)
 - `GET /api/members/registrations/pending` — profile admin: list pending local registrations
 - `POST /api/members/registrations/{id}/approve` — profile admin: activate member
 - `POST /api/members/registrations/{id}/reject` — profile admin: disable member

@@ -3829,6 +3829,21 @@ main.main.showing-insights > #mainInsights{display:flex;overflow-y:auto;}
 }
 .member-login-overlay[hidden]{display:none!important;}
 body.member-login-active .layout{pointer-events:none;filter:blur(2px);}
+.member-password-overlay{
+  position:fixed;inset:0;z-index:9100;background:rgba(0,0,0,.6);
+  display:flex;align-items:center;justify-content:center;padding:24px;
+}
+.member-password-overlay[hidden]{display:none!important;}
+body.member-password-active .layout{pointer-events:none;filter:blur(2px);}
+.member-password-card{
+  width:100%;max-width:420px;padding:24px;border-radius:12px;
+  background:var(--sidebar);border:1px solid var(--border);box-shadow:0 8px 32px rgba(0,0,0,.25);
+}
+.member-password-title{margin:0 0 8px;font-size:18px;}
+.member-password-sub{margin:0 0 16px;font-size:13px;color:var(--muted);}
+.member-password-error{color:var(--error);font-size:13px;margin-bottom:12px;}
+.member-password-form{display:flex;flex-direction:column;gap:0;}
+.member-password-actions{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap;}
 .member-login-card{
   width:100%;max-width:400px;padding:24px;border-radius:12px;
   background:var(--sidebar);border:1px solid var(--border);box-shadow:0 8px 32px rgba(0,0,0,.25);

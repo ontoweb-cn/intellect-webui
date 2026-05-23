@@ -315,7 +315,7 @@ def resolve_member_id(handler, parsed) -> Optional[str]:
         return None
     from agent.member_session import member_session_cookie_name, resolve_member_session
     from agent.members_oauth import is_oauth_enabled, oauth_require_for_dashboard
-    from agent.dashboard_session import member_cookie_name
+    from intellect_cli.members_http import member_cookie_name
     from agent.membership import validate_member_id
 
     config = _load_config()
@@ -363,8 +363,57 @@ def resolve_member_id(handler, parsed) -> Optional[str]:
     return None
 
 
+def _member_authenticated_via_session_cookie(handler, parsed) -> bool:
+    """True when this request carries a valid member browser session cookie."""
+    from agent.member_session import member_session_cookie_name, resolve_member_session
+
+    req = _WebUIRequest(handler, parsed)
+    session_id = req.cookies.get(member_session_cookie_name(), "").strip()
+    if not session_id:
+        return False
+    data = resolve_member_session(session_id)
+    return bool(data and data.get("member_id"))
+
+
+def _member_password_fields(store, member_id: str) -> dict[str, Any]:
+    from agent.member_credentials import min_password_length
+
+    has_password = store.member_has_password(member_id)
+    return {
+        "member_has_password": has_password,
+        "password_change_required": store.password_change_required(member_id),
+        "min_password_length": min_password_length(),
+    }
+
+
+def _password_setup_allowed_path(path: str, method: str) -> bool:
+    if path == "/api/members/status" and method == "GET":
+        return True
+    if path == "/api/members/me/password" and method == "POST":
+        return True
+    if path == "/api/members/session" and method in ("DELETE",):
+        return True
+    if path == "/api/auth/logout" and method == "POST":
+        return True
+    if path.startswith("/static/"):
+        return True
+    if path in ("/", "/index.html", "/health", "/favicon.ico", "/sw.js"):
+        return True
+    return False
+
+
+def _member_password_change_blocks_request(handler, parsed, actor: str) -> bool:
+    if not _member_authenticated_via_session_cookie(handler, parsed):
+        return False
+    store = _store()
+    try:
+        return store.password_change_required(actor)
+    finally:
+        store.close()
+
+
 def resolve_team_id(handler, parsed, *, member_id: Optional[str] = None) -> Optional[str]:
-    from agent.dashboard_session import team_cookie_name
+    from intellect_cli.members_http import team_cookie_name
     from agent.membership import validate_team_id
 
     header = handler.headers.get(_TEAM_HEADER, "").strip()
@@ -405,10 +454,9 @@ def _session_cookie_lines(
     external_id: str = "",
     ttl_hours: float = 168,
 ) -> list[str]:
-    from agent.dashboard_session import member_cookie_name, write_dashboard_session
+    from intellect_cli.members_http import member_cookie_name
     from agent.member_session import create_member_session, member_session_cookie_name
 
-    write_dashboard_session(member_id)
     session_id = create_member_session(
         member_id,
         provider_id=provider_id,
@@ -424,10 +472,8 @@ def _session_cookie_lines(
 
 
 def _clear_session_cookie_lines(handler) -> list[str]:
-    from agent.dashboard_session import clear_dashboard_session, member_cookie_name, team_cookie_name
+    from intellect_cli.members_http import member_cookie_name, team_cookie_name
     from agent.member_session import delete_member_session, member_session_cookie_name
-
-    clear_dashboard_session()
     req = _WebUIRequest(handler, urlparse(handler.path))
     sid = req.cookies.get(member_session_cookie_name(), "").strip()
     if sid:
@@ -441,7 +487,7 @@ def _clear_session_cookie_lines(handler) -> list[str]:
 
 
 def _team_cookie_line(team_id: str) -> str:
-    from agent.dashboard_session import team_cookie_name
+    from intellect_cli.members_http import team_cookie_name
 
     return _morsel(team_cookie_name(), team_id, max_age=60 * 60 * 24 * 365)
 
@@ -621,7 +667,19 @@ def check_member_access(handler, parsed) -> bool:
 
     if not member_access_required(handler, parsed):
         return True
-    if resolve_member_id(handler, parsed):
+    actor = resolve_member_id(handler, parsed)
+    if actor:
+        if _member_password_change_blocks_request(handler, parsed, actor):
+            if not _password_setup_allowed_path(parsed.path or "", handler.command):
+                json_response(
+                    handler,
+                    {
+                        "error": "Password change required",
+                        "error_code": "password_change_required",
+                    },
+                    status=403,
+                )
+                return False
         return True
     if parsed.path.startswith("/api/"):
         json_response(handler, {"error": "Member login required"}, status=401)
@@ -699,6 +757,7 @@ def get_status(handler, parsed) -> dict[str, Any]:
         store = _store()
         try:
             payload["capabilities"] = _actor_capabilities(store, actor)
+            payload.update(_member_password_fields(store, actor))
             if payload.get("local_registration_requires_approval") and payload["capabilities"].get(
                 "can_approve_registrations"
             ):
@@ -831,6 +890,8 @@ def handle_post(handler, parsed) -> bool:
         return _require_actor(handler, parsed, lambda h, p, a: _post_token(h, p, a, body))
     if path == "/api/members/me/identities/link":
         return _require_actor(handler, parsed, lambda h, p, a: _post_identity_link(h, p, a, body))
+    if path == "/api/members/me/password":
+        return _require_actor(handler, parsed, lambda h, p, a: _post_member_password(h, p, a, body))
     if path == "/api/members/active-team":
         return _require_actor(handler, parsed, lambda h, p, a: _post_active_team(h, p, a, body))
     if path == "/api/teams":
@@ -885,7 +946,7 @@ def handle_delete(handler, parsed) -> bool:
         return True
 
     if path == "/api/members/active-team":
-        from agent.dashboard_session import team_cookie_name
+        from intellect_cli.members_http import team_cookie_name
         from agent.membership import is_teams_enabled
 
         config = _load_config()
@@ -1365,10 +1426,72 @@ def _post_member_login(handler, body: dict[str, Any]) -> bool:
     ttl = float(oauth_cfg.get("session_ttl_hours") or 168)
     j_with_cookies(
         handler,
-        {"ok": True, "member_id": mid},
+        {
+            "ok": True,
+            "member_id": mid,
+            "password_change_required": False,
+            "member_has_password": True,
+        },
         cookies=_session_cookie_lines(mid, ttl_hours=ttl),
     )
     return True
+
+
+def _post_member_password(handler, parsed, actor: str, body: dict[str, Any]) -> None:
+    from agent.member_credentials import min_password_length
+    from api.auth import _check_login_rate, _record_login_attempt
+
+    new_password = str(body.get("new_password") or body.get("password") or "")
+    new_confirm = str(
+        body.get("new_password_confirm") or body.get("password_confirm") or new_password
+    )
+    current_password = str(body.get("current_password") or "")
+
+    if len(new_password) < min_password_length():
+        bad(handler, f"Password must be at least {min_password_length()} characters")
+        return
+    if new_password != new_confirm:
+        bad(handler, "Passwords do not match")
+        return
+
+    store = _store()
+    try:
+        row = store.get_member(actor)
+        if not row or row.get("status") != "active":
+            bad(handler, "Member account is not active", status=403)
+            return
+        has_password = store.member_has_password(actor)
+        if has_password:
+            if not current_password:
+                bad(handler, "Current password is required")
+                return
+            client_ip = handler.client_address[0]
+            if not _check_login_rate(client_ip):
+                bad(handler, "Too many attempts. Try again in a minute.", status=429)
+                return
+            if not store.verify_member_password(actor, current_password):
+                _record_login_attempt(client_ip)
+                bad(handler, "Current password is incorrect", status=401)
+                return
+        store.change_member_password(
+            actor,
+            current_password=current_password if has_password else None,
+            new_password=new_password,
+        )
+    except ValueError as exc:
+        bad(handler, str(exc))
+        return
+    finally:
+        store.close()
+
+    json_response(
+        handler,
+        {
+            "ok": True,
+            "member_has_password": True,
+            "password_change_required": False,
+        },
+    )
 
 
 def _post_invite(handler, parsed, actor: str, body: dict[str, Any]) -> None:

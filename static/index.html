@@ -1332,6 +1332,25 @@
     <div class="member-login-providers" id="memberLoginProviders"></div>
   </div>
 </div>
+<div class="member-password-overlay" id="memberPasswordOverlay" hidden>
+  <div class="member-password-card" role="dialog" aria-modal="true" aria-labelledby="memberPasswordTitle">
+    <h2 class="member-password-title" id="memberPasswordTitle" data-i18n="member_password_required_title">Set your password</h2>
+    <p class="member-password-sub" id="memberPasswordSubtitle" data-i18n="member_password_required_sub">Choose a password before continuing. You can use member id + password to sign in later.</p>
+    <p class="member-password-error" id="memberPasswordError" hidden></p>
+    <form id="memberPasswordOverlayForm" class="member-password-form" autocomplete="off">
+      <label class="member-login-label hidden" for="memberPasswordOverlayCurrent" data-i18n="member_password_current">Current password</label>
+      <input type="password" id="memberPasswordOverlayCurrent" class="input hidden" data-member-password-current autocomplete="current-password">
+      <label class="member-login-label" for="memberPasswordOverlayNew" data-i18n="member_password_new">New password</label>
+      <input type="password" id="memberPasswordOverlayNew" class="input" data-member-password-new autocomplete="new-password" required>
+      <label class="member-login-label" for="memberPasswordOverlayConfirm" data-i18n="member_password_confirm">Confirm password</label>
+      <input type="password" id="memberPasswordOverlayConfirm" class="input" data-member-password-confirm autocomplete="new-password" required>
+      <div class="member-password-actions">
+        <button type="submit" class="sm-btn provider-card-btn-primary" id="memberPasswordOverlaySubmit" data-i18n="member_password_save">Save password</button>
+        <button type="button" class="sm-btn" id="memberPasswordOverlaySignOut" data-i18n="member_password_sign_out">Sign out</button>
+      </div>
+    </form>
+  </div>
+</div>
 <div class="toast" id="toast"></div>
 <script src="static/i18n.js?v=__WEBUI_VERSION__" defer></script>
 <script src="static/icons.js?v=__WEBUI_VERSION__" defer></script>

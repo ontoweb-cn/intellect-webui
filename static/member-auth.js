@@ -56,10 +56,108 @@ function hideMemberLoginOverlay() {
     document.body.classList.remove('member-login-active');
 }
 
+function hideMemberPasswordOverlay() {
+    const el = document.getElementById('memberPasswordOverlay');
+    if (el) el.hidden = true;
+    document.body.classList.remove('member-password-active');
+}
+
+function showMemberPasswordOverlay(status) {
+    const overlay = document.getElementById('memberPasswordOverlay');
+    const title = document.getElementById('memberPasswordTitle');
+    const subtitle = document.getElementById('memberPasswordSubtitle');
+    const currentInput = document.getElementById('memberPasswordOverlayCurrent');
+    const currentLabel = currentInput && currentInput.previousElementSibling;
+    const signOutBtn = document.getElementById('memberPasswordOverlaySignOut');
+    if (!overlay) return;
+    const forced = Boolean(status && status.password_change_required);
+    if (title) {
+        title.textContent = forced
+            ? (t('member_password_required_title') || 'Set your password')
+            : (t('member_password_change_title') || 'Change password');
+    }
+    if (subtitle) {
+        subtitle.textContent = forced
+            ? (t('member_password_required_sub') || 'Choose a password before continuing.')
+            : (t('member_password_change_sub') || 'Update your member sign-in password.');
+    }
+    const showCurrent = Boolean(status && status.member_has_password);
+    if (currentInput) {
+        currentInput.classList.toggle('hidden', !showCurrent);
+        currentInput.hidden = !showCurrent;
+        currentInput.required = showCurrent;
+        if (!showCurrent) currentInput.value = '';
+    }
+    if (currentLabel && currentLabel.tagName === 'LABEL') {
+        currentLabel.classList.toggle('hidden', !showCurrent);
+        currentLabel.hidden = !showCurrent;
+    }
+    if (signOutBtn) signOutBtn.classList.toggle('hidden', !forced);
+    overlay.hidden = false;
+    document.body.classList.add('member-password-active');
+    const err = document.getElementById('memberPasswordError');
+    if (err) err.hidden = true;
+    const newInput = document.getElementById('memberPasswordOverlayNew');
+    if (newInput) newInput.focus();
+}
+
+function memberPasswordPayloadFromForm(form) {
+    if (!form) return null;
+    const currentEl = form.querySelector('[data-member-password-current]');
+    const newEl = form.querySelector('[data-member-password-new]');
+    const confirmEl = form.querySelector('[data-member-password-confirm]');
+    const body = {
+        new_password: newEl ? String(newEl.value || '') : '',
+        new_password_confirm: confirmEl ? String(confirmEl.value || '') : '',
+    };
+    if (currentEl && !currentEl.hidden && currentEl.offsetParent !== null) {
+        body.current_password = String(currentEl.value || '');
+    }
+    return body;
+}
+
+function memberPasswordErrorMessage(err, payload) {
+    if (payload && payload.error) return payload.error;
+    if (err && err.body) {
+        try {
+            const parsed = JSON.parse(err.body);
+            if (parsed && parsed.error) return parsed.error;
+        } catch (_) {}
+    }
+    if (err && err.message) return err.message;
+    return t('member_password_save_failed') || 'Could not save password';
+}
+
+async function submitMemberPasswordChange(form, errorEl) {
+    const body = memberPasswordPayloadFromForm(form);
+    if (!body) return false;
+    if (errorEl) errorEl.hidden = true;
+    try {
+        await api('/api/members/me/password', {
+            method: 'POST',
+            body: JSON.stringify(body),
+        });
+        _memberStatusCache = null;
+        await fetchMembersStatus();
+        return true;
+    } catch (err) {
+        let payload = null;
+        try { payload = err.payload || JSON.parse(err.message); } catch (_) {}
+        if (errorEl) {
+            errorEl.textContent = memberPasswordErrorMessage(err, payload);
+            errorEl.hidden = false;
+        } else if (typeof showToast === 'function') {
+            showToast(memberPasswordErrorMessage(err, payload));
+        }
+        return false;
+    }
+}
+
 async function memberSignOut() {
     if (typeof clearChatUiForSignOut === 'function') clearChatUiForSignOut();
     setWebuiActiveTeamId(null);
     _memberStatusCache = null;
+    hideMemberPasswordOverlay();
     try {
         await api('/api/members/session', { method: 'DELETE' });
     } catch (e) { /* ignore */ }
@@ -94,19 +192,54 @@ async function refreshMemberChrome() {
     hideMemberLoginOverlay();
 
     if (!status || !status.enabled) {
+        hideMemberPasswordOverlay();
         if (typeof refreshUserProfileChrome === 'function') await refreshUserProfileChrome();
         return;
     }
 
     if (!status.actor_member_id) {
+        hideMemberPasswordOverlay();
         redirectToMemberLogin();
         return;
+    }
+
+    if (status.password_change_required) {
+        showMemberPasswordOverlay(status);
+    } else {
+        hideMemberPasswordOverlay();
     }
 
     if (typeof refreshUserProfileChrome === 'function') await refreshUserProfileChrome();
 }
 
+function initMemberPasswordOverlay() {
+    const form = document.getElementById('memberPasswordOverlayForm');
+    const signOutBtn = document.getElementById('memberPasswordOverlaySignOut');
+    if (form && !form.dataset.bound) {
+        form.dataset.bound = '1';
+        form.addEventListener('submit', function (e) {
+            e.preventDefault();
+            void (async function () {
+                const errEl = document.getElementById('memberPasswordError');
+                const ok = await submitMemberPasswordChange(form, errEl);
+                if (!ok) return;
+                if (typeof showToast === 'function') {
+                    showToast(t('member_password_saved') || 'Password saved');
+                }
+                await refreshMemberChrome();
+            })();
+        });
+    }
+    if (signOutBtn && !signOutBtn.dataset.bound) {
+        signOutBtn.dataset.bound = '1';
+        signOutBtn.addEventListener('click', function () {
+            void memberSignOut();
+        });
+    }
+}
+
 async function initMemberAuth() {
+    initMemberPasswordOverlay();
     if (typeof initUserProfileMenu === 'function') initUserProfileMenu();
     await refreshMemberChrome();
 }

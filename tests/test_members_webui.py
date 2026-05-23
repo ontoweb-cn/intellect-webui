@@ -44,6 +44,25 @@ def _cookie_header(headers) -> str:
     return "; ".join(pairs)
 
 
+def _admin_session_cookie(base_url: str, *, password: str = "password123") -> str:
+    """Profile-admin dev session with password already on file (avoids force-change gate)."""
+    _ensure_agent_on_path()
+    from agent.membership import MembershipStore
+
+    store = MembershipStore()
+    try:
+        if not store.member_has_password("alice"):
+            store.set_member_password("alice", password)
+    finally:
+        store.close()
+
+    _, status, headers = _request_json(
+        base_url, "POST", "/api/members/session", {"member_id": "alice"}
+    )
+    assert status == 200
+    return _cookie_header(headers)
+
+
 def _request_json(
     base_url: str,
     method: str,
@@ -300,11 +319,7 @@ def test_members_approve_local_registration(members_enabled_home, base_url):
             "password_confirm": "password123",
         },
     )
-    _, admin_status, admin_headers = _request_json(
-        base_url, "POST", "/api/members/session", {"member_id": "alice"}
-    )
-    assert admin_status == 200
-    admin_cookie = _cookie_header(admin_headers)
+    admin_cookie = _admin_session_cookie(base_url)
 
     pending, pending_status, _ = _request_json(
         base_url,
@@ -347,11 +362,7 @@ def test_members_reject_local_registration(members_enabled_home, base_url):
             "password_confirm": "password123",
         },
     )
-    _, admin_status, admin_headers = _request_json(
-        base_url, "POST", "/api/members/session", {"member_id": "alice"}
-    )
-    assert admin_status == 200
-    admin_cookie = _cookie_header(admin_headers)
+    admin_cookie = _admin_session_cookie(base_url)
 
     rejected, reject_status, _ = _request_json(
         base_url,
@@ -586,3 +597,135 @@ def test_members_status_lists_gitee_and_feishu_with_app_secret(test_server, base
     ids = {p.get("id") for p in providers}
     assert ids == {"gitee", "feishu"}
     _bootstrap_config("members:\n  enabled: false\n")
+
+
+def test_members_password_change_required_after_session_login(members_enabled_home, base_url):
+    _ensure_agent_on_path()
+    from agent.membership import MembershipStore
+
+    store = MembershipStore()
+    try:
+        store.create_member("oauth_only", display_name="OAuth Only", status="active")
+    finally:
+        store.close()
+
+    payload, status, headers = _request_json(
+        base_url,
+        "POST",
+        "/api/members/session",
+        {"member_id": "oauth_only"},
+    )
+    assert status == 200
+    cookie = _cookie_header(headers)
+
+    status_payload, status_code, _ = _request_json(
+        base_url,
+        "GET",
+        "/api/members/status",
+        headers={"Cookie": cookie},
+    )
+    assert status_code == 200
+    assert status_payload.get("password_change_required") is True
+    assert status_payload.get("member_has_password") is False
+
+    blocked, blocked_status, _ = _request_json(
+        base_url,
+        "GET",
+        "/api/members/tokens",
+        headers={"Cookie": cookie},
+    )
+    assert blocked_status == 403
+    assert blocked.get("error_code") == "password_change_required"
+
+    saved, save_status, _ = _request_json(
+        base_url,
+        "POST",
+        "/api/members/me/password",
+        {
+            "new_password": "password123",
+            "new_password_confirm": "password123",
+        },
+        headers={"Cookie": cookie},
+    )
+    assert save_status == 200
+    assert saved.get("password_change_required") is False
+
+    status_payload2, status_code2, _ = _request_json(
+        base_url,
+        "GET",
+        "/api/members/status",
+        headers={"Cookie": cookie},
+    )
+    assert status_code2 == 200
+    assert status_payload2.get("password_change_required") is False
+    assert status_payload2.get("member_has_password") is True
+
+    tokens, tokens_status, _ = _request_json(
+        base_url,
+        "GET",
+        "/api/members/tokens",
+        headers={"Cookie": cookie},
+    )
+    assert tokens_status == 200
+    assert isinstance(tokens.get("tokens"), list)
+
+
+def test_members_change_password_requires_current(members_enabled_home, base_url):
+    _ensure_agent_on_path()
+    from agent.membership import MembershipStore
+
+    store = MembershipStore()
+    try:
+        code = store.create_invite("alice", reserved_member_id="pwduser")
+        store.register_from_invite(
+            code,
+            member_id="pwduser",
+            display_name="Pwd User",
+            password="password123",
+        )
+    finally:
+        store.close()
+
+    _, status, headers = _request_json(
+        base_url,
+        "POST",
+        "/api/members/login",
+        {"member_id": "pwduser", "password": "password123"},
+    )
+    assert status == 200
+    cookie = _cookie_header(headers)
+
+    bad, bad_status, _ = _request_json(
+        base_url,
+        "POST",
+        "/api/members/me/password",
+        {
+            "current_password": "wrong-password",
+            "new_password": "newpassword99",
+            "new_password_confirm": "newpassword99",
+        },
+        headers={"Cookie": cookie},
+    )
+    assert bad_status == 401
+
+    ok, ok_status, _ = _request_json(
+        base_url,
+        "POST",
+        "/api/members/me/password",
+        {
+            "current_password": "password123",
+            "new_password": "newpassword99",
+            "new_password_confirm": "newpassword99",
+        },
+        headers={"Cookie": cookie},
+    )
+    assert ok_status == 200
+
+    login_ok, login_status, _ = _request_json(
+        base_url,
+        "POST",
+        "/api/members/login",
+        {"member_id": "pwduser", "password": "newpassword99"},
+    )
+    assert login_status == 200
+    assert login_ok.get("member_id") == "pwduser"

@@ -46,6 +46,19 @@ async function loadMembersPanel() {
     const caps = status.capabilities || {};
     let html = '';
 
+    html += '<section class="members-section"><h3 class="members-section-title">' + esc(t('members_password') || 'Account password') + '</h3>';
+    html += '<p class="members-hint" id="membersPasswordHint"></p>';
+    html += '<p class="members-error" id="membersPasswordError" hidden></p>';
+    html += '<form id="membersPasswordForm" class="member-password-form">';
+    html += '<label class="member-login-label" id="membersPasswordCurrentLabel" for="membersPasswordCurrent">' + esc(t('member_password_current') || 'Current password') + '</label>';
+    html += '<input type="password" id="membersPasswordCurrent" class="input" data-member-password-current autocomplete="current-password">';
+    html += '<label class="member-login-label" for="membersPasswordNew">' + esc(t('member_password_new') || 'New password') + '</label>';
+    html += '<input type="password" id="membersPasswordNew" class="input" data-member-password-new autocomplete="new-password" required>';
+    html += '<label class="member-login-label" for="membersPasswordConfirm">' + esc(t('member_password_confirm') || 'Confirm password') + '</label>';
+    html += '<input type="password" id="membersPasswordConfirm" class="input" data-member-password-confirm autocomplete="new-password" required>';
+    html += '<div class="member-password-actions"><button type="submit" class="sm-btn provider-card-btn-primary">' + esc(t('member_password_save') || 'Save password') + '</button></div>';
+    html += '</form></section>';
+
     html += '<section class="members-section"><h3 class="members-section-title">' + esc(t('members_identities') || 'Linked accounts') + '</h3>';
     html += '<div id="membersLinkProviders"></div>';
     html += '<div id="membersIdentitiesList"></div></section>';
@@ -73,6 +86,7 @@ async function loadMembersPanel() {
     }
 
     root.innerHTML = html;
+    membersInitPasswordSection(status);
     await membersLoadLinkProviders(status);
     await membersLoadIdentities();
     await membersLoadTokens();
@@ -134,6 +148,40 @@ async function membersLoadLinkProviders(status) {
             row.appendChild(btn);
         }
     }
+}
+
+function membersInitPasswordSection(status) {
+    const form = document.getElementById('membersPasswordForm');
+    const hint = document.getElementById('membersPasswordHint');
+    const errEl = document.getElementById('membersPasswordError');
+    const currentInput = document.getElementById('membersPasswordCurrent');
+    const currentLabel = document.getElementById('membersPasswordCurrentLabel');
+    const hasPassword = Boolean(status && status.member_has_password);
+    if (hint) {
+        hint.textContent = hasPassword
+            ? (t('member_password_change_sub') || 'Update your member sign-in password.')
+            : (t('member_password_set_sub') || 'Set a password to sign in with member id + password.');
+    }
+    if (currentInput) {
+        currentInput.hidden = !hasPassword;
+        currentInput.required = hasPassword;
+        if (!hasPassword) currentInput.value = '';
+    }
+    if (currentLabel) currentLabel.hidden = !hasPassword;
+    if (!form || form.dataset.bound) return;
+    form.dataset.bound = '1';
+    form.addEventListener('submit', function (e) {
+        e.preventDefault();
+        void (async function () {
+            if (errEl) errEl.hidden = true;
+            const ok = await submitMemberPasswordChange(form, errEl);
+            if (!ok) return;
+            toast(t('member_password_saved') || 'Password saved');
+            const fresh = typeof fetchMembersStatus === 'function' ? await fetchMembersStatus() : null;
+            membersInitPasswordSection(fresh || status);
+            if (typeof refreshMemberChrome === 'function') await refreshMemberChrome();
+        })();
+    });
 }
 
 async function membersLinkProvider(providerId) {
