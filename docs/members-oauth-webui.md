@@ -37,6 +37,12 @@ members:
     providers:
       - id: github
         # ... provider fields per agent docs
+      - id: feishu
+        client_id: cli_xxxxxxxx
+        client_secret_env: FEISHU_OAUTH_APP_SECRET
+        domain: feishu          # feishu (China) or lark (international)
+        # scopes:               # optional; grant in Feishu developer console first
+        #   - contact:user.base:readonly
 ```
 
 Bootstrap once:
@@ -59,7 +65,9 @@ Example for local WebUI on port 9119:
 http://localhost:9119/api/members/oauth/callback
 ```
 
-**Gitee / GitHub:** the redirect URI must match **exactly** (scheme, host, port). `localhost` and `127.0.0.1` are different — register `http://localhost:<port>/api/members/oauth/callback` for local dev. WebUI canonicalizes loopback `127.0.0.1` → `localhost` in the OAuth `redirect_uri` so either browser address works when Gitee is registered with `localhost`.
+**Gitee / GitHub / Feishu:** the redirect URI must match **exactly** (scheme, host, port). `localhost` and `127.0.0.1` are different — register `http://localhost:<port>/api/members/oauth/callback` for local dev. WebUI canonicalizes loopback `127.0.0.1` → `localhost` in the OAuth `redirect_uri` so either browser address works when Gitee is registered with `localhost`.
+
+**Feishu / Lark:** create a **web app** at [open.feishu.cn](https://open.feishu.cn) (or [open.larksuite.com](https://open.larksuite.com) for `domain: lark`). Under **Security settings → Redirect URL**, add the callback above. Put the App ID in `client_id` and App Secret in `.env` as `FEISHU_OAUTH_APP_SECRET`. Member login uses invite + OAuth binding (`auto_provision: false` by default); identity is keyed by Feishu `union_id` (fallback `open_id`).
 
 `members.oauth.callback_base_url` is the **origin only** (e.g. `http://localhost:9119`), not the full callback path. WebUI strips a mistaken full path suffix if present; on loopback it prefers the browser `Host` when the configured port differs.
 

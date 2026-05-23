@@ -350,3 +350,30 @@ def test_members_identity_link_returns_authorize_url(members_oauth_home, base_ur
     authorize_url = payload.get("authorize_url") or ""
     assert authorize_url
     assert "github.com" in authorize_url
+
+
+def test_members_status_lists_feishu_oauth_provider(test_server, base_url):
+    _bootstrap_config(
+        "members:\n"
+        "  enabled: true\n"
+        "  teams:\n"
+        "    enabled: true\n"
+        "  profile_admins:\n"
+        "    - alice\n"
+        "  oauth:\n"
+        "    enabled: true\n"
+        "    providers:\n"
+        "      - id: feishu\n"
+        "        client_id: cli_test\n"
+        "        client_secret: test-feishu-secret\n"
+        "        domain: feishu\n"
+        "        enabled: true\n"
+    )
+    payload, status, _ = _request_json(base_url, "GET", "/api/members/status")
+    assert status == 200
+    providers = payload.get("oauth_providers") or []
+    feishu = next((p for p in providers if p.get("id") == "feishu"), None)
+    assert feishu is not None
+    assert feishu.get("display_name") == "飞书"
+    assert feishu.get("type") == "feishu"
+    _bootstrap_config("members:\n  enabled: false\n")

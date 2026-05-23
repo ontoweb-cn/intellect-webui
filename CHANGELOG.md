@@ -12,6 +12,8 @@
 
 ### Added
 
+- **Feishu/Lark member OAuth** — Dashboard Members OAuth supports `id: feishu` (requires intellect-agent with Feishu preset). Configure `client_id`, `FEISHU_OAUTH_APP_SECRET`, and optional `domain: feishu|lark`; login button label is 「飞书」 or 「Lark」 automatically. See [`docs/members-oauth-webui.md`](docs/members-oauth-webui.md).
+
 - **Member/team session isolation** — WebUI session list, search, load, and duplicate paths filter by the signed-in member and active team (same rules as intellect-agent dashboard `session_visibility`). New sessions are stamped with `member_id` / `team_id`; legacy sessions without those fields are hidden from scoped members; profile admins still see all.
 
 ### Changed
