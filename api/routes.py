@@ -2326,9 +2326,45 @@ _LOGIN_LOCALE = {
         "continue_btn": "Continue",
         "signed_in_as": "Signed in as {id}",
         "no_oauth_providers": "No OAuth providers configured.",
+        "oauth_choose_provider": "Choose a sign-in provider",
+        "oauth_sign_in_with": "Sign in with {name}",
+        "oauth_register_with": "Register with {name}",
+        "oauth_link_with": "Link {name}",
+        "register_oauth_pick_provider": "Complete the form, then choose a provider icon.",
+        "register_oauth_hint": "Fill in member id, display name, and password, then pick a provider.",
         "or_divider": "or",
         "members_agent_unavailable": "Members are enabled in config.yaml but intellect-agent is unavailable. Restart WebUI with intellect-agent on PYTHONPATH.",
         "oauth_callback_register": "Register this callback URL in your OAuth app (e.g. Gitee):",
+        "login_with_password_title": "Member sign-in",
+        "login_with_password_hint": "Sign in with your member id and password.",
+        "member_password_placeholder": "Password",
+        "member_login_btn": "Sign in",
+        "register_link": "Create an account",
+        "login_tab_oauth": "OAuth",
+        "login_tab_password": "Account",
+        "login_tab_local": "Local dev",
+        "register_title": "Create account",
+        "register_subtitle": "Register with a local account, OAuth, or an invite code.",
+        "register_tab_local": "Local account",
+        "register_tab_oauth": "OAuth",
+        "register_tab_invite": "Invite code",
+        "register_local_hint": "Your account will be created after a profile admin approves it.",
+        "register_submitted_pending": "Registration submitted. Sign in after an admin approves your account.",
+        "login_pending_approval": "Your account is pending admin approval.",
+        "register_member_id": "Member id",
+        "register_display_name": "Display name",
+        "register_password": "Password",
+        "register_password_confirm": "Confirm password",
+        "register_invite_code": "Invite code",
+        "register_submit": "Create account",
+        "register_continue_oauth": "Continue with OAuth",
+        "register_login_link": "Already have an account? Sign in",
+        "register_member_id_taken": "Member id is already taken",
+        "register_display_name_taken": "Display name is already taken",
+        "register_password_mismatch": "Passwords do not match",
+        "register_fill_required": "Complete all required fields",
+        "register_oauth_prepare_failed": "Could not start OAuth registration",
+        "register_closed": "Registration is not available in this mode.",
     },
     "fr": {
         "lang": "fr-FR",
@@ -2383,6 +2419,43 @@ _LOGIN_LOCALE = {
         "member_id_placeholder": "\u6210\u5458 ID",
         "local_dev_btn": "\u672c\u5730\u767b\u5f55",
         "continue_btn": "\u7ee7\u7eed",
+        "login_with_password_title": "\u6210\u5458\u767b\u5f55",
+        "login_with_password_hint": "\u4f7f\u7528\u6210\u5458 ID \u548c\u5bc6\u7801\u767b\u5f55\u3002",
+        "member_password_placeholder": "\u5bc6\u7801",
+        "member_login_btn": "\u767b\u5f55",
+        "register_link": "\u521b\u5efa\u8d26\u53f7",
+        "login_tab_oauth": "\u7b2c\u4e09\u65b9\u767b\u5f55",
+        "login_tab_password": "\u8d26\u53f7\u5bc6\u7801",
+        "login_tab_local": "\u672c\u5730\u5f00\u53d1",
+        "register_title": "\u521b\u5efa\u8d26\u53f7",
+        "register_subtitle": "\u4f7f\u7528\u672c\u5730\u8d26\u53f7\u3001OAuth \u6216\u9080\u8bf7\u7801\u6ce8\u518c\u3002",
+        "register_tab_local": "\u672c\u5730\u8d26\u53f7",
+        "register_tab_oauth": "\u7b2c\u4e09\u65b9 OAuth",
+        "register_tab_invite": "\u9080\u8bf7\u7801",
+        "register_local_hint": "\u63d0\u4ea4\u540e\u9700\u7b49\u5f85\u7ba1\u7406\u5458\u5ba1\u6838\u901a\u8fc7\u540e\u624d\u53ef\u767b\u5f55\u3002",
+        "register_submitted_pending": "\u6ce8\u518c\u5df2\u63d0\u4ea4\u3002\u7b49\u5f85\u7ba1\u7406\u5458\u5ba1\u6838\u901a\u8fc7\u540e\u518d\u767b\u5f55\u3002",
+        "login_pending_approval": "\u8d26\u53f7\u5c1a\u672a\u901a\u8fc7\u7ba1\u7406\u5458\u5ba1\u6838\u3002",
+        "no_oauth_providers": "\u672a\u914d\u7f6e OAuth \u63d0\u4f9b\u5546\u3002",
+        "oauth_choose_provider": "\u9009\u62e9\u767b\u5f55\u65b9\u5f0f",
+        "oauth_sign_in_with": "\u4f7f\u7528 {name} \u767b\u5f55",
+        "oauth_register_with": "\u4f7f\u7528 {name} \u6ce8\u518c",
+        "oauth_link_with": "\u7ed1\u5b9a {name}",
+        "register_oauth_pick_provider": "\u8bf7\u586b\u5199\u8868\u5355\u540e\uff0c\u518d\u70b9\u51fb\u63d0\u4f9b\u5546\u56fe\u6807\u3002",
+        "register_oauth_hint": "\u586b\u5199\u6210\u5458 ID\u3001\u663e\u793a\u540d\u79f0\u548c\u5bc6\u7801\u540e\uff0c\u70b9\u51fb\u4e00\u4e2a\u63d0\u4f9b\u5546\u56fe\u6807\u3002",
+        "register_member_id": "\u6210\u5458 ID",
+        "register_display_name": "\u663e\u793a\u540d\u79f0",
+        "register_password": "\u5bc6\u7801",
+        "register_password_confirm": "\u786e\u8ba4\u5bc6\u7801",
+        "register_invite_code": "\u9080\u8bf7\u7801",
+        "register_submit": "\u521b\u5efa\u8d26\u53f7",
+        "register_continue_oauth": "\u7ee7\u7eed OAuth \u6ce8\u518c",
+        "register_login_link": "\u5df2\u6709\u8d26\u53f7\uff1f\u53bb\u767b\u5f55",
+        "register_member_id_taken": "\u6210\u5458 ID \u5df2\u88ab\u4f7f\u7528",
+        "register_display_name_taken": "\u663e\u793a\u540d\u79f0\u5df2\u88ab\u4f7f\u7528",
+        "register_password_mismatch": "\u4e24\u6b21\u5bc6\u7801\u4e0d\u4e00\u81f4",
+        "register_fill_required": "\u8bf7\u586b\u5199\u6240\u6709\u5fc5\u586b\u9879",
+        "register_oauth_prepare_failed": "\u65e0\u6cd5\u5f00\u59cb OAuth \u6ce8\u518c",
+        "register_closed": "\u5f53\u524d\u6a21\u5f0f\u4e0d\u652f\u6301\u6ce8\u518c\u3002",
     },
     "zh-Hant": {
         "lang": "zh-TW",
@@ -2515,6 +2588,25 @@ button:disabled{opacity:.45;cursor:not-allowed}
 .continue-box{text-align:left;margin-bottom:16px;padding:12px;border-radius:10px;border:1px solid rgba(255,255,255,.1)}
 .continue-box p{font-size:13px;margin-bottom:10px}
 .hidden{display:none!important}
+.oauth-provider-grid{display:flex;flex-wrap:wrap;gap:12px;justify-content:center;margin:8px 0 4px}
+.oauth-provider-btn{display:inline-flex;align-items:center;justify-content:center;width:48px;height:48px;padding:0;border-radius:12px;border:1px solid rgba(255,255,255,.12);background:var(--oauth-brand-bg,#3d4663);cursor:pointer;transition:transform .12s,box-shadow .12s,border-color .12s}
+.oauth-provider-btn:hover{transform:translateY(-1px);border-color:rgba(124,185,255,.45);box-shadow:0 4px 14px rgba(0,0,0,.25)}
+.oauth-provider-btn:focus-visible{outline:2px solid rgba(124,185,255,.7);outline-offset:2px}
+.oauth-provider-icon,.oauth-provider-img{display:inline-flex;align-items:center;justify-content:center}
+.oauth-provider-img{width:28px;height:28px;object-fit:contain}
+.oauth-provider-hint{margin-bottom:8px}
+.oauth-provider-empty{text-align:center}
+.oauth-callback-details{margin-top:12px;text-align:left;font-size:11px;color:#8888aa}
+.oauth-callback-details summary{cursor:pointer;color:#7cb9ff;user-select:none}
+.tabs{display:flex;gap:8px;margin-bottom:14px}
+.tab{flex:1;padding:8px 10px;border-radius:10px;border:1px solid rgba(255,255,255,.12);
+  background:rgba(255,255,255,.03);color:#8888aa;font-size:13px;font-weight:600;cursor:pointer}
+.tab.active{background:rgba(124,185,255,.15);border-color:rgba(124,185,255,.35);color:#7cb9ff}
+.field-hint{font-size:11px;color:#8888aa;margin:-6px 0 10px;text-align:left}
+.field-hint.err{color:#e94560}
+.link-row{margin-top:14px;font-size:12px}
+.link-row a{color:#7cb9ff;text-decoration:none}
+.link-row a:hover{text-decoration:underline}
 </style></head><body>
 <div class="card">
   <div class="logo"><img src="static/logo.png" alt="{{BOT_NAME}}"></div>
@@ -2533,27 +2625,123 @@ button:disabled{opacity:.45;cursor:not-allowed}
   <div id="login-multi" class="hidden">
     <h1 id="login-multi-title">{{LOGIN_MEMBER_TITLE}}</h1>
     <p class="sub" id="login-multi-sub">{{LOGIN_MEMBER_SUBTITLE}}</p>
-    <div id="login-oauth-providers"></div>
-    <div class="section" id="login-invite-section">
-      <div class="section-title">{{LOGIN_INVITE_LABEL}}</div>
-      <input type="text" id="login-invite-code" placeholder="FAM-…" autocomplete="off">
-      <button type="button" id="login-redeem-btn">{{LOGIN_REDEEM_BTN}}</button>
+    <div class="tabs" id="login-tabs">
+      <button type="button" class="tab active" id="login-tab-password" data-tab="password">{{LOGIN_TAB_PASSWORD}}</button>
+      <button type="button" class="tab" id="login-tab-oauth" data-tab="oauth">{{LOGIN_TAB_OAUTH}}</button>
+      <button type="button" class="tab hidden" id="login-tab-local" data-tab="local">{{LOGIN_TAB_LOCAL}}</button>
     </div>
-    <div id="login-local-dev" class="hidden">
-      <div class="divider"></div>
-      <div class="section-title">{{LOGIN_LOCAL_DEV_TITLE}}</div>
+    <div id="login-panel-password" class="login-panel">
+      <p class="hint">{{LOGIN_PASSWORD_HINT}}</p>
+      <form id="login-member-form">
+        <input type="text" id="login-member-id" placeholder="{{LOGIN_MEMBER_ID_PLACEHOLDER}}" autocomplete="username">
+        <input type="password" id="login-member-pw" placeholder="{{LOGIN_MEMBER_PASSWORD_PLACEHOLDER}}" autocomplete="current-password">
+        <button type="submit">{{LOGIN_MEMBER_BTN}}</button>
+      </form>
+    </div>
+    <div id="login-panel-oauth" class="login-panel hidden">
+      <div id="login-oauth-providers"></div>
+    </div>
+    <div id="login-panel-local" class="login-panel hidden">
       <p class="hint">{{LOGIN_LOCAL_DEV_HINT}}</p>
       <form id="login-local-form">
-        <input type="text" id="login-member-id" placeholder="{{LOGIN_MEMBER_ID_PLACEHOLDER}}" autocomplete="username">
+        <input type="text" id="login-local-member-id" placeholder="{{LOGIN_MEMBER_ID_PLACEHOLDER}}" autocomplete="username">
         <input type="password" id="login-local-pw" placeholder="{{LOGIN_PLACEHOLDER}}" autocomplete="current-password">
         <button type="submit">{{LOGIN_LOCAL_DEV_BTN}}</button>
       </form>
     </div>
+    <p class="link-row"><a href="register">{{LOGIN_REGISTER_LINK}}</a></p>
   </div>
   <div class="err" id="err"></div>
 </div>
 <script>window.__LOGIN_I18N__={{LOGIN_I18N_JSON}};window.__LOGIN_CONTEXT__={{LOGIN_CONTEXT_JSON}};</script>
+<script src="static/member-oauth-providers.js?v={{WEBUI_VERSION}}"></script>
 <script src="static/login.js?v={{WEBUI_VERSION}}"></script>
+</body></html>"""
+
+
+_REGISTER_PAGE_HTML = """<!doctype html>
+<html lang="{{LANG}}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{BOT_NAME}} — {{REGISTER_TITLE}}</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#1a1a2e;color:#e8e8f0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;
+  min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px}
+.card{background:#16213e;border:1px solid rgba(255,255,255,.08);border-radius:16px;padding:36px 32px;
+  width:100%;max-width:440px;text-align:center;box-shadow:0 8px 32px rgba(0,0,0,.3)}
+.logo{width:64px;height:64px;margin:0 auto 12px}
+.logo img{width:100%;height:100%;border-radius:14px;object-fit:contain}
+h1{font-size:18px;font-weight:600;margin-bottom:4px}
+.sub{font-size:12px;color:#8888aa;margin-bottom:20px;line-height:1.45}
+input{width:100%;padding:10px 14px;border-radius:10px;border:1px solid rgba(255,255,255,.1);
+  background:rgba(255,255,255,.04);color:#e8e8f0;font-size:14px;outline:none;margin-bottom:10px;
+  transition:border-color .15s}
+input:focus{border-color:rgba(124,185,255,.5);box-shadow:0 0 0 3px rgba(124,185,255,.1)}
+button{width:100%;padding:10px;border-radius:10px;border:none;background:rgba(124,185,255,.15);
+  border:1px solid rgba(124,185,255,.3);color:#7cb9ff;font-size:14px;font-weight:600;cursor:pointer;
+  transition:all .15s;margin-top:4px}
+button:hover{background:rgba(124,185,255,.25)}
+button.oauth-btn{margin-bottom:8px}
+button:disabled{opacity:.45;cursor:not-allowed}
+.err{color:#e94560;font-size:12px;margin-top:10px;display:none;text-align:left}
+.section{margin-bottom:16px;text-align:left}
+.section-title{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:#8888aa;margin-bottom:8px}
+.hint{font-size:11px;color:#8888aa;margin-bottom:8px;line-height:1.4}
+.hidden{display:none!important}
+.oauth-provider-grid{display:flex;flex-wrap:wrap;gap:12px;justify-content:center;margin:8px 0 4px}
+.oauth-provider-btn{display:inline-flex;align-items:center;justify-content:center;width:48px;height:48px;padding:0;border-radius:12px;border:1px solid rgba(255,255,255,.12);background:var(--oauth-brand-bg,#3d4663);cursor:pointer;transition:transform .12s,box-shadow .12s,border-color .12s}
+.oauth-provider-btn:hover{transform:translateY(-1px);border-color:rgba(124,185,255,.45);box-shadow:0 4px 14px rgba(0,0,0,.25)}
+.oauth-provider-btn:focus-visible{outline:2px solid rgba(124,185,255,.7);outline-offset:2px}
+.oauth-provider-icon,.oauth-provider-img{display:inline-flex;align-items:center;justify-content:center}
+.oauth-provider-img{width:28px;height:28px;object-fit:contain}
+.oauth-provider-hint{margin-bottom:8px}
+.oauth-provider-empty{text-align:center}
+.oauth-callback-details{margin-top:12px;text-align:left;font-size:11px;color:#8888aa}
+.oauth-callback-details summary{cursor:pointer;color:#7cb9ff;user-select:none}
+.tabs{display:flex;gap:8px;margin-bottom:14px}
+.tab{flex:1;padding:8px 10px;border-radius:10px;border:1px solid rgba(255,255,255,.12);
+  background:rgba(255,255,255,.03);color:#8888aa;font-size:13px;font-weight:600;cursor:pointer}
+.tab.active{background:rgba(124,185,255,.15);border-color:rgba(124,185,255,.35);color:#7cb9ff}
+.field-hint{font-size:11px;color:#8888aa;margin:-6px 0 10px;text-align:left}
+.field-hint.err{color:#e94560}
+.link-row{margin-top:14px;font-size:12px}
+.link-row a{color:#7cb9ff;text-decoration:none}
+.link-row a:hover{text-decoration:underline}
+</style></head><body>
+<div class="card">
+  <div class="logo"><img src="static/logo.png" alt="{{BOT_NAME}}"></div>
+  <div id="register-closed" class="hidden">
+    <p class="sub">{{REGISTER_CLOSED}}</p>
+    <p class="link-row"><a href="login">{{REGISTER_LOGIN_LINK}}</a></p>
+  </div>
+  <div id="register-open" class="hidden">
+    <h1>{{REGISTER_TITLE}}</h1>
+    <p class="sub">{{REGISTER_SUBTITLE}}</p>
+    <div class="tabs">
+      <button type="button" class="tab active" id="register-tab-local" data-tab="local">{{REGISTER_TAB_LOCAL}}</button>
+      <button type="button" class="tab" id="register-tab-oauth" data-tab="oauth">{{REGISTER_TAB_OAUTH}}</button>
+      <button type="button" class="tab" id="register-tab-invite" data-tab="invite">{{REGISTER_TAB_INVITE}}</button>
+    </div>
+    <form id="register-form" autocomplete="off">
+      <div id="register-local-hint" class="hint hidden">{{REGISTER_LOCAL_HINT}}</div>
+      <input type="text" id="register-member-id" placeholder="{{REGISTER_MEMBER_ID}}" autocomplete="username">
+      <div class="field-hint" id="register-member-id-hint"></div>
+      <input type="text" id="register-display-name" placeholder="{{REGISTER_DISPLAY_NAME}}" autocomplete="nickname">
+      <div class="field-hint" id="register-display-name-hint"></div>
+      <input type="password" id="register-password" placeholder="{{REGISTER_PASSWORD}}" autocomplete="new-password">
+      <input type="password" id="register-password-confirm" placeholder="{{REGISTER_PASSWORD_CONFIRM}}" autocomplete="new-password">
+      <div id="register-invite-fields" class="hidden">
+        <input type="text" id="register-invite-code" placeholder="{{REGISTER_INVITE_CODE}}" autocomplete="off">
+      </div>
+      <button type="submit" id="register-submit-btn">{{REGISTER_SUBMIT}}</button>
+    </form>
+    <div id="register-oauth-host" class="hidden"></div>
+    <p class="link-row"><a href="login">{{REGISTER_LOGIN_LINK}}</a></p>
+  </div>
+  <div class="err" id="err"></div>
+</div>
+<script>window.__REGISTER_I18N__={{REGISTER_I18N_JSON}};window.__REGISTER_CONTEXT__={{REGISTER_CONTEXT_JSON}};</script>
+<script src="static/member-oauth-providers.js?v={{WEBUI_VERSION}}"></script>
+<script src="static/register.js?v={{WEBUI_VERSION}}"></script>
 </body></html>"""
 
 
@@ -3438,6 +3626,38 @@ def handle_get(handler, parsed) -> bool:
                 _html.escape(_login_strings.get("redeem_btn", "Redeem invite")),
             )
             .replace(
+                "{{LOGIN_PASSWORD_TITLE}}",
+                _html.escape(_login_strings.get("login_with_password_title", "Member sign-in")),
+            )
+            .replace(
+                "{{LOGIN_PASSWORD_HINT}}",
+                _html.escape(_login_strings.get("login_with_password_hint", "")),
+            )
+            .replace(
+                "{{LOGIN_MEMBER_PASSWORD_PLACEHOLDER}}",
+                _html.escape(_login_strings.get("member_password_placeholder", "Password")),
+            )
+            .replace(
+                "{{LOGIN_MEMBER_BTN}}",
+                _html.escape(_login_strings.get("member_login_btn", "Sign in")),
+            )
+            .replace(
+                "{{LOGIN_REGISTER_LINK}}",
+                _html.escape(_login_strings.get("register_link", "Create an account")),
+            )
+            .replace(
+                "{{LOGIN_TAB_OAUTH}}",
+                _html.escape(_login_strings.get("login_tab_oauth", "OAuth")),
+            )
+            .replace(
+                "{{LOGIN_TAB_PASSWORD}}",
+                _html.escape(_login_strings.get("login_tab_password", "Account")),
+            )
+            .replace(
+                "{{LOGIN_TAB_LOCAL}}",
+                _html.escape(_login_strings.get("login_tab_local", "Local dev")),
+            )
+            .replace(
                 "{{LOGIN_LOCAL_DEV_TITLE}}",
                 _html.escape(_login_strings.get("local_dev_title", "Local development")),
             )
@@ -3462,10 +3682,55 @@ def handle_get(handler, parsed) -> bool:
         )
         return t(handler, _page, content_type="text/html; charset=utf-8")
 
+    if parsed.path == "/register":
+        _settings = load_settings()
+        _bn = _html.escape(_settings.get("bot_name") or "Intellect")
+        _lang = _settings.get("language", "en")
+        _login_strings = _merged_login_strings(_lang)
+        from api.auth import build_register_context
+        from urllib.parse import quote
+        from api.updates import WEBUI_VERSION
+        version_token = quote(WEBUI_VERSION, safe="")
+        _i18n_json = json.dumps(_login_strings, ensure_ascii=False).replace("<", "\\u003c")
+        _ctx_json = json.dumps(
+            build_register_context(handler, parsed), ensure_ascii=False
+        ).replace("<", "\\u003c")
+        _page = (
+            _REGISTER_PAGE_HTML.replace("{{BOT_NAME}}", _bn)
+            .replace("{{WEBUI_VERSION}}", version_token)
+            .replace("{{LANG}}", _html.escape(_login_strings["lang"]))
+            .replace("{{REGISTER_TITLE}}", _html.escape(_login_strings.get("register_title", "Create account")))
+            .replace("{{REGISTER_SUBTITLE}}", _html.escape(_login_strings.get("register_subtitle", "")))
+            .replace("{{REGISTER_TAB_LOCAL}}", _html.escape(_login_strings.get("register_tab_local", "Local account")))
+            .replace("{{REGISTER_TAB_OAUTH}}", _html.escape(_login_strings.get("register_tab_oauth", "OAuth")))
+            .replace("{{REGISTER_TAB_INVITE}}", _html.escape(_login_strings.get("register_tab_invite", "Invite code")))
+            .replace("{{REGISTER_LOCAL_HINT}}", _html.escape(_login_strings.get("register_local_hint", "")))
+            .replace("{{REGISTER_MEMBER_ID}}", _html.escape(_login_strings.get("register_member_id", "Member id")))
+            .replace("{{REGISTER_DISPLAY_NAME}}", _html.escape(_login_strings.get("register_display_name", "Display name")))
+            .replace("{{REGISTER_PASSWORD}}", _html.escape(_login_strings.get("register_password", "Password")))
+            .replace(
+                "{{REGISTER_PASSWORD_CONFIRM}}",
+                _html.escape(_login_strings.get("register_password_confirm", "Confirm password")),
+            )
+            .replace("{{REGISTER_INVITE_CODE}}", _html.escape(_login_strings.get("register_invite_code", "Invite code")))
+            .replace("{{REGISTER_SUBMIT}}", _html.escape(_login_strings.get("register_submit", "Create account")))
+            .replace("{{REGISTER_LOGIN_LINK}}", _html.escape(_login_strings.get("register_login_link", "Sign in")))
+            .replace("{{REGISTER_CLOSED}}", _html.escape(_login_strings.get("register_closed", "")))
+            .replace("{{REGISTER_I18N_JSON}}", _i18n_json)
+            .replace("{{REGISTER_CONTEXT_JSON}}", _ctx_json)
+        )
+        return t(handler, _page, content_type="text/html; charset=utf-8")
+
     if parsed.path == "/api/auth/login-context":
         from api.auth import build_login_context
 
         j(handler, build_login_context(handler, parsed))
+        return True
+
+    if parsed.path == "/api/auth/register-context":
+        from api.auth import build_register_context
+
+        j(handler, build_register_context(handler, parsed))
         return True
 
     if parsed.path == "/api/auth/status":

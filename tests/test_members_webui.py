@@ -166,7 +166,7 @@ def test_member_session_satisfies_login_context(members_enabled_home, base_url):
     assert ctx["member_logged_in"] is True
 
 
-def test_members_redeem_invite_sets_session(members_enabled_home, base_url):
+def test_members_register_invite_sets_session(members_enabled_home, base_url):
     _ensure_agent_on_path()
     from agent.membership import MembershipStore
 
@@ -177,7 +177,16 @@ def test_members_redeem_invite_sets_session(members_enabled_home, base_url):
         store.close()
 
     payload, status, headers = _request_json(
-        base_url, "POST", "/api/members/redeem", {"code": code, "member_id": "bob"}
+        base_url,
+        "POST",
+        "/api/members/register",
+        {
+            "code": code,
+            "member_id": "bob",
+            "display_name": "Bob",
+            "password": "password123",
+            "password_confirm": "password123",
+        },
     )
     assert status == 200
     assert payload.get("member_id") == "bob"
@@ -192,10 +201,171 @@ def test_members_redeem_invite_sets_session(members_enabled_home, base_url):
     assert authed.get("actor_member_id") == "bob"
 
 
-def test_members_redeem_missing_code(members_enabled_home, base_url):
-    payload, status, _ = _request_json(base_url, "POST", "/api/members/redeem", {"code": ""})
-    assert status == 400
-    assert "error" in payload
+def test_members_register_check_availability(members_enabled_home, base_url):
+    _ensure_agent_on_path()
+    from agent.membership import MembershipStore
+
+    store = MembershipStore()
+    try:
+        store.create_member("taken", display_name="Taken Name", status="active")
+    finally:
+        store.close()
+
+    payload, status, _ = _request_json(
+        base_url,
+        "GET",
+        "/api/members/register/check?member_id=taken&display_name=Taken%20Name",
+    )
+    assert status == 200
+    assert payload.get("member_id_available") is False
+    assert payload.get("display_name_available") is False
+
+
+def test_members_login_with_password(members_enabled_home, base_url):
+    _ensure_agent_on_path()
+    from agent.membership import MembershipStore
+
+    store = MembershipStore()
+    try:
+        code = store.create_invite("alice", reserved_member_id="dave")
+        store.register_from_invite(
+            code,
+            member_id="dave",
+            display_name="Dave",
+            password="password123",
+        )
+    finally:
+        store.close()
+
+    payload, status, headers = _request_json(
+        base_url,
+        "POST",
+        "/api/members/login",
+        {"member_id": "dave", "password": "password123"},
+    )
+    assert status == 200
+    assert payload.get("member_id") == "dave"
+    cookie = _cookie_header(headers)
+    ctx, ctx_status, _ = _request_json(
+        base_url, "GET", "/api/auth/login-context", headers={"Cookie": cookie}
+    )
+    assert ctx_status == 200
+    assert ctx["login_complete"] is True
+    assert ctx["member_logged_in"] is True
+
+
+def test_register_context_includes_local_registration(members_enabled_home, base_url):
+    payload, status, _ = _request_json(base_url, "GET", "/api/auth/register-context")
+    assert status == 200
+    assert payload.get("registration_open") is True
+    assert payload.get("local_registration_requires_approval") is True
+    assert payload.get("register_default_tab") == "local"
+
+
+def test_members_register_local_pending_approval(members_enabled_home, base_url):
+    payload, status, _ = _request_json(
+        base_url,
+        "POST",
+        "/api/members/register/local",
+        {
+            "member_id": "frank",
+            "display_name": "Frank",
+            "password": "password123",
+            "password_confirm": "password123",
+        },
+    )
+    assert status == 200
+    assert payload.get("pending_approval") is True
+    assert payload.get("status") == "invited"
+
+    login_payload, login_status, _ = _request_json(
+        base_url,
+        "POST",
+        "/api/members/login",
+        {"member_id": "frank", "password": "password123"},
+    )
+    assert login_status == 403
+    assert login_payload.get("error_code") == "pending_approval"
+
+
+def test_members_approve_local_registration(members_enabled_home, base_url):
+    _request_json(
+        base_url,
+        "POST",
+        "/api/members/register/local",
+        {
+            "member_id": "grace",
+            "display_name": "Grace",
+            "password": "password123",
+            "password_confirm": "password123",
+        },
+    )
+    _, admin_status, admin_headers = _request_json(
+        base_url, "POST", "/api/members/session", {"member_id": "alice"}
+    )
+    assert admin_status == 200
+    admin_cookie = _cookie_header(admin_headers)
+
+    pending, pending_status, _ = _request_json(
+        base_url,
+        "GET",
+        "/api/members/registrations/pending",
+        headers={"Cookie": admin_cookie},
+    )
+    assert pending_status == 200
+    assert any(row.get("id") == "grace" for row in pending.get("registrations") or [])
+
+    approved, approve_status, _ = _request_json(
+        base_url,
+        "POST",
+        "/api/members/registrations/grace/approve",
+        headers={"Cookie": admin_cookie},
+    )
+    assert approve_status == 200
+    assert approved.get("status") == "active"
+
+    login_payload, login_status, login_headers = _request_json(
+        base_url,
+        "POST",
+        "/api/members/login",
+        {"member_id": "grace", "password": "password123"},
+    )
+    assert login_status == 200
+    assert login_payload.get("member_id") == "grace"
+    assert "intellect_member_session=" in _cookie_header(login_headers)
+
+
+def test_members_reject_local_registration(members_enabled_home, base_url):
+    _request_json(
+        base_url,
+        "POST",
+        "/api/members/register/local",
+        {
+            "member_id": "helen",
+            "display_name": "Helen",
+            "password": "password123",
+            "password_confirm": "password123",
+        },
+    )
+    _, admin_status, admin_headers = _request_json(
+        base_url, "POST", "/api/members/session", {"member_id": "alice"}
+    )
+    assert admin_status == 200
+    admin_cookie = _cookie_header(admin_headers)
+
+    rejected, reject_status, _ = _request_json(
+        base_url,
+        "POST",
+        "/api/members/registrations/helen/reject",
+        headers={"Cookie": admin_cookie},
+    )
+    assert reject_status == 200
+    assert rejected.get("status") == "disabled"
+
+
+def test_members_redeem_deprecated(members_enabled_home, base_url):
+    payload, status, _ = _request_json(base_url, "POST", "/api/members/redeem", {"code": "NOPE"})
+    assert status == 410
 
 
 def test_members_identity_link_requires_session(members_oauth_home, base_url):
@@ -334,7 +504,16 @@ def test_members_identity_link_returns_authorize_url(members_oauth_home, base_ur
         store.close()
 
     _, redeem_status, redeem_headers = _request_json(
-        base_url, "POST", "/api/members/redeem", {"code": code, "member_id": "carol"}
+        base_url,
+        "POST",
+        "/api/members/register",
+        {
+            "code": code,
+            "member_id": "carol",
+            "display_name": "Carol",
+            "password": "password123",
+            "password_confirm": "password123",
+        },
     )
     assert redeem_status == 200
     cookie = _cookie_header(redeem_headers)
@@ -376,4 +555,34 @@ def test_members_status_lists_feishu_oauth_provider(test_server, base_url):
     assert feishu is not None
     assert feishu.get("display_name") == "飞书"
     assert feishu.get("type") == "feishu"
+    assert feishu.get("icon") == "feishu"
+    assert feishu.get("icon_url") is None
+    _bootstrap_config("members:\n  enabled: false\n")
+
+
+def test_members_status_lists_gitee_and_feishu_with_app_secret(test_server, base_url):
+    _bootstrap_config(
+        "members:\n"
+        "  enabled: true\n"
+        "  teams:\n"
+        "    enabled: true\n"
+        "  profile_admins:\n"
+        "    - alice\n"
+        "  oauth:\n"
+        "    enabled: true\n"
+        "    providers:\n"
+        "      - id: gitee\n"
+        "        client_id: gitee-client\n"
+        "        client_secret: gitee-secret\n"
+        "        enabled: true\n"
+        "      - id: feishu\n"
+        "        client_id: feishu-client\n"
+        "        app_secret: feishu-secret\n"
+        "        enabled: true\n"
+    )
+    payload, status, _ = _request_json(base_url, "GET", "/api/members/status")
+    assert status == 200
+    providers = payload.get("oauth_providers") or []
+    ids = {p.get("id") for p in providers}
+    assert ids == {"gitee", "feishu"}
     _bootstrap_config("members:\n  enabled: false\n")

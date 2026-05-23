@@ -1,79 +1,31 @@
 /**
- * Members panel: invites, redeem, API tokens, OAuth identities.
+ * Members panel: invites, API tokens, OAuth identities.
  */
 
-function membersRenderRedeemSection(opts) {
-    const showMemberId = opts && opts.showMemberId !== false;
-    let html = '<section class="members-section members-redeem-section">';
-    html += '<h3 class="members-section-title">' + esc(t('members_redeem_invite') || 'Redeem invite') + '</h3>';
-    html += '<p class="members-hint">' + esc(t('members_redeem_hint') || 'Enter an invite code from a profile admin to join this Intellect profile.') + '</p>';
-    html += '<div class="members-token-row">';
-    html += '<input type="text" id="membersRedeemCode" class="input" placeholder="' + esc(t('members_redeem_code_placeholder') || 'FAM-…') + '" autocomplete="off">';
-    if (showMemberId) {
-        html += '<input type="text" id="membersRedeemMemberId" class="input" placeholder="' + esc(t('members_redeem_member_id') || 'Member id (optional)') + '" autocomplete="off">';
+function membersRegisterUrl() {
+    try {
+        return new URL('register', document.baseURI || window.location.href).href;
+    } catch (e) {
+        return '/register';
     }
-    html += '<button type="button" class="sm-btn provider-card-btn-primary" onclick="membersRedeemInvite()">' + esc(t('members_redeem_btn') || 'Redeem') + '</button>';
-    html += '</div></section>';
-    return html;
+}
+
+function membersLoginUrl() {
+    try {
+        return new URL('login', document.baseURI || window.location.href).href;
+    } catch (e) {
+        return '/login';
+    }
 }
 
 function membersRenderSignInPrompt(status) {
     let html = '<div class="members-guest-panel">';
-    html += '<p class="panel-empty">' + esc(t('members_sign_in_or_redeem') || 'Sign in with OAuth or redeem an invite code.') + '</p>';
-    html += membersRenderRedeemSection({ showMemberId: true });
-    if (status && status.oauth_enabled && (status.oauth_providers || []).length) {
-        html += '<section class="members-section"><h3 class="members-section-title">' + esc(t('members_oauth_sign_in') || 'Sign in with OAuth') + '</h3>';
-        html += '<div class="member-login-providers" id="membersPanelOAuthProviders"></div></section>';
-    } else {
-        html += '<p class="members-hint">' + esc(t('member_login_no_providers') || 'No OAuth providers configured.') + '</p>';
-    }
-    html += '</div>';
+    html += '<p class="panel-empty">' + esc(t('members_sign_in_or_register') || 'Sign in or create an account to continue.') + '</p>';
+    html += '<div class="members-token-row">';
+    html += '<a class="sm-btn provider-card-btn-primary" href="' + esc(membersRegisterUrl()) + '">' + esc(t('members_open_register') || 'Create account') + '</a>';
+    html += '<a class="sm-btn" href="' + esc(membersLoginUrl()) + '">' + esc(t('members_open_login') || 'Sign in') + '</a>';
+    html += '</div></div>';
     return html;
-}
-
-async function membersRenderGuestOAuthButtons(status) {
-    const host = document.getElementById('membersPanelOAuthProviders');
-    if (!host || !status) return;
-    host.innerHTML = '';
-    const providers = status.oauth_providers || [];
-    for (const p of providers) {
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'btn primary member-login-provider-btn';
-        btn.textContent = p.display_name || p.id;
-        btn.onclick = function () {
-            const inviteEl = document.getElementById('membersRedeemCode');
-            const invite = inviteEl && inviteEl.value.trim() ? inviteEl.value.trim() : '';
-            const midEl = document.getElementById('membersRedeemMemberId');
-            const memberId = midEl && midEl.value.trim() ? midEl.value.trim() : '';
-            window.location.href = memberOAuthAuthorizeUrl(p.id, {
-                returnTo: '/',
-                invite: invite || undefined,
-                memberId: memberId || undefined,
-            });
-        };
-        host.appendChild(btn);
-    }
-}
-
-async function membersRedeemInvite() {
-    const code = (document.getElementById('membersRedeemCode') || {}).value || '';
-    const trimmed = code.trim();
-    if (!trimmed) {
-        toast(t('members_redeem_code_required') || 'Enter an invite code');
-        return;
-    }
-    const midEl = document.getElementById('membersRedeemMemberId');
-    const body = { code: trimmed };
-    if (midEl && midEl.value.trim()) body.member_id = midEl.value.trim();
-    try {
-        const data = await api('/api/members/redeem', { method: 'POST', body: JSON.stringify(body) });
-        toast((t('members_redeemed_toast') || 'Signed in as {id}').replace('{id}', data.member_id || ''));
-        if (typeof refreshMemberChrome === 'function') await refreshMemberChrome();
-        await loadMembersPanel();
-    } catch (e) {
-        toast(e.message || String(e));
-    }
 }
 
 async function loadMembersPanel() {
@@ -86,7 +38,6 @@ async function loadMembersPanel() {
     }
     if (!status.actor_member_id) {
         root.innerHTML = membersRenderSignInPrompt(status);
-        await membersRenderGuestOAuthButtons(status);
         return;
     }
 
@@ -94,8 +45,6 @@ async function loadMembersPanel() {
 
     const caps = status.capabilities || {};
     let html = '';
-
-    html += membersRenderRedeemSection({ showMemberId: true });
 
     html += '<section class="members-section"><h3 class="members-section-title">' + esc(t('members_identities') || 'Linked accounts') + '</h3>';
     html += '<div id="membersLinkProviders"></div>';
@@ -113,6 +62,11 @@ async function loadMembersPanel() {
         html += '<pre id="membersInviteCode" class="members-invite-code" hidden></pre></section>';
     }
 
+    if (caps.can_approve_registrations && status.local_registration_requires_approval) {
+        html += '<section class="members-section"><h3 class="members-section-title">' + esc(t('members_pending_registrations') || 'Pending registrations') + '</h3>';
+        html += '<div id="membersPendingRegistrations"><span class="members-hint">' + esc(t('loading') || 'Loading…') + '</span></div></section>';
+    }
+
     if (status.teams_enabled) {
         html += '<p class="members-hint"><button type="button" class="sm-btn" onclick="switchPanel(\'teams\')">' +
             esc(t('teams_open_panel') || 'Open Teams panel') + ' →</button></p>';
@@ -122,6 +76,9 @@ async function loadMembersPanel() {
     await membersLoadLinkProviders(status);
     await membersLoadIdentities();
     await membersLoadTokens();
+    if (caps.can_approve_registrations && status.local_registration_requires_approval) {
+        await membersLoadPendingRegistrations();
+    }
 }
 
 async function membersLoadLinkProviders(status) {
@@ -155,15 +112,27 @@ async function membersLoadLinkProviders(status) {
         return;
     }
     host.innerHTML = '<p class="members-hint" style="margin-bottom:8px">' + esc(t('members_link_provider_hint') || 'Link another sign-in method to this member:') + '</p>';
-    host.innerHTML += '<div class="members-link-providers"></div>';
-    const row = host.querySelector('.members-link-providers');
-    for (const p of linkable) {
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'sm-btn';
-        btn.textContent = (t('members_link_provider') || 'Link') + ' ' + (p.display_name || p.id);
-        btn.onclick = function () { void membersLinkProvider(p.id); };
-        row.appendChild(btn);
+    host.innerHTML += '<div class="members-link-providers" id="membersLinkProvidersGrid"></div>';
+    const row = document.getElementById('membersLinkProvidersGrid');
+    if (row && typeof renderMemberOAuthProviders === 'function') {
+        renderMemberOAuthProviders(row, linkable, {
+            mode: 'link',
+            t: t,
+            onSelect: function (providerId) {
+                void membersLinkProvider(providerId);
+            },
+        });
+        return;
+    }
+    if (row) {
+        for (const p of linkable) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'sm-btn';
+            btn.textContent = (t('members_link_provider') || 'Link') + ' ' + (p.display_name || p.id);
+            btn.onclick = function () { void membersLinkProvider(p.id); };
+            row.appendChild(btn);
+        }
     }
 }
 
@@ -285,5 +254,59 @@ async function membersCreateInvite() {
         pre.textContent = data.code;
         try { await copyToClipboard(data.code); } catch (e) { /* ignore */ }
         toast(t('members_invite_copied') || 'Invite code created (copied)');
+    }
+}
+
+async function membersLoadPendingRegistrations() {
+    const host = document.getElementById('membersPendingRegistrations');
+    if (!host) return;
+    try {
+        const data = await api('/api/members/registrations/pending');
+        const rows = data.registrations || [];
+        if (!rows.length) {
+            host.innerHTML = '<p class="members-hint">' + esc(t('members_pending_registrations_empty') || 'No pending registrations.') + '</p>';
+            return;
+        }
+        host.innerHTML = '';
+        for (const row of rows) {
+            const div = document.createElement('div');
+            div.className = 'members-pending-row';
+            const label = (row.display_name || row.id || '').trim();
+            div.innerHTML =
+                '<div class="members-identity-meta"><span class="members-identity-label">' + esc(label) + '</span>' +
+                '<span class="members-identity-sub"><code>' + esc(row.id || '') + '</code></span></div>' +
+                '<div class="members-token-row">' +
+                '<button type="button" class="sm-btn">' + esc(t('members_approve_registration') || 'Approve') + '</button>' +
+                '<button type="button" class="sm-btn">' + esc(t('members_reject_registration') || 'Reject') + '</button>' +
+                '</div>';
+            const buttons = div.querySelectorAll('button');
+            if (buttons[0]) buttons[0].onclick = function () { void membersApproveRegistration(row.id); };
+            if (buttons[1]) buttons[1].onclick = function () { void membersRejectRegistration(row.id); };
+            host.appendChild(div);
+        }
+    } catch (e) {
+        host.innerHTML = '<p class="members-error">' + esc(e.message) + '</p>';
+    }
+}
+
+async function membersApproveRegistration(memberId) {
+    if (!memberId) return;
+    try {
+        await api('/api/members/registrations/' + encodeURIComponent(memberId) + '/approve', { method: 'POST', body: '{}' });
+        toast(t('members_registration_approved') || 'Registration approved');
+        await membersLoadPendingRegistrations();
+    } catch (e) {
+        toast(e.message || String(e));
+    }
+}
+
+async function membersRejectRegistration(memberId) {
+    if (!memberId) return;
+    try {
+        await api('/api/members/registrations/' + encodeURIComponent(memberId) + '/reject', { method: 'POST', body: '{}' });
+        toast(t('members_registration_rejected') || 'Registration rejected');
+        await membersLoadPendingRegistrations();
+    } catch (e) {
+        toast(e.message || String(e));
     }
 }

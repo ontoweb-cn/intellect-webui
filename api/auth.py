@@ -47,10 +47,16 @@ def _resolve_session_ttl() -> int:
 
 # ── Public paths (no auth required) ─────────────────────────────────────────
 PUBLIC_PATHS = frozenset({
-    '/login', '/health', '/favicon.ico', '/sw.js',
+    '/login', '/register', '/health', '/favicon.ico', '/sw.js',
     '/api/auth/login', '/api/auth/status', '/api/auth/login-context',
+    '/api/auth/register-context',
     '/api/members/status',
     '/api/members/oauth/providers',
+    '/api/members/register/check',
+    '/api/members/register/pending',
+    '/api/members/register/local',
+    '/api/members/register',
+    '/api/members/login',
     '/manifest.json', '/manifest.webmanifest',
     '/session/manifest.json', '/session/manifest.webmanifest',
 })
@@ -483,6 +489,21 @@ def build_login_context(handler, parsed) -> dict:
     }
 
 
+def build_register_context(handler, parsed) -> dict:
+    """Public register page context (multi-user registration)."""
+    from api.members import local_registration_requires_approval, load_members_config
+
+    ctx = build_login_context(handler, parsed)
+    ctx["registration_open"] = ctx.get("mode") == "multi_user"
+    if ctx["registration_open"]:
+        config = load_members_config()
+        local_enabled = local_registration_requires_approval(config)
+        ctx["local_registration_requires_approval"] = local_enabled
+        default_tab = "local" if local_enabled else "oauth"
+        ctx["register_default_tab"] = default_tab
+    return ctx
+
+
 def parse_cookie(handler) -> str | None:
     """Extract the auth cookie from the request headers."""
     cookie_header = handler.headers.get('Cookie', '')
@@ -508,6 +529,8 @@ def check_auth(handler, parsed) -> bool:
     if parsed.path.startswith('/api/members/oauth/'):
         return True
     if parsed.path == '/api/members/redeem':
+        return True
+    if parsed.path.startswith('/api/members/register') or parsed.path == '/api/members/login':
         return True
     # Multi-user: member OAuth / redeem session satisfies the WebUI gate (production).
     if _multi_user_members_enabled():

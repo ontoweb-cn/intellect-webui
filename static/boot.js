@@ -1541,6 +1541,7 @@ function applyBotName(){
   // saved-session/client-side boot error cannot leave the sidebar empty forever.
   await loadWorkspaceList();
   await loadOnboardingWizard();
+  if(typeof initMemberAuth==='function') await initMemberAuth();
   await renderSessionList();
   _initResizePanels();
   // Workspace panel restore happens AFTER loadSession so we know if
@@ -1616,7 +1617,6 @@ function applyBotName(){
   await renderSessionList();
   // Start real-time gateway session sync if setting is enabled
   if(typeof startGatewaySSE==='function') startGatewaySSE();
-  if(typeof initMemberAuth==='function') await initMemberAuth();
 })().catch(e=>{
   console.error('[intellect] boot failed', e);
   try{S._bootReady=true;}catch(_){}
@@ -1659,6 +1659,7 @@ window.addEventListener('pageshow', async (event) => {
   // doesn't re-run. Each call is guarded so missing helpers degrade silently.
   if (typeof syncTopbar === 'function') try { syncTopbar(); } catch (_) {}
   if (typeof syncWorkspacePanelState === 'function') try { syncWorkspacePanelState(); } catch (_) {}
+  if (typeof initMemberAuth === 'function') try { void initMemberAuth(); } catch (_) {}
   if (typeof renderSessionListFromCache === 'function') {
     try { renderSessionListFromCache(); } catch (_) {}
   }

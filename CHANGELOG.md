@@ -4,6 +4,12 @@
 
 ### Fixed
 
+- **Member OAuth provider list** — `/login` and `/register` now list every configured provider, not just the first. Feishu/Lark entries using inline `app_secret` (instead of `client_secret`) are included, and `members.oauth.providers` may be a YAML dict keyed by provider id as well as a list.
+
+- **Gitee OAuth icon** — The built-in Gitee provider button no longer reuses the GitHub Octocat silhouette; it shows the Gitee mark on the brand red background.
+
+- **Feishu/Lark OAuth icon** — Replaced the placeholder chevron with the official multi-color Feishu bird mark (white button background so brand colors read correctly).
+
 - **Member sign-out** — Sign out now clears the chat pane and session list immediately, then redirects to `/login?signed_out=1`. If the member session ends without navigation (e.g. expired cookies), the app detects the missing member and redirects instead of leaving a blank avatar on the chat page.
 
 - **Session deep-link auth** — Unauthenticated visits to `/session/<id>` redirect to `/login?next=…` at the server when members mode is on (instead of loading the app shell and bouncing in a redirect loop). Login no longer auto-returns to `?next=` after `signed_out=1`. Fixed the redirect loop caused by relative `login?next=` resolving to `/session/login` (RFC 3986) and re-triggering the gate; session deeplink redirects now use `../login?next=…`.
@@ -12,11 +18,19 @@
 
 ### Added
 
+- **Member OAuth icon picker** — Login, registration, and Members identity linking now show all enabled OAuth providers as a brand-colored icon grid (one click to start). Providers expose `icon` and optional `icon_url` from config for custom artwork. Registration OAuth tab uses icons only (fill the form, then pick a provider).
+
+- **Local account registration with admin approval** — `/register` now has three tabs: **Local account** (default when enabled), **OAuth**, and **Invite code**. Local self-registration creates members in `invited` status until a profile admin approves or rejects them in the Members panel. Toggle **Allow local account self-registration** in Settings → System → Members & OAuth (`members_local_requires_approval` in WebUI settings; default `members.registration.local_requires_approval: true` in config.yaml). When disabled, the local tab is hidden. Pending accounts cannot sign in until approved (`403 pending_approval`).
+
+- **Member registration page (`/register`)** — Multi-user mode now separates sign-in (`/login`) from registration (`/register`). New members choose local account (when enabled), OAuth, or invite-code tabs, set member id, display name, and password (with uniqueness checks). OAuth registration stores a pending session then completes on callback. Member id + password sign-in is available on `/login`. The Members guest panel links to `/register` instead of inline invite redeem. Requires intellect-agent with member password support.
+
 - **Feishu/Lark member OAuth** — Dashboard Members OAuth supports `id: feishu` (requires intellect-agent with Feishu preset). Configure `client_id`, `FEISHU_OAUTH_APP_SECRET`, and optional `domain: feishu|lark`; login button label is 「飞书」 or 「Lark」 automatically. See [`docs/members-oauth-webui.md`](docs/members-oauth-webui.md).
 
 - **Member/team session isolation** — WebUI session list, search, load, and duplicate paths filter by the signed-in member and active team (same rules as intellect-agent dashboard `session_visibility`). New sessions are stamped with `member_id` / `team_id`; legacy sessions without those fields are hidden from scoped members; profile admins still see all.
 
 ### Changed
+
+- **Multi-user login tabs** — `/login` now separates OAuth providers, member id/password sign-in, and localhost local-dev login into three tabs (local dev tab appears only on loopback).
 
 - **Title bar layout** — Left: logo + configurable `dashboard_title` (default **Intellect Agent Harness**, set in Settings → Preferences). Center: session/panel context (no logo). Removed top-bar current-team display (team switch stays in the account menu).
 
@@ -24,7 +38,7 @@
 
 - **Title-bar account menu** — Top-right avatar (initials or uploaded portrait) opens a dropdown for personal info (username, password, avatar), team switching, disable auth (single-user only), and sign out. Profile data and avatars are stored under WebUI `STATE_DIR` (`/api/user/profile`, `/api/user/profile/avatar`). Password/disable-auth/sign-out controls removed from Settings → System.
 
-- **Members and teams (embedded agent stack)** — WebUI implements `/api/members/*` and `/api/teams/*` by calling intellect-agent `MembershipStore` and `members_oauth` directly on port 9119 (not an HTTP proxy to `intellect dashboard`). Unified **`/login`**: single-user (`members.enabled: false`) shows WebUI access password only; multi-user shows Member OAuth + invite redeem, with localhost-only member id + WebUI password dev form. Multi-user production ignores WebUI password when a member session is present. Includes account/team chrome, Members/Teams panels, Settings members/OAuth setup card, `X-Intellect-Team`, and chat `INTELLECT_MEMBER` / `INTELLECT_TEAM` injection. See `docs/members-oauth-webui.md`.
+- **Members and teams (embedded agent stack)** — WebUI implements `/api/members/*` and `/api/teams/*` by calling intellect-agent `MembershipStore` and `members_oauth` directly on port 9119 (not an HTTP proxy to `intellect dashboard`). Unified **`/login`** (OAuth + member id/password; localhost dev form) and **`/register`** (OAuth or invite registration with display name + password). Multi-user production ignores WebUI password when a member session is present. Includes account/team chrome, Members/Teams panels, Settings members/OAuth setup card, `X-Intellect-Team`, and chat `INTELLECT_MEMBER` / `INTELLECT_TEAM` injection. See `docs/members-oauth-webui.md`.
 
 ### Fixed
 

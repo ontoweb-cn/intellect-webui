@@ -31,11 +31,16 @@ _tls = threading.local()
 _MEMBER_PUBLIC_PREFIXES = (
     "/api/members/status",
     "/api/members/oauth/",
-    "/api/members/redeem",
+    "/api/members/register",
 )
 
 _MEMBER_PUBLIC_EXACT = frozenset({
     "/api/members/oauth/providers",
+    "/api/members/register/check",
+    "/api/members/register/pending",
+    "/api/members/register/local",
+    "/api/members/register",
+    "/api/members/login",
 })
 
 
@@ -119,6 +124,18 @@ def _load_config() -> dict[str, Any]:
     from intellect_cli.config import load_config
 
     return load_config()
+
+
+def local_registration_requires_approval(config: Optional[dict[str, Any]] = None) -> bool:
+    """Whether local self-registration (admin approval) is enabled for this WebUI."""
+    from api.config import load_settings
+    from agent.membership import get_registration_config
+
+    settings = load_settings()
+    if "members_local_requires_approval" in settings:
+        return bool(settings.get("members_local_requires_approval"))
+    cfg = config if config is not None else _load_config()
+    return bool(get_registration_config(cfg).get("local_requires_approval", True))
 
 
 def _store():
@@ -529,6 +546,10 @@ def _member_public_path(path: str, method: str) -> bool:
         return True
     if path == "/api/members/redeem" and method == "POST":
         return True
+    if path == "/api/members/login" and method == "POST":
+        return True
+    if path.startswith("/api/members/register"):
+        return True
     if path == "/api/members/session" and method in ("POST", "DELETE"):
         return True
     return False
@@ -558,7 +579,7 @@ def member_access_required(handler, parsed) -> bool:
         return False
     if parsed.path.startswith("/static/") or parsed.path.startswith("/session/static/"):
         return False
-    if parsed.path in ("/", "/index.html", "/login", "/health", "/favicon.ico", "/sw.js"):
+    if parsed.path in ("/", "/index.html", "/login", "/register", "/health", "/favicon.ico", "/sw.js"):
         return False
     if parsed.path.startswith("/session/") and handler.command == "GET":
         return False
@@ -616,6 +637,7 @@ def _actor_capabilities(store, member_id: str) -> dict[str, bool]:
     return {
         "profile_admin": profile_admin,
         "can_invite": profile_admin,
+        "can_approve_registrations": profile_admin,
         "can_create_team": authorize(
             store=store, actor_member_id=member_id, action=Action.TEAM_CREATE
         ),
@@ -672,10 +694,15 @@ def get_status(handler, parsed) -> dict[str, Any]:
     }
     if enabled:
         payload.update(_oauth_status_fields(handler, parsed, config))
+        payload["local_registration_requires_approval"] = local_registration_requires_approval(config)
     if actor:
         store = _store()
         try:
             payload["capabilities"] = _actor_capabilities(store, actor)
+            if payload.get("local_registration_requires_approval") and payload["capabilities"].get(
+                "can_approve_registrations"
+            ):
+                payload["pending_registrations_count"] = len(store.list_pending_registrations())
             if teams:
                 payload["requires_team_selection"] = member_requires_team_selection(
                     actor, config, store=store
@@ -731,6 +758,12 @@ def handle_get(handler, parsed) -> bool:
     if path == "/api/members/oauth/callback":
         return _handle_oauth_callback(handler, parsed)
 
+    if path == "/api/members/register/check":
+        return _get_register_check(handler, parsed)
+
+    if path == "/api/members/registrations/pending":
+        return _require_actor(handler, parsed, _get_pending_registrations)
+
     if path == "/api/members":
         from agent.membership import is_members_enabled
 
@@ -781,7 +814,19 @@ def handle_post(handler, parsed) -> bool:
     if path == "/api/members/invites":
         return _require_actor(handler, parsed, lambda h, p, a: _post_invite(h, p, a, body))
     if path == "/api/members/redeem":
-        return _post_redeem(handler, body)
+        return bad(
+            handler,
+            "Invite redemption moved to POST /api/members/register",
+            status=410,
+        )
+    if path == "/api/members/login":
+        return _post_member_login(handler, body)
+    if path == "/api/members/register/pending":
+        return _post_register_pending(handler, body)
+    if path == "/api/members/register/local":
+        return _post_register_local(handler, body)
+    if path == "/api/members/register":
+        return _post_register(handler, body)
     if path == "/api/members/tokens":
         return _require_actor(handler, parsed, lambda h, p, a: _post_token(h, p, a, body))
     if path == "/api/members/me/identities/link":
@@ -804,6 +849,24 @@ def handle_post(handler, parsed) -> bool:
         if len(parts) == 4 and parts[3] == "reject":
             return _require_actor(
                 handler, parsed, lambda h, p, a: _post_team_reject(h, p, a, parts[2], body)
+            )
+
+    if path.startswith("/api/members/registrations/") and path.endswith("/approve"):
+        member_id = path[len("/api/members/registrations/") : -len("/approve")].strip("/")
+        if member_id:
+            return _require_actor(
+                handler,
+                parsed,
+                lambda h, p, a: _post_registration_approve(h, p, a, member_id),
+            )
+
+    if path.startswith("/api/members/registrations/") and path.endswith("/reject"):
+        member_id = path[len("/api/members/registrations/") : -len("/reject")].strip("/")
+        if member_id:
+            return _require_actor(
+                handler,
+                parsed,
+                lambda h, p, a: _post_registration_reject(h, p, a, member_id),
             )
 
     return False
@@ -884,6 +947,7 @@ def _handle_oauth_authorize(handler, parsed) -> bool:
     invite = str(req.query_params.get("invite") or "").strip() or None
     return_to = _webui_return_to(req.query_params.get("return_to"))
     redeem_member_id = str(req.query_params.get("member_id") or "").strip() or None
+    registration_token = str(req.query_params.get("registration_token") or "").strip() or None
     link_member_id = None
     if str(req.query_params.get("link") or "").strip().lower() in {"1", "true", "yes"}:
         link_member_id = resolve_member_id(handler, parsed)
@@ -899,6 +963,7 @@ def _handle_oauth_authorize(handler, parsed) -> bool:
             return_to=return_to,
             link_member_id=link_member_id,
             redeem_member_id=redeem_member_id,
+            registration_token=registration_token,
         )
         redirect(handler, url)
         return True
@@ -956,6 +1021,7 @@ def _handle_oauth_callback(handler, parsed) -> bool:
                 invite_code=payload.get("invite"),
                 link_member_id=payload.get("link_member_id"),
                 redeem_member_id=payload.get("redeem_member_id"),
+                registration_token=payload.get("registration_token"),
             )
         finally:
             store.close()
@@ -971,7 +1037,7 @@ def _handle_oauth_callback(handler, parsed) -> bool:
         redirect(handler, return_to, cookies=cookies)
         return True
     except OAuthMemberNotLinkedError as exc:
-        loc = oauth_error_redirect_path(payload, message=str(exc))
+        loc = oauth_error_redirect_path(payload, message=str(exc), prefer_register=True)
         redirect(handler, loc)
         return True
     except OAuthError as exc:
@@ -1024,24 +1090,273 @@ def _post_oauth_logout(handler) -> bool:
     return True
 
 
-def _post_redeem(handler, body: dict[str, Any]) -> bool:
+def _parse_registration_fields(
+    body: dict[str, Any],
+    *,
+    require_code: bool = False,
+) -> tuple[dict[str, Any] | None, str | None]:
+    from agent.member_credentials import min_password_length, validate_display_name
+    from agent.membership import validate_member_id
+
+    member_id = str(body.get("member_id") or "").strip()
+    display_name = str(body.get("display_name") or "").strip()
+    password = str(body.get("password") or "")
+    password_confirm = str(body.get("password_confirm") or password)
+    try:
+        mid = validate_member_id(member_id)
+    except ValueError as exc:
+        return None, str(exc)
+    try:
+        dn = validate_display_name(display_name)
+    except ValueError as exc:
+        return None, str(exc)
+    if len(password) < min_password_length():
+        return None, f"Password must be at least {min_password_length()} characters"
+    if password != password_confirm:
+        return None, "Passwords do not match"
+    code = str(body.get("code") or "").strip()
+    if require_code and not code:
+        return None, "Missing invite code"
+    payload = {"member_id": mid, "display_name": dn, "password": password}
+    if require_code:
+        payload["code"] = code
+    return payload, None
+
+
+def _get_register_check(handler, parsed) -> bool:
     from agent.membership import is_members_enabled
 
     config = _load_config()
     if not is_members_enabled(config):
         return bad(handler, "Members feature is disabled", status=404)
-    code = str(body.get("code") or "").strip()
-    if not code:
-        return bad(handler, "Missing invite code")
+    qs = parse_qs(parsed.query or "", keep_blank_values=True)
+    member_id = (qs.get("member_id") or [""])[0].strip()
+    display_name = (qs.get("display_name") or [""])[0].strip()
     store = _store()
     try:
-        mid = store.redeem_invite(
-            code,
-            member_id=body.get("member_id"),
-            display_name=body.get("display_name"),
+        out: dict[str, Any] = {}
+        if member_id:
+            try:
+                from agent.membership import validate_member_id
+
+                mid = validate_member_id(member_id)
+                out["member_id_available"] = not store.member_id_taken(mid)
+            except ValueError as exc:
+                out["member_id_available"] = False
+                out["member_id_error"] = str(exc)
+        if display_name:
+            try:
+                from agent.member_credentials import validate_display_name
+
+                dn = validate_display_name(display_name)
+                out["display_name_available"] = not store.display_name_taken(dn)
+            except ValueError as exc:
+                out["display_name_available"] = False
+                out["display_name_error"] = str(exc)
+        json_response(handler, out)
+        return True
+    finally:
+        store.close()
+
+
+def _post_register_pending(handler, body: dict[str, Any]) -> bool:
+    from agent.member_credentials import hash_member_password
+    from agent.membership import is_members_enabled
+
+    config = _load_config()
+    if not is_members_enabled(config):
+        return bad(handler, "Members feature is disabled", status=404)
+    fields, err = _parse_registration_fields(body)
+    if err or not fields:
+        return bad(handler, err or "Invalid registration fields")
+    store = _store()
+    try:
+        token = store.create_registration_pending(
+            member_id=fields["member_id"],
+            display_name=fields["display_name"],
+            password_hash=hash_member_password(fields["password"]),
         )
     except ValueError as exc:
         return bad(handler, str(exc))
+    finally:
+        store.close()
+    json_response(handler, {"ok": True, "registration_token": token})
+    return True
+
+
+def _post_register(handler, body: dict[str, Any]) -> bool:
+    from agent.membership import is_members_enabled
+
+    config = _load_config()
+    if not is_members_enabled(config):
+        return bad(handler, "Members feature is disabled", status=404)
+    fields, err = _parse_registration_fields(body, require_code=True)
+    if err or not fields:
+        return bad(handler, err or "Invalid registration fields")
+    store = _store()
+    try:
+        mid = store.register_from_invite(
+            fields["code"],
+            member_id=fields["member_id"],
+            display_name=fields["display_name"],
+            password=fields["password"],
+        )
+    except ValueError as exc:
+        return bad(handler, str(exc))
+    finally:
+        store.close()
+    from agent.members_oauth import get_oauth_config
+
+    oauth_cfg = get_oauth_config(config)
+    ttl = float(oauth_cfg.get("session_ttl_hours") or 168)
+    j_with_cookies(
+        handler,
+        {"ok": True, "member_id": mid},
+        cookies=_session_cookie_lines(mid, ttl_hours=ttl),
+    )
+    return True
+
+
+def _post_register_local(handler, body: dict[str, Any]) -> bool:
+    from agent.membership import is_members_enabled
+
+    config = _load_config()
+    if not is_members_enabled(config):
+        return bad(handler, "Members feature is disabled", status=404)
+    if not local_registration_requires_approval(config):
+        return bad(handler, "Local self-registration is disabled", status=404)
+    fields, err = _parse_registration_fields(body)
+    if err or not fields:
+        return bad(handler, err or "Invalid registration fields")
+    store = _store()
+    try:
+        mid = store.register_local_pending(
+            member_id=fields["member_id"],
+            display_name=fields["display_name"],
+            password=fields["password"],
+        )
+    except ValueError as exc:
+        return bad(handler, str(exc))
+    finally:
+        store.close()
+    json_response(
+        handler,
+        {
+            "ok": True,
+            "member_id": mid,
+            "status": "invited",
+            "pending_approval": True,
+        },
+    )
+    return True
+
+
+def _get_pending_registrations(handler, parsed, actor: str) -> None:
+    from agent.membership import Action, authorize, is_members_enabled
+
+    config = _load_config()
+    if not is_members_enabled(config):
+        return bad(handler, "Members feature is disabled", status=404)
+    if not local_registration_requires_approval(config):
+        json_response(handler, {"registrations": []})
+        return
+    store = _store()
+    try:
+        if not authorize(store=store, actor_member_id=actor, action=Action.MEMBER_INVITE):
+            return bad(handler, "Forbidden", status=403)
+        rows = store.list_pending_registrations()
+        json_response(
+            handler,
+            {
+                "registrations": [
+                    {
+                        "id": row["id"],
+                        "display_name": row.get("display_name"),
+                        "created_at": row.get("created_at"),
+                    }
+                    for row in rows
+                ]
+            },
+        )
+    finally:
+        store.close()
+
+
+def _post_registration_approve(handler, parsed, actor: str, member_id: str) -> None:
+    from agent.membership import Action, authorize, is_members_enabled
+
+    config = _load_config()
+    if not is_members_enabled(config):
+        return bad(handler, "Members feature is disabled", status=404)
+    store = _store()
+    try:
+        if not authorize(store=store, actor_member_id=actor, action=Action.MEMBER_INVITE):
+            return bad(handler, "Forbidden", status=403)
+        store.approve_registration(member_id, approved_by=actor)
+    except ValueError as exc:
+        return bad(handler, str(exc))
+    finally:
+        store.close()
+    json_response(handler, {"ok": True, "member_id": member_id, "status": "active"})
+    return
+
+
+def _post_registration_reject(handler, parsed, actor: str, member_id: str) -> None:
+    from agent.membership import Action, authorize, is_members_enabled
+
+    config = _load_config()
+    if not is_members_enabled(config):
+        return bad(handler, "Members feature is disabled", status=404)
+    store = _store()
+    try:
+        if not authorize(store=store, actor_member_id=actor, action=Action.MEMBER_INVITE):
+            return bad(handler, "Forbidden", status=403)
+        store.reject_registration(member_id, rejected_by=actor)
+    except ValueError as exc:
+        return bad(handler, str(exc))
+    finally:
+        store.close()
+    json_response(handler, {"ok": True, "member_id": member_id, "status": "disabled"})
+    return
+
+
+def _post_member_login(handler, body: dict[str, Any]) -> bool:
+    from agent.membership import is_members_enabled, validate_member_id
+    from api.auth import _check_login_rate, _record_login_attempt
+
+    config = _load_config()
+    if not is_members_enabled(config):
+        return bad(handler, "Members feature is disabled", status=404)
+    member_id_raw = str(body.get("member_id") or "").strip()
+    password = str(body.get("password") or "")
+    if not member_id_raw:
+        return bad(handler, "Missing member id")
+    if not password:
+        return bad(handler, "Missing password")
+    client_ip = handler.client_address[0]
+    if not _check_login_rate(client_ip):
+        return bad(handler, "Too many attempts. Try again in a minute.", status=429)
+    try:
+        mid = validate_member_id(member_id_raw)
+    except ValueError as exc:
+        return bad(handler, str(exc))
+    store = _store()
+    try:
+        row = store.get_member(mid)
+        if row and row.get("status") == "invited":
+            _record_login_attempt(client_ip)
+            json_response(
+                handler,
+                {
+                    "error": "Account pending admin approval",
+                    "error_code": "pending_approval",
+                },
+                status=403,
+            )
+            return True
+        if not store.verify_member_password(mid, password):
+            _record_login_attempt(client_ip)
+            return bad(handler, "Invalid member id or password", status=401)
     finally:
         store.close()
     from agent.members_oauth import get_oauth_config

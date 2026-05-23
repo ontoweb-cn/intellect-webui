@@ -1,4 +1,4 @@
-/* Login page — single-user (WebUI password) vs multi-user (Member OAuth). */
+/* Login page — single-user (WebUI password) vs multi-user (tabbed member sign-in). */
 document.addEventListener('DOMContentLoaded', function () {
   var I18N = window.__LOGIN_I18N__ || {};
   function L(key, fallback) {
@@ -15,16 +15,24 @@ document.addEventListener('DOMContentLoaded', function () {
   var form = document.getElementById('login-form');
   var pwInput = document.getElementById('pw');
   var localForm = document.getElementById('login-local-form');
-  var localDevEl = document.getElementById('login-local-dev');
   var oauthHost = document.getElementById('login-oauth-providers');
-  var inviteInput = document.getElementById('login-invite-code');
-  var redeemBtn = document.getElementById('login-redeem-btn');
+  var memberForm = document.getElementById('login-member-form');
   var memberIdInput = document.getElementById('login-member-id');
+  var memberPwInput = document.getElementById('login-member-pw');
+  var localMemberIdInput = document.getElementById('login-local-member-id');
   var localPwInput = document.getElementById('login-local-pw');
+  var tabOAuth = document.getElementById('login-tab-oauth');
+  var tabPassword = document.getElementById('login-tab-password');
+  var tabLocal = document.getElementById('login-tab-local');
+  var panelOAuth = document.getElementById('login-panel-oauth');
+  var panelPassword = document.getElementById('login-panel-password');
+  var panelLocal = document.getElementById('login-panel-local');
 
   var invalidPw = (form && form.getAttribute('data-invalid-pw')) || L('invalid_pw', 'Invalid password');
   var connFailed = (form && form.getAttribute('data-conn-failed')) || L('conn_failed', 'Connection failed');
   var loginSignedOut = false;
+  var activeTab = 'password';
+  var localDevAvailable = false;
 
   function _loginApi(path) {
     return new URL(path, document.baseURI || window.location.href).href;
@@ -71,36 +79,69 @@ document.addEventListener('DOMContentLoaded', function () {
       provider: providerId,
       return_to: _safeNextPath(),
     });
-    var invite = inviteInput && inviteInput.value.trim();
-    if (invite) q.set('invite', invite);
-    var mid = memberIdInput && memberIdInput.value.trim();
-    if (mid) q.set('member_id', mid);
     return _loginApi('api/members/oauth/authorize?' + q.toString());
   }
 
   function renderOAuth(providers) {
     if (!oauthHost) return;
-    oauthHost.innerHTML = '';
-    if (!providers || !providers.length) {
-      var p = document.createElement('p');
-      p.className = 'hint';
-      p.textContent = L('no_oauth_providers', 'No OAuth providers configured.');
-      oauthHost.appendChild(p);
+    if (typeof renderMemberOAuthProviders !== 'function') {
+      oauthHost.innerHTML = '';
       return;
     }
-    for (var i = 0; i < providers.length; i++) {
-      var prov = providers[i];
-      var btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'oauth-btn';
-      btn.textContent = prov.display_name || prov.id;
-      btn.addEventListener('click', function (id) {
-        return function () {
-          window.location.href = _memberOAuthUrl(id);
-        };
-      }(prov.id));
-      oauthHost.appendChild(btn);
+    renderMemberOAuthProviders(oauthHost, providers, {
+      mode: 'login',
+      i18n: I18N,
+      onSelect: function (providerId) {
+        window.location.href = _memberOAuthUrl(providerId);
+      },
+      afterRender: function () {
+        var ctx = window.__LOGIN_CONTEXT__ || null;
+        var uri = ctx && ctx.members ? ctx.members.oauth_callback_uri : '';
+        appendOAuthCallbackHint(uri);
+      },
+    });
+  }
+
+  function appendOAuthCallbackHint(callbackUri) {
+    if (!oauthHost || !callbackUri) return;
+    var existing = oauthHost.querySelector('.oauth-callback-details');
+    if (existing) existing.remove();
+    var details = document.createElement('details');
+    details.className = 'oauth-callback-details';
+    var summary = document.createElement('summary');
+    summary.textContent = L('oauth_callback_register', 'Register this callback URL in your OAuth app (e.g. Gitee):');
+    details.appendChild(summary);
+    var codeEl = document.createElement('code');
+    codeEl.style.wordBreak = 'break-all';
+    codeEl.style.display = 'block';
+    codeEl.style.marginTop = '6px';
+    codeEl.textContent = callbackUri;
+    details.appendChild(codeEl);
+    oauthHost.appendChild(details);
+  }
+
+  function syncOAuthTabVisibility(providers) {
+    var list = providers || [];
+    var hasOAuth = list.length > 0;
+    if (tabOAuth) {
+      tabOAuth.classList.toggle('hidden', !hasOAuth);
+      tabOAuth.style.display = hasOAuth ? '' : 'none';
     }
+    if (!hasOAuth && activeTab === 'oauth') activeTab = 'password';
+  }
+
+  function setTab(tab) {
+    if (tab === 'local' && !localDevAvailable) tab = 'password';
+    if (tab !== 'oauth' && tab !== 'password' && tab !== 'local') tab = 'password';
+    activeTab = tab;
+    if (tabOAuth) tabOAuth.classList.toggle('active', tab === 'oauth');
+    if (tabPassword) tabPassword.classList.toggle('active', tab === 'password');
+    if (tabLocal) tabLocal.classList.toggle('active', tab === 'local');
+    if (panelOAuth) panelOAuth.classList.toggle('hidden', tab !== 'oauth');
+    if (panelPassword) panelPassword.classList.toggle('hidden', tab !== 'password');
+    if (panelLocal) panelLocal.classList.toggle('hidden', tab !== 'local');
+    if (tab === 'password' && memberIdInput) memberIdInput.focus();
+    if (tab === 'local' && localMemberIdInput) localMemberIdInput.focus();
   }
 
   function showContinue(ctx) {
@@ -121,6 +162,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
   function applyContext(ctx) {
     hideErr();
+    window.__LOGIN_CONTEXT__ = ctx;
     if (!ctx) {
       showErr(connFailed);
       return;
@@ -137,14 +179,8 @@ document.addEventListener('DOMContentLoaded', function () {
         showErr(L('members_agent_unavailable', 'Members are enabled in config.yaml but intellect-agent is unavailable. Restart WebUI with intellect-agent on PYTHONPATH.'));
       }
       if (!ctx.webui_auth_enabled) {
-        // Only skip the login form when auth is genuinely complete. After sign-out
-        // (signed_out=1) login_complete may still be true for legacy/no-password
-        // installs — never bounce back to ?next= (e.g. /session/<id>) or the
-        // browser enters a redirect loop with the app shell.
         if (!loginSignedOut && ctx.login_complete) {
           var nextPath = _safeNextPath();
-          // Server sends unauthenticated session URLs here as ?next=/session/<id>.
-          // Never auto-bounce to them or login ↔ app shell loops forever.
           if (!_isSessionDeeplinkPath(nextPath)) {
             window.location.href = nextPath;
             return;
@@ -159,34 +195,18 @@ document.addEventListener('DOMContentLoaded', function () {
     if (singleEl) singleEl.classList.add('hidden');
     if (multiEl) multiEl.classList.remove('hidden');
     var members = ctx.members || {};
-    renderOAuth(members.oauth_providers || []);
-    if (members.oauth_callback_uri && oauthHost) {
-      var hint = document.createElement('p');
-      hint.className = 'hint';
-      hint.style.marginTop = '10px';
-      hint.appendChild(document.createTextNode(
-        L('oauth_callback_register', 'Register this callback URL in your OAuth app (e.g. Gitee):') + ' '
-      ));
-      var codeEl = document.createElement('code');
-      codeEl.style.wordBreak = 'break-all';
-      codeEl.textContent = members.oauth_callback_uri;
-      hint.appendChild(codeEl);
-      oauthHost.appendChild(hint);
+    var providers = members.oauth_providers || [];
+    syncOAuthTabVisibility(providers);
+    renderOAuth(providers);
+
+    localDevAvailable = Boolean(ctx.show_local_dev_form && _clientIsLocalhost());
+    if (tabLocal) tabLocal.classList.toggle('hidden', !localDevAvailable);
+    if (localPwInput) {
+      localPwInput.hidden = Boolean(ctx.webui_auth_enabled === false);
     }
 
-    var showLocal = Boolean(ctx.show_local_dev_form && _clientIsLocalhost());
-    if (localDevEl) {
-      if (showLocal) localDevEl.classList.remove('hidden');
-      else localDevEl.classList.add('hidden');
-    }
-    if (localPwInput) {
-      if (!ctx.webui_auth_enabled) {
-        localPwInput.hidden = true;
-      } else {
-        localPwInput.hidden = false;
-      }
-    }
-    if (memberIdInput && showLocal) memberIdInput.focus();
+    if (activeTab === 'local' && !localDevAvailable) activeTab = 'password';
+    setTab(activeTab);
   }
 
   async function loadContext() {
@@ -250,10 +270,46 @@ document.addEventListener('DOMContentLoaded', function () {
     }
   }
 
-  async function doLocalDevLogin(e) {
+  async function doMemberLogin(e) {
     e.preventDefault();
     hideErr();
     var mid = memberIdInput ? memberIdInput.value.trim() : '';
+    var password = memberPwInput ? memberPwInput.value : '';
+    if (!mid) {
+      showErr(L('member_id_required', 'Enter a member id'));
+      return;
+    }
+    if (!password) {
+      showErr(L('invalid_pw', invalidPw));
+      return;
+    }
+    try {
+      var res = await fetch(_loginApi('api/members/login'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ member_id: mid, password: password }),
+        credentials: 'include',
+      });
+      var data = {};
+      try { data = await res.json(); } catch (_) {}
+      if (!res.ok) {
+        if (data.error_code === 'pending_approval') {
+          showErr(L('login_pending_approval', data.error || 'Your account is pending admin approval.'));
+        } else {
+          showErr(data.error || invalidPw);
+        }
+        return;
+      }
+      window.location.href = _safeNextPath();
+    } catch (ex) {
+      showErr(connFailed);
+    }
+  }
+
+  async function doLocalDevLogin(e) {
+    e.preventDefault();
+    hideErr();
+    var mid = localMemberIdInput ? localMemberIdInput.value.trim() : '';
     if (!mid) {
       showErr(L('member_id_required', 'Enter a member id'));
       return;
@@ -307,41 +363,19 @@ document.addEventListener('DOMContentLoaded', function () {
     }
   }
 
-  async function doRedeem() {
-    hideErr();
-    var code = inviteInput ? inviteInput.value.trim() : '';
-    if (!code) {
-      showErr(L('redeem_code_required', 'Enter an invite code'));
-      return;
-    }
-    try {
-      var res = await fetch(_loginApi('api/members/redeem'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ code: code }),
-        credentials: 'include',
-      });
-      var data = {};
-      try { data = await res.json(); } catch (_) {}
-      if (!res.ok) {
-        showErr(data.error || connFailed);
-        return;
-      }
-      window.location.href = _safeNextPath();
-    } catch (ex) {
-      showErr(connFailed);
-    }
-  }
-
+  if (tabOAuth) tabOAuth.addEventListener('click', function () { hideErr(); setTab('oauth'); });
+  if (tabPassword) tabPassword.addEventListener('click', function () { hideErr(); setTab('password'); });
+  if (tabLocal) tabLocal.addEventListener('click', function () { hideErr(); setTab('local'); });
   if (form) form.addEventListener('submit', doSingleLogin);
+  if (memberForm) memberForm.addEventListener('submit', doMemberLogin);
   if (localForm) localForm.addEventListener('submit', doLocalDevLogin);
-  if (redeemBtn) redeemBtn.addEventListener('click', function () { void doRedeem(); });
 
   try {
     var params = new URLSearchParams(window.location.search);
     var oauthErr = params.get('error');
     if (oauthErr) {
       showErr(oauthErr);
+      activeTab = 'oauth';
       params.delete('error');
       var clean = window.location.pathname + (params.toString() ? '?' + params.toString() : '');
       window.history.replaceState({}, '', clean);
@@ -353,10 +387,10 @@ document.addEventListener('DOMContentLoaded', function () {
   (function checkConnectivity() {
     var retryTimer = null;
     function setDisabled(disabled) {
-      [pwInput, memberIdInput, localPwInput, inviteInput].forEach(function (el) {
+      [pwInput, memberIdInput, memberPwInput, localMemberIdInput, localPwInput].forEach(function (el) {
         if (el) el.disabled = disabled;
       });
-      [form, localForm, redeemBtn, continueBtn].forEach(function (el) {
+      [form, memberForm, localForm, continueBtn].forEach(function (el) {
         if (el) el.disabled = disabled;
       });
     }

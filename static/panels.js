@@ -6401,6 +6401,8 @@ async function saveSettings(andClose){
   body.bot_name=botName||'Intellect';
   const dashboardTitle=(($('settingsDashboardTitle')||{}).value||'').trim();
   body.dashboard_title=dashboardTitle||'Intellect Agent Harness';
+  const localReqCb=$('settingsMembersLocalRequiresApproval');
+  if(localReqCb) body.members_local_requires_approval=!!localReqCb.checked;
   try{
     const saved=await api('/api/settings',{method:'POST',body:JSON.stringify(body)});
     if(modelChanged && model){
@@ -6794,13 +6796,18 @@ async function loadMembersSetupCard(){
         <div style="color:var(--muted);margin-top:6px">${esc(t('members_setup_callback_base')||'config.yaml base (no path):')} <code>${esc(suggestedBase)}</code></div>
         <div style="color:var(--muted);margin-top:6px">${esc(t('members_setup_callback_hint')||'Set members.oauth.callback_base_url to the base URL above when behind a reverse proxy. Must match Gitee/GitHub app settings exactly (including localhost vs 127.0.0.1 and port).')}</div>
       </div>`:'';
+    const localRegLine=`
+      <label style="display:flex;align-items:flex-start;gap:8px;margin-top:10px;font-size:12px;cursor:pointer">
+        <input type="checkbox" id="settingsMembersLocalRequiresApproval" ${s.local_registration_requires_approval?'checked':''} style="margin-top:2px">
+        <span>${esc(t('members_setup_local_requires_approval')||'Allow local account self-registration (requires admin approval before sign-in)')}</span>
+      </label>`;
     card.innerHTML=`
       <div style="font-size:12px;display:flex;flex-direction:column;gap:4px">
         <span>${esc(t('members_setup_mode')||'Mode')}: <strong>${mode}</strong></span>
         <span>${oauthOn}</span>
         <span>${esc(t('members_setup_actor')||'Signed in as')}: <code>${actor}</code></span>
         ${teamsLine}
-      </div>${oauthHint}`;
+      </div>${localRegLine}${oauthHint}`;
   }catch(e){
     card.innerHTML=`<div style="color:var(--muted);font-size:12px">${esc(t('members_setup_unavailable')||'Members API unavailable (intellect-agent required).')}</div>`;
   }
