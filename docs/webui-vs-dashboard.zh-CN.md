@@ -43,7 +43,7 @@ Agent 侧 Dashboard 行为详见上游文档：
 | 会话库 / 全文搜索 | 侧栏（偏聊天） | `/sessions` |
 | 模型中心 | 输入区 + Settings | `/models` |
 | 插件 | Settings → Plugins（只读） | `/plugins` + 插件 Tab |
-| 成员 / 团队 | **Members** / **Teams** 面板 + `/api/members/*`（内嵌 agent 库） | `/members` |
+| 成员 / 团队 | **Members** / **Teams** 面板 + `/api/members/*`（内嵌 agent 库）；OAuth/开发 session 首次登录强制设密弹层 | `/members` |
 | 文档浏览 | — | `/docs` |
 | 成就（插件） | — | `/achievements` |
 

@@ -34,6 +34,30 @@ Public APIs:
 
 Legacy `POST /api/members/redeem` is deprecated (410); use `/register` instead.
 
+## Member account passwords
+
+Member **account** passwords (stored in `state.db` as `members.password_hash`) are separate from the optional **WebUI access password** (`INTELLECT_WEBUI_PASSWORD` / Settings → System). Account passwords power:
+
+- **`/login` → Account** tab (member id + password)
+- **Invite / local registration** flows that collect a password at sign-up
+- Optional **Members panel → Account password** changes after sign-in
+
+### Forced first-time setup (WebUI)
+
+When a member signs in with **OAuth** or the **localhost dev session picker** (`POST /api/members/session`) and their account has **no** password hash yet, WebUI shows a **blocking in-app modal** (not a separate page). Until they set a password:
+
+- `GET /api/members/status` reports `password_change_required: true` and `member_has_password: false`
+- Most `/api/*` calls return **`403`** with `error_code: "password_change_required"`
+- These paths stay allowed: `GET /api/members/status`, `POST /api/members/me/password`, `DELETE /api/members/session`, `POST /api/auth/logout`, static assets, and the app shell (`/`, `/index.html`, `/health`)
+
+After a successful `POST /api/members/me/password` (new password + confirm, no current password), the gate clears and normal API access resumes.
+
+**Exempt from the gate:** requests authenticated with a member **API bearer token** (`Authorization: Bearer imt_…`) or **trusted-header SSO** — automation and proxied enterprise login are not forced through the browser modal.
+
+Password login (`POST /api/members/login`) always implies the member already has a password; the login response sets `password_change_required: false`.
+
+Minimum length comes from intellect-agent (`min_password_length()`, default **8**). Changing an existing password requires the **current** password (rate-limited like login).
+
 ## Enable in `config.yaml`
 
 ```yaml
@@ -124,6 +148,8 @@ Example:
 |---------|----------|
 | Sign in | **`/login`** — OAuth icon grid / account password / localhost dev tabs |
 | Register | **`/register`** — local account (when enabled), OAuth icons, or invite code |
+| First-time password | **Blocking modal** after OAuth or dev session when no account password is set |
+| Change password | **Members** panel → **Account password** (current + new + confirm when a password exists) |
 | Pending registrations | **Members** panel — profile admins approve/reject local sign-ups |
 | Active team | Title bar team dropdown + `X-Intellect-Team` on API calls |
 | Members admin | **Members** rail panel — invites, API tokens, identities |

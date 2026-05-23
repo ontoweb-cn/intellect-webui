@@ -45,7 +45,7 @@ For agent-side dashboard behavior, see the upstream guide:
 | Session library / FTS | sidebar (chat-oriented) | `/sessions` |
 | Models hub | composer + Settings | `/models` |
 | Plugins | Settings → Plugins (read-only) | `/plugins` + plugin tabs |
-| Members / teams | **Members** panel + `/api/members/*` (embedded agent stack) | `/members` |
+| Members / teams | **Members** panel + `/api/members/*` (embedded agent stack); forced account-password modal after OAuth/dev session | `/members` |
 | Docs browser | — | `/docs` |
 | Achievements (plugin) | — | `/achievements` |
 

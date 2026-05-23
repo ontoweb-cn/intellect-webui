@@ -550,7 +550,7 @@ State lives outside the repo at `~/.intellect/webui/` by default
 - `docs/onboarding-agent-checklist.md` -- safety rules, evidence commands, and pass/fail checks for assistant-led install or reinstall support
 - `docs/troubleshooting.md` -- diagnostic flows for common failures (e.g. "AIAgent not available")
 - `docs/webui-vs-dashboard.md` -- feature matrix: WebUI-only vs shared vs agent dashboard-only ([中文](docs/webui-vs-dashboard.zh-CN.md))
-- `docs/members-oauth-webui.md` -- multi-user members/teams and Member OAuth in WebUI (embedded agent stack, not dashboard proxy)
+- `docs/members-oauth-webui.md` -- multi-user members/teams, Member OAuth, and forced account-password setup in WebUI (embedded agent stack, not dashboard proxy)
 - `docs/wsl-autostart.md` -- WSL2 auto-start at Windows login
 - `docs/EXTENSIONS.md` -- administrator-controlled WebUI extension injection
 - `docs/rfcs/README.md` -- RFC index for larger architecture and durability proposals
