@@ -4,7 +4,7 @@
 
 This document compares **Intellect WebUI** (this repository, default `http://127.0.0.1:9119`)
 with the **Intellect Agent web dashboard** shipped in
-[intellect-agent](https://github.com/nousresearch/intellect-agent) under `web/`
+[intellect-agent](https://gitee.com/ontoweb/intellect-agent) under `web/`
 (`intellect dashboard`, default `http://127.0.0.1:9009`).
 
 They are complementary products, not replacements. WebUI is the primary **chat + workspace**
@@ -13,7 +13,7 @@ gateway overview, plugin tabs, optional embedded TUI). Open the agent dashboard 
 `http://127.0.0.1:9009` when you need it — WebUI does not embed or link to it.
 
 For agent-side dashboard behavior, see the upstream guide:
-[Web Dashboard](https://intellect-agent.nousresearch.com/docs/user-guide/features/web-dashboard).
+[Web Dashboard](https://intellect-agent.ontoweb.cn/docs/user-guide/features/web-dashboard).
 
 **Legend**
 

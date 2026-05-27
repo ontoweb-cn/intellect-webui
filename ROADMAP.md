@@ -45,7 +45,7 @@ Remaining gaps and forward work live in [Forward Work](#forward-work) below.
 ### Chat and streaming
 - [x] Send messages, get SSE-streaming responses
 - [x] Composer-scoped model picker (per-conversation model selection)
-- [x] Multi-provider API support — OpenAI, Anthropic, Google, OpenRouter, xAI, GLM, DeepSeek, Mistral, MiniMax, Kimi, OpenCode, Nous Portal, custom OpenAI-compatible endpoints
+- [x] Multi-provider API support — OpenAI, Anthropic, Google, OpenRouter, xAI, GLM, DeepSeek, Mistral, MiniMax, Kimi, OpenCode, ONTOWEB Portal, custom OpenAI-compatible endpoints
 - [x] Live custom-endpoint model discovery (Ollama, LM Studio, vLLM via `/v1/models`)
 - [x] Free-form OpenRouter model name (autocomplete + custom input)
 - [x] Tool progress shown inline via live tool cards

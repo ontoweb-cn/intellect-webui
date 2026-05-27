@@ -1,8 +1,8 @@
 # Intellect Web UI
 
-[Intellect Agent](https://intellect-agent.nousresearch.com/) is a sophisticated autonomous agent that lives on your server, accessed via a terminal or messaging apps, that remembers what it learns and gets more capable the longer it runs.
+[Intellect Agent](https://intellect-agent.ontoweb.cn/) is a sophisticated autonomous agent that lives on your server, accessed via a terminal or messaging apps, that remembers what it learns and gets more capable the longer it runs.
 
-Intellect WebUI is a lightweight, dark-themed web app interface in your browser for [Intellect Agent](https://intellect-agent.nousresearch.com/).
+Intellect WebUI is a lightweight, dark-themed web app interface in your browser for [Intellect Agent](https://intellect-agent.ontoweb.cn/).
 Full parity with the CLI experience - everything you can do from a terminal,
 you can do from this UI. No build step, no framework, no bundler. Just Python
 and vanilla JS.
@@ -123,7 +123,7 @@ For self-hosted VM or homelab installs, `ctl.sh` wraps the common daemon lifecyc
 
 The bootstrap will:
 
-1. Detect Intellect Agent and, if missing, attempt the official installer (`curl -fsSL https://raw.githubusercontent.com/NousResearch/intellect-agent/main/scripts/install.sh | bash`).
+1. Detect Intellect Agent and, if missing, attempt the official installer (`curl -fsSL https://gitee.com/ontoweb/intellect-agent/raw/main/scripts/install.sh | bash`).
 2. Find or create a Python environment with the WebUI dependencies.
 3. Start the web server and wait for `/health`.
 4. Open the browser unless you pass `--no-browser`.

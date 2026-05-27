@@ -3,7 +3,7 @@
 [English](webui-vs-dashboard.md)
 
 本文对比 **Intellect WebUI**（本仓库，默认 `http://127.0.0.1:9119`）与
-[intellect-agent](https://github.com/nousresearch/intellect-agent) 中 `web/` 自带的
+[intellect-agent](https://gitee.com/ontoweb/intellect-agent) 中 `web/` 自带的
 **Intellect Agent 网页控制台**（`intellect dashboard`，默认 `http://127.0.0.1:9009`）。
 
 二者是**互补**关系，而非互相替代：WebUI 是主要的 **聊天 + 工作区** 客户端；Agent Dashboard 是
@@ -11,7 +11,7 @@
 需要时请直接访问 `http://127.0.0.1:9009` — WebUI 不会嵌入或链接到 Dashboard。
 
 Agent 侧 Dashboard 行为详见上游文档：
-[Web Dashboard](https://intellect-agent.nousresearch.com/docs/user-guide/features/web-dashboard)。
+[Web Dashboard](https://intellect-agent.ontoweb.cn/docs/user-guide/features/web-dashboard)。
 
 **图例**
 

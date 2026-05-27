@@ -170,7 +170,7 @@ The WebUI container doesn't ship with the agent's Python deps — at startup it 
 
 ## Upgrading the agent container
 
-The `intellect-agent-src` named volume is initialised from the agent image's `/opt/intellect` on first `up`. Docker reuses the volume verbatim on every subsequent `up` — **even after `docker pull` of a newer agent image**. The cached volume content masks the new image's source tree, so a fresh `docker pull` of `nousresearch/intellect-agent:latest` does not by itself give you the new agent code, dependencies, or entrypoint.
+The `intellect-agent-src` named volume is initialised from the agent image's `/opt/intellect` on first `up`. Docker reuses the volume verbatim on every subsequent `up` — **even after `docker pull` of a newer agent image**. The cached volume content masks the new image's source tree, so a fresh `docker pull` of `ontoweb/intellect-agent:latest` does not by itself give you the new agent code, dependencies, or entrypoint.
 
 This is the root cause of [#1416](https://gitee.com/ontoweb/intellect-webui/issues/1416): the symptom looked like a missing entrypoint, but the entrypoint was actually present in the new image and hidden behind the stale named volume.
 
