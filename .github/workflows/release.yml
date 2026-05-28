@@ -6,7 +6,56 @@ on:
       - 'v*'
 
 jobs:
+  # ── Native binary builds (Nuitka) ──────────────────────────────────────
+  build-binaries:
+    name: Build binary (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04-arm
+            target: linux-arm64
+          - runner: macos-latest
+            target: darwin-arm64
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install nuitka pyyaml cryptography
+
+      - name: Build binary (onefile)
+        run: |
+          python -m nuitka \
+            --onefile \
+            --include-data-dir=static=static \
+            --assume-yes-for-downloads \
+            server.py
+          mv server.bin intellect-webui-${{ matrix.target }}
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: intellect-webui-${{ matrix.target }}
+          path: intellect-webui-${{ matrix.target }}
+
+      - name: Smoke test
+        run: |
+          ./intellect-webui-${{ matrix.target }} &
+          PID=$!
+          sleep 3
+          curl -s --max-time 5 http://127.0.0.1:9119/health | python -c "import sys,json; d=json.load(sys.stdin); assert d['status']=='ok', f'health check failed: {d}'"
+          kill $PID 2>/dev/null || true
+          echo "[ok] smoke test passed"
+
+  # ── Release + Docker ───────────────────────────────────────────────────
   release:
+    needs: build-binaries
     runs-on: ubuntu-latest
     permissions:
       contents: write   # required: create GitHub Release
@@ -15,17 +64,33 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # Create GitHub Release from tag with auto-generated notes
+      # Download native binaries from the build matrix
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: intellect-webui-*
+          path: artifacts/
+          merge-multiple: false
+
+      - name: Prepare release assets
+        run: |
+          mkdir -p dist
+          for dir in artifacts/*/; do
+            binary=$(ls "$dir")
+            cp "$dir/$binary" "dist/$binary"
+            echo "  asset: dist/$binary ($(du -h "dist/$binary" | cut -f1))"
+          done
+
+      # Create GitHub Release and attach all assets
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
+          files: dist/*
 
-      # Set up multi-arch build (QEMU + Buildx)
+      # Set up multi-arch Docker build
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
 
-      # Log in to GitHub Container Registry
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v3
         with:
@@ -33,7 +98,6 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # Extract tags from the git ref (supports vX.Y and vX.Y.Z formats)
       - name: Extract metadata
         id: meta
         uses: docker/metadata-action@v5
@@ -43,7 +107,6 @@ jobs:
             type=match,pattern=v(\d+\.\d+(?:\.\d+)?),group=1
             type=raw,value=latest
 
-      # Build and push multi-arch image (amd64 + arm64)
       - name: Build and push Docker image
         uses: docker/build-push-action@v6
         with:

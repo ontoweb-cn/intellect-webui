@@ -242,6 +242,7 @@ def test_webui_installs_profile_context_on_in_process_scheduler_run_job(tmp_path
         ("enter", str(research_home)),
         ("run", "job1575"),
         ("exit", str(research_home)),
+        ("publish", "cron_complete"),
     ]
 
 

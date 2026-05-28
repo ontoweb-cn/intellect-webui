@@ -91,6 +91,7 @@ class TestCustomProvidersInGetProviders:
             assert glmcode["configurable"] is False, (
                 "custom providers should not be configurable via WebUI"
             )
+            assert glmcode["is_custom"] is True
             assert glmcode["key_source"] == "config_yaml"
             assert glmcode["display_name"] == "glmcode"
 

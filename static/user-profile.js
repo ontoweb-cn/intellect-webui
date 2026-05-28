@@ -129,8 +129,11 @@ function applyUserProfileUi(profile) {
         return;
     }
 
+    const _webuiOk = !profile.auth_enabled || profile.logged_in;
+
     const showMenu = profile.mode === 'legacy'
-        || (profile.mode === 'multi_user' && profile.member_id);
+        || (profile.mode === 'multi_user' && profile.member_id)
+        || (profile.mode === 'multi_user' && !profile.member_id && _webuiOk);
     if (profile.mode === 'legacy' && profile.auth_enabled && !profile.logged_in) {
         menu.hidden = true;
         return;
@@ -187,11 +190,16 @@ async function refreshUserProfileChrome() {
     applyUserProfileUi(profile);
 
     const status = typeof fetchMembersStatus === 'function' ? await fetchMembersStatus() : null;
-    if (status && status.enabled && !status.actor_member_id) {
+
+    // When members are enabled but no member session exists, only redirect
+    // to member login if the user also lacks a valid webui session.
+    const _webuiAuthenticated = !profile || !profile.auth_enabled || profile.logged_in;
+
+    if (status && status.enabled && !status.actor_member_id && !_webuiAuthenticated) {
         if (typeof redirectToMemberLogin === 'function') redirectToMemberLogin();
         return;
     }
-    if (profile && profile.mode === 'multi_user' && !profile.member_id) {
+    if (profile && profile.mode === 'multi_user' && !profile.member_id && !_webuiAuthenticated) {
         if (typeof redirectToMemberLogin === 'function') redirectToMemberLogin();
         return;
     }

@@ -296,7 +296,7 @@ def test_user_profile_js_password_save_uses_settings_api():
 # (en/es/de/zh/zh-Hant/ru/ja/fr/pt). The repo currently ships 9 locales but
 # substitutes 'ko' for 'fr' — we test what the repo actually has, not what the
 # issue body lists, so a future addition of fr won't fail the suite either.
-EXPECTED_LOCALES = ("en", "it", "ja", "ru", "es", "de", "zh", "zh-Hant", "pt", "ko")
+EXPECTED_LOCALES = ("en", "it", "ja", "ru", "es", "de", "zh", "zh-Hant", "pt", "ko", "tr")
 
 
 def _locale_block(locale_key: str) -> str:

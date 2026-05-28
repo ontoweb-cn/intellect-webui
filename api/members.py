@@ -242,14 +242,24 @@ def webui_oauth_callback_uri(config: dict[str, Any], handler, parsed) -> str:
 
 
 def _oauth_status_fields(handler, parsed, config: dict[str, Any]) -> dict[str, Any]:
-    from agent.members_oauth import (
-        dashboard_member_login_required,
-        get_oauth_config,
-        is_oauth_enabled,
-        is_trusted_header_enabled,
-        list_enabled_providers,
-        oauth_require_for_dashboard,
-    )
+    try:
+        from agent.members_oauth import (
+            dashboard_member_login_required,
+            get_oauth_config,
+            is_oauth_enabled,
+            is_trusted_header_enabled,
+            list_enabled_providers,
+            oauth_require_for_dashboard,
+        )
+    except ImportError:
+        return {
+            "oauth_enabled": False,
+            "oauth_required": False,
+            "member_login_required": False,
+            "allow_picker_on_localhost": False,
+            "trusted_header_enabled": False,
+            "oauth_providers": [],
+        }
 
     oauth_on = is_oauth_enabled(config)
     oauth_cfg = get_oauth_config(config)
@@ -313,10 +323,13 @@ def _try_resolve_trusted_header_member(handler, config: dict[str, Any]) -> Optio
 def resolve_member_id(handler, parsed) -> Optional[str]:
     if not agent_membership_available():
         return None
-    from agent.member_session import member_session_cookie_name, resolve_member_session
-    from agent.members_oauth import is_oauth_enabled, oauth_require_for_dashboard
-    from intellect_cli.members_http import member_cookie_name
-    from agent.membership import validate_member_id
+    try:
+        from agent.member_session import member_session_cookie_name, resolve_member_session
+        from agent.members_oauth import is_oauth_enabled, oauth_require_for_dashboard
+        from intellect_cli.members_http import member_cookie_name
+        from agent.membership import validate_member_id
+    except ImportError:
+        return None
 
     config = _load_config()
     req = _WebUIRequest(handler, parsed)
@@ -500,9 +513,12 @@ def bind_request_member_context(handler, parsed) -> None:
     _tls.session_scope = None
     if not agent_membership_available():
         return
-    from agent.membership import is_members_enabled, is_teams_enabled
-    from agent.members_team import TeamRequiredError, resolve_member_team_id
-    from agent.runtime_context import RuntimeContext, resolve_effective_member_id
+    try:
+        from agent.membership import is_members_enabled, is_teams_enabled
+        from agent.members_team import TeamRequiredError, resolve_member_team_id
+        from agent.runtime_context import RuntimeContext, resolve_effective_member_id
+    except ImportError:
+        return
 
     config = _load_config()
     if not is_members_enabled(config):
@@ -605,8 +621,11 @@ def member_access_required(handler, parsed) -> bool:
     """True when an authenticated member must be present for this request."""
     if not agent_membership_available():
         return False
-    from agent.membership import is_members_enabled
-    from agent.members_oauth import oauth_require_for_dashboard
+    try:
+        from agent.membership import is_members_enabled
+        from agent.members_oauth import oauth_require_for_dashboard
+    except ImportError:
+        return False
 
     config = _load_config()
     if not is_members_enabled(config):
@@ -632,6 +651,8 @@ def member_access_required(handler, parsed) -> bool:
     if parsed.path.startswith("/api/auth/"):
         return False
     if parsed.path.startswith("/api/onboarding/"):
+        return False
+    if parsed.path.startswith("/api/user/"):
         return False
     if not parsed.path.startswith("/api/"):
         return False

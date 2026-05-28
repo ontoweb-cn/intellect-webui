@@ -817,15 +817,33 @@ Run typecheck to confirm, then patch.</pre></div>
   onload="renderMathInElement(document.body,{delimiters:[{left:'$$',right:'$$',display:true},{left:'\\[',right:'\\]',display:true},{left:'\\(',right:'\\)',display:false},{left:'$',right:'$',display:false}],throwOnError:false});"></script>
 
 <script>
-  // Theme picker
-  document.querySelectorAll('[data-theme-btn]').forEach(btn => {
+  // Appearance picker (matches the real app contract: theme class + skin data attribute)
+  let docTheme = 'dark';
+  let docSkin = 'slate';
+  const docThemeMq = window.matchMedia('(prefers-color-scheme: dark)');
+  function applyDocAppearance() {
+    const resolvedTheme = docTheme === 'system' ? (docThemeMq.matches ? 'dark' : 'light') : docTheme;
+    document.documentElement.classList.toggle('dark', resolvedTheme === 'dark');
+    if (docSkin === 'default') document.documentElement.removeAttribute('data-skin');
+    else document.documentElement.dataset.skin = docSkin;
+  }
+  document.querySelectorAll('[data-mode-btn]').forEach(btn => {
     btn.addEventListener('click', () => {
-      const t = btn.dataset.themeBtn;
-      if (t === 'default') document.documentElement.removeAttribute('data-theme');
-      else document.documentElement.setAttribute('data-theme', t);
-      document.querySelectorAll('[data-theme-btn]').forEach(b => b.classList.toggle('on', b === btn));
+      docTheme = btn.dataset.modeBtn;
+      applyDocAppearance();
+      document.querySelectorAll('[data-mode-btn]').forEach(b => b.classList.toggle('on', b === btn));
     });
   });
+  document.querySelectorAll('[data-skin-btn]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      docSkin = btn.dataset.skinBtn;
+      applyDocAppearance();
+      document.querySelectorAll('[data-skin-btn]').forEach(b => b.classList.toggle('on', b === btn));
+    });
+  });
+  if (docThemeMq.addEventListener) {
+    docThemeMq.addEventListener('change', () => { if (docTheme === 'system') applyDocAppearance(); });
+  }
   // Bubble-layout toggle
 
   // Thinking / tool-card click-to-toggle (so the demo feels live)

@@ -199,7 +199,10 @@ async function refreshMemberChrome() {
 
     if (!status.actor_member_id) {
         hideMemberPasswordOverlay();
-        redirectToMemberLogin();
+        // Defer to refreshUserProfileChrome which checks whether the user
+        // already has a valid webui session. Only redirect if they are
+        // fully unauthenticated (neither member nor webui session).
+        if (typeof refreshUserProfileChrome === 'function') await refreshUserProfileChrome();
         return;
     }
 
