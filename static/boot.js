@@ -948,7 +948,11 @@ $('btnNewChat').onclick=async()=>{
      && !S.session.pending_user_message){
     $('msg').focus();closeMobileSidebar();return;
   }
-  await newSession();await renderSessionList();closeMobileSidebar();$('msg').focus();
+  try{
+    await newSession();await renderSessionList();closeMobileSidebar();$('msg').focus();
+  }catch(e){
+    if(typeof showToast==='function') showToast((e&&e.message)||'Failed to create new conversation');
+  }
 };
 $('btnDownload').onclick=()=>{
   if(!S.session)return;

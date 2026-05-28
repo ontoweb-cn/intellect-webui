@@ -1948,6 +1948,12 @@ def _heuristic_reasoning_efforts(model_id: str, provider_id: str) -> list[str]:
             if bare.startswith(("o1", "o3", "o4")):
                 return ["low", "medium", "high"]
             return list(VALID_REASONING_EFFORTS)
+    # Session-stored models are often bare (e.g. "deepseek-v4-pro"), but the
+    # prefix list expects provider/model form (e.g. "deepseek/").  Reconstruct
+    # the full path when the bare form doesn't match.
+    candidates = [model]
+    if "/" not in model and provider:
+        candidates.append(f"{provider}/{model}")
     prefixes = (
         "deepseek/",
         "anthropic/",
@@ -1959,8 +1965,9 @@ def _heuristic_reasoning_efforts(model_id: str, provider_id: str) -> list[str]:
         "tencent/hy3-preview",
         "xiaomi/",
     )
-    if any(model.startswith(prefix) for prefix in prefixes):
-        return list(VALID_REASONING_EFFORTS)
+    for candidate in candidates:
+        if any(candidate.startswith(prefix) for prefix in prefixes):
+            return list(VALID_REASONING_EFFORTS)
     return []
 
 
@@ -2016,6 +2023,9 @@ def resolve_model_reasoning_efforts(
         return []
 
     model_lower = model.lower()
+    candidates = [model_lower]
+    if "/" not in model_lower and provider:
+        candidates.append(f"{provider}/{model_lower}")
     prefixes = (
         "deepseek/",
         "anthropic/",
@@ -2027,8 +2037,9 @@ def resolve_model_reasoning_efforts(
         "tencent/hy3-preview",
         "xiaomi/",
     )
-    if any(model_lower.startswith(prefix) for prefix in prefixes):
-        return list(VALID_REASONING_EFFORTS)
+    for candidate in candidates:
+        if any(candidate.startswith(prefix) for prefix in prefixes):
+            return list(VALID_REASONING_EFFORTS)
 
     return []
 
@@ -2930,6 +2941,95 @@ def _read_visible_codex_cache_model_ids() -> list[str]:
     return ordered
 
 
+def _read_custom_endpoint_models(
+    base_url: str,
+    provider: str,
+    api_key: str = "",
+    trusted_base_urls: tuple = (),
+) -> tuple[list[dict], dict | None]:
+    """Fetch model list from an OpenAI-compatible /v1/models endpoint.
+
+    Returns (models_list, error_dict). On success error_dict is None.
+    Each model is ``{"id": ..., "label": ...}``.
+    """
+    import ipaddress
+    import socket
+    import urllib.error
+    import urllib.request
+
+    base = base_url.strip()
+    if not base:
+        return [], {"error": "Empty base URL"}
+
+    if base.endswith("/v1"):
+        endpoint_url = base + "/models"
+    else:
+        endpoint_url = base.rstrip("/") + "/v1/models"
+
+    headers = {"User-Agent": "OpenAI/Python 1.0"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+
+    # SSRF protection
+    parsed = urlparse(endpoint_url if "://" in endpoint_url else f"http://{endpoint_url}")
+    if parsed.scheme not in ("", "http", "https"):
+        return [], {"error": f"Invalid URL scheme: {parsed.scheme}"}
+    if parsed.hostname:
+        try:
+            resolved = socket.getaddrinfo(parsed.hostname, None)
+            for _, _, _, _, addr in resolved:
+                try:
+                    addr_obj = ipaddress.ip_address(addr[0])
+                except ValueError:
+                    continue
+                if addr_obj.is_private or addr_obj.is_loopback or addr_obj.is_link_local:
+                    host_l = (parsed.hostname or "").lower()
+                    is_known = (
+                        any(k in host_l for k in ("ollama", "localhost", "127.0.0.1", "lmstudio", "lm-studio"))
+                        or host_l in {urlparse(b if "://" in b else f"http://{b}").hostname for b in trusted_base_urls if b}
+                    )
+                    if not is_known:
+                        return [], {"error": f"SSRF blocked: resolved to private IP {addr[0]}"}
+        except socket.gaierror:
+            pass
+
+    try:
+        req = urllib.request.Request(endpoint_url, method="GET")
+        for k, v in headers.items():
+            req.add_header(k, v)
+        with urllib.request.urlopen(req, timeout=10) as response:
+            data = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        err_body = ""
+        try:
+            err_body = exc.read().decode("utf-8", errors="replace")[:500]
+        except Exception:
+            pass
+        return [], {"error": f"HTTP {exc.code} from {provider} models endpoint", "detail": err_body}
+    except Exception as exc:
+        return [], {"error": f"Failed to reach {provider} models endpoint: {exc}"}
+
+    raw_models: list[dict] = []
+    if isinstance(data, dict):
+        if "data" in data and isinstance(data["data"], list):
+            raw_models = data["data"]
+        elif "models" in data and isinstance(data["models"], list):
+            raw_models = data["models"]
+
+    models: list[dict] = []
+    seen: set[str] = set()
+    for m in raw_models:
+        if not isinstance(m, dict):
+            continue
+        mid = str(m.get("id") or "").strip()
+        if not mid or mid in seen:
+            continue
+        seen.add(mid)
+        label = str(m.get("name") or m.get("label") or mid).strip()
+        models.append({"id": mid, "label": label})
+    return models, None
+
+
 def get_available_models() -> dict:
     """
     Return available models grouped by provider.
@@ -3353,135 +3453,6 @@ def get_available_models() -> dict:
                     return "custom"
 
             return ""
-
-        # 4. Fetch models from custom endpoint if base_url is configured
-        auto_detected_models = []
-        auto_detected_models_by_provider: dict[str, list[dict]] = {}
-        if cfg_base_url:
-            try:
-                import ipaddress
-                import urllib.request
-
-                base_url = cfg_base_url.strip()
-                if base_url.endswith("/v1"):
-                    endpoint_url = base_url + "/models"
-                else:
-                    endpoint_url = base_url.rstrip("/") + "/v1/models"
-
-                configured_provider = _configured_provider_for_base_url(base_url)
-                provider = configured_provider or "custom"
-                provider_from_config = bool(configured_provider)
-                parsed = urlparse(base_url if "://" in base_url else f"http://{base_url}")
-                host = (parsed.netloc or parsed.path).lower()
-
-                if parsed.hostname and not provider_from_config:
-                    try:
-                        addr = ipaddress.ip_address(parsed.hostname)
-                        if addr.is_private or addr.is_loopback or addr.is_link_local:
-                            if "ollama" in host or "127.0.0.1" in host or "localhost" in host:
-                                provider = "ollama"
-                            elif "lmstudio" in host or "lm-studio" in host:
-                                provider = "lmstudio"
-                            else:
-                                # Unknown loopback/private endpoint: route through
-                                # the generic ``custom`` provider so the agent's
-                                # auxiliary client (compression, vision, web
-                                # extraction) takes the OpenAI-compat custom path
-                                # with ``no-key-required`` semantics. Writing
-                                # ``provider: local`` here used to break
-                                # compression mid-conversation because ``local``
-                                # is not a registered provider in
-                                # ``intellect_cli.auth.PROVIDER_REGISTRY`` — see #1384.
-                                provider = "custom"
-                    except ValueError:
-                        pass
-
-                headers = {}
-                api_key = ""
-                if isinstance(model_cfg, dict):
-                    api_key = (model_cfg.get("api_key") or "").strip()
-                if not api_key:
-                    providers_cfg = cfg.get("providers", {})
-                    if isinstance(providers_cfg, dict):
-                        for provider_key in filter(None, [active_provider, "custom"]):
-                            provider_cfg = providers_cfg.get(provider_key, {})
-                            if isinstance(provider_cfg, dict):
-                                api_key = (provider_cfg.get("api_key") or "").strip()
-                                if api_key:
-                                    break
-                if not api_key:
-                    api_key_vars = (
-                        "INTELLECT_API_KEY",
-                        "INTELLECT_OPENAI_API_KEY",
-                        "OPENAI_API_KEY",
-                        "LOCAL_API_KEY",
-                        "OPENROUTER_API_KEY",
-                        "API_KEY",
-                    )
-                    for key in api_key_vars:
-                        api_key = (all_env.get(key) or os.getenv(key) or "").strip()
-                        if api_key:
-                            break
-                if api_key:
-                    headers["Authorization"] = f"Bearer {api_key}"
-
-                import socket
-
-                # Build set of hostnames from custom_providers config — these are
-                # user-explicitly configured endpoints and should not be blocked by SSRF.
-                _ssrf_trusted_hosts: set[str] = set()
-                # Also trust the base_url from model config (explicitly configured by user)
-                if cfg_base_url:
-                    _base_parsed = urlparse(cfg_base_url if "://" in cfg_base_url else f"http://{cfg_base_url}")
-                    if _base_parsed.hostname:
-                        _ssrf_trusted_hosts.add(_base_parsed.hostname.lower())
-                _custom_providers_cfg = cfg.get("custom_providers", [])
-                if isinstance(_custom_providers_cfg, list):
-                    for _cp in _custom_providers_cfg:
-                        if not isinstance(_cp, dict):
-                            continue
-                        _cp_base = (_cp.get("base_url") or "").strip()
-                        if _cp_base:
-                            _cp_parsed = urlparse(_cp_base if "://" in _cp_base else f"http://{_cp_base}")
-                            if _cp_parsed.hostname:
-                                _ssrf_trusted_hosts.add(_cp_parsed.hostname.lower())
-
-                parsed_url = urlparse(
-                    endpoint_url if "://" in endpoint_url else f"http://{endpoint_url}"
-                )
-                if parsed_url.scheme not in ("", "http", "https"):
-                    raise ValueError(f"Invalid URL scheme: {parsed_url.scheme}")
-                if parsed_url.hostname:
-                    try:
-                        resolved_ips = socket.getaddrinfo(parsed_url.hostname, None)
-                        for _, _, _, _, addr in resolved_ips:
-                            addr_obj = ipaddress.ip_address(addr[0])
-                            if addr_obj.is_private or addr_obj.is_loopback or addr_obj.is_link_local:
-                                host_l = (parsed_url.hostname or "").lower()
-                                is_known_local = any(
-                                    k in host_l
-                                    for k in ("ollama", "localhost", "127.0.0.1", "lmstudio", "lm-studio")
-                                ) or host_l in _ssrf_trusted_hosts
-                                if not is_known_local:
-                                    raise ValueError(f"SSRF: resolved hostname to private IP {addr[0]}")
-                    except socket.gaierror:
-                        pass
-
-                req = urllib.request.Request(endpoint_url, method="GET")
-                req.add_header("User-Agent", "OpenAI/Python 1.0")
-                for k, v in headers.items():
-                    req.add_header(k, v)
-                with urllib.request.urlopen(req, timeout=10) as response:  # nosec B310
-                    data = json.loads(response.read().decode("utf-8"))
-                return _extract_model_entries_from_payload(data, provider), None
-            except urllib.error.HTTPError as exc:
-                error = _custom_endpoint_error(provider, exc, code=getattr(exc, "code", None))
-                logger.debug("Custom endpoint models fetch failed for provider %s: %s", provider, error)
-                return [], error
-            except Exception as exc:
-                error = _custom_endpoint_error(provider, exc)
-                logger.debug("Custom endpoint unreachable or misconfigured for provider %s: %s", provider, error)
-                return [], error
 
         # 4. Fetch models from custom endpoint if base_url is configured
         auto_detected_models = []

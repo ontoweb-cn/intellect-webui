@@ -327,6 +327,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def _handle_write(self, route_func) -> None:
         self._req_t0 = time.time()
+        # Reset per-request body-drain flag. On keep-alive connections the handler
+        # object is reused across requests; without this reset, a prior request's
+        # _body_drained=True causes drain_body() to no-op and leak POST bodies
+        # into the next request on the same connection (501 Unsupported method).
+        self._body_drained = False
         # Per-request profile context from cookie (issue #798)
         cookie_profile = get_profile_cookie(self)
         if cookie_profile:
@@ -343,8 +348,14 @@ class Handler(BaseHTTPRequestHandler):
             )
             from api.members import bind_request_member_context, check_member_access, clear_request_member_context
             bind_request_member_context(self, parsed)
-            if not _is_csp_report_post and not check_auth(self, parsed): return
-            if not _is_csp_report_post and not check_member_access(self, parsed): return
+            if not _is_csp_report_post and not check_auth(self, parsed):
+                from api.helpers import drain_body
+                drain_body(self)
+                return
+            if not _is_csp_report_post and not check_member_access(self, parsed):
+                from api.helpers import drain_body
+                drain_body(self)
+                return
             result = route_func(self, parsed)
             if result is False:
                 return j(self, {'error': 'not found'}, status=404)
@@ -352,11 +363,21 @@ class Handler(BaseHTTPRequestHandler):
             # The browser/client closed the socket while we were writing the
             # response. This is expected for probes, tab closes, and SSE
             # reconnect races; do not convert it into a misleading server 500.
+            # Drain any unread body so keep-alive connections are not corrupted.
+            from api.helpers import drain_body
+            drain_body(self)
             return
         except Exception as e:
+            from api.helpers import drain_body
+            drain_body(self)
             print(f'[webui] ERROR {self.command} {self.path}\n' + traceback.format_exc(), flush=True)
             return j(self, {'error': 'Internal server error'}, status=500)
         finally:
+            from api.helpers import drain_body
+            drain_body(self)
+            drained = getattr(self, '_body_drained', False)
+            if not drained:
+                self.close_connection = True
             clear_request_member_context()
             clear_request_profile()
 

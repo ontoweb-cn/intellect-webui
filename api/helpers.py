@@ -407,8 +407,32 @@ def redact_session_data(session_dict: dict) -> dict:
     return result
 
 
+def drain_body(handler) -> None:
+    """Consume request body bytes so keep-alive does not corrupt the next request.
+
+    Idempotent: sets ``handler._body_drained`` so repeated calls are no-ops.
+    ``_body_drained`` is only set to True when the body was actually consumed.
+    """
+    if getattr(handler, '_body_drained', False):
+        return
+    try:
+        length = int(handler.headers.get("Content-Length", "0"))
+    except (ValueError, TypeError):
+        length = 0
+    if length > 0:
+        if length <= 20 * 1024 * 1024:
+            try:
+                handler.rfile.read(length)
+            except Exception:
+                return
+        else:
+            return
+    handler._body_drained = True
+
+
 def read_body(handler) -> dict:
     """Read and JSON-parse a POST request body (capped at 20MB)."""
+    handler._body_drained = True
     length = int(handler.headers.get('Content-Length', 0))
     if length > MAX_BODY_BYTES:
         raise ValueError(f'Request body too large ({length} bytes, max {MAX_BODY_BYTES})')

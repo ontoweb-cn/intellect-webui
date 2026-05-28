@@ -690,6 +690,7 @@ async function loadSession(sid, options={}){
       await _ensureMessagesLoaded(sid);
     } catch(e) {
       S.messages=inflightMessages;
+      console.error('_ensureMessagesLoaded failed (INFLIGHT path) for sid='+sid+':', e&&e.message, e);
     }
     S.messages=_mergeInflightTailMessages(S.messages,inflightMessages);
     S.toolCalls=(INFLIGHT[sid].toolCalls||[]);
@@ -731,11 +732,13 @@ async function loadSession(sid, options={}){
       // can cause _ensureMessagesLoaded to throw. Without a try/catch here the
       // "Loading conversation..." div injected at the top of loadSession would
       // persist forever with no recovery path.
+      const errMsg = (e && e.message) ? String(e.message) : 'Unknown error';
+      console.error('_ensureMessagesLoaded failed (idle path) for sid='+sid+':', errMsg, e);
       const _msgInner = $('msgInner');
       if (_msgInner) {
         _msgInner.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100%;color:var(--text-muted);font-size:14px;padding:40px;text-align:center;">Failed to load messages. Try switching sessions or refreshing.</div>';
       }
-      if (typeof showToast === 'function') showToast('Failed to load conversation messages', 3000, 'error');
+      if (typeof showToast === 'function') showToast('Failed to load conversation messages: ' + errMsg, 3000, 'error');
       if (_loadingSessionId === sid) _loadingSessionId = null;
       return;
     }

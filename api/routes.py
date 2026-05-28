@@ -1361,6 +1361,19 @@ def _check_csrf(handler) -> bool:
 
     if not is_auth_enabled():
         return True
+    # Member-authenticated users have an HttpOnly + SameSite=Lax cookie from the
+    # member-auth flow.  That cookie provides built-in CSRF protection (cross-site
+    # requests cannot attach it), so a separate webui-session CSRF token is not
+    # required.  Without this bypass every POST/PUT/PATCH/DELETE from a member-
+    # authenticated browser would fail with "Session expired".
+    try:
+        from api.auth import _multi_user_members_enabled
+        from api.members import resolve_member_id
+        from urllib.parse import urlparse as _urlparse
+        if _multi_user_members_enabled() and resolve_member_id(handler, _urlparse(handler.path)):
+            return True
+    except Exception:
+        pass
     cookie_val = parse_cookie(handler)
     submitted = handler.headers.get(CSRF_HEADER_NAME) or handler.headers.get("X-CSRF-Token")
     if verify_csrf_token(cookie_val or "", submitted or ""):
@@ -1437,8 +1450,10 @@ def _read_csp_report_payload(handler):
             handler.rfile.read(_CSP_REPORT_MAX_BODY_BYTES)
         except Exception:
             pass
+        handler.close_connection = True
         return {"discarded": "body_too_large", "bytes": length}
     raw = handler.rfile.read(length) if length else b"{}"
+    handler._body_drained = True
     try:
         return json.loads(raw.decode("utf-8"))
     except Exception:
@@ -4112,6 +4127,7 @@ def handle_get(handler, parsed) -> bool:
             from api.extensions import inject_extension_tags
 
             csrf_token = ""
+            csrf_token = ""
             try:
                 from api.auth import csrf_token_for_session, is_auth_enabled, parse_cookie, verify_session
 
@@ -5402,6 +5418,8 @@ def handle_post(handler, parsed) -> bool:
     if diag:
         diag.stage("csrf")
     if not _csrf_exempt_path(parsed.path) and not _check_csrf(handler):
+        from api.helpers import drain_body
+        drain_body(handler)
         try:
             return j(handler, {"error": _csrf_rejection_error(handler)}, status=403)
         finally:
@@ -7115,6 +7133,8 @@ def handle_post(handler, parsed) -> bool:
 def handle_patch(handler, parsed) -> bool:
     """Handle all PATCH routes. Returns True if handled, False for 404."""
     if not _check_csrf(handler):
+        from api.helpers import drain_body
+        drain_body(handler)
         return j(handler, {"error": _csrf_rejection_error(handler)}, status=403)
     body = read_body(handler)
     if parsed.path.startswith("/api/mcp/servers/"):
@@ -7133,6 +7153,8 @@ def handle_patch(handler, parsed) -> bool:
 def handle_put(handler, parsed) -> bool:
     """Handle all PUT routes. Returns True if handled, False for 404."""
     if not _check_csrf(handler):
+        from api.helpers import drain_body
+        drain_body(handler)
         return j(handler, {"error": _csrf_rejection_error(handler)}, status=403)
     body = read_body(handler)
     if parsed.path.startswith("/api/mcp/servers/"):
@@ -7144,6 +7166,8 @@ def handle_put(handler, parsed) -> bool:
 def handle_delete(handler, parsed) -> bool:
     """Handle all DELETE routes. Returns True if handled, False for 404."""
     if not _check_csrf(handler):
+        from api.helpers import drain_body
+        drain_body(handler)
         return j(handler, {"error": _csrf_rejection_error(handler)}, status=403)
     if parsed.path.startswith("/api/members"):
         from api import members as members_api
@@ -8970,6 +8994,7 @@ def _handle_memory_read(handler):
         mem_dir = Path.home() / ".intellect" / "memories"
     mem_file = mem_dir / "MEMORY.md"
     user_file = mem_dir / "USER.md"
+    soul_file = mem_dir.parent / "SOUL.md"
     memory = (
         mem_file.read_text(encoding="utf-8", errors="replace")
         if mem_file.exists()

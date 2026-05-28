@@ -6444,6 +6444,7 @@ function renderMessages(options){
     // fallback-built cards carry their result snippet (not just the command).
     // Without this step CLI-origin sessions reload with empty tool cards.
     const resultsByTid={};
+    const fallbackToolSources=[];
     S.messages.forEach(m=>{
       if(!m) return;
       // OpenAI / Intellect CLI format: role=tool with tool_call_id

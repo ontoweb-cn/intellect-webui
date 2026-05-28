@@ -450,10 +450,20 @@ def csrf_token_for_session(cookie_value: str) -> str | None:
 
 def verify_csrf_token(cookie_value: str, csrf_token: str) -> bool:
     """Verify a submitted CSRF token against the authenticated session."""
-    if not cookie_value or not csrf_token or not verify_session(cookie_value):
+    _session_valid = bool(cookie_value) and verify_session(cookie_value)
+    if not cookie_value or not csrf_token or not _session_valid:
+        import sys
+        print(f"[webui] verify_csrf_token early fail "
+              f"has_cookie={bool(cookie_value)} has_token={bool(csrf_token)} "
+              f"session_valid={_session_valid}", flush=True, file=sys.stderr)
         return False
     expected = csrf_token_for_session(cookie_value)
-    return bool(expected and hmac.compare_digest(str(csrf_token), expected))
+    ok = bool(expected and hmac.compare_digest(str(csrf_token), expected))
+    if not ok:
+        import sys
+        print(f"[webui] verify_csrf_token HMAC mismatch "
+              f"expected_len={len(expected or '')} submitted_len={len(str(csrf_token))}", flush=True, file=sys.stderr)
+    return ok
 
 
 def invalidate_session(cookie_value) -> None:
