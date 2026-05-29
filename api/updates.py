@@ -171,30 +171,50 @@ def _detect_webui_version() -> str:
     return 'unknown'
 
 
+def _detect_agent_version_from_metadata() -> str | None:
+    """Return the pip-installed intellect-agent version, if any.
+
+    Docker images pre-build a venv with ``intellect-agent[all]`` but often have
+    no agent *source* checkout on disk — ``_discover_agent_dir()`` is None and
+    git-based detection fails.  ``importlib.metadata`` reads the installed
+    distribution version instead.
+    """
+    try:
+        from importlib.metadata import PackageNotFoundError, version
+
+        v = version("intellect-agent")
+        return v.strip() if v and v.strip() else None
+    except PackageNotFoundError:
+        return None
+    except Exception:
+        return None
+
+
 def _detect_agent_version() -> str:
     """Detect the running Intellect Agent version for UI display."""
-    if _AGENT_DIR is None:
-        return 'not detected'
+    if _AGENT_DIR is not None:
+        version_file = Path(_AGENT_DIR) / "VERSION"
+        try:
+            if version_file.exists():
+                text = version_file.read_text(encoding='utf-8').strip()
+                if text:
+                    return text
+        except Exception:
+            pass
 
-    version_file = Path(_AGENT_DIR) / "VERSION"
-    try:
-        if version_file.exists():
-            text = version_file.read_text(encoding='utf-8').strip()
-            if text:
-                return text
-    except Exception:
-        pass
+        # Fallback: infer from git describe when the checkout exists but no VERSION
+        # file is available (common in source checkouts and developer environments).
+        if Path(_AGENT_DIR).exists():
+            # Symmetric with _detect_webui_version() above — `--dirty` flags a
+            # locally-modified checkout so operators can see when their agent has
+            # uncommitted changes vs a clean tag. Per Opus advisor on stage-293.
+            out, ok = _run_git(['describe', '--tags', '--always', '--dirty'], _AGENT_DIR, timeout=3)
+            if ok and out:
+                return out
 
-    # Fallback: infer from git describe when the checkout exists but no VERSION
-    # file is available (common in source checkouts and developer environments).
-    if not Path(_AGENT_DIR).exists():
-        return 'not detected'
-    # Symmetric with _detect_webui_version() above — `--dirty` flags a
-    # locally-modified checkout so operators can see when their agent has
-    # uncommitted changes vs a clean tag. Per Opus advisor on stage-293.
-    out, ok = _run_git(['describe', '--tags', '--always', '--dirty'], _AGENT_DIR, timeout=3)
-    if ok and out:
-        return out
+    meta = _detect_agent_version_from_metadata()
+    if meta:
+        return meta
 
     return 'not detected'
 

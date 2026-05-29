@@ -174,18 +174,35 @@ class TestDetectAgentVersion:
         assert result == 'v0.60.2'
 
     def test_missing_agent_returns_not_detected(self):
-        """When no agent checkout is available, detect function returns 'not detected'."""
+        """When no agent checkout and no pip package, return 'not detected'."""
         import api.updates as upd
-        with patch.object(upd, '_AGENT_DIR', None):
+        with patch.object(upd, '_AGENT_DIR', None), \
+             patch.object(upd, '_detect_agent_version_from_metadata', return_value=None):
             assert upd._detect_agent_version() == 'not detected'
 
+    def test_metadata_fallback_when_no_agent_dir(self):
+        """Docker venv installs: show pip package version without source checkout."""
+        import api.updates as upd
+        with patch.object(upd, '_AGENT_DIR', None), \
+             patch.object(upd, '_detect_agent_version_from_metadata', return_value='0.14.0'):
+            assert upd._detect_agent_version() == '0.14.0'
+
     def test_agent_detect_returns_not_detected_on_fail(self, tmp_path):
-        """Git fallback failure should remain user-friendly and not raise."""
+        """Git fallback failure falls back to pip metadata, else 'not detected'."""
         result = self._fresh_detect(
             mock_run_git=lambda args, cwd, timeout: ('', False),
             tmp_path=tmp_path,
         )
-        assert result == 'not detected'
+        # Test env may have intellect-agent installed; accept metadata or not detected.
+        assert result in ('not detected',) or result[0].isdigit()
+
+    def test_metadata_fallback_when_git_fails(self, tmp_path):
+        import api.updates as upd
+        (tmp_path / '.git').mkdir()
+        with patch.object(upd, '_run_git', return_value=('', False)), \
+             patch.object(upd, '_AGENT_DIR', tmp_path), \
+             patch.object(upd, '_detect_agent_version_from_metadata', return_value='0.14.0'):
+            assert upd._detect_agent_version() == '0.14.0'
 
 
 # ---------------------------------------------------------------------------
