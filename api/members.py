@@ -1164,6 +1164,8 @@ def _post_session(handler, parsed, body: dict[str, Any]) -> bool:
         {"ok": True, "member_id": mid},
         cookies=_session_cookie_lines(mid, ttl_hours=ttl),
     )
+    from api.session_events import publish_session_list_changed
+    publish_session_list_changed("member_session_changed")
     return True
 
 
@@ -1715,6 +1717,8 @@ def _post_active_team(handler, parsed, actor: str, body: dict[str, Any]) -> None
     finally:
         store.close()
     j_with_cookies(handler, {"ok": True, "team_id": tid}, cookies=[_team_cookie_line(tid)])
+    from api.session_events import publish_session_list_changed
+    publish_session_list_changed("active_team_changed")
 
 
 def _get_teams_list(handler, parsed, actor: str) -> None:

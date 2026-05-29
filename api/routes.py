@@ -975,6 +975,7 @@ from api.helpers import (
     safe_resolve,
     j,
     t,
+    drain_body,
     read_body,
     _security_headers,
     _sanitize_error,
@@ -1327,6 +1328,7 @@ def _check_csrf(handler) -> bool:
     # Extract host:port from origin/referer
     m = _re.match(r"^https?://([^/]+)", target)
     if not m:
+        drain_body(handler)
         return _set_csrf_failure_reason(handler, "origin_mismatch")
     origin_host = m.group(1)
     origin_scheme = m.group(0).split('://')[0].lower()  # 'http' or 'https'
@@ -1355,6 +1357,7 @@ def _check_csrf(handler) -> bool:
                 origin_allowed = True
                 break
     if not origin_allowed:
+        drain_body(handler)
         return _set_csrf_failure_reason(handler, "origin_mismatch")
 
     from api.auth import CSRF_HEADER_NAME, is_auth_enabled, parse_cookie, verify_csrf_token
@@ -1372,12 +1375,15 @@ def _check_csrf(handler) -> bool:
         from urllib.parse import urlparse as _urlparse
         if _multi_user_members_enabled() and resolve_member_id(handler, _urlparse(handler.path)):
             return True
-    except Exception:
+    except ImportError:
         pass
+    except Exception as exc:
+        logger.warning("Member CSRF bypass check failed unexpectedly: %s", exc)
     cookie_val = parse_cookie(handler)
     submitted = handler.headers.get(CSRF_HEADER_NAME) or handler.headers.get("X-CSRF-Token")
     if verify_csrf_token(cookie_val or "", submitted or ""):
         return True
+    drain_body(handler)
     return _set_csrf_failure_reason(handler, "token_mismatch")
 
 
@@ -5418,8 +5424,6 @@ def handle_post(handler, parsed) -> bool:
     if diag:
         diag.stage("csrf")
     if not _csrf_exempt_path(parsed.path) and not _check_csrf(handler):
-        from api.helpers import drain_body
-        drain_body(handler)
         try:
             return j(handler, {"error": _csrf_rejection_error(handler)}, status=403)
         finally:
@@ -7146,8 +7150,6 @@ def handle_post(handler, parsed) -> bool:
 def handle_patch(handler, parsed) -> bool:
     """Handle all PATCH routes. Returns True if handled, False for 404."""
     if not _check_csrf(handler):
-        from api.helpers import drain_body
-        drain_body(handler)
         return j(handler, {"error": _csrf_rejection_error(handler)}, status=403)
     body = read_body(handler)
     if parsed.path.startswith("/api/mcp/servers/"):
@@ -7166,8 +7168,6 @@ def handle_patch(handler, parsed) -> bool:
 def handle_put(handler, parsed) -> bool:
     """Handle all PUT routes. Returns True if handled, False for 404."""
     if not _check_csrf(handler):
-        from api.helpers import drain_body
-        drain_body(handler)
         return j(handler, {"error": _csrf_rejection_error(handler)}, status=403)
     body = read_body(handler)
     if parsed.path.startswith("/api/mcp/servers/"):
@@ -7179,8 +7179,6 @@ def handle_put(handler, parsed) -> bool:
 def handle_delete(handler, parsed) -> bool:
     """Handle all DELETE routes. Returns True if handled, False for 404."""
     if not _check_csrf(handler):
-        from api.helpers import drain_body
-        drain_body(handler)
         return j(handler, {"error": _csrf_rejection_error(handler)}, status=403)
     if parsed.path.startswith("/api/members"):
         from api import members as members_api

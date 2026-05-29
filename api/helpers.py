@@ -417,7 +417,7 @@ def drain_body(handler) -> None:
         return
     try:
         length = int(handler.headers.get("Content-Length", "0"))
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, AttributeError):
         length = 0
     if length > 0:
         if length <= 20 * 1024 * 1024:
