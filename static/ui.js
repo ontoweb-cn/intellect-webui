@@ -1063,6 +1063,8 @@ async function populateModelDropdown(opts={}){
 
 // Cache so we don't re-fetch on every page load
 const _liveModelCache={};
+// Expose for external invalidation (e.g. after provider key save / refresh)
+window._liveModelCache=_liveModelCache;
 // Tracks providers for which a live-model fetch is in flight.
 // Used by syncTopbar() to defer model corrections until the fetch completes,
 // preventing premature fallback to the first static model (#1169).

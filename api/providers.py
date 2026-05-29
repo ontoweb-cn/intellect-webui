@@ -648,6 +648,9 @@ _PROVIDER_ENV_VAR: dict[str, str] = {
     "mistralai": "MISTRAL_API_KEY",
     "x-ai": "XAI_API_KEY",
     "xiaomi": "XIAOMI_API_KEY",
+    "volcengine": "VOLCENGINE_API_KEY",
+    "volcengine-coding-plan": "VOLCENGINE_CODING_PLAN_API_KEY",
+    "volcengine-agent-plan": "VOLCENGINE_AGENT_PLAN_API_KEY",
     "opencode-zen": "OPENCODE_ZEN_API_KEY",
     "opencode-go": "OPENCODE_GO_API_KEY",
     # NOTE: bare "ollama" (local) deliberately omitted — local Ollama is keyless
@@ -906,6 +909,43 @@ def _write_env_file(env_path: Path, updates: dict[str, str | None]) -> None:
             env_path.chmod(_mode)
         except OSError:
             pass
+
+
+def _save_provider_base_url(provider_id: str, base_url: str) -> None:
+    """Save provider base_url to config.yaml.
+
+    Writes to ``providers.<provider_id>.base_url`` in the config file.
+    Creates the providers section if it doesn't exist.
+    """
+    import yaml
+
+    config_path = Path.home() / ".intellect" / "config.yaml"
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+
+    # Load existing config
+    cfg = {}
+    if config_path.exists():
+        try:
+            cfg = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
+        except Exception:
+            cfg = {}
+
+    # Ensure providers section exists
+    if "providers" not in cfg or not isinstance(cfg["providers"], dict):
+        cfg["providers"] = {}
+
+    # Ensure provider section exists
+    if provider_id not in cfg["providers"] or not isinstance(cfg["providers"][provider_id], dict):
+        cfg["providers"][provider_id] = {}
+
+    # Save base_url
+    cfg["providers"][provider_id]["base_url"] = base_url
+
+    # Write back to config.yaml
+    try:
+        config_path.write_text(yaml.dump(cfg, default_flow_style=False, allow_unicode=True), encoding="utf-8")
+    except Exception as exc:
+        logger.exception("Failed to save base_url for provider %s", provider_id)
 
 
 def _provider_has_key(provider_id: str) -> bool:
@@ -1896,7 +1936,7 @@ def get_providers() -> dict[str, Any]:
                     models = models + [{"id": k, "label": k} for k in cfg_models]
                 models_total = len(models)
 
-        providers.append({
+        provider_data = {
             "id": pid,
             "display_name": display_name,
             "has_key": has_key,
@@ -1906,7 +1946,9 @@ def get_providers() -> dict[str, Any]:
             "auth_error": auth_error,
             "models": models,
             "models_total": models_total,
-        })
+        }
+
+        providers.append(provider_data)
 
     # Scan custom_providers from config.yaml (e.g. glmcode, timicc)
     custom_providers_cfg = cfg.get("custom_providers", [])
@@ -1970,11 +2012,14 @@ def get_providers() -> dict[str, Any]:
     }
 
 
-def set_provider_key(provider_id: str, api_key: str | None) -> dict[str, Any]:
+def set_provider_key(provider_id: str, api_key: str | None, base_url: str | None = None) -> dict[str, Any]:
     """Set or update the API key for a provider.
 
     Writes the key to ``~/.intellect/.env`` using the standard env var name.
     If ``api_key`` is None or empty, the key is removed.
+
+    For Xiaomi provider, optionally saves ``base_url`` to config.yaml
+    under ``providers.xiaomi.base_url``.
 
     Returns a status dict with the operation result.
     """
@@ -2014,6 +2059,10 @@ def set_provider_key(provider_id: str, api_key: str | None) -> dict[str, Any]:
     except Exception as exc:
         logger.exception("Failed to write env file for provider %s", provider_id)
         return {"ok": False, "error": f"Failed to save API key: {exc}"}
+
+    # Save base_url to config.yaml for Xiaomi provider
+    if base_url and provider_id == "xiaomi":
+        _save_provider_base_url(provider_id, base_url)
 
     # Invalidate the model cache so the dropdown refreshes on next request.
     # Using invalidate_models_cache() instead of reload_config() to avoid

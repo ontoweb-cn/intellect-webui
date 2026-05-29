@@ -5597,6 +5597,16 @@ def handle_post(handler, parsed) -> bool:
         except RuntimeError as e:
             return bad(handler, str(e), 500)
 
+    # ── Models refresh (POST) ──
+    if parsed.path == "/api/models/refresh":
+        provider_id = (body.get("provider") or "").strip().lower()
+        try:
+            from api.config import invalidate_models_cache
+            invalidate_models_cache()
+        except Exception as exc:
+            return bad(handler, f"Failed to refresh models: {exc}", status=500)
+        return j(handler, {"ok": True, "provider": provider_id})
+
     # ── Auxiliary model set (POST) ──
     if parsed.path == "/api/model/set":
         scope = str(body.get("scope") or "").strip()
@@ -5620,11 +5630,14 @@ def handle_post(handler, parsed) -> bool:
     if parsed.path == "/api/providers":
         provider_id = (body.get("provider") or "").strip().lower()
         api_key = body.get("api_key")
+        base_url = body.get("base_url")  # Optional: for Xiaomi Token Plan URL
         if not provider_id:
             return bad(handler, "provider is required")
         if api_key is not None:
             api_key = str(api_key).strip() or None
-        result = set_provider_key(provider_id, api_key)
+        if base_url is not None:
+            base_url = str(base_url).strip() or None
+        result = set_provider_key(provider_id, api_key, base_url=base_url)
         if not result.get("ok"):
             return bad(handler, result.get("error", "Unknown error"))
         return j(handler, result)

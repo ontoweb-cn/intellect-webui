@@ -713,6 +713,9 @@ _PROVIDER_DISPLAY = {
     "x-ai": "xAI",
     "nvidia": "NVIDIA NIM",
     "xiaomi": "Xiaomi",
+    "volcengine": "Volcano Engine",
+    "volcengine-coding-plan": "Volcano Engine Coding Plan",
+    "volcengine-agent-plan": "Volcano Engine Agent Plan",
     "bedrock": "AWS Bedrock",
 }
 
@@ -766,6 +769,16 @@ _PROVIDER_ALIASES = {
     "nemotron": "nvidia",
     "mimo": "xiaomi",
     "xiaomi-mimo": "xiaomi",
+    # volcengine
+    "doubao": "volcengine",
+    "volc": "volcengine",
+    "bytedance": "volcengine",
+    "volc-coding": "volcengine-coding-plan",
+    "doubao-coding": "volcengine-coding-plan",
+    "volcengine-coding": "volcengine-coding-plan",
+    "volc-agent": "volcengine-agent-plan",
+    "doubao-agent": "volcengine-agent-plan",
+    "volcengine-agent": "volcengine-agent-plan",
     # Legacy alias — earlier WebUI builds wrote ``provider: local`` for unknown
     # loopback endpoints, but ``local`` is not registered in
     # ``intellect_cli.auth.PROVIDER_REGISTRY``. Routing it through ``custom``
@@ -1214,6 +1227,30 @@ _PROVIDER_MODELS = {
     "xai-oauth": [
         {"id": "grok-4.20", "label": "Grok 4.20"},
     ],
+    # Volcengine (火山引擎) — Doubao models via open.volcengineapi.com
+    "volcengine": [
+        {"id": "doubao-1.5-pro-256k", "label": "Doubao 1.5 Pro 256K"},
+        {"id": "doubao-1.5-pro-32k", "label": "Doubao 1.5 Pro 32K"},
+        {"id": "doubao-pro-256k", "label": "Doubao Pro 256K"},
+        {"id": "doubao-pro-128k", "label": "Doubao Pro 128K"},
+        {"id": "doubao-lite-128k", "label": "Doubao Lite 128K"},
+    ],
+    # Volcengine Coding Plan — dedicated coding tier
+    "volcengine-coding-plan": [
+        {"id": "doubao-seed-2.0-code", "label": "Doubao Seed 2.0 Code"},
+        {"id": "doubao-1.5-pro-256k", "label": "Doubao 1.5 Pro 256K"},
+        {"id": "doubao-1.5-pro-32k", "label": "Doubao 1.5 Pro 32K"},
+        {"id": "doubao-pro-256k", "label": "Doubao Pro 256K"},
+        {"id": "doubao-lite-128k", "label": "Doubao Lite 128K"},
+    ],
+    # Volcengine Agent Plan — dedicated agent tier
+    "volcengine-agent-plan": [
+        {"id": "doubao-1.5-pro-256k", "label": "Doubao 1.5 Pro 256K"},
+        {"id": "doubao-1.5-pro-32k", "label": "Doubao 1.5 Pro 32K"},
+        {"id": "doubao-pro-256k", "label": "Doubao Pro 256K"},
+        {"id": "doubao-pro-128k", "label": "Doubao Pro 128K"},
+        {"id": "doubao-lite-128k", "label": "Doubao Lite 128K"},
+    ],
     # AWS Bedrock — static fallback list; live model list is fetched via
     # hermes_cli.models.provider_model_ids("bedrock") when available (#2720).
     "bedrock": [
@@ -1224,6 +1261,22 @@ _PROVIDER_MODELS = {
         {"id": "global.anthropic.claude-sonnet-4-5-20250929-v1:0", "label": "Global Claude Sonnet 4.5"},
         {"id": "global.anthropic.claude-haiku-4-5-20251001-v1:0",  "label": "Global Anthropic Claude Haiku 4.5"},
     ],
+}
+
+
+# ── Xiaomi MiMo URL configuration ─────────────────────────────────────────
+# API (SK prefix) and Token Plan (TP prefix) use different base URLs.
+_XIAOMI_URLS = {
+    "api": "https://api.xiaomimimo.com/v1",
+    "token_plan_cn": "https://token-plan-cn.xiaomimimo.com/v1",
+    "token_plan_sgp": "https://token-plan-sgp.xiaomimimo.com/v1",
+    "token_plan_ams": "https://token-plan-ams.xiaomimimo.com/v1",
+}
+
+# Key prefix → default URL mapping for auto-detection
+_XIAOMI_KEY_PREFIX_MAP = {
+    "sk": "api",
+    "tp": "token_plan_cn",  # Default to China cluster for Token Plan
 }
 
 
@@ -3325,6 +3378,9 @@ def get_available_models() -> dict:
                 "MISTRAL_API_KEY",
                 "AWS_ACCESS_KEY_ID",
                 "AWS_SECRET_ACCESS_KEY",
+                "VOLCENGINE_API_KEY",
+                "VOLCENGINE_CODING_PLAN_API_KEY",
+                "VOLCENGINE_AGENT_PLAN_API_KEY",
             ):
                 val = os.getenv(k)
                 if val:
@@ -3364,6 +3420,13 @@ def get_available_models() -> dict:
                 detected_providers.add("opencode-zen")
             if all_env.get("OPENCODE_GO_API_KEY"):
                 detected_providers.add("opencode-go")
+            # Volcengine (火山引擎)
+            if all_env.get("VOLCENGINE_CODING_PLAN_API_KEY"):
+                detected_providers.add("volcengine-coding-plan")
+            if all_env.get("VOLCENGINE_AGENT_PLAN_API_KEY"):
+                detected_providers.add("volcengine-agent-plan")
+            if all_env.get("VOLCENGINE_API_KEY"):
+                detected_providers.add("volcengine")
             # LM Studio: detect via LM_API_KEY + LM_BASE_URL in ~/.intellect/.env
             if all_env.get("LM_API_KEY") and all_env.get("LM_BASE_URL"):
                 detected_providers.add("lmstudio")

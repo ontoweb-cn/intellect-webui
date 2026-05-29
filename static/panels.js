@@ -6574,6 +6574,122 @@ function _buildProviderCard(p){
     }
     field.appendChild(row);
     body.appendChild(field);
+
+    // Xiaomi-specific: Base URL selector for API vs Token Plan
+    // Always show for Xiaomi regardless of backend url_options
+    if(p.id==='xiaomi'){
+      // Hardcoded URL options (matches api/config.py _XIAOMI_URLS)
+      const XIAOMI_URLS={
+        api:'https://api.xiaomimimo.com/v1',
+        token_plan_cn:'https://token-plan-cn.xiaomimimo.com/v1',
+        token_plan_sgp:'https://token-plan-sgp.xiaomimimo.com/v1',
+        token_plan_ams:'https://token-plan-ams.xiaomimimo.com/v1'
+      };
+
+      const urlField=document.createElement('div');
+      urlField.className='provider-card-field';
+      const urlLabel=document.createElement('label');
+      urlLabel.className='provider-card-label';
+      urlLabel.textContent='Base URL';
+      urlField.appendChild(urlLabel);
+
+      const urlRow=document.createElement('div');
+      urlRow.className='provider-card-row';
+
+      // URL selector dropdown
+      const urlSelect=document.createElement('select');
+      urlSelect.className='provider-card-select';
+
+      // Add API option
+      const apiOpt=document.createElement('option');
+      apiOpt.value=XIAOMI_URLS.api;
+      apiOpt.textContent='API ('+XIAOMI_URLS.api+')';
+      urlSelect.appendChild(apiOpt);
+
+      // Add Token Plan options
+      const tpLabel=document.createElement('optgroup');
+      tpLabel.label='Token Plan';
+      const clusters=[
+        {key:'token_plan_cn',label:'中国集群'},
+        {key:'token_plan_sgp',label:'新加坡集群'},
+        {key:'token_plan_ams',label:'欧洲集群'}
+      ];
+      for(const c of clusters){
+        const opt=document.createElement('option');
+        opt.value=XIAOMI_URLS[c.key];
+        opt.textContent=c.label+' ('+XIAOMI_URLS[c.key]+')';
+        tpLabel.appendChild(opt);
+      }
+      urlSelect.appendChild(tpLabel);
+
+      // Set current value from provider config or default to API
+      const currentBaseUrl=p.base_url||XIAOMI_URLS.api;
+      // Find matching option or set to API default
+      let found=false;
+      for(const opt of urlSelect.options){
+        if(opt.value===currentBaseUrl){
+          urlSelect.value=currentBaseUrl;
+          found=true;
+          break;
+        }
+      }
+      if(!found) urlSelect.value=XIAOMI_URLS.api;
+
+      urlRow.appendChild(urlSelect);
+      urlField.appendChild(urlRow);
+      body.appendChild(urlField);
+
+      // Auto-detect on key input
+      input.addEventListener('input',()=>{
+        const key=input.value.trim().toLowerCase();
+        if(key.startsWith('sk')){
+          urlSelect.value=XIAOMI_URLS.api;
+        }else if(key.startsWith('tp')){
+          // Default to China cluster for Token Plan
+          urlSelect.value=XIAOMI_URLS.token_plan_cn;
+        }
+      });
+
+      // Store reference for save function
+      _providerCardEls.set(p.id,{
+        ...(_providerCardEls.get(p.id)||{}),
+        urlSelect:urlSelect
+      });
+    }
+
+    // Volcano Engine: Base URL text input
+    if(p.id==='volcengine'||p.id==='volcengine-coding-plan'||p.id==='volcengine-agent-plan'){
+      const VOLC_URLS={
+        volcengine:'https://ark.cn-beijing.volces.com/api/v3',
+        'volcengine-coding-plan':'https://ark.cn-beijing.volces.com/api/coding/v3',
+        'volcengine-agent-plan':'https://ark.cn-beijing.volces.com/api/plan'
+      };
+
+      const urlField=document.createElement('div');
+      urlField.className='provider-card-field';
+      const urlLabel=document.createElement('label');
+      urlLabel.className='provider-card-label';
+      urlLabel.textContent='Base URL';
+      urlField.appendChild(urlLabel);
+
+      const urlRow=document.createElement('div');
+      urlRow.className='provider-card-row';
+
+      const urlInput=document.createElement('input');
+      urlInput.type='text';
+      urlInput.className='provider-card-input';
+      urlInput.value=VOLC_URLS[p.id]||'';
+      urlInput.placeholder='https://ark.cn-beijing.volces.com/api/v3';
+      urlRow.appendChild(urlInput);
+      urlField.appendChild(urlRow);
+      body.appendChild(urlField);
+
+      // Store reference for save
+      _providerCardEls.set(p.id,{
+        ...(_providerCardEls.get(p.id)||{}),
+        urlInput:urlInput
+      });
+    }
   }else{
     const hint=document.createElement('div');
     hint.className='provider-card-hint';
@@ -6634,7 +6750,9 @@ function _buildProviderCard(p){
   card.appendChild(body);
 
   if(input&&saveBtn){
-    _providerCardEls.set(p.id,{card,input,saveBtn,hasKey:p.has_key});
+    // Merge with existing elements (Xiaomi may have already set urlSelect)
+    const existing=_providerCardEls.get(p.id)||{};
+    _providerCardEls.set(p.id,{...existing,card,input,saveBtn,hasKey:p.has_key});
     input.addEventListener('input',()=>{saveBtn.disabled=!input.value.trim();});
   }
   header.addEventListener('click',e=>{
@@ -6657,7 +6775,20 @@ async function _saveProviderKey(providerId){
   els.saveBtn.disabled=true;
   els.saveBtn.textContent=t('providers_saving');
   try{
-    const res=await api('/api/providers',{method:'POST',body:JSON.stringify({provider:providerId,api_key:key})});
+    // Build request body
+    const body={provider:providerId,api_key:key};
+
+    // Include base_url for Xiaomi provider if URL selector exists
+    if(providerId==='xiaomi' && els.urlSelect){
+      body.base_url=els.urlSelect.value;
+    }
+
+    // Include base_url for Volcano Engine providers if URL input exists
+    if((providerId==='volcengine'||providerId==='volcengine-coding-plan'||providerId==='volcengine-agent-plan')&&els.urlInput){
+      body.base_url=els.urlInput.value;
+    }
+
+    const res=await api('/api/providers',{method:'POST',body:JSON.stringify(body)});
     if(res.ok){
       showToast(res.provider+' key '+res.action);
       els.input.value='';
@@ -6749,6 +6880,26 @@ async function _refreshProviderModels(providerId, btn){
     const res=await api('/api/models/refresh',{method:'POST',body:JSON.stringify({provider:providerId})});
     if(res.ok){
       showToast(t('providers_models_refreshed')||('Models refreshed for '+res.provider));
+      // Refresh the model dropdowns so the composer picks up the new models
+      try{
+        if(typeof window._invalidateSlashModelCache==='function'){
+          window._invalidateSlashModelCache();
+        }
+        // Clear live model cache so stale entries don't block fresh fetches
+        if(window._liveModelCache) Object.keys(window._liveModelCache).forEach(k=>delete window._liveModelCache[k]);
+        if(typeof window._ensureModelDropdownReady==='function'){
+          window._modelDropdownReady=null;
+          await window._ensureModelDropdownReady();
+        }else if(typeof populateModelDropdown==='function'){
+          await populateModelDropdown();
+        }
+        // Force re-render the composer's visible dropdown so new models appear
+        // even if the dropdown was closed during refresh
+        if(typeof renderModelDropdown==='function') renderModelDropdown();
+        if(typeof syncModelChip==='function') syncModelChip();
+      }catch(_e){
+        // Swallow — dropdown refresh is best-effort
+      }
     }else{
       showToast(res.error||'Failed to refresh models');
     }

@@ -3208,6 +3208,30 @@ main.main.showing-logs > #mainLogs{display:flex;}
   border-color:var(--accent);
   box-shadow:0 0 0 3px var(--focus-ring);
 }
+.provider-card-select{
+  flex:1;min-width:160px;
+  padding:8px 10px;
+  background:var(--surface);
+  color:var(--text);
+  border:1px solid var(--border);
+  border-radius:8px;
+  font-size:12px;
+  font-family:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;
+  outline:none;
+  transition:border-color .15s ease, box-shadow .15s ease;
+  cursor:pointer;
+}
+.provider-card-select:focus{
+  border-color:var(--accent);
+  box-shadow:0 0 0 3px var(--focus-ring);
+}
+.provider-card-select optgroup{
+  font-weight:600;
+  color:var(--text);
+}
+.provider-card-select option{
+  padding:4px 8px;
+}
 .provider-card-btn{
   padding:7px 12px;
   font-size:12px;font-weight:500;
