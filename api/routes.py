@@ -2435,6 +2435,41 @@ def _cap_recent_cli_sessions(sessions: list[dict], cli_cap: int = CLI_VISIBLE_SE
     return kept
 
 
+def _session_attention_summary(session_id: str) -> dict | None:
+    """Return attention metadata for a session, or None if nothing needs attention.
+
+    Checks pending approvals first (critical), then pending clarify prompts
+    (question). The frontend renders a coloured badge and hides the timestamp
+    when an attention state is active.
+    """
+    if not session_id:
+        return None
+    # ── Pending approvals ──────────────────────────────────────────────────
+    try:
+        pending_approvals = resolve_gateway_approval(session_id)
+        if pending_approvals:
+            return {
+                "kind": "approval",
+                "severity": "critical",
+                "count": max(1, int(pending_approvals)),
+            }
+    except Exception:
+        pass
+    # ── Pending clarify ────────────────────────────────────────────────────
+    try:
+        from api.clarify import pending_count
+        clarify_pending = pending_count(session_id)
+        if clarify_pending:
+            return {
+                "kind": "clarify",
+                "severity": "question",
+                "count": max(1, int(clarify_pending)),
+            }
+    except Exception:
+        pass
+    return None
+
+
 def _merge_cli_sidebar_metadata(ui_session: dict, cli_meta: dict) -> dict:
     """Merge source-of-truth CLI metadata into a sidebar session row.
 
@@ -4912,6 +4947,13 @@ def handle_get(handler, parsed) -> bool:
                 item = dict(s)
                 if isinstance(item.get("title"), str):
                     item["title"] = _redact_text(item["title"])
+                # Attach attention metadata for pending approvals / clarify
+                try:
+                    attention = _session_attention_summary(item.get("session_id", ""))
+                    if attention:
+                        item["attention"] = attention
+                except Exception:
+                    pass
                 safe_merged.append(item)
             diag.stage("response_write")
             return j(handler, {

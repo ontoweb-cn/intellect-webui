@@ -902,6 +902,13 @@ const LOCALES = {
     // 'segment' in the default visible badge. User-facing copy remains
     // translatable for locales that prefer a different wording. (#2155)
     session_meta_segments: (n) => `${n} prior turn${n === 1 ? '' : 's'}`,
+    // Session attention badges
+    session_attention_approval: (n) => `${n || 1} approval${n === 1 ? '' : 's'}`,
+    session_attention_clarify: (n) => `${n || 1} question${n === 1 ? '' : 's'}`,
+    session_attention_generic: (n) => `Needs attention`,
+    session_attention_approval_title: (n) => `${n || 1} pending approval${n === 1 ? '' : 's'}`,
+    session_attention_clarify_title: (n) => `${n || 1} clarification${n === 1 ? '' : 's'} needed`,
+    session_attention_generic_title: (n) => `Needs attention`,
     session_lineage_segment_untitled: 'Untitled segment',
     session_lineage_segment_open: 'Open lineage segment',
     new_profile: 'New profile',

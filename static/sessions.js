@@ -265,6 +265,32 @@ function _isSessionEffectivelyStreaming(s) {
   return Boolean(s && (s.is_streaming || _isSessionLocallyStreaming(s)));
 }
 
+// ── Session attention badges (#3205) ──────────────────────────────────────
+// When the server returns s.attention (kind + severity + count), render a
+// small coloured badge in the sidebar row so the user can see at a glance
+// which sessions need approval or clarification.
+function _sessionAttentionState(s) {
+  if (!s || !s.attention || !s.attention.kind) return null;
+  var a = s.attention;
+  var labels = {
+    approval:   (typeof t === 'function' ? t('session_attention_approval', a.count || 1) : 'Approval'),
+    clarify:    (typeof t === 'function' ? t('session_attention_clarify', a.count || 1) : 'Clarify'),
+    attention:  (typeof t === 'function' ? t('session_attention_generic', a.count || 1) : 'Attention'),
+  };
+  var titles = {
+    approval:   (typeof t === 'function' ? t('session_attention_approval_title', a.count || 1) : 'Pending approval'),
+    clarify:    (typeof t === 'function' ? t('session_attention_clarify_title', a.count || 1) : 'Needs clarification'),
+    attention:  (typeof t === 'function' ? t('session_attention_generic_title', a.count || 1) : 'Needs attention'),
+  };
+  return {
+    kind: a.kind,
+    severity: a.severity || 'attention',
+    count: a.count || 1,
+    label: labels[a.kind] || labels.attention,
+    title: titles[a.kind] || titles.attention,
+  };
+}
+
 function _isServerIdleSessionRow(s) {
   return Boolean(s && s.session_id && !s.is_streaming && !s.active_stream_id && !s.pending_user_message);
 }
@@ -2639,6 +2665,9 @@ function filterSessions(){
   // Immediate client-side title filter (no flicker)
   // Debounced content search via API for message text
   const q = ($('sessionSearch').value || '').trim();
+  // Show/hide the clear button based on whether the filter has content
+  const clearBtn = $('sessionSearchClear');
+  if(clearBtn) clearBtn.hidden = !q;
   if(q!==_lastSessionSearchQuery){
     _lastSessionSearchQuery=q;
     _hideSearchPreviewsAfterSelect=false;
@@ -3641,7 +3670,9 @@ function renderSessionListFromCache(){
     title.title=readOnly?'Read-only imported session':'Double-click to rename';
     const tsMs=_sessionTimestampMs(s);
     const ts=document.createElement('span');
-    const hasAttentionState=isStreaming||hasUnread;
+    // Attention badge: highlight sessions with pending approvals or clarify prompts
+    const attention=_sessionAttentionState(s);
+    const hasAttentionState=isStreaming||hasUnread||!!attention;
     ts.className='session-time'+(hasAttentionState?' is-hidden':'');
     ts.textContent=hasAttentionState?'':_formatRelativeSessionTime(tsMs);
     titleRow.appendChild(title);
@@ -3713,6 +3744,15 @@ function renderSessionListFromCache(){
         renderSessionListFromCache();
       };
       titleRow.appendChild(childCountEl);
+    }
+    // Attention badge — lives after the timestamp
+    if(attention){
+      var badge = document.createElement('span');
+      badge.className = 'session-attention-badge session-attention-badge-' + attention.kind;
+      badge.textContent = attention.label;
+      badge.title = attention.title;
+      el.classList.add('needs-attention', 'attention-' + attention.kind);
+      titleRow.appendChild(badge);
     }
     titleRow.appendChild(ts);
     sessionText.appendChild(titleRow);
