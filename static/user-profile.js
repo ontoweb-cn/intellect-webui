@@ -123,14 +123,6 @@ async function refreshUserProfileTeams() {
 }
 
 function applyUserProfileUi(profile) {
-    console.log('[user-profile] applyUserProfileUi', JSON.stringify({
-        mode: profile?.mode,
-        auth_enabled: profile?.auth_enabled,
-        logged_in: profile?.logged_in,
-        show_disable_auth: profile?.show_disable_auth,
-        show_sign_out: profile?.show_sign_out,
-        member_id: profile?.member_id,
-    }));
     const menu = document.getElementById('userProfileMenu');
     if (!menu || !profile) {
         if (menu) menu.hidden = true;
@@ -189,14 +181,6 @@ function applyUserProfileUi(profile) {
 
     const disableBtn = document.getElementById('userProfileDisableAuth');
     const signOutBtn = document.getElementById('userProfileSignOut');
-    console.log('[user-profile] auth buttons:', {
-        disableBtn_exists: !!disableBtn,
-        signOutBtn_exists: !!signOutBtn,
-        show_disable_auth: profile.show_disable_auth,
-        show_sign_out: profile.show_sign_out,
-        disableBtn_hidden_after: disableBtn ? !profile.show_disable_auth : 'N/A',
-        signOutBtn_hidden_after: signOutBtn ? !profile.show_sign_out : 'N/A',
-    });
     if (disableBtn) disableBtn.hidden = !profile.show_disable_auth;
     if (signOutBtn) signOutBtn.hidden = !profile.show_sign_out;
 }
