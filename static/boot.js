@@ -1129,7 +1129,11 @@ $('msg').addEventListener('keydown',e=>{
   // Users can override in Settings by explicitly choosing 'enter' mode.
   if(e.key==='Enter'){
     if(_isImeEnter(e)){return;}
-    const _mobileDefault=matchMedia('(pointer:coarse)').matches&&window._sendKey==='enter'&&_isVirtualKeyboardLikelyOpen();
+    // #3076: only force mobile Enter-as-newline when the device has NO fine
+    // pointer (mouse/trackpad). Tablets with physical keyboards and stylus-
+    // equipped devices often match (pointer:coarse) AND (pointer:fine)
+    // simultaneously — they should keep desktop Enter=sends behavior.
+    const _mobileDefault=matchMedia('(pointer:coarse)').matches&&!matchMedia('(pointer:fine)').matches&&window._sendKey==='enter'&&_isVirtualKeyboardLikelyOpen();
     if(window._sendKey==='ctrl+enter'||_mobileDefault){
       if(e.ctrlKey||e.metaKey){e.preventDefault();send();}
     } else {

@@ -6732,7 +6732,6 @@ function buildToolCard(tc){
   const row=document.createElement('div');
   row.className='tool-card-row';
   const icon=toolIcon(tc.name);
-  const hasDetail=tc.snippet||(tc.args&&Object.keys(tc.args).length>0);
   let displaySnippet='';
   if(tc.snippet){
     const s=tc.snippet;
@@ -6743,6 +6742,10 @@ function buildToolCard(tc){
       displaySnippet=lastBreak>80?s.slice(0,lastBreak+1):cutoff;
     }
   }
+  let previewText=tc.preview||displaySnippet||'';
+  // When the only detail is a snippet that mirrors the preview text, skip the
+  // detail section entirely — otherwise the user sees the same content twice.
+  const hasDetail=(tc.args&&Object.keys(tc.args).length>0)||(tc.snippet&&displaySnippet!==previewText);
   const hasMore=tc.snippet&&tc.snippet.length>displaySnippet.length;
   const moreLabel=tc.is_diff?'Show diff':'Show more';
   const lessLabel=tc.is_diff?'Hide diff':'Show less';
@@ -6752,7 +6755,6 @@ function buildToolCard(tc){
   const cardClass='tool-card'+(tc.done===false?' tool-card-running':'')+(isSubagent?' tool-card-subagent':'');
   // Clean up legacy subagent prefixes since the Lucide icon already shows it
   let displayName=_toolDisplayName(tc);
-  let previewText=tc.preview||displaySnippet||'';
   if(isSubagent) previewText=previewText.replace(/^(?:\u{1F500}|↳)\s*/u,'');
   row.innerHTML=`
     <div class="${cardClass}">

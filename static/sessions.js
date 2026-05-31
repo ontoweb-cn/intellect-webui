@@ -1297,7 +1297,7 @@ async function _ensureMessagesLoaded(sid) {
   if (!S.session || S.session.session_id !== sid) return;
   _messagesTruncated = !!data.session._messages_truncated;
   _oldestIdx = data.session._messages_offset || 0;
-  const msgs = (data.session.messages || []).filter(m => m && m.role);
+  let msgs = (data.session.messages || []).filter(m => m && m.role);
   // Check for tool-call metadata on messages (for tool-call card rendering)
   const hasMessageToolMetadata = msgs.some(m => {
     if (!m || m.role !== 'assistant') return false;
@@ -1544,7 +1544,7 @@ async function _ensureAllMessagesLoaded() {
     // overwrite the new session's messages.
     if (!S.session || S.session.session_id !== sid) return;
     if (_loadingSessionId !== null && _loadingSessionId !== sid) return;
-    const msgs = (data.session.messages || []).filter(m => m && m.role);
+    let msgs = (data.session.messages || []).filter(m => m && m.role);
     // Bump the generation BEFORE the wholesale replace so any racing
     // prefetch (whose snapshot was taken before this call's mutex
     // acquisition) sees the new value and aborts.
@@ -2419,12 +2419,14 @@ function _closeSessionEventsSSE(){
 function ensureSessionEventsSSE(){
   if(typeof document !== 'undefined' && !document._intellectSessionEventsVisibilityHook){
     document.addEventListener('visibilitychange', () => {
-      if(document.hidden){
-        _closeSessionEventsSSE();
-      }else{
+      if(!document.hidden){
         ensureSessionEventsSSE();
         void refreshSessionList('visible');
       }
+      // When going hidden, keep the SSE connection alive so background tabs
+      // continue receiving session-changed events. Closing on hide and
+      // re-opening on show caused missed updates and unnecessary reconnect
+      // delays every time the user switched tabs.
     });
     document._intellectSessionEventsVisibilityHook = true;
   }
