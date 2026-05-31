@@ -116,6 +116,12 @@ function _normalizeArtifactPath(path){
   if(!path) return '';
   path = String(path).trim().replace(/[\`"'<>),.;:]+$/g,'').replace(/^[\`"'(<]+/g,'');
   if(!path || path.length > 240 || path.includes('://')) return '';
+  // Canonicalize workspace-relative prefixes so a file-tree open ("foo.md") and a
+  // tool arg recorded as "./foo.md" or "~/foo.md" compare equal for mutation
+  // tracking; otherwise an agent edit via a ./-prefixed path leaves the open
+  // preview stale (#3262).
+  path = path.replace(/^~\//,'').replace(/^(?:\.\/)+/,'');
+  if(!path) return '';
   if(ARTIFACT_IGNORE_RE.test(path)) return '';
   if(!/[./]/.test(path)) return '';
   return path;
@@ -230,7 +236,8 @@ async function openArtifactPath(path){
   openFile(rel);
 }
 
-async function loadDir(path){
+async function loadDir(path, opts={}){
+  const preservePreview=!!(opts&&opts.preservePreview);
   if(!S.session)return;
   const sessionId=S.session.session_id;
   try{
@@ -260,11 +267,24 @@ async function loadDir(path){
       }
       if(expanded.size>0)renderFileTree();
     }
-    if(typeof clearPreview==='function'){
+    if(!preservePreview && typeof clearPreview==='function'){
       if(typeof _previewDirty!=='undefined'&&_previewDirty){
         showConfirmDialog({title:t('unsaved_confirm'),message:'',confirmLabel:'Discard',danger:true,focusCancel:true}).then(ok=>{if(ok)clearPreview({keepPanelOpen:true});});
       }else{
         clearPreview({keepPanelOpen:true});
+      }
+    }
+    // When an open workspace preview is being preserved (e.g. after a chat
+    // turn), reload the file if agent write/edit tools touched that path,
+    // unless the preview editor has unsaved local edits (#3262).
+    if(preservePreview && typeof _previewCurrentPath!=='undefined' && _previewCurrentPath
+        && !(typeof _previewDirty!=='undefined' && _previewDirty)){
+      const normalizedTitle=_normalizeArtifactPath(_previewCurrentPath);
+      if(normalizedTitle){
+        const touched=collectSessionArtifacts().some(a=>_normalizeArtifactPath(a&&a.path)===normalizedTitle);
+        if(touched && typeof openFile==='function'){
+          openFile(_previewCurrentPath);
+        }
       }
     }
     // Fetch git info for workspace root (non-blocking)

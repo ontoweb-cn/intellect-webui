@@ -148,7 +148,17 @@ def _resolve_base_intellect_home() -> Path:
         # If INTELLECT_HOME points to a profiles/ subdir, walk up two levels to the base
         return _unwrap_profile_home_to_base(p)
 
-    return Path.home() / '.intellect'
+    # Platform default. On Windows this includes the #2905 migration-safety
+    # fallback (prefer the populated legacy %USERPROFILE%\.intellect over an
+    # empty %LOCALAPPDATA%\intellect). Delegate to config so the base-home
+    # resolution used for the active-profile pointer can never drift from the
+    # one STATE_DIR is derived from.
+    try:
+        from api.config import _platform_default_intellect_home
+        return _platform_default_intellect_home()
+    except Exception:
+        # Defensive: never let a config import problem break profile resolution.
+        return Path.home() / '.intellect'
 
 _DEFAULT_INTELLECT_HOME = _resolve_base_intellect_home()
 

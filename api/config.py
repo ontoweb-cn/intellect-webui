@@ -30,6 +30,66 @@ HOME = Path.home()
 # REPO_ROOT is the directory that contains this file's parent (api/ -> repo root)
 REPO_ROOT = Path(__file__).parent.parent.resolve()
 
+
+def _intellect_home_has_webui_state(base: Path) -> bool:
+    """Return True when *base* looks like a populated Intellect home with WebUI state.
+
+    Used only on Windows to detect a pre-migration install at the legacy
+    ``%USERPROFILE%\\.intellect`` location so we don't strand the user's existing
+    sessions/pins/settings if the default moves to ``%LOCALAPPDATA%\\intellect``
+    (#2905).  We treat the home as "real" if any of the durable WebUI/agent
+    artifacts exist under it.  Cheap stat-only checks; never raises.
+    """
+    try:
+        if not base.is_dir():
+            return False
+        markers = (
+            base / "webui" / "sessions",        # WebUI session store
+            base / "webui" / "settings.json",   # WebUI UI settings + pins
+            base / "webui",                     # WebUI state dir at all
+            base / "config.yaml",               # agent config
+            base / "auth.json",                 # agent credentials
+        )
+        return any(m.exists() for m in markers)
+    except OSError:
+        return False
+
+
+def _platform_default_intellect_home() -> Path:
+    """Return the platform-aware default Intellect home when INTELLECT_HOME is unset.
+
+    Native Windows Intellect Agent installs default to %LOCALAPPDATA%\\intellect,
+    while POSIX installs use ~/.intellect.
+
+    Windows migration safety (#2905): If the Windows default ever moves from
+    ``%USERPROFILE%\\.intellect`` to ``%LOCALAPPDATA%\\intellect`` to match the agent,
+    upgrading users whose WebUI state still lives at the old location would see an
+    empty app.  To avoid stranding that data, prefer the legacy
+    ``%USERPROFILE%\\.intellect`` ONLY when it is populated AND the new
+    ``%LOCALAPPDATA%\\intellect`` location is not yet established.  This is a
+    non-destructive, self-healing fallback: no files are moved, and once the
+    new location has state the legacy path is never preferred.  Explicit
+    INTELLECT_HOME / INTELLECT_WEBUI_STATE_DIR overrides take precedence upstream
+    and are unaffected.
+    """
+    if os.name == "nt":
+        local_app_data = os.getenv("LOCALAPPDATA", "").strip()
+        if local_app_data:
+            new_home = Path(local_app_data) / "intellect"
+            legacy_home = HOME / ".intellect"
+            # Only fall back to the legacy home if it actually holds state and
+            # the new location has not been established yet — the exact
+            # post-upgrade fingerprint from #2905.
+            if (
+                legacy_home != new_home
+                and not _intellect_home_has_webui_state(new_home)
+                and _intellect_home_has_webui_state(legacy_home)
+            ):
+                return legacy_home
+            return new_home
+    return HOME / ".intellect"
+
+
 # ── Network config (env-overridable) ─────────────────────────────────────────
 HOST = os.getenv("INTELLECT_WEBUI_HOST", "127.0.0.1")
 PORT = int(os.getenv("INTELLECT_WEBUI_PORT", "8787"))
