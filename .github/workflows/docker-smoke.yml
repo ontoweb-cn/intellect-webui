@@ -27,7 +27,9 @@ name: Docker smoke
 
 on:
   pull_request:
-    branches: [master]
+    branches: [main]
+  push:
+    branches: [main, 'v*']
     paths:
       - 'Dockerfile'
       - 'docker_init.bash'
@@ -124,9 +126,15 @@ jobs:
         # even on the multi-container variants whose compose files reference
         # registry.gitee.com/ontoweb/intellect-webui:latest. Without this retag, multi-container
         # smoke runs would test the previous release, not the PR.
+        # Use Buildx with GHA cache backend so repeated Docker layer downloads
+        # don't dominate the smoke-test wall-clock time.
         run: |
           set -euo pipefail
-          docker build -t registry.gitee.com/ontoweb/intellect-webui:latest .
+          docker buildx build \
+            --cache-to type=gha,mode=max \
+            --cache-from type=gha \
+            -t registry.gitee.com/ontoweb/intellect-webui:latest \
+            --load .
 
       - name: Prepare ephemeral host paths
         id: paths

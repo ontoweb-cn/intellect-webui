@@ -2,16 +2,18 @@ name: Tests
 
 on:
   pull_request:
-    branches: [master]
+    branches: [main]
   push:
-    branches: [master]
+    branches: [main, 'v*']
 
 jobs:
   test:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         python-version: ['3.11', '3.12', '3.13']
+        shard: [0, 1, 2]
 
     steps:
       - uses: actions/checkout@v4
@@ -26,12 +28,28 @@ jobs:
           python -m pip install --upgrade pip
           pip install "pyyaml>=6.0" pytest pytest-timeout pytest-asyncio
           # Install the `mcp` package so tests/test_mcp_server.py runs in CI.
-          # The package is an optional runtime dep of mcp_server.py — users
-          # who run the MCP integration install it themselves; CI installs
-          # it so test coverage exists. If mcp install fails (Python 3.13
-          # wheel not yet available, etc.), tests/test_mcp_server.py uses
-          # importorskip and the matrix stays green.
           pip install mcp || echo "mcp install failed — test_mcp_server.py will importorskip"
 
-      - name: Run tests
-        run: pytest tests/ -v --timeout=60
+      - name: Select tests for shard ${{ matrix.shard }}
+        id: shard
+        run: |
+          # Split test files evenly across 3 shards by hash of filename.
+          # Each shard gets a disjoint subset — total wall-clock time ≈ 1/3.
+          echo "shard_index=${{ matrix.shard }}" >> "$GITHUB_OUTPUT"
+          # Collect all test files and assign to shard by hash
+          python3 -c "
+          import os, glob, hashlib
+          files = sorted(glob.glob('tests/test_*.py'))
+          shard_files = [f for f in files if int(hashlib.md5(f.encode()).hexdigest(), 16) % 3 == ${{ matrix.shard }}]
+          print('Shard ${{ matrix.shard }}: ' + str(len(shard_files)) + ' test files')
+          with open('shard_tests.txt', 'w') as f:
+              f.write(' '.join(shard_files))
+          "
+
+      - name: Run tests (shard ${{ matrix.shard }})
+        run: |
+          if [ -s shard_tests.txt ]; then
+            pytest $(cat shard_tests.txt) -v --timeout=60
+          else
+            echo "No tests in this shard — skipping."
+          fi
