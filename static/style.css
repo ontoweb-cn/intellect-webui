@@ -4262,6 +4262,9 @@ main.main.showing-insights > #mainInsights{display:flex;overflow-y:auto;}
 .user-profile-hint{font-size:10px;color:var(--muted);line-height:1.45;}
 .user-profile-hint[hidden],.user-profile-field[hidden]{display:none!important;}
 .user-profile-save-btn{width:100%;margin-top:4px;}
+.user-profile-field-row{display:flex;gap:8px;align-items:center;}
+.user-profile-field-row .user-profile-input{flex:1;min-width:0;}
+.user-profile-field-row .user-profile-save-btn{flex:1;min-width:0;margin-top:0;white-space:nowrap;}
 .user-profile-avatar-row{display:flex;align-items:center;gap:10px;}
 .user-profile-avatar-actions{display:flex;flex-wrap:wrap;gap:6px;}
 .user-profile-upload-btn{cursor:pointer;margin:0;}

@@ -143,15 +143,20 @@
       </div>
       <div class="user-profile-section">
         <div class="user-profile-section-title" data-i18n="profile_section_personal">Personal info</div>
-        <label class="user-profile-field">
+        <div class="user-profile-field">
           <span class="user-profile-field-label" data-i18n="profile_username">Username</span>
-          <input type="text" class="user-profile-input" id="userProfileUsername" maxlength="80" autocomplete="username">
-        </label>
+          <div class="user-profile-field-row">
+            <input type="text" class="user-profile-input" id="userProfileUsername" maxlength="80" autocomplete="username">
+            <button type="button" class="sm-btn user-profile-save-btn" id="userProfileSaveUsername" data-i18n="profile_save_username">Save username</button>
+          </div>
+        </div>
         <div class="user-profile-field" id="userProfilePasswordBlock" hidden>
           <span class="user-profile-field-label" data-i18n="settings_label_password">Access password</span>
-          <input type="password" class="user-profile-input" id="userProfilePassword" autocomplete="new-password" data-i18n-placeholder="password_placeholder" placeholder="Enter new password…">
+          <div class="user-profile-field-row">
+            <input type="password" class="user-profile-input" id="userProfilePassword" autocomplete="new-password" data-i18n-placeholder="password_placeholder" placeholder="Enter new password…">
+            <button type="button" class="sm-btn user-profile-save-btn" id="userProfileSavePassword" data-i18n="profile_save_password">Save password</button>
+          </div>
           <div class="user-profile-hint" id="userProfilePasswordEnvLock" hidden data-i18n="password_env_var_locked">The INTELLECT_WEBUI_PASSWORD environment variable is currently set and takes precedence. Unset it and restart the server to manage the password from here.</div>
-          <button type="button" class="sm-btn user-profile-save-btn" id="userProfileSavePassword" data-i18n="profile_save_password">Save password</button>
         </div>
         <div class="user-profile-field">
           <span class="user-profile-field-label" data-i18n="profile_avatar">Avatar</span>
@@ -166,7 +171,6 @@
             </div>
           </div>
         </div>
-        <button type="button" class="sm-btn user-profile-save-btn" id="userProfileSaveUsername" data-i18n="profile_save_username">Save username</button>
       </div>
       <div class="user-profile-section" id="userProfileTeamsSection" hidden>
         <div class="user-profile-section-title" data-i18n="profile_section_teams">Teams</div>
