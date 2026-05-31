@@ -459,7 +459,9 @@ def list_workspace_suggestions(prefix: str = "", limit: int = 12) -> list[str]:
     if not raw:
         return [str(p) for p in roots[:limit]]
 
+    _tilde_prefix = ""
     if raw.startswith("~"):
+        _tilde_prefix = raw.split("/", 1)[0]  # ~ or ~user
         target = Path(raw).expanduser()
     elif Path(raw).is_absolute():
         target = Path(raw)
@@ -521,6 +523,14 @@ def list_workspace_suggestions(prefix: str = "", limit: int = 12) -> list[str]:
         add(child.resolve())
         if len(suggestions) >= limit:
             break
+    # Preserve tilde prefix in output: when the user typed ~/..., rewrite
+    # the expanded home path back to ~ so the suggestion matches their input.
+    if _tilde_prefix:
+        _home = str(Path.home())
+        suggestions = [
+            s.replace(_home, _tilde_prefix, 1) if s.startswith(_home) else s
+            for s in suggestions
+        ]
     return suggestions[:limit]
 
 

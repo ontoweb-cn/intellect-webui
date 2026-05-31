@@ -3667,7 +3667,8 @@ function renderSessionListFromCache(){
     const titleMatched=Boolean(searchQueryRaw&&displayTitle.toLowerCase().includes(searchQueryRaw.toLowerCase()));
     if(titleMatched) _appendHighlightedText(title,displayTitle,searchQueryRaw,'session-search-hit');
     else title.textContent=displayTitle;
-    title.title=readOnly?'Read-only imported session':'Double-click to rename';
+    title.title=readOnly?'Read-only imported session — view only':(
+      'Double-click to rename  ·  Click to open  ·  Right-click for options');
     const tsMs=_sessionTimestampMs(s);
     const ts=document.createElement('span');
     // Attention badge: highlight sessions with pending approvals or clarify prompts
