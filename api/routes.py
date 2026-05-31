@@ -45,7 +45,7 @@ logger = logging.getLogger(__name__)
 # request handler, the server logs 500s and can leave CLOSE-WAIT sockets around
 # until the OS-level timeout fires. Force-import the authoritative tuple so
 # downstream users (server.py, SSE sinks) don't need their own copy.
-_CLIENT_DISCONNECT_ERRORS  # re-export (imported from api.helpers above)
+from api.helpers import _CLIENT_DISCONNECT_ERRORS  # noqa: F401 — re-export for server.py
 
 # ── Cron run tracking ────────────────────────────────────────────────────────
 # Track job IDs currently being executed so the frontend can poll status.

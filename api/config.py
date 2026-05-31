@@ -1956,7 +1956,7 @@ def get_effective_default_model(config_data: dict | None = None) -> str:
 # Mirrors intellect_constants.parse_reasoning_effort so WebUI can validate without
 # importing from the agent tree (which may not be installed).  Any drift here
 # will show up in the shared test suite since both sides accept the same set.
-VALID_REASONING_EFFORTS = ("minimal", "low", "medium", "high", "xhigh")
+VALID_REASONING_EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max")
 
 
 def parse_reasoning_effort(effort):
@@ -2018,8 +2018,33 @@ def _heuristic_reasoning_efforts(model_id: str, provider_id: str) -> list[str]:
         "tencent/hy3-preview",
         "xiaomi/",
     )
+    # #3202: also match known reasoning-capable model families when they
+    # appear as bare names (no provider prefix) or inside a dot-separated
+    # custom-provider model name.  Previously a bare "deepseek-v4-pro" or
+    # "volcano.doubao-pro-256k" would return [] because the prefix list
+    # didn't have anything for those providers.
+    _reasoning_families = (
+        "deepseek",
+        "claude",
+        "gpt-",
+        "o1", "o3", "o4",
+        "gemini", "gemma",
+        "qwen",
+        "doubao",
+        "glm",
+        "zhipu",
+        "minimax",
+        "mixtral",
+        "mistral",
+        "moonshot",
+        "hunyuan",
+        "ernie",
+        "yi-",
+    )
     for candidate in candidates:
         if any(candidate.startswith(prefix) for prefix in prefixes):
+            return list(VALID_REASONING_EFFORTS)
+        if any(family in candidate for family in _reasoning_families):
             return list(VALID_REASONING_EFFORTS)
     return []
 
@@ -2090,8 +2115,31 @@ def resolve_model_reasoning_efforts(
         "tencent/hy3-preview",
         "xiaomi/",
     )
+    # #3202: also match known reasoning-capable model families when they
+    # appear as bare names (no provider prefix) or inside a dot-separated
+    # custom-provider model name.
+    _reasoning_families = (
+        "deepseek",
+        "claude",
+        "gpt-",
+        "o1", "o3", "o4",
+        "gemini", "gemma",
+        "qwen",
+        "doubao",
+        "glm",
+        "zhipu",
+        "minimax",
+        "mixtral",
+        "mistral",
+        "moonshot",
+        "hunyuan",
+        "ernie",
+        "yi-",
+    )
     for candidate in candidates:
         if any(candidate.startswith(prefix) for prefix in prefixes):
+            return list(VALID_REASONING_EFFORTS)
+        if any(family in candidate for family in _reasoning_families):
             return list(VALID_REASONING_EFFORTS)
 
     return []

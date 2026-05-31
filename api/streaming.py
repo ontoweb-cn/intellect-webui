@@ -4430,6 +4430,12 @@ def _run_agent_streaming(
             # but guard defensively to avoid TypeError on an older agent build.
             if 'reasoning_config' in _agent_params and _reasoning_config is not None:
                 _agent_kwargs['reasoning_config'] = _reasoning_config
+            # Newer intellect-agent builds accept reasoning_effort as a direct
+            # string (e.g. "high") in addition to the reasoning_config dict.
+            # This lets agent metadata determine the canonical effort level when
+            # the profile config.yaml does not specify one explicitly.
+            if 'reasoning_effort' in _agent_params and _reasoning_config is not None:
+                _agent_kwargs['reasoning_effort'] = _reasoning_config.get('effort') if _reasoning_config.get('enabled') else None
             if 'prefill_messages' not in _agent_params:
                 _agent_kwargs.pop('prefill_messages', None)
             if 'interim_assistant_callback' in _agent_params:
