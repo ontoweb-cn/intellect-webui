@@ -6700,7 +6700,9 @@ def handle_post(handler, parsed) -> bool:
             # so must run outside our own LOCK acquire below).
             persisted_pinned_ids = {
                 _session_field(existing, "session_id", None) for existing in all_sessions()
-                if _session_field(existing, "pinned", False) and not _session_field(existing, "archived", False)
+                if _session_field(existing, "pinned", False)
+                and not _session_field(existing, "archived", False)
+                and not _is_hidden_empty_session(existing)
             }
             with LOCK:
                 # Final authoritative count: merge persisted-pinned with the
@@ -6710,7 +6712,9 @@ def handle_post(handler, parsed) -> bool:
                 pinned_ids = set(persisted_pinned_ids)
                 pinned_ids.update(
                     sid for sid, existing in SESSIONS.items()
-                    if getattr(existing, "pinned", False) and not getattr(existing, "archived", False)
+                    if getattr(existing, "pinned", False)
+                    and not getattr(existing, "archived", False)
+                    and not _is_hidden_empty_session(existing)
                 )
                 pinned_ids.discard(body["session_id"])
                 pinned_sessions_limit = int(load_settings().get("pinned_sessions_limit", 3) or 3)
