@@ -1011,8 +1011,10 @@ async function populateModelDropdown(opts={}){
 
     if(!groups.length) return; // no server groups and no configured fallback
     const previousSelection=_captureModelDropdownSelection(sel);
-    // Clear existing options
-    sel.innerHTML='';
+    // Build new options in a fragment first — only replace the existing
+    // content atomically after all options are constructed. This prevents
+    // the select from being left empty when a mid-loop error occurs.
+    const _fragment=document.createDocumentFragment();
     _dynamicModelLabels={};
     for(const g of groups){
       const og=document.createElement('optgroup');
@@ -1039,8 +1041,12 @@ async function populateModelDropdown(opts={}){
           if(m && m.id) _dynamicModelLabels[m.id]=m.id;
         }
       }
-      sel.appendChild(og);
+      _fragment.appendChild(og);
     }
+    // Atomically replace the select content — old options stay visible
+    // until the fragment is fully built, avoiding a blank intermediate state.
+    sel.innerHTML='';
+    sel.appendChild(_fragment);
     // Set default model from server if no localStorage preference
     if(data.default_model && !(typeof _readPersistedModelState==='function'&&_readPersistedModelState()) && !localStorage.getItem('intellect-webui-model')){
       _applyModelToDropdown(data.default_model, sel, data.active_provider||null);

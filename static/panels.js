@@ -4135,7 +4135,14 @@ async function loadWorkspaceList(){
     _workspaceList = data.workspaces || [];
     syncWorkspaceDisplays();
     return data;
-  }catch(e){ return {workspaces:[], last:''}; }
+  }catch(e){
+    // Even if the API fails, mark the list as loaded (empty) so the
+    // workspace chip is enabled — the user can still type a path manually
+    // or retry by re-opening the dropdown.
+    if(!_workspaceList) _workspaceList = [];
+    syncWorkspaceDisplays();
+    return {workspaces:[], last:''};
+  }
 }
 
 function _renderWorkspaceAction(label, meta, iconSvg, onClick){
