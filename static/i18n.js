@@ -14093,7 +14093,7 @@ const LOCALES = {
     status_messages: 'Mesajlar',
     status_agent_running: 'Aracı çalışıyor',
     status_profile: 'Profil',
-    status.intellect_home: 'Intellect\'in evi',
+    status_intellect_home: 'Intellect\'in evi',
     status_started: 'Başlatıldı',
     status_tokens: 'Jetonlar',
     status_updated: 'Güncellendi',
@@ -15194,11 +15194,3 @@ function applyLocaleToDOM() {
 
 // Apply saved locale immediately so there's no flash of English on reload.
 loadLocale();
-
-    // Session attention badges
-    session_attention_approval: (n) => `${n || 1} approval${n === 1 ? '' : 's'}`,
-    session_attention_clarify: (n) => `${n || 1} question${n === 1 ? '' : 's'}`,
-    session_attention_generic: (n) => `Needs attention`,
-    session_attention_approval_title: (n) => `${n || 1} pending approval${n === 1 ? '' : 's'}`,
-    session_attention_clarify_title: (n) => `${n || 1} clarification${n === 1 ? '' : 's'} needed`,
-    session_attention_generic_title: (n) => `Needs attention`,
