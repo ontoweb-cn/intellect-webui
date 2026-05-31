@@ -1,5 +1,5 @@
 """Tests for /api/folder/download — matches the static-inspection style used
-elsewhere in the hermes-webui test suite (see tests/test_issue1867_upload_size_preflight.py).
+elsewhere in the intellect-webui test suite (see tests/test_issue1867_upload_size_preflight.py).
 """
 
 from pathlib import Path

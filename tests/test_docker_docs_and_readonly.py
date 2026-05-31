@@ -180,7 +180,7 @@ def test_docker_init_stages_agent_source_for_writable_install():
     assert "_stage_src=" in src, (
         "docker_init.bash must declare a _stage_src writable build dir "
         "before invoking `uv pip install` against the (potentially :ro) "
-        "hermes-agent source."
+        "intellect-agent source."
     )
 
     # The install line must reference the staged path, NOT the raw _agent_src
@@ -196,7 +196,7 @@ def test_docker_init_stages_agent_source_for_writable_install():
     for line in install_lines:
         assert '"$_agent_src[all]"' not in line, (
             "docker_init.bash invokes `uv pip install $_agent_src[all]` "
-            "directly — this fails with EROFS when the hermes-agent volume "
+            "directly — this fails with EROFS when the intellect-agent volume "
             "is mounted :ro (the production multi-container default). "
             "Use the writable $_stage_src path instead. "
             f"Offending line: {line!r}"

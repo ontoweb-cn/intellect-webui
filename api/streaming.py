@@ -65,7 +65,7 @@ def _resolve_custom_provider_runtime_overrides(
 ) -> tuple[str | None, str | None, str | None]:
     """Return provider/key/base_url overrides for ``custom:*`` endpoints.
 
-    Hermes Agent treats named custom providers as routing hints around an
+    Intellect Agent treats named custom providers as routing hints around an
     OpenAI-compatible base URL.  Local OpenAI-compatible servers often run
     without authentication, so a missing key should not fail before the first
     request; pass a harmless placeholder to the SDK and let the endpoint accept
@@ -194,7 +194,7 @@ _CANCEL_MARKER_PATTERNS = ('task cancelled', 'task canceled', 'response interrup
 
 _WEBUI_PROGRESS_PROMPT = """
 WebUI progress guidance:
-- Match the normal Hermes messaging style; do not add extra status updates solely because this is a browser session.
+- Match the normal Intellect messaging style; do not add extra status updates solely because this is a browser session.
 - For long multi-step work that uses tools, you may provide brief user-visible progress updates before continuing with tool calls.
 - Each update should say what you are about to check, what you just confirmed, or why the next tool call is needed.
 - Keep updates concise, factual, and in the user's language. One or two short sentences are enough.
@@ -385,7 +385,7 @@ def _load_webui_prefill_context(
 ) -> dict:
     """Load configured WebUI session prefill messages.
 
-    Supports the same bounded JSON-file shape used by Hermes Agent.  WebUI also
+    Supports the same bounded JSON-file shape used by Intellect Agent.  WebUI also
     supports its own explicitly opt-in script hook so admins can bridge Joplin,
     Obsidian, Notion, llm-wiki, or another local notes source into ephemeral
     turn context without baking any one note provider into the WebUI.
@@ -4072,7 +4072,7 @@ def _run_agent_streaming(
 
                 args_snap = _tool_args_snapshot(args)
 
-                # Modern Hermes Agent builds can call both tool_progress_callback
+                # Modern Intellect Agent builds can call both tool_progress_callback
                 # and the structured tool_start/tool_complete callbacks for the
                 # same tool. Prefer the structured path when it is supported so
                 # the browser receives one tid-tagged tool card per real call.
@@ -5502,7 +5502,7 @@ def _run_agent_streaming(
                     # boundary drains know there is work.  Per CLI semantics, the
                     # actual memory extraction/commit happens only at session boundaries
                     # (new session creation, LRU eviction, shutdown drain) — NOT after
-                    # every completed turn.  This mirrors Hermes CLI where
+                    # every completed turn.  This mirrors Intellect CLI where
                     # run_agent.py::_sync_external_memory_for_turn() records messages
                     # but only AIAgent.commit_memory_session()/shutdown_memory_provider()
                     # trigger extraction via provider on_session_end().  The mark is

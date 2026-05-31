@@ -48,6 +48,26 @@ _CLI_SESSIONS_CACHE = {}
 
 _STALE_TMP_AGE_SECONDS = 3600  # 1 hour
 
+# Centralised session-id character allowlist.  See #3023.
+_SAFE_SID_CHARS = frozenset(
+    '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_-'
+)
+
+
+def is_safe_session_id(sid) -> bool:
+    """Return True iff ``sid`` is a non-empty path-safe session id.
+
+    Centralizes the validation previously duplicated across
+    ``Session.load``, ``Session.load_metadata_only``,
+    ``_repair_stale_pending``, ``/api/session/worktree/remove``, and
+    ``/api/session/delete`` so every call site agrees on what characters
+    are allowed.  See #3023.
+    """
+    if not sid or not isinstance(sid, str):
+        return False
+    return all(c in _SAFE_SID_CHARS for c in sid)
+
+
 # Serializes index writers so concurrent Session.save() calls cannot race on
 # stale baselines while still allowing LOCK to be released before disk I/O.
 _INDEX_WRITE_LOCK = threading.RLock()
@@ -1986,8 +2006,8 @@ def _profile_default_model_state(profile=None):
     default_model = ""
     default_provider = None
     try:
-        from api.profiles import get_hermes_home_for_profile
-        config_path = Path(get_hermes_home_for_profile(profile)) / "config.yaml"
+        from api.profiles import get_intellect_home_for_profile
+        config_path = Path(get_intellect_home_for_profile(profile)) / "config.yaml"
         config_data = _cfg._load_yaml_config_file(config_path)
     except Exception:
         config_data = {}
@@ -3018,12 +3038,12 @@ def _json_loads_if_string(value):
 
 
 def get_state_db_session_messages(sid, *, stitch_continuations: bool = False, profile=None) -> list:
-    """Read messages for a Hermes session from state.db.
+    """Read messages for an Intellect session from state.db.
 
     When *profile* is supplied, reads from that profile's state.db; otherwise
     falls back to the active profile's state.db.  This generic reader works for
     any session source, including WebUI-origin sessions that were later updated
-    through another Hermes surface such as the Gateway API Server.  When
+    through another Intellect surface such as the Gateway API Server.  When
     ``stitch_continuations`` is true it preserves the historical CLI/external-agent
     behavior of walking compatible compression/close parent segments before reading
     messages.

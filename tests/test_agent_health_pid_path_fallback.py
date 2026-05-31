@@ -20,15 +20,15 @@ from pathlib import Path
 
 import pytest
 
-pytest.importorskip("hermes_constants", reason="hermes-agent not installed")
+pytest.importorskip("intellect_constants", reason="intellect-agent not installed")
 
 
 def _call(monkeypatch, root: Path, profile_dir: Path | None = None) -> Path | None:
     """Call _gateway_root_pid_path() with mocked filesystem roots."""
-    import hermes_constants
+    import intellect_constants
     import api.profiles as profiles
 
-    monkeypatch.setattr(hermes_constants, "get_default_hermes_root", lambda: root)
+    monkeypatch.setattr(intellect_constants, "get_default_hermes_root", lambda: root)
     if profile_dir is not None:
         monkeypatch.setattr(profiles, "get_active_intellect_home", lambda: str(profile_dir))
 
@@ -83,10 +83,10 @@ def test_returns_root_path_when_profile_lookup_raises(tmp_path, monkeypatch):
     root = tmp_path / "hermes"
     root.mkdir()
 
-    import hermes_constants
+    import intellect_constants
     import api.profiles as profiles
 
-    monkeypatch.setattr(hermes_constants, "get_default_hermes_root", lambda: root)
+    monkeypatch.setattr(intellect_constants, "get_default_hermes_root", lambda: root)
 
     def _raise():
         raise RuntimeError("profile resolution failed")

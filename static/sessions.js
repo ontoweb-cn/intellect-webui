@@ -2295,7 +2295,7 @@ let _gatewaySSEWarningShown = false;
 const _gatewayFallbackPollMs = 30000;
 const _streamingPollMs = 5000;
 const _sessionTimeRefreshMs = 60000;
-const _activeSessionExternalRefreshMs = 5000;
+const _activeSessionExternalRefreshMs = 30000;  // #3107: throttle from 5s to 30s to reduce idle load
 let _streamingPollTimer = null;
 let _sessionTimeRefreshTimer = null;
 let _activeSessionExternalRefreshTimer = null;
@@ -2369,15 +2369,15 @@ function ensureActiveSessionExternalRefreshPoll(){
   _activeSessionExternalRefreshTimer = setInterval(() => {
     void refreshActiveSessionIfExternallyUpdated('poll');
   }, _activeSessionExternalRefreshMs);
-  if(typeof document !== 'undefined' && !document._hermesExternalRefreshVisibilityHook){
+  if(typeof document !== 'undefined' && !document._intellectExternalRefreshVisibilityHook){
     document.addEventListener('visibilitychange', () => {
       if(!document.hidden) void refreshActiveSessionIfExternallyUpdated('visible');
     });
-    document._hermesExternalRefreshVisibilityHook = true;
+    document._intellectExternalRefreshVisibilityHook = true;
   }
-  if(typeof window !== 'undefined' && !window._hermesExternalRefreshFocusHook){
+  if(typeof window !== 'undefined' && !window._intellectExternalRefreshFocusHook){
     window.addEventListener('focus', () => { void refreshActiveSessionIfExternallyUpdated('focus'); });
-    window._hermesExternalRefreshFocusHook = true;
+    window._intellectExternalRefreshFocusHook = true;
   }
 }
 
@@ -2417,7 +2417,7 @@ function _closeSessionEventsSSE(){
 }
 
 function ensureSessionEventsSSE(){
-  if(typeof document !== 'undefined' && !document._hermesSessionEventsVisibilityHook){
+  if(typeof document !== 'undefined' && !document._intellectSessionEventsVisibilityHook){
     document.addEventListener('visibilitychange', () => {
       if(document.hidden){
         _closeSessionEventsSSE();
@@ -2426,7 +2426,7 @@ function ensureSessionEventsSSE(){
         void refreshSessionList('visible');
       }
     });
-    document._hermesSessionEventsVisibilityHook = true;
+    document._intellectSessionEventsVisibilityHook = true;
   }
   if(typeof EventSource==='undefined') return;
   if(typeof document !== 'undefined' && document.hidden) return;

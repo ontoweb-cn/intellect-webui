@@ -12,7 +12,7 @@ def _fake_git_for_release_fetch_failure(args, cwd, timeout=10):
     if args == ['describe', '--tags', '--abbrev=0']:
         return 'v0.51.103', True
     if args == ['remote', 'get-url', 'origin']:
-        return 'https://github.com/nesquena/hermes-webui.git', True
+        return 'https://gitee.com/ontoweb/intellect-webui.git', True
     raise AssertionError(f'unexpected git args: {args!r}')
 
 
@@ -294,7 +294,7 @@ def test_check_repo_recovers_from_remote_retag(tmp_path):
         if args == ['describe', '--tags', '--always']:
             return 'v0.51.110', True
         if args == ['remote', 'get-url', 'origin']:
-            return 'https://github.com/nesquena/hermes-webui.git', True
+            return 'https://gitee.com/ontoweb/intellect-webui.git', True
         # Branch-check fallback is fine to no-op for this assertion.
         return '', True
 
@@ -324,7 +324,7 @@ def test_check_repo_recovers_from_remote_retag(tmp_path):
 def test_check_repo_release_falls_through_when_head_is_past_tag(tmp_path):
     """_check_repo_release returns None when behind==0 but HEAD is past the tag.
 
-    Simulates the hermes-agent case: latest tag == current tag (v2026.5.16)
+    Simulates the intellect-agent case: latest tag == current tag (v2026.5.16)
     but git describe shows 608 commits past it.  The release check must
     not report 'Up to date'; it should fall through so the branch check
     counts the real gap.
@@ -363,7 +363,7 @@ def test_check_repo_release_not_affected_when_head_exactly_on_tag(tmp_path):
         if args == ['describe', '--tags', '--always']:
             return 'v2026.5.16', True
         if args == ['remote', 'get-url', 'origin']:
-            return 'https://github.com/nesquena/hermes-agent.git', True
+            return 'https://gitee.com/ontoweb/intellect-agent.git', True
         raise AssertionError(f'unexpected git args: {args!r}')
 
     with patch.object(updates, '_run_git', side_effect=fake_git):
@@ -406,7 +406,7 @@ def test_check_repo_branch_check_runs_for_post_tag_commits(tmp_path):
         if args[:2] == ['rev-parse', '--short']:
             return 'abc1234', True
         if args == ['remote', 'get-url', 'origin']:
-            return 'https://github.com/nesquena/hermes-agent.git', True
+            return 'https://gitee.com/ontoweb/intellect-agent.git', True
         return '', True
 
     with patch.object(updates, '_run_git', side_effect=fake_git):
@@ -453,7 +453,7 @@ def test_select_apply_compare_ref_uses_tag_when_head_is_on_tag(tmp_path):
 def test_select_apply_compare_ref_falls_through_when_head_is_past_tag(tmp_path):
     """HEAD past latest tag → apply path advances to origin/<branch>, not the tag.
 
-    Mirrors the issue #2846 repro: hermes-agent has tag v2026.5.16, master is
+    Mirrors the issue #2846 repro: intellect-agent has tag v2026.5.16, master is
     608 commits ahead, the banner correctly reports 608 commits available
     (post-#2758), but pre-fix apply ran `git pull --ff-only v2026.5.16` — a
     no-op — and the banner reappeared after restart.

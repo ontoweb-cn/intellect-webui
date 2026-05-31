@@ -432,7 +432,7 @@ def test_rfc_defines_slice4_runner_contract_before_runner_code():
     assert "docs/test contract PR before any\nrunner code lands" in rfc
     assert "feature-flagged, default-off" in rfc
     assert "The runner, not the main WebUI request process, owns" in rfc
-    assert "restart only\n   `hermes-webui.service`" in rfc
+    assert "restart only\n   `intellect-webui.service`" in rfc
     assert "profile,\n   workspace, attachments, model/provider, toolset, and source metadata" in rfc
     assert "no removal of the legacy in-process backend" in rfc
     assert "no default-on runner mode" in rfc

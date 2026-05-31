@@ -100,13 +100,13 @@ If after running steps 1-4 the import still fails *and* `pip install -e .` succe
 
 **Diagnostic.**
 
-The on-disk locations below assume the default `~/.hermes/webui` state directory. If you override it via `INTELLECT_WEBUI_STATE_DIR`, substitute that path for `~/.hermes/webui` in every step.
+The on-disk locations below assume the default `~/.intellect/webui` state directory. If you override it via `INTELLECT_WEBUI_STATE_DIR`, substitute that path for `~/.intellect/webui` in every step.
 
-1. Identify the affected session id and stream id from the marker. The marker JSON lives at `~/.hermes/webui/sessions/<sid>.json`; after the fix it shows them on the `_journal_retry_stream_id` key. Pre-fix sessions only carry the legacy wording, with no retry meta.
+1. Identify the affected session id and stream id from the marker. The marker JSON lives at `~/.intellect/webui/sessions/<sid>.json`; after the fix it shows them on the `_journal_retry_stream_id` key. Pre-fix sessions only carry the legacy wording, with no retry meta.
 2. Check whether the run-journal contains real events:
    ```bash
-   ls -la ~/.hermes/webui/sessions/_run_journal/<sid>/<stream_id>.jsonl
-   head -2 ~/.hermes/webui/sessions/_run_journal/<sid>/<stream_id>.jsonl
+   ls -la ~/.intellect/webui/sessions/_run_journal/<sid>/<stream_id>.jsonl
+   head -2 ~/.intellect/webui/sessions/_run_journal/<sid>/<stream_id>.jsonl
    ```
    If the file exists and contains `token` / `tool` events, the lazy-retry path will pick them up the next time the session is opened.
 
@@ -117,6 +117,48 @@ The on-disk locations below assume the default `~/.hermes/webui` state directory
 **Caps.** The lazy retry path gives up after 12 failed attempts or 24h of wall-clock age, at which point the marker is demoted to a neutral *"Partial output may have been lost."* wording so the "reload to retry" prompt doesn't linger forever for genuinely lost journals.
 
 **When to file a bug.** If, after the fix, you see the lazy-retry wording (*"Recovering the partial output from the run journal — reload this session to retry."*) but reloading the session never promotes it to the recovered wording even though the `.jsonl` clearly contains `token` events, capture the marker JSON and the run-journal file and file a bug.
+
+---
+
+## SSE session list flickering / reconnect storm
+
+**Symptom.** The sidebar session list refreshes every ~1 second, the browser devtools Network tab shows a rapid cycle of `session-events` or `gateway/sse/stream` connections being opened and closed, and CPU usage is elevated even when nothing else is happening on the page.
+
+**Why it happens.** The WebUI SSE endpoints (`/api/session-events`, `/api/gateway/sse/stream`) previously emitted `Connection: close` on every response. Browsers (Chrome, Firefox) treat this header as a hard signal that the EventSource lifecycle is over and immediately reconnect, creating a tight loop of connect → snapshot → disconnect that repeats indefinitely (#3103).
+
+**Fix.** This is fixed in the current version — the `Connection: close` header is no longer emitted on long-lived SSE streams, and the reconnect storm no longer occurs. If you are still seeing this behavior:
+
+1. Confirm you are running the latest WebUI version.
+2. Check whether a reverse proxy (nginx, Caddy, Traefik) is injecting its own `Connection: close` header on SSE responses. For nginx, ensure `proxy_set_header Connection '';` is set for the SSE location block.
+3. If using Cloudflare or another CDN, verify it is not stripping the SSE response headers — some CDN plans do not support long-lived SSE connections.
+
+**When to file a bug.** If you're on the latest version, no reverse proxy is involved, and the flickering persists with `Connection` headers absent from the SSE response, capture a browser HAR file of the SSE connections and file a bug.
+
+---
+
+## /api/media returns 403 for a file inside the Intellect home
+
+**Symptom.** A file that exists on disk under `~/.intellect/` or the WebUI state directory returns HTTP 403 when requested through `/api/media`. The same file works when copied to the active workspace and requested through the workspace path.
+
+**Why it happens.** The `/api/media` endpoint applies a hard-deny guard (#3234) that blocks access to Intellect's own internal state and secret/config files — even when those files sit under an allowlisted root. This prevents an attacker-influenced agent output from exfiltrating credentials, session data, or internal state by emitting `file://` or `MEDIA:` links that the browser would fetch through the authenticated `/api/media` handler.
+
+The denied basenames include:
+```
+settings.json, state.db, state.db-wal, state.db-shm,
+auth.json, auth.lock, config.yaml, config.yml, .env,
+.signing_key, .pbkdf2_key, .sessions.json,
+google_token.json, google_client_secret.json,
+gateway_state.json, channel_directory.json, jobs.json
+```
+
+The denied subdirectories (in their entirety) include:
+```
+sessions, memories, profiles, cron, logs, checkpoints, backups
+```
+
+**Fix.** If you legitimately need to serve a file that matches a denied basename or sits in a denied subdirectory, move it into the active workspace and access it through the workspace file browser. The active-workspace carve-out allows files inside a genuine project workspace to bypass the deny list — but only when the workspace is not `$HOME`, not an Intellect root, not a profiles directory, and not an internal state subdirectory.
+
+**When to file a bug.** If `/api/media` returns 403 for a file that is clearly a user workspace file (not in a denied subdirectory, not matching a denied basename) and the active workspace is a normal project directory, capture the full request URL path and the resolved filesystem path and file a bug.
 
 ---
 

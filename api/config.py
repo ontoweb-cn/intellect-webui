@@ -1252,7 +1252,7 @@ _PROVIDER_MODELS = {
         {"id": "doubao-lite-128k", "label": "Doubao Lite 128K"},
     ],
     # AWS Bedrock — static fallback list; live model list is fetched via
-    # hermes_cli.models.provider_model_ids("bedrock") when available (#2720).
+    # intellect_cli.models.provider_model_ids("bedrock") when available (#2720).
     "bedrock": [
         {"id": "global.anthropic.claude-opus-4-7",                 "label": "Global Anthropic Claude Opus 4.7"},
         {"id": "global.anthropic.claude-opus-4-6-v1",              "label": "Global Anthropic Claude Opus 4.6"},
@@ -1986,7 +1986,7 @@ def _strip_provider_hint_for_reasoning(model_id: str) -> str:
 
 
 def _heuristic_reasoning_efforts(model_id: str, provider_id: str) -> list[str]:
-    """Fallback when hermes_cli is unavailable."""
+    """Fallback when intellect_cli is unavailable."""
     model = _strip_provider_hint_for_reasoning(model_id).lower()
     provider = _resolve_provider_alias(str(provider_id or "").strip().lower())
     if not model or provider in {"cursor-acp", "copilot-acp"}:
@@ -2047,7 +2047,7 @@ def resolve_model_reasoning_efforts(
         return []
 
     try:
-        from hermes_cli.models import (
+        from intellect_cli.models import (
             github_model_reasoning_efforts,
             lmstudio_model_reasoning_options,
         )
@@ -2242,8 +2242,8 @@ def set_intellect_default_model(model_id: str) -> dict:
 
 # ── Auxiliary model configuration ──────────────────────────────────────────
 
-# Canonical auxiliary task slots. Keep in sync with hermes_cli/config.py
-# DEFAULT_CONFIG["auxiliary"] and hermes_cli/web_server.py _AUX_TASK_SLOTS.
+# Canonical auxiliary task slots. Keep in sync with intellect_cli/config.py
+# DEFAULT_CONFIG["auxiliary"] and intellect_cli/web_server.py _AUX_TASK_SLOTS.
 AUX_TASK_SLOTS: tuple[str, ...] = (
  "vision",
  "web_extract",
@@ -3547,7 +3547,7 @@ def get_available_models() -> dict:
                             # ``provider: local`` here used to break
                             # compression mid-conversation because ``local``
                             # is not a registered provider in
-                            # ``hermes_cli.auth.PROVIDER_REGISTRY`` — see #1384.
+                            # ``intellect_cli.auth.PROVIDER_REGISTRY`` — see #1384.
                             provider = "custom"
                 except ValueError:
                     pass
@@ -3566,6 +3566,8 @@ def get_available_models() -> dict:
                                 break
             if not api_key:
                 api_key_vars = (
+                    "INTELLECT_API_KEY",
+                    "INTELLECT_OPENAI_API_KEY",
                     "HERMES_API_KEY",
                     "HERMES_OPENAI_API_KEY",
                     "OPENAI_API_KEY",
@@ -3621,7 +3623,7 @@ def get_available_models() -> dict:
 
                     # Check if user has configured models in config.yaml —
                     # configured models take priority over live /v1/models
-                    # discovery (same as hermes-agent model_switch.py Section 4
+                    # discovery (same as intellect-agent model_switch.py Section 4
                     # patch). Without this check, ZenMux and similar aggregator
                     # gateways would show hundreds of online models instead of
                     # the user's curated list.

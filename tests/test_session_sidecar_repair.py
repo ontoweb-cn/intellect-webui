@@ -648,8 +648,8 @@ class TestNonEmptyMessagesPendingCleared:
             "tool",
             {
                 "name": "terminal",
-                "preview": "gh pr list --repo nesquena/intellect-webui",
-                "args": {"command": "gh pr list --repo nesquena/intellect-webui"},
+                "preview": "gh pr list --repo ontoweb/intellect-webui",
+                "args": {"command": "gh pr list --repo ontoweb/intellect-webui"},
             },
         )
         append_run_event(
@@ -776,8 +776,8 @@ class TestNonEmptyMessagesPendingCleared:
             "tool",
             {
                 "name": "terminal",
-                "preview": "gh pr list --repo nesquena/intellect-webui",
-                "args": {"command": "gh pr list --repo nesquena/intellect-webui"},
+                "preview": "gh pr list --repo ontoweb/intellect-webui",
+                "args": {"command": "gh pr list --repo ontoweb/intellect-webui"},
             },
         )
         append_run_event(
@@ -834,8 +834,8 @@ class TestNonEmptyMessagesPendingCleared:
         core_tool_calls = [
             {
                 "name": "terminal",
-                "preview": "gh pr list --repo nesquena/intellect-webui",
-                "snippet": "gh pr list --repo nesquena/intellect-webui",
+                "preview": "gh pr list --repo ontoweb/intellect-webui",
+                "snippet": "gh pr list --repo ontoweb/intellect-webui",
                 "assistant_msg_idx": 1,
                 "done": True,
             },
@@ -859,8 +859,8 @@ class TestNonEmptyMessagesPendingCleared:
             "tool",
             {
                 "name": "terminal",
-                "preview": "gh pr list --repo nesquena/intellect-webui",
-                "args": {"command": "gh pr list --repo nesquena/intellect-webui"},
+                "preview": "gh pr list --repo ontoweb/intellect-webui",
+                "args": {"command": "gh pr list --repo ontoweb/intellect-webui"},
             },
         )
 

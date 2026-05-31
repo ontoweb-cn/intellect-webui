@@ -1749,7 +1749,7 @@ def test_messaging_session_message_count_matches_deduped_display_messages(cleanu
         s = Session(
             session_id=sid,
             title='Legacy Discord Snapshot',
-            workspace='/tmp/hermes-webui-test',
+            workspace='/tmp/intellect-webui-test',
             model='openai/gpt-5',
             messages=[{"role": "user", "content": "Thread question", "timestamp": base_ts + 1}],
             session_source='messaging',

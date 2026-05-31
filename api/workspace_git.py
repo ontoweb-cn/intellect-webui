@@ -36,7 +36,7 @@ _GIT_ENV_SCRUB_KEYS = (
     "GIT_CONFIG_PARAMETERS",
 )
 _GIT_ENV_SCRUB_PREFIXES = ("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")
-_HERMES_BRANCH_SWITCH_STASH_PREFIX = "hermes-webui branch switch"
+_INTELLECT_BRANCH_SWITCH_STASH_PREFIX = "intellect-webui branch switch"
 
 
 def workspace_git_destructive_enabled() -> bool:
@@ -651,12 +651,12 @@ def _stash_subject_parts(subject: str) -> tuple[str, str] | None:
     branch, message = subject[3:].split(": ", 1)
     branch = branch.strip()
     message = message.strip()
-    if not branch or not message.startswith(_HERMES_BRANCH_SWITCH_STASH_PREFIX):
+    if not branch or not message.startswith(_INTELLECT_BRANCH_SWITCH_STASH_PREFIX):
         return None
     return branch, message
 
 
-def _hermes_branch_switch_stashes(ctx: GitContext) -> list[dict]:
+def _intellect_branch_switch_stashes(ctx: GitContext) -> list[dict]:
     result = _run_git(ctx, ["stash", "list", "--format=%gd%x00%gs"], check=False)
     if result.returncode != 0:
         return []
@@ -677,7 +677,7 @@ def _hermes_branch_switch_stashes(ctx: GitContext) -> list[dict]:
 def _restore_branch_switch_stash_locked(ctx: GitContext, branch: str) -> dict:
     if _dirty_worktree(ctx):
         return {}
-    for item in _hermes_branch_switch_stashes(ctx):
+    for item in _intellect_branch_switch_stashes(ctx):
         if item.get("branch") != branch:
             continue
         result = _run_git(ctx, ["stash", "pop", "--index", item["ref"]], check=False)
@@ -799,7 +799,7 @@ def git_stash_and_checkout(
         raise GitWorkspaceError("Workspace is not a Git repository", "not_a_repo")
     mode = str(mode or "local").strip().lower()
     target_label = str(new_branch or ref or "HEAD").strip() or "HEAD"
-    stash_name = f"{_HERMES_BRANCH_SWITCH_STASH_PREFIX} to {target_label}".strip()
+    stash_name = f"{_INTELLECT_BRANCH_SWITCH_STASH_PREFIX} to {target_label}".strip()
     restored: dict = {}
     with _git_mutation_lock(ctx):
         _validate_checkout_request_locked(ctx, ref, mode, new_branch)
@@ -1021,7 +1021,7 @@ def _staged_diff_text(ctx: GitContext) -> tuple[str, bool]:
 
 
 def _selected_temp_index_env(ctx: GitContext, specs: list[str]) -> tuple[dict[str, str], str]:
-    fd, index_path = tempfile.mkstemp(prefix="hermes-webui-git-index-")
+    fd, index_path = tempfile.mkstemp(prefix="intellect-webui-git-index-")
     os.close(fd)
     Path(index_path).unlink(missing_ok=True)
     env = {"GIT_INDEX_FILE": index_path}

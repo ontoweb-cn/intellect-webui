@@ -402,7 +402,7 @@ else
     echo "!! To fix: mount the agent source volume into the container:"
     echo "!!   -v /path/to/intellect-agent:/home/intellectwebui/.intellect/intellect-agent"
     echo "!! Or see the two-container compose example:"
-    echo "!!   https://github.com/nesquena/intellect-webui/blob/master/docker-compose.two-container.yml"
+    echo "!!   https://github.com/ontoweb/intellect-webui/blob/master/docker-compose.two-container.yml"
     echo ""
   fi
   touch /app/venv/.deps_installed

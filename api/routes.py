@@ -43,14 +43,9 @@ logger = logging.getLogger(__name__)
 # connections often end this way when a browser tab sleeps, a phone switches
 # networks, or Tailscale leaves the socket half-closed.  If these bubble to the
 # request handler, the server logs 500s and can leave CLOSE-WAIT sockets around
-# until the OS-level timeout fires.
-_CLIENT_DISCONNECT_ERRORS = (
-    BrokenPipeError,
-    ConnectionResetError,
-    ConnectionAbortedError,
-    TimeoutError,
-    OSError,
-)
+# until the OS-level timeout fires. Force-import the authoritative tuple so
+# downstream users (server.py, SSE sinks) don't need their own copy.
+_CLIENT_DISCONNECT_ERRORS  # re-export (imported from api.helpers above)
 
 # ── Cron run tracking ────────────────────────────────────────────────────────
 # Track job IDs currently being executed so the frontend can poll status.
@@ -981,6 +976,7 @@ from api.helpers import (
     _sanitize_error,
     redact_session_data,
     _redact_text,
+    _CLIENT_DISCONNECT_ERRORS,
 )
 from api.agent_health import build_agent_health_payload
 from api.request_diagnostics import RequestDiagnostics
@@ -2577,6 +2573,7 @@ from api.models import (
     prune_session_from_index,
     ensure_cron_project,
     is_cron_session,
+    is_safe_session_id,
 )
 from api.workspace import (
     load_workspaces,
@@ -3291,7 +3288,7 @@ def _handle_logs(handler, parsed) -> bool:
 
 # ── Insights endpoint ──────────────────────────────────────────────────────────
 
-_LLM_WIKI_DOCS_URL = "https://intellect-agent.nousresearch.com/docs/user-guide/skills/bundled/research/research-llm-wiki"
+_LLM_WIKI_DOCS_URL = "https://docs.ontoweb.cn/intellect-agent/skills/bundled/research/research-llm-wiki"
 _LLM_WIKI_PAGE_DIRS = ("entities", "concepts", "comparisons", "queries")
 
 
@@ -5564,6 +5561,8 @@ def handle_post(handler, parsed) -> bool:
                 input_tokens=session.input_tokens,
                 output_tokens=session.output_tokens,
                 estimated_cost=session.estimated_cost,
+                cache_read_tokens=getattr(session, "cache_read_tokens", 0),
+                cache_write_tokens=getattr(session, "cache_write_tokens", 0),
                 # Per-session settings the user may have customized — carry them over
                 # so the duplicate behaves identically until further edits. Compression
                 # anchor + last_prompt_tokens are intentionally NOT carried — those
@@ -5572,6 +5571,22 @@ def handle_post(handler, parsed) -> bool:
                 enabled_toolsets=getattr(session, "enabled_toolsets", None),
                 context_length=getattr(session, "context_length", None),
                 threshold_tokens=getattr(session, "threshold_tokens", None),
+                truncation_watermark=getattr(session, "truncation_watermark", None),
+                # context_messages is the authoritative model-facing prefix — must be
+                # deepcopied so the duplicate has its own independent context
+                context_messages=copy.deepcopy(getattr(session, "context_messages", None) or []),
+                # Gateway routing — if the user customized routing, the duplicate
+                # should behave identically.
+                gateway_routing=copy.deepcopy(getattr(session, "gateway_routing", None)),
+                gateway_routing_history=copy.deepcopy(getattr(session, "gateway_routing_history", None) or []),
+                # Preserve LLM-generated title flag so we don't regenerate title.
+                llm_title_generated=getattr(session, "llm_title_generated", False),
+                # Composer draft — preserve per-session draft state.
+                composer_draft=copy.deepcopy(getattr(session, "composer_draft", None) or {}),
+                # Context engine state — preserve so the duplicate's context engine
+                # starts from the same point as the original.
+                context_engine=getattr(session, "context_engine", None),
+                context_engine_state=copy.deepcopy(getattr(session, "context_engine_state", None) or {}),
                 created_at=time.time(),
                 updated_at=time.time(),
             )
@@ -5625,7 +5640,7 @@ def handle_post(handler, parsed) -> bool:
                 return bad(handler, str(exc), status=400)
         if scope == "main":
             try:
-                return j(handler, set_hermes_default_model(model))
+                return j(handler, set_intellect_default_model(model))
             except ValueError as exc:
                 return bad(handler, str(exc), status=400)
         return bad(handler, f"unknown scope: {scope}", status=400)
@@ -5898,7 +5913,7 @@ def handle_post(handler, parsed) -> bool:
         if not sid or not isinstance(sid, str) or not sid.strip():
             return bad(handler, "session_id must be a non-empty string", status=400)
         sid = sid.strip()
-        if not all(c in '0123456789abcdefghijklmnopqrstuvwxyz_' for c in sid):
+        if not is_safe_session_id(sid):
             return bad(handler, "Invalid session_id", 400)
         try:
             s = get_session(sid, metadata_only=True)
@@ -5920,7 +5935,7 @@ def handle_post(handler, parsed) -> bool:
         sid = body.get("session_id", "")
         if not sid:
             return bad(handler, "session_id is required")
-        if not all(c in '0123456789abcdefghijklmnopqrstuvwxyz_' for c in sid):
+        if not is_safe_session_id(sid):
             return bad(handler, "Invalid session_id", 400)
         cli_meta_for_delete = _lookup_cli_session_metadata(sid)
         if cli_meta_for_delete.get("read_only"):
@@ -6087,9 +6102,22 @@ def handle_post(handler, parsed) -> bool:
         branch = Session(
             workspace=source.workspace,
             model=source.model,
+            model_provider=getattr(source, "model_provider", None),
             profile=getattr(source, "profile", None),
             title=branch_title,
             messages=forked_messages,
+            project_id=getattr(source, "project_id", None),
+            personality=getattr(source, "personality", None),
+            enabled_toolsets=getattr(source, "enabled_toolsets", None),
+            context_length=getattr(source, "context_length", None),
+            threshold_tokens=getattr(source, "threshold_tokens", None),
+            # context_messages — deep copy so the branch has independent context
+            context_messages=copy.deepcopy(getattr(source, "context_messages", None) or []),
+            # Gateway routing — inherit from source
+            gateway_routing=copy.deepcopy(getattr(source, "gateway_routing", None)),
+            # Context engine — inherit state so branch's context engine starts correctly
+            context_engine=getattr(source, "context_engine", None),
+            context_engine_state=copy.deepcopy(getattr(source, "context_engine_state", None) or {}),
             parent_session_id=source.session_id,
             session_source="fork",
         )
@@ -7704,7 +7732,13 @@ def _handle_gateway_sse_stream(handler, parsed):
     handler.send_header('Content-Type', 'text/event-stream; charset=utf-8')
     handler.send_header('Cache-Control', 'no-cache')
     handler.send_header('X-Accel-Buffering', 'no')
-    handler.send_header('Connection', 'close')
+    # #3103: do NOT emit `Connection: close` on long-lived SSE streams.
+    # The python BaseHTTPServer worker only handles one request per
+    # connection anyway, but browsers (Chrome/Firefox) treat the close
+    # header as a hard signal that the EventSource lifecycle has ended
+    # and trigger an instant reconnect, producing a tight loop of
+    # connect/sessions_changed snapshot/disconnect that thrashes the
+    # session list every ~1s.
     handler.end_headers()
 
     q = watcher.subscribe()
@@ -7737,7 +7771,8 @@ def _handle_session_events_stream(handler):
     handler.send_header('Content-Type', 'text/event-stream; charset=utf-8')
     handler.send_header('Cache-Control', 'no-cache')
     handler.send_header('X-Accel-Buffering', 'no')
-    handler.send_header('Connection', 'close')
+    # #3103: see _handle_gateway_sse_stream — `Connection: close` causes
+    # EventSource reconnect storms in browsers on long-lived SSE.
     handler.end_headers()
 
     q = subscribe_session_events()
@@ -8029,11 +8064,133 @@ def _handle_media(handler, parsed):
                 except Exception:
                     pass
 
+    def _path_is_within_root(child: Path, root: Path) -> bool:
+        """Return True when ``child`` is inside ``root`` without crashing on Windows drives."""
+        try:
+            return _os.path.commonpath([str(child), str(root)]) == str(root)
+        except ValueError:
+            return False
+
     within_allowed = any(
-        _os.path.commonpath([str(target), str(root)]) == str(root)
+        _path_is_within_root(target, root)
         for root in allowed_roots
         if root.exists()
     )
+
+    # ── #3234: hard-deny Intellect's own state + secret/config files ─────────
+    # The allowlist above grants the whole Intellect home (and base ~/.intellect),
+    # so an authenticated session rendering attacker-influenced agent output that
+    # emits a file:// / MEDIA: link to a state/secret file could fetch it
+    # through /api/media. This guard runs BEFORE the allow/serve decision so it
+    # covers every entry path (bare file:// URLs, markdown anchors, MEDIA:
+    # tokens, and session-token grants).
+    #
+    # Model: the ACTIVE WORKSPACE is a legitimate-media carve-out — the user is
+    # entitled to their own workspace files (that is also how the workspace file
+    # browser reaches them), even when a workspace happens to live under an
+    # Intellect root. The deny rules target Intellect's OWN internal state, which
+    # lives OUTSIDE any workspace. So: if the target is inside the active
+    # workspace, it is never denied here; otherwise we deny known secret/config
+    # basenames and the internal state subdirectories across every Intellect root
+    # the allowlist accepts (INTELLECT_HOME, base ~/.intellect, and STATE_DIR).
+    _DENY_FILENAMES = {
+        "settings.json", "state.db", "state.db-wal", "state.db-shm",
+        "auth.json", "auth.lock", "config.yaml", "config.yml", ".env",
+        ".signing_key", ".pbkdf2_key", ".sessions.json",
+        "google_token.json", "google_client_secret.json",
+        "gateway_state.json", "channel_directory.json", "jobs.json",
+    }
+    # Internal state subdirs that are sensitive in their entirety.
+    _DENY_SUBDIRS = (
+        "sessions", "memories", "profiles", "cron", "logs",
+        "checkpoints", "backups",
+    )
+    _state_dir = None
+    try:
+        from api.config import STATE_DIR as _STATE_DIR
+        _state_dir = Path(_STATE_DIR).resolve()
+    except Exception:
+        _state_dir = None
+    _intellect_roots = []
+    for _r in (
+        _INTELLECT_HOME.resolve(),
+        (_HOME / ".intellect").resolve(),
+        _state_dir,
+    ):
+        if _r is not None and _r not in _intellect_roots:
+            _intellect_roots.append(_r)
+
+    # Active-workspace carve-out: a file inside the active workspace is the
+    # user's own content, not Intellect internal state — never deny it here.
+    # BUT the carve-out is only safe for a genuine PROJECT workspace. If the
+    # active workspace is pathologically set to a broad/internal root ($HOME,
+    # any Intellect root, an ancestor of an Intellect root, STATE_DIR, a
+    # */profiles dir, a named profile root, or an internal state subdir),
+    # honoring it would re-open the disclosure. In that case we DISABLE the
+    # carve-out so the deny rules below still fire.
+    _active_workspace = None
+    try:
+        from api.workspace import get_last_workspace
+        _aw = Path(get_last_workspace()).resolve()
+        if _aw.is_dir():
+            _active_workspace = _aw
+    except Exception:
+        _active_workspace = None
+
+    def _workspace_is_safe_carveout(ws):
+        if ws is None:
+            return False
+        # Never trust a workspace that IS, CONTAINS, or is CONTAINED BY an
+        # Intellect root, or that is $HOME / a profiles dir / a state subdir.
+        if ws == _HOME.resolve():
+            return False
+        for _root in _intellect_roots:
+            # ws == root, ws inside root, or ws an ancestor of root → unsafe.
+            if ws == _root or _path_is_within_root(ws, _root) or _path_is_within_root(_root, ws):
+                return False
+        # A */profiles dir or a named-profile root (…/profiles/<name>).
+        if ws.name == "profiles" or (ws.parent.name == "profiles"):
+            return False
+        if ws.name in _DENY_SUBDIRS:
+            return False
+        return True
+
+    _in_active_workspace = (
+        _active_workspace is not None
+        and _workspace_is_safe_carveout(_active_workspace)
+        and _path_is_within_root(target, _active_workspace)
+    )
+
+    if not _in_active_workspace:
+        # Case-insensitive containment + basename compare so STATE.DB / Sessions/
+        # cannot bypass the deny on macOS/Windows filesystems.
+        def _within_ci(child, root):
+            try:
+                c = _os.path.normcase(str(Path(child).resolve()))
+                r = _os.path.normcase(str(Path(root).resolve()))
+                return _os.path.commonpath([c, r]) == r
+            except (ValueError, OSError):
+                return False
+        _deny_names_ci = {n.casefold() for n in _DENY_FILENAMES}
+        _under_intellect_root = any(
+            _within_ci(target, _root) for _root in _intellect_roots
+        )
+        # State-subdir deny: any DENY_SUBDIR directly under an Intellect root,
+        # and the STATE_DIR itself (sensitive in its entirety).
+        _deny_dirs = []
+        if _state_dir is not None:
+            _deny_dirs.append(_state_dir)
+        for _root in _intellect_roots:
+            for _sub in _DENY_SUBDIRS:
+                _deny_dirs.append((_root / _sub).resolve())
+        _denied = (
+            (_under_intellect_root and target.name.casefold() in _deny_names_ci)
+            or any(_within_ci(target, d) for d in _deny_dirs)
+        )
+        if _denied:
+            return bad(handler, "Path not in allowed location", 403)
+    # ── end #3234 deny ───────────────────────────────────────────────────────
+
     if not within_allowed:
         return bad(handler, "Path not in allowed location", 403)
 
@@ -8506,7 +8663,7 @@ def _handle_live_models(handler, parsed):
     - Anthropic: live fetch from /v1/models (API key or OAuth token)
     - Copilot: live fetch from api.githubcopilot.com/models with correct headers
     - openai-codex: Codex OAuth endpoint + local ~/.codex/ cache fallback
-    - Nous: live fetch from inference-api.nousresearch.com/v1/models
+    - ONTOWEB: live fetch from inference-api.ontoweb.cn/v1/models
     - DeepSeek, kimi-coding, opencode-zen/go, custom: generic OpenAI-compat /v1/models
     - ZAI, MiniMax, Google/Gemini: fall back to static list (non-standard endpoints)
     - All others: static _PROVIDER_MODELS fallback
@@ -10307,7 +10464,7 @@ def _llm_git_commit_message(system_prompt: str, user_prompt: str, session=None) 
         _main_api_key = None
         try:
             from api.oauth import resolve_runtime_provider_with_anthropic_env_lock
-            from hermes_cli.runtime_provider import resolve_runtime_provider
+            from intellect_cli.runtime_provider import resolve_runtime_provider
 
             _rt = resolve_runtime_provider_with_anthropic_env_lock(
                 resolve_runtime_provider,
@@ -10757,7 +10914,7 @@ def _handle_file_open_vscode(handler, body):
     If ``host_path_prefix`` and ``container_path_prefix`` are both set,
     paths that begin with ``container_path_prefix`` are translated to the
     host prefix before being handed to VS Code.  This lets users running
-    Hermes WebUI inside Docker still open files in their local editor.
+    Intellect WebUI inside Docker still open files in their local editor.
     """
     try:
         require(body, "session_id", "path")
@@ -10841,7 +10998,7 @@ def _handle_file_open_vscode(handler, body):
     If ``host_path_prefix`` and ``container_path_prefix`` are both set,
     paths that begin with ``container_path_prefix`` are translated to the
     host prefix before being handed to VS Code.  This lets users running
-    Hermes WebUI inside Docker still open files in their local editor.
+    Intellect WebUI inside Docker still open files in their local editor.
     """
     try:
         require(body, "session_id", "path")

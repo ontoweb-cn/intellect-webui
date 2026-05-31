@@ -1,4 +1,4 @@
-"""Passkey/WebAuthn helpers for Hermes WebUI.
+"""Passkey/WebAuthn helpers for Intellect WebUI.
 
 Default-off: passkeys are only advertised after an authenticated user registers
 one from Settings. Password auth remains the bootstrap/recovery mechanism.
@@ -30,7 +30,7 @@ except Exception:  # pragma: no cover - exercised by source tests instead
 _CREDENTIALS_FILE = STATE_DIR / "passkeys.json"
 _CHALLENGES_FILE = STATE_DIR / ".passkey_challenges.json"
 _CHALLENGE_TTL = 300
-_RP_NAME = "Hermes WebUI"
+_RP_NAME = "Intellect WebUI"
 
 
 class PasskeyError(ValueError):
@@ -158,7 +158,7 @@ def registration_options(handler) -> dict[str, Any]:
     return {
         "challenge": challenge,
         "rp": {"name": _RP_NAME, "id": rp_id},
-        "user": {"id": _b64u(hashlib.sha256(rp_id.encode()).digest()[:16]), "name": "Hermes WebUI", "displayName": "Hermes WebUI"},
+        "user": {"id": _b64u(hashlib.sha256(rp_id.encode()).digest()[:16]), "name": "Intellect WebUI", "displayName": "Intellect WebUI"},
         "pubKeyCredParams": [{"type": "public-key", "alg": -7}],
         "authenticatorSelection": {"residentKey": "preferred", "userVerification": "preferred"},
         "timeout": 60000,

@@ -371,8 +371,8 @@ def test_lost_response_recovered_on_second_read(intellect_home):
         "tool",
         {
             "name": "terminal",
-            "preview": "gh pr list --repo nesquena/hermes-webui",
-            "args": {"command": "gh pr list --repo nesquena/hermes-webui"},
+            "preview": "gh pr list --repo ontoweb/intellect-webui",
+            "args": {"command": "gh pr list --repo ontoweb/intellect-webui"},
         },
     )
     append_run_event(

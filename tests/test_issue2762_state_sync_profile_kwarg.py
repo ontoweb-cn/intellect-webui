@@ -348,7 +348,7 @@ def test_unknown_explicit_profile_returns_none_not_falls_back(two_profile_homes)
     """Copilot review of PR #2827: when ``profile`` is explicit and
     resolution fails (e.g. typoed profile name, IO error), the
     function MUST return None rather than silently fall back to
-    HERMES_HOME and write to the wrong DB. That fallback would
+    INTELLECT_HOME and write to the wrong DB. That fallback would
     re-introduce the exact #2762 symptom (writes leaking into the
     active profile).
 
@@ -402,7 +402,7 @@ def test_invalid_profile_name_refused_not_falls_back(two_profile_homes, bad_name
     quietly routed to the default state.db.
 
     Before this defense, ``_resolve_profile_home_for_name`` would return
-    ``_DEFAULT_HERMES_HOME`` for any name failing ``_PROFILE_ID_RE``
+    ``_DEFAULT_INTELLECT_HOME`` for any name failing ``_PROFILE_ID_RE``
     without raising — which is the exact #2762 leak symptom with a
     different trigger. The new regex check up-front turns that quiet
     leak into an explicit "refuse + log + return None" so the

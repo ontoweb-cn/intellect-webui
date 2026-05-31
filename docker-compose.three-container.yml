@@ -35,7 +35,7 @@
 
 services:
   intellect-agent:
-    image: nousresearch/intellect-agent:latest
+    image: ontoweb/intellect-agent:latest
     container_name: intellect-agent
     command: gateway run
     ports:
@@ -70,7 +70,7 @@ services:
       - intellect-net
 
   intellect-dashboard:
-    image: nousresearch/intellect-agent:latest
+    image: ontoweb/intellect-agent:latest
     container_name: intellect-dashboard
     command: dashboard --host 0.0.0.0 --insecure
     ports:
@@ -97,7 +97,7 @@ services:
       - intellect-net
 
   intellect-webui:
-    image: ghcr.io/nesquena/intellect-webui:latest
+    image: registry.gitee.com/ontoweb/intellect-webui:latest
     container_name: intellect-webui
     depends_on:
       - intellect-agent

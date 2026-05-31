@@ -634,10 +634,10 @@ def test_git_stash_and_checkout_is_explicit(tmp_path):
     result = git_stash_and_checkout(repo, "target", "local")
     assert result["ok"] is True
     assert result["stashed"] is True
-    assert result["stash_name"].startswith("hermes-webui branch switch")
+    assert result["stash_name"].startswith("intellect-webui branch switch")
     assert result["current_branch"] == "target"
     assert git_status(repo)["totals"]["changed"] == 0
-    assert "hermes-webui branch switch to target" in _git(repo, "stash", "list")
+    assert "intellect-webui branch switch to target" in _git(repo, "stash", "list")
 
 
 def test_git_stash_and_checkout_restores_branch_changes_when_returning(tmp_path):
@@ -671,8 +671,8 @@ def test_git_stash_and_checkout_restores_branch_changes_when_returning(tmp_path)
     assert (repo / "main-only.txt").read_text(encoding="utf-8") == "untracked on main\n"
     assert not (repo / "feature-only.txt").exists()
     stash_list = _git(repo, "stash", "list")
-    assert "On main: hermes-webui branch switch" not in stash_list
-    assert "On feature: hermes-webui branch switch" in stash_list
+    assert "On main: intellect-webui branch switch" not in stash_list
+    assert "On feature: intellect-webui branch switch" in stash_list
 
 
 def test_git_stash_and_checkout_reports_restore_conflicts_without_dropping_stash(tmp_path):
@@ -698,7 +698,7 @@ def test_git_stash_and_checkout_reports_restore_conflicts_without_dropping_stash
     assert result["current_branch"] == "main"
     assert result["restore_failed"] is True
     assert result["restore_stash"]["branch"] == "main"
-    assert "On main: hermes-webui branch switch" in _git(repo, "stash", "list")
+    assert "On main: intellect-webui branch switch" in _git(repo, "stash", "list")
 
 
 def test_git_stash_checkout_validates_before_stashing(tmp_path):

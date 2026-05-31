@@ -434,7 +434,7 @@ def read_importable_agent_session_rows(
                 return []
             # The sidebar only needs a small visible window. Bound the expensive
             # messages join to a recent-activity candidate set instead of
-            # aggregating every historical Hermes state.db session before
+            # aggregating every historical Intellect state.db session before
             # slicing in Python. The candidate ordering must include the latest
             # message timestamp, not only ``started_at``: long-lived CLI sessions
             # can be resumed days later and should still surface at the top.
