@@ -5985,6 +5985,57 @@ function _captureMessageScrollSnapshot(){
   if(!el) return null;
   return {top:el.scrollTop};
 }
+
+// ── Tool card open-state preservation across DOM rebuilds ──────────────────
+// When renderMessages() rebuilds the DOM (history scroll, stream settle),
+// any .tool-card.open state is lost. Capture a stable signature for each
+// open card before the rebuild and restore it after, so the user's expanded
+// tool cards stay open rather than collapsing on every re-render.
+
+function _toolCardSignature(card) {
+  // Build a fingerprint from the visible header content — stable across
+  // live→settled transitions and history re-renders.
+  var name = '';
+  var preview = '';
+  var nameEl = card.querySelector('.tool-card-name');
+  if (nameEl) name = (nameEl.textContent || '').trim();
+  var previewEl = card.querySelector('.tool-card-preview');
+  if (previewEl) preview = (previewEl.textContent || '').trim();
+  // Truncate long previews to a reasonable length for fingerprinting.
+  if (preview.length > 120) preview = preview.slice(0, 120);
+  return (name + '|' + preview).toLowerCase();
+}
+
+function _captureOpenToolCardSignatures() {
+  var signatures = new Set();
+  var container = $('msgInner');
+  if (!container) return signatures;
+  var openCards = container.querySelectorAll('.tool-card.open');
+  for (var i = 0; i < openCards.length; i++) {
+    var sig = _toolCardSignature(openCards[i]);
+    if (sig && sig !== '|') signatures.add(sig);
+  }
+  return signatures;
+}
+
+function _restoreOpenToolCardSignatures(signatures) {
+  if (!signatures || !signatures.size) return;
+  var container = $('msgInner');
+  if (!container) return;
+  var allCards = container.querySelectorAll('.tool-card');
+  for (var i = 0; i < allCards.length; i++) {
+    var card = allCards[i];
+    if (card.classList.contains('open')) continue; // already open
+    var sig = _toolCardSignature(card);
+    if (sig && signatures.has(sig)) {
+      card.classList.add('open');
+      // Once all captured signatures are restored, exit early.
+      signatures.delete(sig);
+      if (!signatures.size) break;
+    }
+  }
+}
+
 function _restoreMessageScrollSnapshot(snapshot){
   const el=$('messages');
   if(!el||!snapshot) return;
@@ -6014,6 +6065,9 @@ function _scrollAfterMessageRender(preserveScroll, scrollSnapshot){
 function renderMessages(options){
   const preserveScroll=!!(options&&options.preserveScroll);
   const scrollSnapshot=preserveScroll?_captureMessageScrollSnapshot():null;
+  // Capture open tool-card state before DOM rebuild so expanded cards stay
+  // open across renderMessages cycles (history scroll, stream settle, etc).
+  const openToolCardSignatures = preserveScroll ? _captureOpenToolCardSignatures() : null;
   const inner=$('msgInner');
   const sid=S.session?S.session.session_id:null;
   const msgCount=S.messages.length;
@@ -6678,6 +6732,11 @@ function renderMessages(options){
   // (tool completion, session switch) must not override the user's scroll position.
   // scrollIfPinned() respects _scrollPinned, so it's a no-op if user scrolled up.
   _scrollAfterMessageRender(preserveScroll, scrollSnapshot);
+  // Restore open tool-card state so cards expanded by the user stay open
+  // across DOM rebuilds (history scroll, stream settle, etc).
+  if(openToolCardSignatures && openToolCardSignatures.size > 0){
+    _restoreOpenToolCardSignatures(openToolCardSignatures);
+  }
   // Apply syntax highlighting after DOM is built
   requestAnimationFrame(()=>postProcessRenderedMessages(inner));
   // Refresh todo panel if it's currently open
