@@ -1528,9 +1528,12 @@ async function toggleModelDropdown(){
   if(typeof closeWsDropdown==='function') closeWsDropdown();
   if(typeof closeReasoningDropdown==='function') closeReasoningDropdown();
   if(typeof closeToolsetsDropdown==='function') closeToolsetsDropdown();
+  // Wait for the model catalog to be ready before rendering — avoids showing
+  // an empty dropdown when the user clicks before the async /api/models fetch
+  // has completed (populateModelDropdown cleared sel.innerHTML on its first
+  // pass but hasn't inserted the new options yet).
   if(typeof window._ensureModelDropdownReady==='function'){
-    const ready=window._ensureModelDropdownReady();
-    if(ready&&typeof ready.catch==='function') ready.catch(()=>{});
+    try { await window._ensureModelDropdownReady(); } catch(_) {}
   }
   if(dd.classList.contains('open')) return;
   renderModelDropdown();

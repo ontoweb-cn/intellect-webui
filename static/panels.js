@@ -4116,8 +4116,11 @@ function syncWorkspaceDisplays(){
   if(composerLabel) composerLabel.textContent=S._bootReady?label:'';
   if(mobileLabel) mobileLabel.textContent=S._bootReady?label:'';
   if(composerChip){
-    composerChip.disabled=!hasWorkspace;
-    composerChip.title=hasWorkspace?ws:t('no_workspace');
+    // Enable the chip after workspace list is loaded so the user can always
+    // open the dropdown to browse and select workspaces. Only disable when
+    // the workspace list hasn't been fetched yet (initial page load).
+    composerChip.disabled=!_workspaceList;
+    composerChip.title=hasWorkspace?ws:(_workspaceList?(t('no_workspace')||'Select workspace'):'Loading workspaces…');
     composerChip.classList.toggle('active',!!(composerDropdown&&composerDropdown.classList.contains('open')));
   }
   if(mobileAction){
