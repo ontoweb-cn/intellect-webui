@@ -1642,7 +1642,10 @@ function applyBotName(){
   // Fetch available models without blocking session restore. The static HTML
   // options are enough for first paint; the dynamic provider list can settle
   // after the saved session is visible.
-  const _modelDropdownReady=populateModelDropdown().then(()=>{
+  // #2726: wrap in a reusable helper so later calls (profile switch, saved-
+  // session restore) can re-hydrate the catalog without duplicating the
+  // error-handling + label-contract dance.
+  const _hydrateBootModelDropdown=()=>populateModelDropdown({preferProfileDefaultOnFreshBoot:true}).then(()=>{
     const savedState=(typeof _readPersistedModelState==='function')
       ? _readPersistedModelState()
       : (localStorage.getItem('intellect-webui-model')?{model:localStorage.getItem('intellect-webui-model'),model_provider:null}:null);
@@ -1661,7 +1664,20 @@ function applyBotName(){
     }
     if(S.session) syncTopbar();
   }).catch(()=>{});
-  window._modelDropdownReady=_modelDropdownReady;
+  // _startBootModelDropdown is the canonical hydrated-boot ready signal.
+  // It is safe to call multiple times (profile switch, saved-session restore).
+  // The fire-and-forget prime below runs at boot to pre-warm the catalog
+  // without blocking sidebar render (#2726).
+  const _startBootModelDropdown=()=>{
+    window._modelDropdownReady=null;
+    return _hydrateBootModelDropdown().then(()=>{
+      window._modelDropdownReady=Promise.resolve();
+    });
+  };
+  window._ensureModelDropdownReady=_startBootModelDropdown;
+  // Fire-and-forget prime — must be a bare Promise.resolve so the sidebar
+  // can render before /api/models returns.
+  Promise.resolve(_startBootModelDropdown()).catch(()=>{});
   // Pre-load workspace list so sidebar name is correct from first render.
   // Render the session list before restoring the saved conversation so a stale
   // saved-session/client-side boot error cannot leave the sidebar empty forever.
