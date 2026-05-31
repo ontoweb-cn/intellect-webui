@@ -1646,14 +1646,26 @@ function applyBotName(){
   // session restore) can re-hydrate the catalog without duplicating the
   // error-handling + label-contract dance.
   const _hydrateBootModelDropdown=()=>populateModelDropdown({preferProfileDefaultOnFreshBoot:true}).then(()=>{
-    const savedState=(typeof _readPersistedModelState==='function')
-      ? _readPersistedModelState()
-      : (localStorage.getItem('intellect-webui-model')?{model:localStorage.getItem('intellect-webui-model'),model_provider:null}:null);
+    // Prefer the active session's model over localStorage so the composer
+    // chip always reflects the conversation you're actually viewing. Fall
+    // back to the persisted model state for a fresh page with no session.
+    const sessionModelState = S.session && S.session.model
+      ? {model: S.session.model, model_provider: S.session.model_provider || null}
+      : null;
+    const savedState = sessionModelState || (
+      (typeof _readPersistedModelState==='function')
+        ? _readPersistedModelState()
+        : (localStorage.getItem('intellect-webui-model')?{model:localStorage.getItem('intellect-webui-model'),model_provider:null}:null)
+    );
     const savedModel=savedState&&savedState.model;
     if(savedModel && $('modelSelect')){
       const applied=(typeof _applyModelToDropdown==='function')
         ? _applyModelToDropdown(savedModel,$('modelSelect'),savedState.model_provider||null)
         : null;
+      if(!applied && savedModel && typeof _ensureModelOptionInDropdown==='function'){
+        _ensureModelOptionInDropdown(savedModel, $('modelSelect'));
+        _applyModelToDropdown(savedModel, $('modelSelect'), savedState.model_provider||null);
+      }
       if(!applied) $('modelSelect').value=savedModel;
       // If the value didn't take (model not in list), clear the bad pref
       if(!applied&&$('modelSelect').value!==savedModel){
@@ -1679,9 +1691,11 @@ function applyBotName(){
   // can render before /api/models returns.
   Promise.resolve(_startBootModelDropdown()).catch(()=>{});
   // Pre-load workspace list so sidebar name is correct from first render.
+  // Fire-and-forget (no await) so the session list can render before the
+  // API response returns — see test_boot_renders_session_list_before_workspace.
+  const _workspaceListReady = loadWorkspaceList();
   // Render the session list before restoring the saved conversation so a stale
   // saved-session/client-side boot error cannot leave the sidebar empty forever.
-  await loadWorkspaceList();
   await loadOnboardingWizard();
   if(typeof initMemberAuth==='function') await initMemberAuth();
   await renderSessionList();
@@ -1710,12 +1724,47 @@ function applyBotName(){
         return;
       }
       await loadSession(saved);
+      // Apply the saved session's model to the select IMMEDIATELY using static
+      // HTML options so the chip is correct on first paint, before the /api/models
+      // catalog fetch even starts.
+      const s = S.session; // shorthand — loadSession just populated S.session
+      if(s && s.default_model){
+        window._defaultModel = s.default_model;
+        if(s.default_model_provider) window._activeProvider = s.default_model_provider;
+        const sel = $('modelSelect');
+        if(sel){
+          const existingDefaultOpt = Array.from(sel.options).find(o=>o.value===s.default_model);
+          if(existingDefaultOpt){
+            sel.value = s.default_model;
+          } else {
+            // The session's model is not in the static HTML list (custom provider,
+            // remote model, etc.). Inject a temporary option so it appears in the
+            // chip until the live catalog hydrates and replaces it.
+            const opt = document.createElement('option');
+            opt.value = s.default_model;
+            opt.textContent = s.default_model;
+            sel.insertBefore(opt, sel.firstChild);
+            sel.value = s.default_model;
+          }
+        }
+        if(typeof syncModelChip==='function') syncModelChip();
+      }
       // Hard refresh starts from the static HTML model list. Hydrate the live
       // catalog after the saved session is known, then re-apply that session's
       // model before S._bootReady lets syncModelChip reveal the composer label.
       // Otherwise the chip can display the static default (e.g. GPT-5.4 Mini)
       // even though S.session already points at the Codex/current model.
       if(S.session) await _startBootModelDropdown();
+      // Re-apply the session's model after the live catalog is hydrated so the
+      // composer chip and select always reflect the ACTIVE session, not the
+      // localStorage-persisted default or the static HTML fallback.
+      if(S.session && S.session.model){
+        const _sel = $('modelSelect');
+        if(_sel){
+          _applyModelToDropdown(S.session.model, _sel, S.session.model_provider || null);
+          if(typeof syncModelChip==='function') syncModelChip();
+        }
+      }
       // If the restored session has no messages it is an ephemeral scratch pad —
       // treat the page as a fresh start rather than resuming a blank conversation.
       // loadSession() already ran, so loadDir() has populated the workspace file tree.
