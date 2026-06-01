@@ -6651,6 +6651,10 @@ def handle_post(handler, parsed) -> bool:
         try:
             from api.members import _resolve_or_create_member
             mid = _resolve_or_create_member(store, admin_login)
+            # First member becomes owner (mirrors CLI bootstrap logic)
+            existing = store.list_members(enabled_only=False)
+            if len(existing) <= 1:
+                store.set_member_role(mid, "owner")
             tid = None
             if is_teams_enabled(config):
                 tid = store.create_team(team_slug, team_slug, created_by=mid)
