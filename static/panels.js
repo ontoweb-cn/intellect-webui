@@ -7775,11 +7775,17 @@ async function handleConfigToggleClick(el,id){
     });
     if(!ok) return;
   }
+  // Optimistic UI feedback
+  el.classList.toggle('on',next);
+  el.setAttribute('aria-checked',String(next));
   try{
     await api('/api/config',{method:'POST',body:JSON.stringify({key:key,value:next})});
     var s=await api('/api/members/status');
     renderMembersSetupCard($('membersSetupCard'),s);
   }catch(e){
+    // Rollback on failure
+    el.classList.toggle('on',!next);
+    el.setAttribute('aria-checked',String(!next));
     showToast('Failed: '+(e.message||'unknown error'),3000);
   }
 }

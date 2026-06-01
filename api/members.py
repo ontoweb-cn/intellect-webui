@@ -845,6 +845,8 @@ def get_status(handler, parsed) -> dict[str, Any]:
             payload["bootstrap_complete"] = len(members_list) > 0
         finally:
             store.close()
+    else:
+        payload["bootstrap_complete"] = False
     if enabled:
         payload.update(_oauth_status_fields(handler, parsed, config))
         payload["local_registration_requires_approval"] = local_registration_requires_approval(config)

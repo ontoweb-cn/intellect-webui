@@ -6621,6 +6621,8 @@ def handle_post(handler, parsed) -> bool:
 
     # ── Config (POST) ──
     if parsed.path == "/api/config":
+        if not is_loopback_client(handler):
+            return bad(handler, "Config changes require localhost access", 403)
         key = str(body.get("key") or "").strip()
         value = body.get("value")
         if not key:
@@ -6639,6 +6641,8 @@ def handle_post(handler, parsed) -> bool:
 
     # ── Members Bootstrap (POST) ──
     if parsed.path == "/api/members/bootstrap":
+        if not is_loopback_client(handler):
+            return bad(handler, "Bootstrap requires localhost access", 403)
         from api.members import _load_config, _store, _validate_display_name
         from agent.membership import is_members_enabled
         config = _load_config()
