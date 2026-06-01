@@ -184,7 +184,7 @@ def local_registration_requires_approval(config: Optional[dict[str, Any]] = None
 def _store():
     from agent.membership import MembershipStore
 
-    return MembershipStore()
+    return MembershipStore(config=_load_config())
 
 
 def _webui_return_to(path: Optional[str]) -> str:
