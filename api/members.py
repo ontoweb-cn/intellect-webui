@@ -1037,51 +1037,6 @@ def handle_post(handler, parsed) -> bool:
                 lambda h, p, a: _post_registration_reject(h, p, a, member_id),
             )
 
-    return False
-
-
-def handle_delete(handler, parsed) -> bool:
-    if not parsed.path.startswith("/api/members"):
-        return False
-    if not agent_membership_available():
-        return bad(handler, "Members feature requires intellect-agent", status=503)
-
-    path = parsed.path
-
-    if path == "/api/members/session":
-        j_with_cookies(handler, {"ok": True}, cookies=_clear_session_cookie_lines(handler))
-        return True
-
-    if path == "/api/members/active-team":
-        from intellect_cli.members_http import team_cookie_name
-        from agent.membership import is_teams_enabled
-
-        config = _load_config()
-        if not is_teams_enabled(config):
-            return bad(handler, "Teams feature is disabled", status=404)
-        actor = resolve_member_id(handler, parsed)
-        if not actor:
-            return bad(handler, "Member login required", status=401)
-        expired = f"{team_cookie_name()}=; Path={_COOKIE_PATH}; HttpOnly; SameSite=Lax; Max-Age=0"
-        j_with_cookies(handler, {"ok": True}, cookies=[expired])
-        return True
-
-    if path.startswith("/api/members/me/identities/"):
-        parts = path[len("/api/members/me/identities/") :].strip("/").split("/", 1)
-        if len(parts) == 2:
-            return _require_actor(
-                handler,
-                parsed,
-                lambda h, p, a: _delete_identity(h, p, a, parts[0], parts[1]),
-            )
-
-    if path.startswith("/api/members/tokens/"):
-        token_id = path[len("/api/members/tokens/") :].strip("/")
-        if token_id:
-            return _require_actor(
-                handler, parsed, lambda h, p, a: _delete_token(h, p, a, token_id)
-            )
-
     if path == "/api/members/bootstrap":
         from api.auth import is_loopback_client
         if not is_loopback_client(handler):
@@ -1129,6 +1084,51 @@ def handle_delete(handler, parsed) -> bool:
         return j_with_cookies(handler, {"ok": True, "member_id": mid, "display_name": admin_login})
 
     return False
+    return False
+
+
+def handle_delete(handler, parsed) -> bool:
+    if not parsed.path.startswith("/api/members"):
+        return False
+    if not agent_membership_available():
+        return bad(handler, "Members feature requires intellect-agent", status=503)
+
+    path = parsed.path
+
+    if path == "/api/members/session":
+        j_with_cookies(handler, {"ok": True}, cookies=_clear_session_cookie_lines(handler))
+        return True
+
+    if path == "/api/members/active-team":
+        from intellect_cli.members_http import team_cookie_name
+        from agent.membership import is_teams_enabled
+
+        config = _load_config()
+        if not is_teams_enabled(config):
+            return bad(handler, "Teams feature is disabled", status=404)
+        actor = resolve_member_id(handler, parsed)
+        if not actor:
+            return bad(handler, "Member login required", status=401)
+        expired = f"{team_cookie_name()}=; Path={_COOKIE_PATH}; HttpOnly; SameSite=Lax; Max-Age=0"
+        j_with_cookies(handler, {"ok": True}, cookies=[expired])
+        return True
+
+    if path.startswith("/api/members/me/identities/"):
+        parts = path[len("/api/members/me/identities/") :].strip("/").split("/", 1)
+        if len(parts) == 2:
+            return _require_actor(
+                handler,
+                parsed,
+                lambda h, p, a: _delete_identity(h, p, a, parts[0], parts[1]),
+            )
+
+    if path.startswith("/api/members/tokens/"):
+        token_id = path[len("/api/members/tokens/") :].strip("/")
+        if token_id:
+            return _require_actor(
+                handler, parsed, lambda h, p, a: _delete_token(h, p, a, token_id)
+            )
+
 
 
 def _read_json(handler) -> dict[str, Any]:
