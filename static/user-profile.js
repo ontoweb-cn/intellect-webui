@@ -44,7 +44,10 @@ function toggleUserProfileDropdown() {
     _userProfileDropdownOpen = !_userProfileDropdownOpen;
     dropdown.hidden = !_userProfileDropdownOpen;
     trigger.setAttribute('aria-expanded', _userProfileDropdownOpen ? 'true' : 'false');
-    if (_userProfileDropdownOpen) void refreshUserProfileTeams();
+    if (_userProfileDropdownOpen){
+      void refreshUserProfileChrome();
+      void refreshUserProfileTeams();
+    }
 }
 
 async function fetchUserProfile() {
@@ -351,4 +354,7 @@ function initUserProfileMenu() {
 
     const disableBtn = document.getElementById('userProfileDisableAuth');
     if (disableBtn) disableBtn.addEventListener('click', function () { void userProfileDisableAuth(); });
+
+    // Eagerly load user profile so avatar/name appear without waiting for a click
+    void refreshUserProfileChrome();
 }
