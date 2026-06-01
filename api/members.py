@@ -819,7 +819,10 @@ def _membership_team_public(row: dict[str, Any], *, actor: str, store) -> dict[s
 
 
 def get_status(handler, parsed) -> dict[str, Any]:
-    from agent.members_team import member_requires_team_selection
+    try:
+        from agent.members_team import member_requires_team_selection
+    except ImportError:
+        member_requires_team_selection = None  # type: ignore[assignment]
     from agent.membership import is_members_enabled, is_teams_enabled, is_projects_enabled, members_mode
 
     config = _load_config()
@@ -855,9 +858,12 @@ def get_status(handler, parsed) -> dict[str, Any]:
             ):
                 payload["pending_registrations_count"] = len(store.list_pending_registrations())
             if teams:
-                payload["requires_team_selection"] = member_requires_team_selection(
-                    actor, config, store=store
-                )
+                if member_requires_team_selection is not None:
+                    payload["requires_team_selection"] = member_requires_team_selection(
+                        actor, config, store=store
+                    )
+                else:
+                    payload["requires_team_selection"] = False
                 explicit_tid = resolve_team_id(handler, parsed, member_id=actor)
                 if payload["requires_team_selection"] and not explicit_tid:
                     payload["active_team_id"] = None
@@ -1748,7 +1754,10 @@ def _delete_token(handler, parsed, actor: str, token_id: str) -> None:
 
 
 def _get_me_teams(handler, parsed, actor: str) -> None:
-    from agent.members_team import member_requires_team_selection
+    try:
+        from agent.members_team import member_requires_team_selection
+    except ImportError:
+        member_requires_team_selection = None  # type: ignore[assignment]
     from agent.membership import is_teams_enabled
 
     config = _load_config()
@@ -1760,7 +1769,11 @@ def _get_me_teams(handler, parsed, actor: str) -> None:
         rows = store.list_member_team_memberships(actor)
         teams = [_membership_team_public(r, actor=actor, store=store) for r in rows]
         active_team_id = resolve_team_id(handler, parsed, member_id=actor)
-        requires = member_requires_team_selection(actor, config, store=store)
+        requires = (
+            member_requires_team_selection(actor, config, store=store)
+            if member_requires_team_selection is not None
+            else False
+        )
         if requires and not active_team_id:
             active_team_id = None
         elif not active_team_id:
