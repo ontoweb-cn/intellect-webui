@@ -105,7 +105,7 @@ TLS_ENABLED = TLS_CERT is not None and TLS_KEY is not None
 
 # ── State directory (env-overridable, never inside repo) ──────────────────────
 STATE_DIR = (
-    Path(os.getenv("INTELLECT_WEBUI_STATE_DIR", str(HOME / ".intellect" / "webui")))
+    Path(os.getenv("INTELLECT_WEBUI_STATE_DIR", str(_platform_default_intellect_home() / "webui")))
     .expanduser()
     .resolve()
 )

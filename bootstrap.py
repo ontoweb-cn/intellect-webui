@@ -403,8 +403,10 @@ def main() -> int:
         agent_dir = discover_agent_dir()
 
     python_exe = ensure_python_has_webui_deps(discover_launcher_python(agent_dir), agent_dir)
+    from api.config import _platform_default_intellect_home
+
     state_dir = Path(
-        os.getenv("INTELLECT_WEBUI_STATE_DIR", str(Path.home() / ".intellect" / "webui"))
+        os.getenv("INTELLECT_WEBUI_STATE_DIR", str(_platform_default_intellect_home() / "webui"))
     ).expanduser()
     state_dir.mkdir(parents=True, exist_ok=True)
 
