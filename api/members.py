@@ -12,9 +12,26 @@ import http.cookies
 import json
 import logging
 import os
+import re
 import threading
 from types import SimpleNamespace
 from typing import Any, Optional
+
+_MIN_PASSWORD_LENGTH = 8
+
+
+def _validate_display_name(raw: str) -> str:
+    """Validate a display name. Returns normalized name or raises ValueError."""
+    if not raw or not isinstance(raw, str):
+        raise ValueError("display_name must be a non-empty string")
+    v = raw.strip()
+    if not v:
+        raise ValueError("display_name must not be blank")
+    if len(v) > 128:
+        raise ValueError("display_name too long (max 128 characters)")
+    if not re.match(r'^[\w\s.\-@+\'()一-鿿぀-ゟ゠-ヿ가-힯]{1,128}$', v):
+        raise ValueError("display_name contains invalid characters")
+    return v
 from urllib.parse import parse_qs, urlparse
 
 from api.helpers import bad, j_with_cookies, login_redirect_location, redirect, read_body
@@ -366,9 +383,23 @@ def resolve_member_id(handler, parsed) -> Optional[str]:
     cookie = req.cookies.get(member_cookie_name(), "").strip()
     if cookie:
         try:
-            return validate_member_id(cookie)
+            mid = validate_member_id(cookie)
         except ValueError:
             pass
+        else:
+            # Verify the id exists in the DB. If cookie contains an old-style
+            # slug (display_name used as member_id), fall back to login_name.
+            store = _store()
+            try:
+                row = store.get_member(mid)
+                if row and row.get("enabled") == 1:
+                    return mid
+                # Fallback: cookie value might be a login_name (old slug)
+                row = store.get_member_by_login(mid)
+                if row and row.get("enabled") == 1:
+                    return row["id"]
+            finally:
+                store.close()
     # Do not fall back to read_dashboard_session() here. That file is a single
     # global slot (last localhost picker / OAuth login) and breaks per-request
     # member isolation when multiple clients or sequential test logins share one
@@ -389,13 +420,12 @@ def _member_authenticated_via_session_cookie(handler, parsed) -> bool:
 
 
 def _member_password_fields(store, member_id: str) -> dict[str, Any]:
-    from agent.member_credentials import min_password_length
 
     has_password = store.member_has_password(member_id)
     return {
         "member_has_password": has_password,
         "password_change_required": store.password_change_required(member_id),
-        "min_password_length": min_password_length(),
+        "min_password_length": _MIN_PASSWORD_LENGTH,
     }
 
 
@@ -1130,7 +1160,7 @@ def _handle_oauth_callback(handler, parsed) -> bool:
 
 
 def _post_session(handler, parsed, body: dict[str, Any]) -> bool:
-    from agent.membership import is_members_enabled, validate_member_id
+    from agent.membership import is_members_enabled
 
     config = _load_config()
     if not is_members_enabled(config):
@@ -1141,14 +1171,30 @@ def _post_session(handler, parsed, body: dict[str, Any]) -> bool:
             "Member picker login is disabled. Use OAuth or redeem an invite.",
             status=403,
         )
-    mid = validate_member_id(str(body.get("member_id") or ""))
+    display_name = str(body.get("member_id") or body.get("display_name") or "").strip()
+    if not display_name:
+        return bad(handler, "member_id or display_name required", 400)
+    try:
+        _validate_display_name(display_name)
+    except ValueError as exc:
+        return bad(handler, str(exc), 400)
     store = _store()
     try:
-        row = store.get_member(mid)
-        if not row:
-            store.create_member(mid, status="active")
-        elif row.get("status") != "active":
-            return bad(handler, f"Member {mid!r} is not active")
+        # Try to find existing member by login_name (display_name used as login)
+        row = store.get_member_by_login(display_name)
+        if row:
+            mid = row["id"]
+            if row.get("enabled") != 1:
+                return bad(handler, f"Member {display_name!r} is not active", 403)
+        else:
+            # Create new member — agent generates hex member_id
+            mid = store.create_member(
+                display_name=display_name,
+                login_name=display_name,
+                platform="webui",
+            )
+            if not mid:
+                return bad(handler, "Failed to create member", 500)
     finally:
         store.close()
     oauth_cfg = {}
@@ -1161,7 +1207,7 @@ def _post_session(handler, parsed, body: dict[str, Any]) -> bool:
     ttl = float(oauth_cfg.get("session_ttl_hours") or 168)
     j_with_cookies(
         handler,
-        {"ok": True, "member_id": mid},
+        {"ok": True, "member_id": mid, "display_name": display_name},
         cookies=_session_cookie_lines(mid, ttl_hours=ttl),
     )
     from api.session_events import publish_session_list_changed
@@ -1179,7 +1225,6 @@ def _parse_registration_fields(
     *,
     require_code: bool = False,
 ) -> tuple[dict[str, Any] | None, str | None]:
-    from agent.member_credentials import min_password_length, validate_display_name
     from agent.membership import validate_member_id
 
     member_id = str(body.get("member_id") or "").strip()
@@ -1191,11 +1236,11 @@ def _parse_registration_fields(
     except ValueError as exc:
         return None, str(exc)
     try:
-        dn = validate_display_name(display_name)
+        dn = _validate_display_name(display_name)
     except ValueError as exc:
         return None, str(exc)
-    if len(password) < min_password_length():
-        return None, f"Password must be at least {min_password_length()} characters"
+    if len(password) < _MIN_PASSWORD_LENGTH:
+        return None, f"Password must be at least {_MIN_PASSWORD_LENGTH} characters"
     if password != password_confirm:
         return None, "Passwords do not match"
     code = str(body.get("code") or "").strip()
@@ -1230,9 +1275,7 @@ def _get_register_check(handler, parsed) -> bool:
                 out["member_id_error"] = str(exc)
         if display_name:
             try:
-                from agent.member_credentials import validate_display_name
-
-                dn = validate_display_name(display_name)
+                dn = _validate_display_name(display_name)
                 out["display_name_available"] = not store.display_name_taken(dn)
             except ValueError as exc:
                 out["display_name_available"] = False
@@ -1244,8 +1287,7 @@ def _get_register_check(handler, parsed) -> bool:
 
 
 def _post_register_pending(handler, body: dict[str, Any]) -> bool:
-    from agent.member_credentials import hash_member_password
-    from agent.membership import is_members_enabled
+    from agent.membership import hash_password, is_members_enabled
 
     config = _load_config()
     if not is_members_enabled(config):
@@ -1258,7 +1300,7 @@ def _post_register_pending(handler, body: dict[str, Any]) -> bool:
         token = store.create_registration_pending(
             member_id=fields["member_id"],
             display_name=fields["display_name"],
-            password_hash=hash_member_password(fields["password"]),
+            password_hash=hash_password(fields["password"]),
         )
     except ValueError as exc:
         return bad(handler, str(exc))
@@ -1427,6 +1469,11 @@ def _post_member_login(handler, body: dict[str, Any]) -> bool:
     store = _store()
     try:
         row = store.get_member(mid)
+        # Fallback: user may have entered their login_name (display_name)
+        if not row:
+            row = store.get_member_by_login(member_id_raw)
+            if row:
+                mid = row["id"]
         if row and row.get("status") == "invited":
             _record_login_attempt(client_ip)
             json_response(
@@ -1461,7 +1508,6 @@ def _post_member_login(handler, body: dict[str, Any]) -> bool:
 
 
 def _post_member_password(handler, parsed, actor: str, body: dict[str, Any]) -> None:
-    from agent.member_credentials import min_password_length
     from api.auth import _check_login_rate, _record_login_attempt
 
     new_password = str(body.get("new_password") or body.get("password") or "")
@@ -1470,8 +1516,8 @@ def _post_member_password(handler, parsed, actor: str, body: dict[str, Any]) -> 
     )
     current_password = str(body.get("current_password") or "")
 
-    if len(new_password) < min_password_length():
-        bad(handler, f"Password must be at least {min_password_length()} characters")
+    if len(new_password) < _MIN_PASSWORD_LENGTH:
+        bad(handler, f"Password must be at least {_MIN_PASSWORD_LENGTH} characters")
         return
     if new_password != new_confirm:
         bad(handler, "Passwords do not match")

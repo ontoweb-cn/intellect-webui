@@ -7130,7 +7130,7 @@ def handle_post(handler, parsed) -> bool:
             load_members_config,
             member_session_cookie_lines,
         )
-        from agent.membership import is_members_enabled, validate_member_id
+        from agent.membership import is_members_enabled
 
         member_id_raw = str(body.get("member_id") or "").strip()
         password = body.get("password", "")
@@ -7142,25 +7142,31 @@ def handle_post(handler, parsed) -> bool:
             if member_id_raw and agent_membership_available() and is_members_enabled(load_members_config()):
                 if not is_loopback_client(handler):
                     return bad(handler, "Local member login is only available on localhost", status=403)
-                try:
-                    mid = validate_member_id(member_id_raw)
-                except ValueError as exc:
-                    return bad(handler, str(exc))
-                store = None
+                display_name = member_id_raw  # field named "member_id" for backward compat
                 from api.members import _store
 
                 store = _store()
                 try:
-                    row = store.get_member(mid)
-                    if not row:
-                        store.create_member(mid, status="active")
-                    elif row.get("status") != "active":
-                        return bad(handler, f"Member {mid!r} is not active")
+                    # Try to find existing member by login_name
+                    row = store.get_member_by_login(display_name)
+                    if row:
+                        mid = row["id"]
+                        if row.get("status") != "active":
+                            return bad(handler, f"Member {display_name!r} is not active")
+                    else:
+                        # Create new member — agent generates hex member_id
+                        mid = store.create_member(
+                            display_name=display_name,
+                            login_name=display_name,
+                            platform="webui",
+                        )
+                        if not mid:
+                            return bad(handler, "Failed to create member", 500)
                 finally:
                     store.close()
                 j_with_cookies(
                     handler,
-                    {"ok": True, "member_id": mid},
+                    {"ok": True, "member_id": mid, "display_name": display_name},
                     cookies=member_session_cookie_lines(mid),
                 )
                 return True
@@ -7185,23 +7191,31 @@ def handle_post(handler, parsed) -> bool:
                 return bad(handler, "Members feature is disabled", status=404)
             if not is_loopback_client(handler):
                 return bad(handler, "Local member login is only available on localhost", status=403)
-            try:
-                mid = validate_member_id(member_id_raw)
-            except ValueError as exc:
-                return bad(handler, str(exc))
+            display_name = member_id_raw  # field named "member_id" for backward compat
             from api.members import _store
 
             store = _store()
             try:
-                row = store.get_member(mid)
-                if not row:
-                    store.create_member(mid, status="active")
-                elif row.get("status") != "active":
-                    return bad(handler, f"Member {mid!r} is not active")
+                # Try to find existing member by login_name
+                row = store.get_member_by_login(display_name)
+                if row:
+                    mid = row["id"]
+                    if row.get("status") != "active":
+                        return bad(handler, f"Member {display_name!r} is not active")
+                else:
+                    # Create new member — agent generates hex member_id
+                    mid = store.create_member(
+                        display_name=display_name,
+                        login_name=display_name,
+                        platform="webui",
+                    )
+                    if not mid:
+                        return bad(handler, "Failed to create member", 500)
             finally:
                 store.close()
             cookies.extend(member_session_cookie_lines(mid))
             payload["member_id"] = mid
+            payload["display_name"] = display_name
 
         j_with_cookies(handler, payload, cookies=cookies)
         return True
