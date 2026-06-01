@@ -6619,6 +6619,55 @@ def handle_post(handler, parsed) -> bool:
         handler.wfile.write(response_body)
         return True
 
+    # ── Config (POST) ──
+    if parsed.path == "/api/config":
+        key = str(body.get("key") or "").strip()
+        value = body.get("value")
+        if not key:
+            return bad(handler, "key required", 400)
+        allowed = ("members.",)
+        if not any(key.startswith(p) for p in allowed):
+            return bad(handler, f"Config key {key!r} is not allowed via API", 403)
+        try:
+            from intellect_cli.config import set_config_value
+            set_config_value(key, str(value).lower() if isinstance(value, bool) else str(value))
+        except Exception as exc:
+            return bad(handler, str(exc), 500)
+        from api.config import reload_config
+        reload_config()
+        return j(handler, {"ok": True, "key": key, "value": value})
+
+    # ── Members Bootstrap (POST) ──
+    if parsed.path == "/api/members/bootstrap":
+        from api.members import _load_config, _store
+        from agent.membership import is_members_enabled, is_teams_enabled, is_projects_enabled
+        config = _load_config()
+        if not is_members_enabled(config):
+            return bad(handler, "Enable members.enabled first", 400)
+        admin_login = str(body.get("admin_login") or "admin").strip()
+        team_slug = str(body.get("team") or "default").strip()
+        project_slug = str(body.get("project") or "default").strip()
+        store = _store()
+        try:
+            from api.members import _resolve_or_create_member
+            mid = _resolve_or_create_member(store, admin_login)
+            tid = None
+            if is_teams_enabled(config):
+                tid = store.create_team(team_slug, team_slug, created_by=mid)
+            pid = None
+            if is_projects_enabled(config):
+                try:
+                    pid = store.create_project(project_slug, project_slug, owner_member_id=mid)
+                except AttributeError:
+                    pass  # ProjectDB not yet available
+            from agent.membership import ensure_member_dirs
+            ensure_member_dirs(mid)
+        except ValueError as exc:
+            return bad(handler, str(exc), 400)
+        finally:
+            store.close()
+        return j(handler, {"ok": True, "member_id": mid, "team_id": tid, "project_id": pid})
+
     if parsed.path == "/api/onboarding/oauth/start":
         from api.auth import is_auth_enabled
         import os as _os

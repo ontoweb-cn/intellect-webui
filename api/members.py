@@ -820,7 +820,7 @@ def _membership_team_public(row: dict[str, Any], *, actor: str, store) -> dict[s
 
 def get_status(handler, parsed) -> dict[str, Any]:
     from agent.members_team import member_requires_team_selection
-    from agent.membership import is_members_enabled, is_teams_enabled, members_mode
+    from agent.membership import is_members_enabled, is_teams_enabled, is_projects_enabled, members_mode
 
     config = _load_config()
     enabled = is_members_enabled(config)
@@ -829,11 +829,19 @@ def get_status(handler, parsed) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "enabled": enabled,
         "teams_enabled": teams,
+        "projects_enabled": is_projects_enabled(config),
         "mode": members_mode(config),
         "actor_member_id": actor,
         "active_team_id": resolve_team_id(handler, parsed, member_id=actor) if actor else None,
         "agent_available": agent_membership_available(),
     }
+    if enabled:
+        store = _store()
+        try:
+            members_list = store.list_members(enabled_only=True)
+            payload["bootstrap_complete"] = len(members_list) > 0
+        finally:
+            store.close()
     if enabled:
         payload.update(_oauth_status_fields(handler, parsed, config))
         payload["local_registration_requires_approval"] = local_registration_requires_approval(config)
@@ -870,10 +878,12 @@ def handle_get(handler, parsed) -> bool:
                 {
                     "enabled": False,
                     "teams_enabled": False,
+                    "projects_enabled": False,
                     "mode": "legacy",
                     "actor_member_id": None,
                     "active_team_id": None,
                     "agent_available": False,
+                    "bootstrap_complete": False,
                 },
             )
             return True

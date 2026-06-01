@@ -7663,40 +7663,137 @@ async function loadMembersSetupCard(){
   if(!card) return;
   try{
     const s=await api('/api/members/status');
-    if(!s||!s.enabled){
-      card.innerHTML=`<div style="color:var(--muted);font-size:12px">${esc(t('members_setup_off')||'Members disabled (members.enabled: false).')}</div>`;
-      return;
-    }
-    const origin=(typeof location!=='undefined'&&location.origin)?location.origin.replace(/\/$/,''):'http://127.0.0.1:9119';
-    const suggestedBase=origin;
-    const suggested=`${origin}/api/members/oauth/callback`;
-    const mode=esc(s.mode||'');
-    const oauthOn=s.oauth_enabled?esc(t('members_setup_oauth_on')||'OAuth on'):esc(t('members_setup_oauth_off')||'OAuth off');
-    const actor=s.actor_member_id?esc(s.actor_member_id):esc(t('member_not_signed_in')||'Not signed in');
-    const teamsLine=s.teams_enabled
-      ? `<div style="font-size:12px;margin-top:6px">${esc(t('members_setup_teams_on')||'Teams enabled')}</div>`
-      : '';
-    const oauthHint=s.oauth_enabled?`
-      <div class="members-setup-callback" style="margin-top:10px;padding:10px;background:var(--code-bg);border:1px solid var(--border2);border-radius:6px;font-size:12px;line-height:1.5">
-        <div style="font-weight:600;margin-bottom:4px">${esc(t('members_setup_callback_title')||'OAuth callback URL')}</div>
-        <code style="word-break:break-all">${esc(suggested)}</code>
-        <div style="color:var(--muted);margin-top:6px">${esc(t('members_setup_callback_base')||'config.yaml base (no path):')} <code>${esc(suggestedBase)}</code></div>
-        <div style="color:var(--muted);margin-top:6px">${esc(t('members_setup_callback_hint')||'Set members.oauth.callback_base_url to the base URL above when behind a reverse proxy. Must match Gitee/GitHub app settings exactly (including localhost vs 127.0.0.1 and port).')}</div>
-      </div>`:'';
-    const localRegLine=`
+    renderMembersSetupCard(card,s);
+  }catch(e){
+    card.innerHTML=`<div style="color:var(--muted);font-size:12px">${esc(t('members_setup_unavailable')||'Members API unavailable (intellect-agent required).')}</div>`;
+  }
+}
+
+function renderMembersSetupCard(card,s){
+  if(!s||!s.agent_available){
+    card.innerHTML=`<div style="color:var(--muted);font-size:12px">${esc(t('members_setup_unavailable')||'Members API unavailable (intellect-agent required).')}</div>`;
+    return;
+  }
+  const enabled=s.enabled===true;
+  const teamsOn=s.teams_enabled===true;
+  const projectsOn=s.projects_enabled===true;
+  const actor=s.actor_member_id||'';
+  var html='';
+  // Toggle: Multi-User
+  html+=_buildConfigToggleRow({
+    id:'toggleMembersEnabled', on:enabled,
+    label:t('members_toggle_label')||'Multi-User Mode',
+    desc:t('members_toggle_desc')||'Enable multi-user membership system'
+  });
+  // Toggle: Teams + Projects (only when members on)
+  if(enabled){
+    html+=_buildConfigToggleRow({
+      id:'toggleTeamsEnabled', on:teamsOn,
+      label:t('teams_toggle_label')||'Teams',
+      desc:t('teams_toggle_desc')||'Enable team collaboration features'
+    });
+    html+=_buildConfigToggleRow({
+      id:'toggleProjectsEnabled', on:projectsOn,
+      label:t('projects_toggle_label')||'Projects',
+      desc:t('projects_toggle_desc')||'Enable project workspaces and secrets'
+    });
+  }
+  // Bootstrap button (only when enabled but not bootstrapped)
+  if(enabled&&!s.bootstrap_complete){
+    html+=`<div class="settings-field" style="margin-bottom:8px">
+      <div style="display:flex;align-items:center;justify-content:space-between">
+        <div>
+          <label style="font-weight:500">${esc(t('members_bootstrap_label')||'Bootstrap')}</label>
+          <div style="font-size:11px;color:var(--muted);margin-top:2px">${esc(t('members_bootstrap_desc')||'Create default member, team, and project')}</div>
+        </div>
+        <button class="btn btn-sm" id="btnMembersBootstrap" onclick="handleMembersBootstrap()">${esc(t('members_bootstrap_btn')||'Run')}</button>
+      </div></div>`;
+  }
+  // Status line
+  var statusParts=[];
+  if(enabled){statusParts.push('<strong>'+esc(t('members_setup_mode')||'Mode')+':</strong> '+esc(s.mode||'multi'));}
+  if(enabled&&actor){statusParts.push(esc(t('members_setup_actor')||'Signed in as')+': <code>'+esc(actor)+'</code>');}
+  if(enabled&&teamsOn){statusParts.push(esc(t('members_setup_teams_on')||'Teams enabled'));}
+  if(statusParts.length){
+    html+='<div style="font-size:12px;color:var(--muted);margin-top:6px">'+statusParts.join(' &middot; ')+'</div>';
+  }
+  // Local registration checkbox (only when members on)
+  if(enabled){
+    html+=`
       <label style="display:flex;align-items:flex-start;gap:8px;margin-top:10px;font-size:12px;cursor:pointer">
         <input type="checkbox" id="settingsMembersLocalRequiresApproval" ${s.local_registration_requires_approval?'checked':''} style="margin-top:2px">
         <span>${esc(t('members_setup_local_requires_approval')||'Allow local account self-registration (requires admin approval before sign-in)')}</span>
       </label>`;
-    card.innerHTML=`
-      <div style="font-size:12px;display:flex;flex-direction:column;gap:4px">
-        <span>${esc(t('members_setup_mode')||'Mode')}: <strong>${mode}</strong></span>
-        <span>${oauthOn}</span>
-        <span>${esc(t('members_setup_actor')||'Signed in as')}: <code>${actor}</code></span>
-        ${teamsLine}
-      </div>${localRegLine}${oauthHint}`;
+  }
+  // OAuth callback hint
+  if(s.oauth_enabled){
+    var origin=(typeof location!=='undefined'&&location.origin)?location.origin.replace(/\/$/,''):'http://127.0.0.1:9119';
+    var suggested=origin+'/api/members/oauth/callback';
+    html+=`
+      <div class="members-setup-callback" style="margin-top:10px;padding:10px;background:var(--code-bg);border:1px solid var(--border2);border-radius:6px;font-size:12px;line-height:1.5">
+        <div style="font-weight:600;margin-bottom:4px">${esc(t('members_setup_callback_title')||'OAuth callback URL')}</div>
+        <code style="word-break:break-all">${esc(suggested)}</code>
+        <div style="color:var(--muted);margin-top:6px">${esc(t('members_setup_callback_base')||'config.yaml base (no path):')} <code>${esc(origin)}</code></div>
+        <div style="color:var(--muted);margin-top:6px">${esc(t('members_setup_callback_hint')||'Set members.oauth.callback_base_url to the base URL above when behind a reverse proxy.')}</div>
+      </div>`;
+  }
+  card.innerHTML=html;
+}
+
+function _buildConfigToggleRow(opts){
+  var on=opts.on?' on':'';
+  var cls='config-toggle'+on;
+  var attrs='role="switch" aria-checked="'+(opts.on?'true':'false')+'"';
+  return `<div class="settings-field" style="margin-bottom:8px">
+    <div style="display:flex;align-items:center;justify-content:space-between">
+      <div style="flex:1;min-width:0;padding-right:12px">
+        <label style="font-weight:500">${esc(opts.label)}</label>
+        <div style="font-size:11px;color:var(--muted);margin-top:2px">${esc(opts.desc)}</div>
+      </div>
+      <span class="${cls}" id="${opts.id}" ${attrs} onclick="handleConfigToggleClick(this,'${opts.id}')"></span>
+    </div></div>`;
+}
+
+var _configToggleMap={
+  toggleMembersEnabled:'members.enabled',
+  toggleTeamsEnabled:'members.teams.enabled',
+  toggleProjectsEnabled:'members.projects.enabled'
+};
+
+async function handleConfigToggleClick(el,id){
+  if(el.classList.contains('disabled')) return;
+  var key=_configToggleMap[id];
+  if(!key) return;
+  var currentOn=el.classList.contains('on');
+  var next=!currentOn;
+  // Confirm when disabling members
+  if(id==='toggleMembersEnabled'&&!next){
+    var ok=await showConfirmDialog({
+      title:t('members_disable_confirm_title')||'Disable Multi-User?',
+      message:t('members_disable_confirm_msg')||'This will disable all member accounts, teams, and projects. Continue?',
+      confirmLabel:'Disable',danger:true,focusCancel:true
+    });
+    if(!ok) return;
+  }
+  try{
+    await api('/api/config',{method:'POST',body:JSON.stringify({key:key,value:next})});
+    var s=await api('/api/members/status');
+    renderMembersSetupCard($('membersSetupCard'),s);
   }catch(e){
-    card.innerHTML=`<div style="color:var(--muted);font-size:12px">${esc(t('members_setup_unavailable')||'Members API unavailable (intellect-agent required).')}</div>`;
+    showToast('Failed: '+(e.message||'unknown error'),3000);
+  }
+}
+
+async function handleMembersBootstrap(){
+  var btn=$('btnMembersBootstrap');
+  if(btn) btn.disabled=true;
+  try{
+    var res=await api('/api/members/bootstrap',{method:'POST',body:'{}'});
+    showToast((t('members_bootstrap_ok')||'Bootstrap complete')+': '+esc(res.member_id||'ok'),3000);
+    loadMembersSetupCard();
+  }catch(e){
+    showToast('Bootstrap failed: '+(e.message||'unknown error'),3000);
+    if(btn) btn.disabled=false;
   }
 }
 
