@@ -2588,7 +2588,7 @@ function startGatewaySSE(){
                     if (prev > 0 && !_isCliImportRefreshPrefixMatch(S.messages, next)) return;
                     S.messages = next;
                     if(S.messages.length !== prev){
-                      renderMessages();
+                      renderMessages({preserveScroll:true});
                       if(typeof highlightCode==='function') highlightCode();
                     }
                   }
@@ -3692,8 +3692,9 @@ function renderSessionListFromCache(){
     const titleMatched=Boolean(searchQueryRaw&&displayTitle.toLowerCase().includes(searchQueryRaw.toLowerCase()));
     if(titleMatched) _appendHighlightedText(title,displayTitle,searchQueryRaw,'session-search-hit');
     else title.textContent=displayTitle;
-    title.title=readOnly?'Read-only imported session — view only':(
-      'Double-click to rename  ·  Click to open  ·  Right-click for options');
+    title.title=readOnly
+      ? (typeof t==='function'?t('session_readonly_title_hint',displayTitle):'Read-only imported session — '+displayTitle)
+      : ('Double-click to rename  ·  Click to open  ·  Right-click for options');
     const tsMs=_sessionTimestampMs(s);
     const ts=document.createElement('span');
     // Attention badge: highlight sessions with pending approvals or clarify prompts
@@ -3731,7 +3732,9 @@ function renderSessionListFromCache(){
       segmentCountEl.className='session-lineage-count'+(canExpandLineageSegments?' expandable':'');
       const segmentLabel=t('session_meta_segments', segmentCount);
       segmentCountEl.textContent=segmentLabel;
-      segmentCountEl.title=segmentLabel;
+      segmentCountEl.title=(typeof t==='function'
+        ?(canExpandLineageSegments?t('session_lineage_toggle_hint',segmentLabel):t('session_lineage_static_hint',segmentLabel))
+        :segmentLabel);
       if(canExpandLineageSegments){
         segmentCountEl.setAttribute('role','button');
         segmentCountEl.setAttribute('tabindex','0');
@@ -3760,7 +3763,7 @@ function renderSessionListFromCache(){
       childCountEl.className='session-child-count';
       const childLabel=t('session_meta_children', childCount);
       childCountEl.textContent=childLabel;
-      childCountEl.title=childLabel;
+      childCountEl.title=(typeof t==='function'?t('session_child_toggle_hint',childLabel):childLabel);
       ['pointerdown','pointerup','click'].forEach(ev=>childCountEl.addEventListener(ev,e=>e.stopPropagation()));
       childCountEl.onclick=(e)=>{
         e.stopPropagation();

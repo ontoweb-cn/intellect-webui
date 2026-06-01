@@ -37,8 +37,14 @@ def _intellect_home_has_webui_state(base: Path) -> bool:
     Used only on Windows to detect a pre-migration install at the legacy
     ``%USERPROFILE%\\.intellect`` location so we don't strand the user's existing
     sessions/pins/settings if the default moves to ``%LOCALAPPDATA%\\intellect``
-    (#2905).  We treat the home as "real" if any of the durable WebUI/agent
-    artifacts exist under it.  Cheap stat-only checks; never raises.
+    (#2905).  We treat the home as "real" if any of the durable WebUI artifacts
+    exist under it — specifically webui/ state, NOT agent-owned files like
+    ``config.yaml`` / ``auth.json``.  The agent has defaulted to
+    ``%LOCALAPPDATA%\\intellect`` on Windows, so a long-time agent user who never
+    ran WebUI at the legacy location would have a stray ``auth.json`` there —
+    keying on that would wrongly divert a *fresh* WebUI install to the legacy dir.
+    Only ``webui/`` state is what actually gets stranded by the move, so it is
+    the correct and narrow signal.  Cheap stat-only checks; never raises.
     """
     try:
         if not base.is_dir():
@@ -47,8 +53,6 @@ def _intellect_home_has_webui_state(base: Path) -> bool:
             base / "webui" / "sessions",        # WebUI session store
             base / "webui" / "settings.json",   # WebUI UI settings + pins
             base / "webui",                     # WebUI state dir at all
-            base / "config.yaml",               # agent config
-            base / "auth.json",                 # agent credentials
         )
         return any(m.exists() for m in markers)
     except OSError:

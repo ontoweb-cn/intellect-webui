@@ -13,6 +13,15 @@ def _fake_git_for_release_fetch_failure(args, cwd, timeout=10):
         return 'v0.51.103', True
     if args == ['remote', 'get-url', 'origin']:
         return 'https://gitee.com/ontoweb/intellect-webui.git', True
+    if args[:2] == ['merge-base', '--is-ancestor']:
+        ancestor, descendant = args[2], args[3]
+        # v0.51.106 is NOT an ancestor of HEAD (it's newer)
+        if ancestor == 'v0.51.106' and descendant == 'HEAD':
+            return '', False
+        # HEAD IS an ancestor of v0.51.106 (can fast-forward)
+        if ancestor == 'HEAD' and descendant == 'v0.51.106':
+            return '', True
+        return '', False
     raise AssertionError(f'unexpected git args: {args!r}')
 
 
@@ -578,6 +587,15 @@ def test_select_apply_compare_ref_case_d_older_tag_with_commits_and_newer_tag_ex
         if args == ['describe', '--tags', '--always']:
             # HEAD has 3 commits past v2026.5.10
             return 'v2026.5.10-3-gabcdef12', True
+        if args[:2] == ['merge-base', '--is-ancestor']:
+            ancestor, descendant = args[2], args[3]
+            # v2026.5.16 is NOT an ancestor of HEAD (it's a newer tag)
+            if ancestor == 'v2026.5.16' and descendant == 'HEAD':
+                return '', False
+            # HEAD IS an ancestor of v2026.5.16 (can fast-forward)
+            if ancestor == 'HEAD' and descendant == 'v2026.5.16':
+                return '', True
+            return '', False
         if args == ['rev-parse', '--abbrev-ref', '@{upstream}']:
             return 'origin/main', True
         return '', True
@@ -592,4 +610,29 @@ def test_select_apply_compare_ref_case_d_older_tag_with_commits_and_newer_tag_ex
         'should advance to the newer tag, not silently fall through to '
         'origin/<branch>. Regression for Opus-flagged drift in #2855.'
     )
+
+
+def test_run_git_uses_utf8_replacement_for_windows_console_output(tmp_path):
+    """Git output can contain Unicode even when Windows' active code page cannot."""
+    with patch('subprocess.run') as mock_run:
+        mock_run.return_value = MagicMock(returncode=0, stdout='v0.51.184\n', stderr=None)
+
+        out, ok = updates._run_git(['describe', '--tags'], tmp_path)
+
+    assert ok is True
+    assert out == 'v0.51.184'
+    kwargs = mock_run.call_args.kwargs
+    assert kwargs['encoding'] == 'utf-8'
+    assert kwargs['errors'] == 'replace'
+
+
+def test_run_git_handles_missing_stdout_after_decode_thread_failure(tmp_path):
+    """A subprocess reader failure must not make version detection crash on import."""
+    with patch('subprocess.run') as mock_run:
+        mock_run.return_value = MagicMock(returncode=0, stdout=None, stderr=None)
+
+        out, ok = updates._run_git(['diff', '--binary', 'HEAD', '--'], tmp_path)
+
+    assert ok is True
+    assert out == ''
 
