@@ -7782,7 +7782,12 @@ async function handleConfigToggleClick(el,id){
     });
     if(!ok) return;
   }
-  // Optimistic UI feedback
+  // Turning members ON: delegate to bootstrap flow (don't set config yet)
+  if(id==='toggleMembersEnabled'&&next){
+    await handleMembersBootstrap();
+    return;
+  }
+  // Teams/Projects toggle, or members OFF: write config immediately
   el.classList.toggle('on',next);
   el.setAttribute('aria-checked',String(next));
   try{

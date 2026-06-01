@@ -6647,10 +6647,6 @@ def handle_post(handler, parsed) -> bool:
         if not is_loopback_client(handler):
             return bad(handler, "Bootstrap requires localhost access", 403)
         from api.members import _load_config, _store, _validate_display_name
-        from agent.membership import is_members_enabled
-        config = _load_config()
-        if not is_members_enabled(config):
-            return bad(handler, "Enable members.enabled first", 400)
         admin_login = str(body.get("admin_login") or "").strip()
         password = str(body.get("password") or "")
         if not admin_login:
@@ -6677,6 +6673,11 @@ def handle_post(handler, parsed) -> bool:
             store.set_member_role(mid, "owner")
             # Set password for login
             store.set_member_password(mid, password)
+            # Bootstrap complete — enable multi-user mode
+            from intellect_cli.config import set_config_value
+            set_config_value("members.enabled", "true")
+            from api.config import reload_config
+            reload_config()
         except ValueError as exc:
             return bad(handler, str(exc), 400)
         finally:
