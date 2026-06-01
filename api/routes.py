@@ -6657,9 +6657,18 @@ def handle_post(handler, parsed) -> bool:
             return bad(handler, str(exc), 400)
         if len(password) < 8:
             return bad(handler, "Password must be at least 8 characters", 400)
+        # Temporarily enable members so create_member() works, then
+        # make it permanent only after all steps succeed.
+        from intellect_cli.config import set_config_value
+        set_config_value("members.enabled", "true")
+        from api.config import reload_config
+        reload_config()
         store = _store()
         try:
             if store.get_member_by_login(admin_login):
+                # Rollback: disable members since the login is taken
+                set_config_value("members.enabled", "false")
+                reload_config()
                 return bad(handler, f"Member {admin_login!r} already exists", 409)
             # Create the operator's member account
             mid = store.create_member(
@@ -6668,19 +6677,19 @@ def handle_post(handler, parsed) -> bool:
                 platform="webui",
             )
             if not mid:
+                # Rollback
+                set_config_value("members.enabled", "false")
+                reload_config()
                 return bad(handler, "Failed to create member", 500)
             # First member becomes owner
             store.set_member_role(mid, "owner")
             # Set password for login
             store.set_member_password(mid, password)
-            # Bootstrap complete — enable multi-user mode
-            from intellect_cli.config import set_config_value
-            set_config_value("members.enabled", "true")
+            # All steps succeeded — make config permanent
             if body.get("teams_enabled"):
                 set_config_value("members.teams.enabled", "true")
             if body.get("projects_enabled"):
                 set_config_value("members.projects.enabled", "true")
-            from api.config import reload_config
             reload_config()
         except ValueError as exc:
             return bad(handler, str(exc), 400)
