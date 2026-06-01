@@ -7704,7 +7704,7 @@ function renderMembersSetupCard(card,s){
       <div style="display:flex;align-items:center;justify-content:space-between">
         <div>
           <label style="font-weight:500">${esc(t('members_bootstrap_label')||'Bootstrap')}</label>
-          <div style="font-size:11px;color:var(--muted);margin-top:2px">${esc(t('members_bootstrap_desc')||'Create default member, team, and project')}</div>
+          <div style="font-size:11px;color:var(--muted);margin-top:2px">${esc(t('members_bootstrap_desc')||'Create your admin account')}</div>
         </div>
         <button class="btn btn-sm" id="btnMembersBootstrap" onclick="handleMembersBootstrap()">${esc(t('members_bootstrap_btn')||'Run')}</button>
       </div></div>`;
@@ -7794,7 +7794,7 @@ async function handleMembersBootstrap(){
   var runLabel=esc(t('members_bootstrap_btn')||'Run');
   var cancelLabel=esc(t('cancel')||'Cancel');
   card.innerHTML='<div style="display:flex;flex-direction:column;gap:10px;padding:12px;border:1px solid var(--border2);border-radius:8px;background:var(--code-bg)">'
-    +'<div style="font-weight:600;font-size:13px">'+esc(t('members_bootstrap_dialog_title')||'Create Admin Member')+'</div>'
+    +'<div style="font-weight:600;font-size:13px">'+esc(t('members_bootstrap_dialog_title')||'Create Admin Account')+'</div>'
     +'<input id="bsMemberId" type="text" placeholder="'+idPH+'" autocomplete="off" spellcheck="false" style="padding:8px;border:1px solid var(--border2);border-radius:6px;background:var(--sidebar);color:var(--text);font-size:13px">'
     +'<input id="bsPassword" type="password" placeholder="'+pwPH+'" autocomplete="new-password" style="padding:8px;border:1px solid var(--border2);border-radius:6px;background:var(--sidebar);color:var(--text);font-size:13px">'
     +'<input id="bsPasswordConfirm" type="password" placeholder="'+pw2PH+'" autocomplete="new-password" style="padding:8px;border:1px solid var(--border2);border-radius:6px;background:var(--sidebar);color:var(--text);font-size:13px">'
@@ -7816,8 +7816,8 @@ async function handleMembersBootstrap(){
     if(!pw||pw.length<8){if(errEl){errEl.textContent=t('members_bootstrap_pw_short')||'Password must be at least 8 characters';errEl.style.display='';}runBtn.disabled=false;cancelBtn.disabled=false;return;}
     if(pw!==pw2){if(errEl){errEl.textContent=t('members_bootstrap_pw_mismatch')||'Passwords do not match';errEl.style.display='';}runBtn.disabled=false;cancelBtn.disabled=false;return;}
     try{
-      var res=await api('/api/members/bootstrap',{method:'POST',body:JSON.stringify({admin_login:mid,password:pw,password_confirm:pw2})});
-      showToast((t('members_bootstrap_ok')||'Bootstrap complete')+': '+esc(res.member_id||'ok'),3000);
+      var res=await api('/api/members/bootstrap',{method:'POST',body:JSON.stringify({admin_login:mid,password:pw})});
+      showToast((t('members_bootstrap_ok')||'Admin account created')+' — '+esc(res.display_name||res.member_id||'ok'),3000);
       loadMembersSetupCard();
     }catch(e){
       if(errEl){errEl.textContent='Bootstrap failed: '+(e.message||'unknown error');errEl.style.display='';}
