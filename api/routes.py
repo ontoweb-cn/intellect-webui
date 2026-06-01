@@ -6641,62 +6641,6 @@ def handle_post(handler, parsed) -> bool:
         reload_config()
         return j(handler, {"ok": True, "key": key, "value": value})
 
-    # ── Members Bootstrap (POST) ──
-    if parsed.path == "/api/members/bootstrap":
-        from api.auth import is_loopback_client
-        if not is_loopback_client(handler):
-            return bad(handler, "Bootstrap requires localhost access", 403)
-        from api.members import _load_config, _store, _validate_display_name
-        admin_login = str(body.get("admin_login") or "").strip()
-        password = str(body.get("password") or "")
-        if not admin_login:
-            return bad(handler, "admin_login is required", 400)
-        try:
-            _validate_display_name(admin_login)
-        except ValueError as exc:
-            return bad(handler, str(exc), 400)
-        if len(password) < 8:
-            return bad(handler, "Password must be at least 8 characters", 400)
-        # Temporarily enable members so create_member() works, then
-        # make it permanent only after all steps succeed.
-        from intellect_cli.config import set_config_value
-        set_config_value("members.enabled", "true")
-        from api.config import reload_config
-        reload_config()
-        store = _store()
-        try:
-            if store.get_member_by_login(admin_login):
-                # Rollback: disable members since the login is taken
-                set_config_value("members.enabled", "false")
-                reload_config()
-                return bad(handler, f"Member {admin_login!r} already exists", 409)
-            # Create the operator's member account
-            mid = store.create_member(
-                display_name=admin_login,
-                login_name=admin_login,
-                platform="webui",
-            )
-            if not mid:
-                # Rollback
-                set_config_value("members.enabled", "false")
-                reload_config()
-                return bad(handler, "Failed to create member", 500)
-            # First member becomes owner
-            store.set_member_role(mid, "owner")
-            # Set password for login
-            store.set_member_password(mid, password)
-            # All steps succeeded — make config permanent
-            if body.get("teams_enabled"):
-                set_config_value("members.teams.enabled", "true")
-            if body.get("projects_enabled"):
-                set_config_value("members.projects.enabled", "true")
-            reload_config()
-        except ValueError as exc:
-            return bad(handler, str(exc), 400)
-        finally:
-            store.close()
-        return j(handler, {"ok": True, "member_id": mid, "display_name": admin_login})
-
     if parsed.path == "/api/onboarding/oauth/start":
         from api.auth import is_auth_enabled
         import os as _os

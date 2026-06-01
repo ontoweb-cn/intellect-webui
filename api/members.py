@@ -1082,6 +1082,53 @@ def handle_delete(handler, parsed) -> bool:
                 handler, parsed, lambda h, p, a: _delete_token(h, p, a, token_id)
             )
 
+    if path == "/api/members/bootstrap":
+        from api.auth import is_loopback_client
+        if not is_loopback_client(handler):
+            return bad(handler, "Bootstrap requires localhost access", 403)
+        admin_login = str(body.get("admin_login") or "").strip()
+        password = str(body.get("password") or "")
+        if not admin_login:
+            return bad(handler, "admin_login is required", 400)
+        try:
+            _validate_display_name(admin_login)
+        except ValueError as exc:
+            return bad(handler, str(exc), 400)
+        if len(password) < 8:
+            return bad(handler, "Password must be at least 8 characters", 400)
+        # Enable members so create_member() works, revert on failure
+        from intellect_cli.config import set_config_value
+        set_config_value("members.enabled", "true")
+        from api.config import reload_config
+        reload_config()
+        store = _store()
+        try:
+            if store.get_member_by_login(admin_login):
+                set_config_value("members.enabled", "false")
+                reload_config()
+                return bad(handler, f"Member {admin_login!r} already exists", 409)
+            mid = store.create_member(
+                display_name=admin_login,
+                login_name=admin_login,
+                platform="webui",
+            )
+            if not mid:
+                set_config_value("members.enabled", "false")
+                reload_config()
+                return bad(handler, "Failed to create member", 500)
+            store.set_member_role(mid, "owner")
+            store.set_member_password(mid, password)
+            if body.get("teams_enabled"):
+                set_config_value("members.teams.enabled", "true")
+            if body.get("projects_enabled"):
+                set_config_value("members.projects.enabled", "true")
+            reload_config()
+        except ValueError as exc:
+            return bad(handler, str(exc), 400)
+        finally:
+            store.close()
+        return j_with_cookies(handler, {"ok": True, "member_id": mid, "display_name": admin_login})
+
     return False
 
 
