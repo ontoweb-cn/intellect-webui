@@ -7679,12 +7679,19 @@ function renderMembersSetupCard(card,s){
   const projectsOn=s.projects_enabled===true;
   const actor=s.actor_member_id||'';
   var html='';
-  // Toggle: Multi-User
-  html+=_buildConfigToggleRow({
-    id:'toggleMembersEnabled', on:enabled,
-    label:t('members_toggle_label')||'Multi-User Mode',
-    desc:t('members_toggle_desc')||'Enable multi-user membership system'
-  });
+  // Toggle: Multi-User (requires webui password in single-user mode)
+  if(!enabled&&!s.webui_auth_enabled){
+    html+=`<div class="settings-field" style="margin-bottom:8px;border-left:3px solid var(--amber,#f59e0b);padding-left:12px">
+      <label style="font-weight:500;color:var(--amber,#f59e0b)">${esc(t('members_toggle_locked_title')||'Multi-User Unavailable')}</label>
+      <div style="font-size:11px;color:var(--muted);margin-top:4px">${esc(t('members_toggle_locked_desc')||'Set a WebUI admin password first before enabling multi-user mode. Go to Settings → Preferences → Password.')}</div>
+    </div>`;
+  }else{
+    html+=_buildConfigToggleRow({
+      id:'toggleMembersEnabled', on:enabled,
+      label:t('members_toggle_label')||'Multi-User Mode',
+      desc:t('members_toggle_desc')||'Enable multi-user membership system'
+    });
+  }
   // Toggle: Teams + Projects (only when members on)
   if(enabled){
     html+=_buildConfigToggleRow({

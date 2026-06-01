@@ -829,6 +829,8 @@ def get_status(handler, parsed) -> dict[str, Any]:
     enabled = is_members_enabled(config)
     teams = is_teams_enabled(config)
     actor = resolve_member_id(handler, parsed) if enabled else None
+    from api.auth import is_auth_enabled
+
     payload: dict[str, Any] = {
         "enabled": enabled,
         "teams_enabled": teams,
@@ -837,6 +839,7 @@ def get_status(handler, parsed) -> dict[str, Any]:
         "actor_member_id": actor,
         "active_team_id": resolve_team_id(handler, parsed, member_id=actor) if actor else None,
         "agent_available": agent_membership_available(),
+        "webui_auth_enabled": is_auth_enabled(),
     }
     if enabled:
         store = _store()
@@ -881,6 +884,7 @@ def handle_get(handler, parsed) -> bool:
         return False
     if not agent_membership_available():
         if parsed.path == "/api/members/status":
+            from api.auth import is_auth_enabled
             json_response(
                 handler,
                 {
@@ -892,6 +896,7 @@ def handle_get(handler, parsed) -> bool:
                     "active_team_id": None,
                     "agent_available": False,
                     "bootstrap_complete": False,
+                    "webui_auth_enabled": is_auth_enabled(),
                 },
             )
             return True
