@@ -1278,6 +1278,7 @@ def _csrf_exempt_path(path: str) -> bool:
     """Paths that cannot or must not carry a session CSRF token."""
     return path in {
         "/api/auth/login",
+        "/api/auth/logout",
         "/api/auth/passkey/options",
         "/api/auth/passkey/login",
         "/api/csp-report",
