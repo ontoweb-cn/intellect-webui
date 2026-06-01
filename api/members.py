@@ -14,10 +14,36 @@ import logging
 import os
 import re
 import threading
+import time
 from types import SimpleNamespace
 from typing import Any, Optional
 
 _MIN_PASSWORD_LENGTH = 8
+
+# ── member_id cache (TTL 60s) ───────────────────────────────────────────────
+_member_id_cache: dict[str, tuple[str, float]] = {}  # raw_cookie → (hex_id, expiry)
+
+
+def _resolve_or_create_member(store, display_name: str) -> str:
+    """Find or create a member by display_name (used as login_name).
+
+    Returns the agent-generated hex member_id.
+    Raises ValueError if display_name is invalid or member is disabled.
+    """
+    _validate_display_name(display_name)
+    row = store.get_member_by_login(display_name)
+    if row:
+        if row.get("enabled") != 1:
+            raise ValueError(f"Member {display_name!r} is not active")
+        return row["id"]
+    mid = store.create_member(
+        display_name=display_name,
+        login_name=display_name,
+        platform="webui",
+    )
+    if not mid:
+        raise ValueError("Failed to create member")
+    return mid
 
 
 def _validate_display_name(raw: str) -> str:
@@ -29,7 +55,7 @@ def _validate_display_name(raw: str) -> str:
         raise ValueError("display_name must not be blank")
     if len(v) > 128:
         raise ValueError("display_name too long (max 128 characters)")
-    if not re.match(r'^[\w\s.\-@+\'()一-鿿぀-ゟ゠-ヿ가-힯]{1,128}$', v):
+    if not re.match(r'^[\w\s.\-@+\'()ऀ-ॿ฀-๿‘’·一-鿿぀-ゟ゠-ヿ가-힯]{1,128}$', v):
         raise ValueError("display_name contains invalid characters")
     return v
 from urllib.parse import parse_qs, urlparse
@@ -382,24 +408,31 @@ def resolve_member_id(handler, parsed) -> Optional[str]:
 
     cookie = req.cookies.get(member_cookie_name(), "").strip()
     if cookie:
+        now = time.time()
+        cached = _member_id_cache.get(cookie)
+        if cached is not None and cached[1] > now:
+            return cached[0] if cached[0] != "__none__" else None
+        mid = None
         try:
             mid = validate_member_id(cookie)
         except ValueError:
             pass
-        else:
-            # Verify the id exists in the DB. If cookie contains an old-style
-            # slug (display_name used as member_id), fall back to login_name.
+        if mid:
             store = _store()
             try:
                 row = store.get_member(mid)
                 if row and row.get("enabled") == 1:
+                    _member_id_cache[cookie] = (mid, now + 60)
                     return mid
                 # Fallback: cookie value might be a login_name (old slug)
                 row = store.get_member_by_login(mid)
                 if row and row.get("enabled") == 1:
-                    return row["id"]
+                    result = row["id"]
+                    _member_id_cache[cookie] = (result, now + 60)
+                    return result
             finally:
                 store.close()
+        _member_id_cache[cookie] = ("__none__", now + 60)
     # Do not fall back to read_dashboard_session() here. That file is a single
     # global slot (last localhost picker / OAuth login) and breaks per-request
     # member isolation when multiple clients or sequential test logins share one
@@ -1174,27 +1207,11 @@ def _post_session(handler, parsed, body: dict[str, Any]) -> bool:
     display_name = str(body.get("member_id") or body.get("display_name") or "").strip()
     if not display_name:
         return bad(handler, "member_id or display_name required", 400)
-    try:
-        _validate_display_name(display_name)
-    except ValueError as exc:
-        return bad(handler, str(exc), 400)
     store = _store()
     try:
-        # Try to find existing member by login_name (display_name used as login)
-        row = store.get_member_by_login(display_name)
-        if row:
-            mid = row["id"]
-            if row.get("enabled") != 1:
-                return bad(handler, f"Member {display_name!r} is not active", 403)
-        else:
-            # Create new member — agent generates hex member_id
-            mid = store.create_member(
-                display_name=display_name,
-                login_name=display_name,
-                platform="webui",
-            )
-            if not mid:
-                return bad(handler, "Failed to create member", 500)
+        mid = _resolve_or_create_member(store, display_name)
+    except ValueError as exc:
+        return bad(handler, str(exc), 400)
     finally:
         store.close()
     oauth_cfg = {}
@@ -1297,10 +1314,11 @@ def _post_register_pending(handler, body: dict[str, Any]) -> bool:
         return bad(handler, err or "Invalid registration fields")
     store = _store()
     try:
+        pw_hash, pw_salt = hash_password(fields["password"])
         token = store.create_registration_pending(
             member_id=fields["member_id"],
             display_name=fields["display_name"],
-            password_hash=hash_password(fields["password"]),
+            password_hash=pw_hash,
         )
     except ValueError as exc:
         return bad(handler, str(exc))
@@ -1462,19 +1480,24 @@ def _post_member_login(handler, body: dict[str, Any]) -> bool:
     client_ip = handler.client_address[0]
     if not _check_login_rate(client_ip):
         return bad(handler, "Too many attempts. Try again in a minute.", status=429)
-    try:
-        mid = validate_member_id(member_id_raw)
-    except ValueError as exc:
-        return bad(handler, str(exc))
     store = _store()
     try:
-        row = store.get_member(mid)
-        # Fallback: user may have entered their login_name (display_name)
+        row = None
+        # Step 1: try login_name (display_name) first — accepts any format
+        row = store.get_member_by_login(member_id_raw)
+        if row:
+            mid = row["id"]
+        else:
+            # Step 2: try as member_id (hex or slug)
+            try:
+                mid = validate_member_id(member_id_raw)
+            except ValueError as exc:
+                return bad(handler, f"Invalid member id: {exc}")
+            row = store.get_member(mid)
         if not row:
-            row = store.get_member_by_login(member_id_raw)
-            if row:
-                mid = row["id"]
-        if row and row.get("status") == "invited":
+            _record_login_attempt(client_ip)
+            return bad(handler, "Invalid member id or password", status=401)
+        if row.get("enabled") != 1:
             _record_login_attempt(client_ip)
             json_response(
                 handler,

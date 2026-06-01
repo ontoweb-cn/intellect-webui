@@ -7143,25 +7143,13 @@ def handle_post(handler, parsed) -> bool:
                 if not is_loopback_client(handler):
                     return bad(handler, "Local member login is only available on localhost", status=403)
                 display_name = member_id_raw  # field named "member_id" for backward compat
-                from api.members import _store
+                from api.members import _resolve_or_create_member, _store
 
                 store = _store()
                 try:
-                    # Try to find existing member by login_name
-                    row = store.get_member_by_login(display_name)
-                    if row:
-                        mid = row["id"]
-                        if row.get("status") != "active":
-                            return bad(handler, f"Member {display_name!r} is not active")
-                    else:
-                        # Create new member — agent generates hex member_id
-                        mid = store.create_member(
-                            display_name=display_name,
-                            login_name=display_name,
-                            platform="webui",
-                        )
-                        if not mid:
-                            return bad(handler, "Failed to create member", 500)
+                    mid = _resolve_or_create_member(store, display_name)
+                except ValueError as exc:
+                    return bad(handler, str(exc), 400)
                 finally:
                     store.close()
                 j_with_cookies(
@@ -7192,25 +7180,13 @@ def handle_post(handler, parsed) -> bool:
             if not is_loopback_client(handler):
                 return bad(handler, "Local member login is only available on localhost", status=403)
             display_name = member_id_raw  # field named "member_id" for backward compat
-            from api.members import _store
+            from api.members import _resolve_or_create_member, _store
 
             store = _store()
             try:
-                # Try to find existing member by login_name
-                row = store.get_member_by_login(display_name)
-                if row:
-                    mid = row["id"]
-                    if row.get("status") != "active":
-                        return bad(handler, f"Member {display_name!r} is not active")
-                else:
-                    # Create new member — agent generates hex member_id
-                    mid = store.create_member(
-                        display_name=display_name,
-                        login_name=display_name,
-                        platform="webui",
-                    )
-                    if not mid:
-                        return bad(handler, "Failed to create member", 500)
+                mid = _resolve_or_create_member(store, display_name)
+            except ValueError as exc:
+                return bad(handler, str(exc), 400)
             finally:
                 store.close()
             cookies.extend(member_session_cookie_lines(mid))

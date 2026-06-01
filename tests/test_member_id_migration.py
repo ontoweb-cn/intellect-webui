@@ -97,19 +97,26 @@ class TestResolveMemberIdFallback:
             # Can't easily test without full DB setup — skip for now
             pass
 
-    def test__post_session_uses_create_member_with_display_name(self):
-        """_post_session should pass display_name and login_name to create_member."""
-        # Verify the code pattern is correct by static analysis
+    def test__post_session_uses_resolve_or_create_member(self):
+        """_post_session should delegate to _resolve_or_create_member."""
         import inspect
         from api.members import _post_session
 
         src = inspect.getsource(_post_session)
+        assert "_resolve_or_create_member" in src
         assert "display_name" in src
+        # The old pattern "create_member(mid" should not exist
+        assert "create_member(mid" not in src
+
+    def test__resolve_or_create_member_has_create_member_call(self):
+        """_resolve_or_create_member should contain the create_member call."""
+        import inspect
+        from api.members import _resolve_or_create_member
+
+        src = inspect.getsource(_resolve_or_create_member)
         assert "create_member(" in src
         assert "login_name" in src
-        assert "platform" in src
-        # The old pattern "create_member(mid, status=" should not exist
-        assert "create_member(mid" not in src
+        assert "display_name" in src
 
 
 # ── Acceptance: validate_member_id exists in agent ──────────────────────────
