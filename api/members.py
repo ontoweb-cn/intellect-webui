@@ -1096,7 +1096,7 @@ def handle_delete(handler, parsed) -> bool:
             return bad(handler, str(exc), 400)
         if len(password) < 8:
             return bad(handler, "Password must be at least 8 characters", 400)
-        # Enable members so create_member() works, revert on failure
+        # Enable members so create_member() works, revert on any failure
         from intellect_cli.config import set_config_value
         set_config_value("members.enabled", "true")
         from api.config import reload_config
@@ -1104,18 +1104,14 @@ def handle_delete(handler, parsed) -> bool:
         store = _store()
         try:
             if store.get_member_by_login(admin_login):
-                set_config_value("members.enabled", "false")
-                reload_config()
-                return bad(handler, f"Member {admin_login!r} already exists", 409)
+                raise ValueError(f"Member {admin_login!r} already exists")
             mid = store.create_member(
                 display_name=admin_login,
                 login_name=admin_login,
                 platform="webui",
             )
             if not mid:
-                set_config_value("members.enabled", "false")
-                reload_config()
-                return bad(handler, "Failed to create member", 500)
+                raise RuntimeError("Failed to create member")
             store.set_member_role(mid, "owner")
             store.set_member_password(mid, password)
             if body.get("teams_enabled"):
@@ -1123,8 +1119,11 @@ def handle_delete(handler, parsed) -> bool:
             if body.get("projects_enabled"):
                 set_config_value("members.projects.enabled", "true")
             reload_config()
-        except ValueError as exc:
-            return bad(handler, str(exc), 400)
+        except Exception as exc:
+            # Rollback on any failure — keep the system consistent
+            set_config_value("members.enabled", "false")
+            reload_config()
+            return bad(handler, str(exc), 400 if isinstance(exc, ValueError) else 500)
         finally:
             store.close()
         return j_with_cookies(handler, {"ok": True, "member_id": mid, "display_name": admin_login})
