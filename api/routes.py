@@ -6639,22 +6639,44 @@ def handle_post(handler, parsed) -> bool:
 
     # ── Members Bootstrap (POST) ──
     if parsed.path == "/api/members/bootstrap":
-        from api.members import _load_config, _store
+        from api.members import _load_config, _store, _validate_display_name
         from agent.membership import is_members_enabled, is_teams_enabled, is_projects_enabled
         config = _load_config()
         if not is_members_enabled(config):
             return bad(handler, "Enable members.enabled first", 400)
-        admin_login = str(body.get("admin_login") or "admin").strip()
+        admin_login = str(body.get("admin_login") or "").strip()
+        password = str(body.get("password") or "")
+        password_confirm = str(body.get("password_confirm") or "")
+        if not admin_login:
+            return bad(handler, "admin_login is required", 400)
+        try:
+            _validate_display_name(admin_login)
+        except ValueError as exc:
+            return bad(handler, str(exc), 400)
+        if len(password) < 8:
+            return bad(handler, "Password must be at least 8 characters", 400)
+        if password != password_confirm:
+            return bad(handler, "Passwords do not match", 400)
         team_slug = str(body.get("team") or "default").strip()
         project_slug = str(body.get("project") or "default").strip()
         store = _store()
         try:
-            from api.members import _resolve_or_create_member
-            mid = _resolve_or_create_member(store, admin_login)
-            # First member becomes owner (mirrors CLI bootstrap logic)
-            existing = store.list_members(enabled_only=False)
-            if len(existing) <= 1:
-                store.set_member_role(mid, "owner")
+            # Check admin_login not already taken
+            if store.get_member_by_login(admin_login):
+                return bad(handler, f"Member {admin_login!r} already exists", 409)
+            # Create the operator's member account
+            mid = store.create_member(
+                display_name=admin_login,
+                login_name=admin_login,
+                platform="webui",
+            )
+            if not mid:
+                return bad(handler, "Failed to create member", 500)
+            # This is the first member — make them owner
+            store.set_member_role(mid, "owner")
+            # Set password
+            store.set_member_password(mid, password)
+            # Create default team/project
             tid = None
             if is_teams_enabled(config):
                 tid = store.create_team(team_slug, team_slug, created_by=mid)

@@ -7785,16 +7785,45 @@ async function handleConfigToggleClick(el,id){
 }
 
 async function handleMembersBootstrap(){
-  var btn=$('btnMembersBootstrap');
-  if(btn) btn.disabled=true;
-  try{
-    var res=await api('/api/members/bootstrap',{method:'POST',body:'{}'});
-    showToast((t('members_bootstrap_ok')||'Bootstrap complete')+': '+esc(res.member_id||'ok'),3000);
-    loadMembersSetupCard();
-  }catch(e){
-    showToast('Bootstrap failed: '+(e.message||'unknown error'),3000);
-    if(btn) btn.disabled=false;
-  }
+  var card=$('membersSetupCard');
+  if(!card) return;
+  // Replace card with inline form
+  var idPH=esc(t('members_bootstrap_id_placeholder')||'Member ID (e.g. admin)');
+  var pwPH=esc(t('members_bootstrap_pw_placeholder')||'Password');
+  var pw2PH=esc(t('members_bootstrap_pw_confirm_placeholder')||'Confirm password');
+  var runLabel=esc(t('members_bootstrap_btn')||'Run');
+  var cancelLabel=esc(t('cancel')||'Cancel');
+  card.innerHTML='<div style="display:flex;flex-direction:column;gap:10px;padding:12px;border:1px solid var(--border2);border-radius:8px;background:var(--code-bg)">'
+    +'<div style="font-weight:600;font-size:13px">'+esc(t('members_bootstrap_dialog_title')||'Create Admin Member')+'</div>'
+    +'<input id="bsMemberId" type="text" placeholder="'+idPH+'" autocomplete="off" spellcheck="false" style="padding:8px;border:1px solid var(--border2);border-radius:6px;background:var(--sidebar);color:var(--text);font-size:13px">'
+    +'<input id="bsPassword" type="password" placeholder="'+pwPH+'" autocomplete="new-password" style="padding:8px;border:1px solid var(--border2);border-radius:6px;background:var(--sidebar);color:var(--text);font-size:13px">'
+    +'<input id="bsPasswordConfirm" type="password" placeholder="'+pw2PH+'" autocomplete="new-password" style="padding:8px;border:1px solid var(--border2);border-radius:6px;background:var(--sidebar);color:var(--text);font-size:13px">'
+    +'<div id="bsError" style="color:var(--red);font-size:12px;display:none"></div>'
+    +'<div style="display:flex;gap:8px;justify-content:flex-end">'
+    +'<button class="btn btn-sm" id="bsCancelBtn">'+cancelLabel+'</button>'
+    +'<button class="btn btn-sm" id="bsRunBtn" style="background:var(--accent);color:#fff">'+runLabel+'</button>'
+    +'</div></div>';
+  var runBtn=$('bsRunBtn'),cancelBtn=$('bsCancelBtn'),errEl=$('bsError');
+  // Cancel
+  cancelBtn.onclick=function(){loadMembersSetupCard();};
+  // Run
+  runBtn.onclick=async function(){
+    runBtn.disabled=true;cancelBtn.disabled=true;
+    var mid=$('bsMemberId')?$('bsMemberId').value.trim():'';
+    var pw=$('bsPassword')?$('bsPassword').value:'';
+    var pw2=$('bsPasswordConfirm')?$('bsPasswordConfirm').value:'';
+    if(!mid){if(errEl){errEl.textContent=t('members_bootstrap_id_required')||'Member ID is required';errEl.style.display='';}runBtn.disabled=false;cancelBtn.disabled=false;return;}
+    if(!pw||pw.length<8){if(errEl){errEl.textContent=t('members_bootstrap_pw_short')||'Password must be at least 8 characters';errEl.style.display='';}runBtn.disabled=false;cancelBtn.disabled=false;return;}
+    if(pw!==pw2){if(errEl){errEl.textContent=t('members_bootstrap_pw_mismatch')||'Passwords do not match';errEl.style.display='';}runBtn.disabled=false;cancelBtn.disabled=false;return;}
+    try{
+      var res=await api('/api/members/bootstrap',{method:'POST',body:JSON.stringify({admin_login:mid,password:pw,password_confirm:pw2})});
+      showToast((t('members_bootstrap_ok')||'Bootstrap complete')+': '+esc(res.member_id||'ok'),3000);
+      loadMembersSetupCard();
+    }catch(e){
+      if(errEl){errEl.textContent='Bootstrap failed: '+(e.message||'unknown error');errEl.style.display='';}
+      runBtn.disabled=false;cancelBtn.disabled=false;
+    }
+  };
 }
 
 // ── Checkpoints / Rollback ──────────────────────────────────────────────────
