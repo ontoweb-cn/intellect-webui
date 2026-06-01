@@ -7306,11 +7306,11 @@ async function signOut(){
   }catch(e){/* fall through to legacy sign-out */}
   try{
     if(typeof clearChatUiForSignOut==='function') clearChatUiForSignOut();
+  }catch(e){/* ignore */}
+  try{
     await api('/api/auth/logout',{method:'POST',body:'{}'});
-    window.location.replace(new URL('login',document.baseURI||location.href).href);
-  }catch(e){
-    showToast(t('sign_out_failed')+e.message);
-  }
+  }catch(e){/* ignore — redirect regardless */}
+  window.location.replace(new URL('login',document.baseURI||location.href).href);
 }
 
 async function disableAuth(){
@@ -7683,7 +7683,7 @@ function renderMembersSetupCard(card,s){
   if(!enabled&&!s.webui_auth_enabled){
     html+=`<div class="settings-field" style="margin-bottom:8px;border-left:3px solid var(--amber,#f59e0b);padding-left:12px">
       <label style="font-weight:500;color:var(--amber,#f59e0b)">${esc(t('members_toggle_locked_title')||'Multi-User Unavailable')}</label>
-      <div style="font-size:11px;color:var(--muted);margin-top:4px">${esc(t('members_toggle_locked_desc')||'Set a WebUI admin password first before enabling multi-user mode. Go to Settings → Preferences → Password.')}</div>
+      <div style="font-size:11px;color:var(--muted);margin-top:4px">${esc(t('members_toggle_locked_desc')||'Set a WebUI admin password first before enabling multi-user mode. Click your avatar → Set Password.')}</div>
     </div>`;
   }else{
     html+=_buildConfigToggleRow({
