@@ -194,6 +194,9 @@ async function refreshUserProfileChrome() {
 
     const status = typeof fetchMembersStatus === 'function' ? await fetchMembersStatus() : null;
 
+    // Sync sidebar tab visibility based on members mode
+    if (status && typeof _syncMemberTabsVisibility === 'function') _syncMemberTabsVisibility(status);
+
     // When members are enabled but no member session exists, only redirect
     // to member login if the user also lacks a valid webui session.
     const _webuiAuthenticated = !profile || !profile.auth_enabled || profile.logged_in;

@@ -5437,6 +5437,20 @@ function _applyTabVisibility(hidden){
   }
 }
 
+function _syncMemberTabsVisibility(status){
+  // Show/hide Members and Teams sidebar tabs based on multi-user mode
+  var membersOn=!!(status&&status.enabled);
+  var teamsOn=!!(status&&status.teams_enabled);
+  document.querySelectorAll('[data-panel="members"]').forEach(function(el){
+    el.classList.toggle('nav-tab-hidden',!membersOn);
+  });
+  document.querySelectorAll('[data-panel="teams"]').forEach(function(el){
+    el.classList.toggle('nav-tab-hidden',!teamsOn);
+  });
+}
+// Expose for user-profile.js
+if(typeof window!=='undefined') window._syncMemberTabsVisibility=_syncMemberTabsVisibility;
+
 function _renderTabVisibilityChips(){
   var container=$('tabVisibilityChips');
   if(!container)return;
@@ -7673,6 +7687,8 @@ async function loadMembersSetupCard(){
 }
 
 function renderMembersSetupCard(card,s){
+  // Show/hide Members/Teams sidebar tabs
+  _syncMemberTabsVisibility(s);
   if(!s||!s.agent_available){
     card.innerHTML=`<div style="color:var(--muted);font-size:12px">${esc(t('members_setup_unavailable')||'Members API unavailable (intellect-agent required).')}</div>`;
     return;
