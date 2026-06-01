@@ -7658,7 +7658,10 @@ switchSettingsSection=function(name){
   if(name==='system'){loadMcpServers();loadMcpTools();loadGatewayStatus();loadMembersSetupCard();}
 };
 
+var _membersBootstrapActive=false;
+
 async function loadMembersSetupCard(){
+  if(_membersBootstrapActive) return;
   const card=$('membersSetupCard');
   if(!card) return;
   try{
@@ -7805,6 +7808,7 @@ async function handleConfigToggleClick(el,id){
 async function handleMembersBootstrap(){
   var card=$('membersSetupCard');
   if(!card) return;
+  _membersBootstrapActive=true;
   // Replace card with inline form
   var idPH=esc(t('members_bootstrap_id_placeholder')||'Member ID (e.g. admin)');
   var pwPH=esc(t('members_bootstrap_pw_placeholder')||'Password');
@@ -7831,7 +7835,7 @@ async function handleMembersBootstrap(){
     +'</div></div>';
   var runBtn=$('bsRunBtn'),cancelBtn=$('bsCancelBtn'),errEl=$('bsError');
   // Cancel
-  cancelBtn.onclick=function(){loadMembersSetupCard();};
+  cancelBtn.onclick=function(){_membersBootstrapActive=false;loadMembersSetupCard();};
   // Run
   runBtn.onclick=async function(){
     runBtn.disabled=true;cancelBtn.disabled=true;
@@ -7846,6 +7850,7 @@ async function handleMembersBootstrap(){
       var projectsOn=$('bsProjectsToggle')?$('bsProjectsToggle').classList.contains('on'):false;
       var res=await api('/api/members/bootstrap',{method:'POST',body:JSON.stringify({admin_login:mid,password:pw,teams_enabled:teamsOn,projects_enabled:projectsOn})});
       showToast((t('members_bootstrap_ok')||'Admin account created')+' — '+esc(res.display_name||res.member_id||'ok'),3000);
+      _membersBootstrapActive=false;
       loadMembersSetupCard();
     }catch(e){
       if(errEl){errEl.textContent='Bootstrap failed: '+(e.message||'unknown error');errEl.style.display='';}
