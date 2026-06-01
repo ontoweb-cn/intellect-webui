@@ -6676,6 +6676,10 @@ def handle_post(handler, parsed) -> bool:
             # Bootstrap complete — enable multi-user mode
             from intellect_cli.config import set_config_value
             set_config_value("members.enabled", "true")
+            if body.get("teams_enabled"):
+                set_config_value("members.teams.enabled", "true")
+            if body.get("projects_enabled"):
+                set_config_value("members.projects.enabled", "true")
             from api.config import reload_config
             reload_config()
         except ValueError as exc:

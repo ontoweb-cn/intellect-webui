@@ -7813,6 +7813,14 @@ async function handleMembersBootstrap(){
   var cancelLabel=esc(t('cancel')||'Cancel');
   card.innerHTML='<div style="display:flex;flex-direction:column;gap:10px;padding:12px;border:1px solid var(--border2);border-radius:8px;background:var(--code-bg)">'
     +'<div style="font-weight:600;font-size:13px">'+esc(t('members_bootstrap_dialog_title')||'Create Admin Account')+'</div>'
+    +'<div style="display:flex;gap:16px">'
+    +'<label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer">'
+    +'<span class="config-toggle" id="bsTeamsToggle" role="switch" aria-checked="false" onclick="event.stopPropagation();var el=document.getElementById(\'bsTeamsToggle\');var on=!el.classList.contains(\'on\');el.classList.toggle(\'on\',on);el.setAttribute(\'aria-checked\',String(on))"></span>'
+    +esc(t('teams_toggle_label')||'Teams')+'</label>'
+    +'<label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer">'
+    +'<span class="config-toggle" id="bsProjectsToggle" role="switch" aria-checked="false" onclick="event.stopPropagation();var el=document.getElementById(\'bsProjectsToggle\');var on=!el.classList.contains(\'on\');el.classList.toggle(\'on\',on);el.setAttribute(\'aria-checked\',String(on))"></span>'
+    +esc(t('projects_toggle_label')||'Projects')+'</label>'
+    +'</div>'
     +'<input id="bsMemberId" type="text" placeholder="'+idPH+'" autocomplete="off" spellcheck="false" style="padding:8px;border:1px solid var(--border2);border-radius:6px;background:var(--sidebar);color:var(--text);font-size:13px">'
     +'<input id="bsPassword" type="password" placeholder="'+pwPH+'" autocomplete="new-password" style="padding:8px;border:1px solid var(--border2);border-radius:6px;background:var(--sidebar);color:var(--text);font-size:13px">'
     +'<input id="bsPasswordConfirm" type="password" placeholder="'+pw2PH+'" autocomplete="new-password" style="padding:8px;border:1px solid var(--border2);border-radius:6px;background:var(--sidebar);color:var(--text);font-size:13px">'
@@ -7834,7 +7842,9 @@ async function handleMembersBootstrap(){
     if(!pw||pw.length<8){if(errEl){errEl.textContent=t('members_bootstrap_pw_short')||'Password must be at least 8 characters';errEl.style.display='';}runBtn.disabled=false;cancelBtn.disabled=false;return;}
     if(pw!==pw2){if(errEl){errEl.textContent=t('members_bootstrap_pw_mismatch')||'Passwords do not match';errEl.style.display='';}runBtn.disabled=false;cancelBtn.disabled=false;return;}
     try{
-      var res=await api('/api/members/bootstrap',{method:'POST',body:JSON.stringify({admin_login:mid,password:pw})});
+      var teamsOn=$('bsTeamsToggle')?$('bsTeamsToggle').classList.contains('on'):false;
+      var projectsOn=$('bsProjectsToggle')?$('bsProjectsToggle').classList.contains('on'):false;
+      var res=await api('/api/members/bootstrap',{method:'POST',body:JSON.stringify({admin_login:mid,password:pw,teams_enabled:teamsOn,projects_enabled:projectsOn})});
       showToast((t('members_bootstrap_ok')||'Admin account created')+' — '+esc(res.display_name||res.member_id||'ok'),3000);
       loadMembersSetupCard();
     }catch(e){
