@@ -773,16 +773,16 @@ def check_member_access(handler, parsed) -> bool:
 
 
 def _actor_capabilities(store, member_id: str) -> dict[str, bool]:
-    from agent.membership import Action, Resource, authorize
+    from agent.membership import Action, authorize
 
-    profile_admin = authorize(store=store, actor_member_id=member_id, action=Action.MEMBER_INVITE)
+    row = store.get_member(member_id) if member_id else None
+    role = str(row.get("role") or "member") if row else "member"
+    is_admin = authorize(role, Action.MEMBER_INVITE)
     return {
-        "profile_admin": profile_admin,
-        "can_invite": profile_admin,
-        "can_approve_registrations": profile_admin,
-        "can_create_team": authorize(
-            store=store, actor_member_id=member_id, action=Action.TEAM_CREATE
-        ),
+        "profile_admin": is_admin,
+        "can_invite": is_admin,
+        "can_approve_registrations": is_admin,
+        "can_create_team": authorize(role, Action.TEAM_CREATE),
         "can_manage_tokens": True,
     }
 
@@ -802,12 +802,9 @@ def _membership_team_public(row: dict[str, Any], *, actor: str, store) -> dict[s
     tid = validate_team_id(str(row.get("id") or row.get("team_id")))
     role = str(row.get("role") or "member")
     status = str(row.get("membership_status") or row.get("status") or "active")
-    is_team_admin = role == "team_admin" or authorize(
-        store=store,
-        actor_member_id=actor,
-        action=Action.TEAM_APPROVE_JOIN,
-        resource=Resource(scope="team", id=tid),
-    )
+    actor_row = store.get_member(actor) if actor else None
+    actor_role = str(actor_row.get("role") or "member") if actor_row else "member"
+    is_team_admin = role == "team_admin" or authorize(actor_role, Action.TEAM_MEMBER_ADD)
     return {
         "id": tid,
         "display_name": row.get("display_name"),
