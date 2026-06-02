@@ -347,8 +347,10 @@
       <div class="panel-head">
         <span data-i18n="tab_members">Members</span>
       </div>
-      <div class="panel-head-sub" data-i18n="members_panel_desc">People, OAuth identities, API tokens, and teams for this profile.</div>
-      <div style="flex:1;overflow-y:auto;padding:8px" id="membersPanelRoot"><div style="color:var(--muted);font-size:12px" data-i18n="loading">Loading...</div></div>
+      <div style="display:flex;flex:1;min-height:0">
+        <div class="side-menu" id="membersSideMenu"><div style="padding:12px;color:var(--muted);font-size:12px" data-i18n="loading">Loading...</div></div>
+        <div style="flex:1;overflow-y:auto;padding:12px" id="membersContent"><div style="color:var(--muted);font-size:12px" data-i18n="loading">Loading...</div></div>
+      </div>
     </div>
     <!-- Teams panel -->
     <div class="panel-view" id="panelTeams">
