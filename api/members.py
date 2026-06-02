@@ -43,6 +43,8 @@ def _resolve_or_create_member(store, display_name: str) -> str:
     )
     if not mid:
         raise ValueError("Failed to create member")
+    from agent.membership import ensure_member_dirs
+    ensure_member_dirs(mid)
     return mid
 
 
@@ -1210,6 +1212,8 @@ def handle_post(handler, parsed) -> bool:
                 raise RuntimeError("Failed to create member")
             store.set_member_role(mid, "owner")
             store.set_member_password(mid, password)
+            from agent.membership import ensure_member_dirs
+            ensure_member_dirs(mid)
             if body.get("teams_enabled"):
                 set_config_value("members.teams.enabled", "true")
             if body.get("projects_enabled"):
