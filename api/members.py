@@ -787,6 +787,14 @@ def _actor_capabilities(store, member_id: str) -> dict[str, bool]:
     }
 
 
+def _check_member_auth(store, actor, action) -> bool:
+    """Check if *actor* has permission for *action* using agent's authorize()."""
+    from agent.membership import authorize as _authz
+    row = store.get_member(actor) if actor else None
+    role = str(row.get("role") or "member") if row else "member"
+    return _authz(role, action)
+
+
 def _member_public(row: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": row["id"],
@@ -1483,7 +1491,9 @@ def _get_pending_registrations(handler, parsed, actor: str) -> None:
         return
     store = _store()
     try:
-        if not authorize(store=store, actor_member_id=actor, action=Action.MEMBER_INVITE):
+        row = store.get_member(actor) if actor else None
+        role = str(row.get("role") or "member") if row else "member"
+        if not authorize(role, Action.MEMBER_INVITE):
             return bad(handler, "Forbidden", status=403)
         rows = store.list_pending_registrations()
         json_response(
@@ -1511,7 +1521,7 @@ def _post_registration_approve(handler, parsed, actor: str, member_id: str) -> N
         return bad(handler, "Members feature is disabled", status=404)
     store = _store()
     try:
-        if not authorize(store=store, actor_member_id=actor, action=Action.MEMBER_INVITE):
+        if not _check_member_auth(store, actor, Action.MEMBER_INVITE):
             return bad(handler, "Forbidden", status=403)
         store.approve_registration(member_id, approved_by=actor)
     except ValueError as exc:
@@ -1530,7 +1540,7 @@ def _post_registration_reject(handler, parsed, actor: str, member_id: str) -> No
         return bad(handler, "Members feature is disabled", status=404)
     store = _store()
     try:
-        if not authorize(store=store, actor_member_id=actor, action=Action.MEMBER_INVITE):
+        if not _check_member_auth(store, actor, Action.MEMBER_INVITE):
             return bad(handler, "Forbidden", status=403)
         store.reject_registration(member_id, rejected_by=actor)
     except ValueError as exc:
@@ -1668,7 +1678,7 @@ def _post_invite(handler, parsed, actor: str, body: dict[str, Any]) -> None:
 
     store = _store()
     try:
-        if not authorize(store=store, actor_member_id=actor, action=Action.MEMBER_INVITE):
+        if not _check_member_auth(store, actor, Action.MEMBER_INVITE):
             bad(handler, "Profile admin required", status=403)
             return
         code = store.create_invite(
@@ -1885,7 +1895,7 @@ def _get_teams_list(handler, parsed, actor: str) -> None:
     store = _store()
     try:
         if scope == "all":
-            if not authorize(store=store, actor_member_id=actor, action=Action.MEMBER_INVITE):
+            if not _check_member_auth(store, actor, Action.MEMBER_INVITE):
                 bad(handler, "Profile admin required", status=403)
                 return
             teams = store.list_teams()
@@ -1952,7 +1962,7 @@ def _post_team_create(handler, parsed, actor: str, body: dict[str, Any]) -> None
     name = (body.get("display_name") or "").strip() or tid
     store = _store()
     try:
-        if not authorize(store=store, actor_member_id=actor, action=Action.TEAM_CREATE):
+        if not _check_member_auth(store, actor, Action.TEAM_CREATE):
             bad(handler, "Profile admin required", status=403)
             return
         if store.get_team(tid):
