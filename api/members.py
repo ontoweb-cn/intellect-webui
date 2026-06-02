@@ -1081,9 +1081,13 @@ def handle_post(handler, parsed) -> bool:
             return bad(handler, str(exc), 400 if isinstance(exc, ValueError) else 500)
         finally:
             store.close()
-        return j_with_cookies(handler, {"ok": True, "member_id": mid, "display_name": admin_login})
+        # Log the operator in as the new admin member
+        return j_with_cookies(
+            handler,
+            {"ok": True, "member_id": mid, "display_name": admin_login},
+            cookies=_session_cookie_lines(mid),
+        )
 
-    return False
     return False
 
 
