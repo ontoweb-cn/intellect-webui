@@ -164,12 +164,10 @@ async function memberSignOut() {
     setWebuiActiveTeamId(null);
     _memberStatusCache = null;
     hideMemberPasswordOverlay();
-    try {
-        await api('/api/members/session', { method: 'DELETE' });
-    } catch (e) { /* ignore */ }
-    try {
-        await api('/api/auth/logout', { method: 'POST', body: '{}' });
-    } catch (e) { /* ignore */ }
+    await Promise.allSettled([
+        api('/api/members/session', { method: 'DELETE' }),
+        api('/api/auth/logout', { method: 'POST', body: '{}' }),
+    ]);
     redirectToMemberLogin();
 }
 

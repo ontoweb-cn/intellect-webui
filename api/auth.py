@@ -48,7 +48,7 @@ def _resolve_session_ttl() -> int:
 # ── Public paths (no auth required) ─────────────────────────────────────────
 PUBLIC_PATHS = frozenset({
     '/login', '/register', '/health', '/favicon.ico', '/sw.js',
-    '/api/auth/login', '/api/auth/status', '/api/auth/login-context',
+    '/api/auth/login', '/api/auth/logout', '/api/auth/status', '/api/auth/login-context',
     '/api/auth/register-context',
     '/api/members/status',
     '/api/members/oauth/providers',

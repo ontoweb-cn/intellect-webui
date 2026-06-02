@@ -334,18 +334,19 @@ def _oauth_status_fields(handler, parsed, config: dict[str, Any]) -> dict[str, A
 
 def _try_resolve_trusted_header_member(handler, config: dict[str, Any]) -> Optional[str]:
     from agent.members_oauth import (
-        OAuthError,
         OAuthMemberNotLinkedError,
-        get_trusted_header_config,
+        get_oauth_config,
         is_trusted_header_enabled,
         resolve_trusted_header_member,
-        trusted_header_upstream_allowed,
     )
 
     if not is_trusted_header_enabled(config):
         return None
-    th_cfg = get_trusted_header_config(config)
-    if not trusted_header_upstream_allowed(th_cfg, client_host=_request_client_host(handler)):
+    th_cfg = get_oauth_config(config).get("trusted_header", {})
+    # Only allow trusted header from loopback or common Docker bridge networks.
+    # Docker reverse proxies on the default bridge appear as 172.17.x.x.
+    client_host = _request_client_host(handler)
+    if client_host not in ("127.0.0.1", "::1", "localhost") and not client_host.startswith("172.17."):
         return None
     header_name = str(th_cfg.get("header") or "X-Forwarded-User").strip()
     if not header_name:
@@ -355,11 +356,12 @@ def _try_resolve_trusted_header_member(handler, config: dict[str, Any]) -> Optio
         return None
     store = _store()
     try:
-        return resolve_trusted_header_member(header_value=raw, config=config, store=store)
+        return resolve_trusted_header_member(header_value=raw, config=config, db=store)
     except OAuthMemberNotLinkedError:
         return None
-    except OAuthError as exc:
+    except Exception as exc:
         logger.debug("trusted header auth rejected: %s", exc)
+        logger.exception("Unexpected error in trusted header auth")
         return None
     finally:
         store.close()
@@ -786,6 +788,8 @@ def _actor_capabilities(store, member_id: str) -> dict[str, bool]:
         "can_approve_registrations": is_admin,
         "can_create_team": authorize(role, Action.TEAM_CREATE),
         "can_manage_tokens": True,
+        "can_grant_admin": authorize(role, Action.ADMIN),
+        "can_grant_owner": authorize(role, Action.ADMIN),
     }
 
 
@@ -893,14 +897,24 @@ def _member_deactivate(handler, parsed, actor: str, member_id: str) -> None:
 
 def _member_reset_password(handler, parsed, actor: str, member_id: str) -> None:
     from agent.membership import Action, authorize
+    import secrets
     store = _store()
     try:
         row = store.get_member(actor) if actor else None
         role = str(row.get("role") or "member") if row else "member"
         if not authorize(role, Action.MEMBER_INVITE):
             return bad(handler, "Forbidden", status=403)
-        code = store.set_member_reset_code(member_id)
-        json_response(handler, {"ok": True, "member_id": member_id, "reset_code": code})
+        target = store.get_member(member_id)
+        if not target:
+            return bad(handler, "Member not found", status=404)
+        temp_password = secrets.token_hex(6)
+        store.set_member_password(member_id, temp_password)
+        store.force_password_reset(member_id)
+        json_response(handler, {
+            "ok": True,
+            "member_id": member_id,
+            "temp_password": temp_password,
+        })
     except ValueError as exc:
         bad(handler, str(exc))
     finally:
@@ -920,6 +934,58 @@ def _member_delete(handler, parsed, actor: str, member_id: str) -> None:
             return bad(handler, "Only the profile owner can delete members", status=403)
         store.delete_member(member_id)
         json_response(handler, {"ok": True, "member_id": member_id, "status": "deleted"})
+    except ValueError as exc:
+        bad(handler, str(exc))
+    finally:
+        store.close()
+
+
+def _member_set_admin(handler, parsed, actor: str, member_id: str) -> None:
+    from agent.membership import Action, authorize
+    if actor == member_id:
+        return bad(handler, "Cannot change your own role", status=403)
+    store = _store()
+    try:
+        row = store.get_member(actor) if actor else None
+        role = str(row.get("role") or "member") if row else "member"
+        if not authorize(role, Action.ADMIN):
+            return bad(handler, "Only the profile owner can grant admin role", status=403)
+        target = store.get_member(member_id)
+        if not target:
+            return bad(handler, "Member not found", status=404)
+        if target.get("enabled") != 1:
+            return bad(handler, "Cannot change role of a disabled member", status=400)
+        target_role = str(target.get("role") or "member")
+        if target_role in ("owner", "admin"):
+            return bad(handler, "Member is already an owner or admin", status=409)
+        store.set_member_role(member_id, "admin", role)
+        json_response(handler, {"ok": True, "member_id": member_id, "role": "admin"})
+    except ValueError as exc:
+        bad(handler, str(exc))
+    finally:
+        store.close()
+
+
+def _member_set_owner(handler, parsed, actor: str, member_id: str) -> None:
+    from agent.membership import Action, authorize
+    if actor == member_id:
+        return bad(handler, "Cannot change your own role", status=403)
+    store = _store()
+    try:
+        row = store.get_member(actor) if actor else None
+        role = str(row.get("role") or "member") if row else "member"
+        if not authorize(role, Action.ADMIN):
+            return bad(handler, "Only the profile owner can transfer ownership", status=403)
+        target = store.get_member(member_id)
+        if not target:
+            return bad(handler, "Member not found", status=404)
+        if target.get("enabled") != 1:
+            return bad(handler, "Cannot change role of a disabled member", status=400)
+        target_role = str(target.get("role") or "member")
+        if target_role == "owner":
+            return bad(handler, "Member is already the owner", status=409)
+        store.set_member_role(member_id, "owner", role)
+        json_response(handler, {"ok": True, "member_id": member_id, "role": "owner"})
     except ValueError as exc:
         bad(handler, str(exc))
     finally:
@@ -1168,9 +1234,10 @@ def handle_post(handler, parsed) -> bool:
                 lambda h, p, a: _post_registration_reject(h, p, a, member_id),
             )
 
-    # Member management: activate / deactivate / reset-password
+    # Member management: activate / deactivate / reset-password / set-admin / set-owner
     if path.startswith("/api/members/") and (
         path.endswith("/activate") or path.endswith("/deactivate") or path.endswith("/reset-password")
+        or path.endswith("/set-admin") or path.endswith("/set-owner")
     ):
         member_id = path[len("/api/members/"):]
         if member_id.endswith("/activate"):
@@ -1179,6 +1246,10 @@ def handle_post(handler, parsed) -> bool:
             return _require_actor(handler, parsed, lambda h, p, a: _member_deactivate(h, p, a, member_id[:-len("/deactivate")]))
         elif member_id.endswith("/reset-password"):
             return _require_actor(handler, parsed, lambda h, p, a: _member_reset_password(h, p, a, member_id[:-len("/reset-password")]))
+        elif member_id.endswith("/set-admin"):
+            return _require_actor(handler, parsed, lambda h, p, a: _member_set_admin(h, p, a, member_id[:-len("/set-admin")]))
+        elif member_id.endswith("/set-owner"):
+            return _require_actor(handler, parsed, lambda h, p, a: _member_set_owner(h, p, a, member_id[:-len("/set-owner")]))
 
     if path == "/api/members/bootstrap":
         from api.auth import is_loopback_client
@@ -1309,7 +1380,7 @@ def _require_actor(handler, parsed, fn) -> bool:
 
 
 def _handle_oauth_authorize(handler, parsed) -> bool:
-    from agent.members_oauth import OAuthError, build_oauth_authorize_url, is_oauth_enabled
+    from agent.members_oauth import build_oauth_authorize_url, is_oauth_enabled
     from agent.members_oauth import sanitize_return_to
 
     config = _load_config()
@@ -1342,13 +1413,13 @@ def _handle_oauth_authorize(handler, parsed) -> bool:
         )
         redirect(handler, url)
         return True
-    except OAuthError as exc:
+    except Exception as exc:
+        logger.exception("OAuth authorize failed")
         return bad(handler, str(exc))
 
 
 def _handle_oauth_callback(handler, parsed) -> bool:
     from agent.members_oauth import (
-        OAuthError,
         OAuthMemberNotLinkedError,
         exchange_code_for_tokens,
         fetch_oauth_user_claims,
@@ -1415,8 +1486,9 @@ def _handle_oauth_callback(handler, parsed) -> bool:
         loc = oauth_error_redirect_path(payload, message=str(exc), prefer_register=True)
         redirect(handler, loc)
         return True
-    except OAuthError as exc:
+    except Exception as exc:
         logger.warning("OAuth callback failed: %s", exc)
+        logger.exception("Unexpected error in OAuth callback")
         loc = oauth_error_redirect_path(payload, message=str(exc))
         redirect(handler, loc)
         return True
@@ -1850,7 +1922,7 @@ def _get_identities(handler, parsed, actor: str) -> None:
 
 
 def _post_identity_link(handler, parsed, actor: str, body: dict[str, Any]) -> None:
-    from agent.members_oauth import OAuthError, build_oauth_authorize_url, is_oauth_enabled
+    from agent.members_oauth import build_oauth_authorize_url, is_oauth_enabled
 
     config = _load_config()
     if not is_oauth_enabled(config):
@@ -1871,12 +1943,13 @@ def _post_identity_link(handler, parsed, actor: str, body: dict[str, Any]) -> No
             link_member_id=actor,
         )
         json_response(handler, {"authorize_url": authorize_url})
-    except OAuthError as exc:
+    except Exception as exc:
+        logger.exception("Identity link failed")
         bad(handler, str(exc))
 
 
 def _delete_identity(handler, parsed, actor: str, provider_id: str, external_id: str) -> None:
-    from agent.members_oauth import OAuthError, assert_can_unlink_oauth_identity, _oauth_platform
+    from agent.members_oauth import assert_can_unlink_oauth_identity, _oauth_platform
 
     config = _load_config()
     platform = _oauth_platform(provider_id)
@@ -1895,7 +1968,8 @@ def _delete_identity(handler, parsed, actor: str, provider_id: str, external_id:
             bad(handler, "Identity not found", status=404)
             return
         json_response(handler, {"ok": True})
-    except OAuthError as exc:
+    except Exception as exc:
+        logger.exception("Identity unlink failed")
         bad(handler, str(exc))
     finally:
         store.close()

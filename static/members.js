@@ -417,7 +417,6 @@ async function loadMembersList() {
       return;
     }
     var html = '<div style="overflow-x:auto"><table class="members-table"><thead><tr>'
-      + '<th>' + esc(t('member_id') || 'ID') + '</th>'
       + '<th>' + esc(t('member_display_name') || 'Name') + '</th>'
       + '<th>' + esc(t('member_role') || 'Role') + '</th>'
       + '<th>' + esc(t('member_teams') || 'Teams') + '</th>'
@@ -425,15 +424,15 @@ async function loadMembersList() {
       + '<th>' + esc(t('member_actions') || 'Actions') + '</th>'
       + '</tr></thead><tbody>';
     var currentActorId = (_membersStatus && _membersStatus.actor_member_id) || '';
+    var caps = (_membersStatus && _membersStatus.capabilities) || {};
+    var canGrant = caps.can_grant_admin || caps.can_grant_owner;
     for (var i = 0; i < members.length; i++) {
       var m = members[i];
       var isSelf = m.id === currentActorId;
-      var shortId = (m.id || '').substring(0, 10) + '…';
       var statusLabel = m.enabled ? (esc(t('member_active') || 'Active')) : (esc(t('member_inactive') || 'Inactive'));
       var statusClass = m.enabled ? 'oauth-connected' : 'oauth-disconnected';
       var teamsStr = (m.teams || []).join(', ') || '—';
       html += '<tr>'
-        + '<td><code title="' + esc(m.id) + '">' + esc(shortId) + '</code></td>'
         + '<td>' + esc(m.display_name || m.login_name || '') + '</td>'
         + '<td><span class="oauth-badge">' + esc(m.role || 'member') + '</span></td>'
         + '<td style="font-size:11px">' + esc(teamsStr) + '</td>'
@@ -444,6 +443,12 @@ async function loadMembersList() {
                 ? '<button class="sm-btn" onclick="membersAction(\'' + esc(m.id) + '\',\'deactivate\')">' + esc(t('member_deactivate') || 'Deactivate') + '</button>'
                 : '<button class="sm-btn" onclick="membersAction(\'' + esc(m.id) + '\',\'activate\')">' + esc(t('member_activate') || 'Activate') + '</button>')
               + '<button class="sm-btn" onclick="membersAction(\'' + esc(m.id) + '\',\'reset-password\')">' + esc(t('member_reset_pw') || 'Reset PW') + '</button>'
+              + (canGrant && m.role !== 'owner' && m.role !== 'admin'
+                  ? '<button class="sm-btn" onclick="membersAction(\'' + esc(m.id) + '\',\'set-admin\')">' + esc(t('member_set_admin') || 'Set as Admin') + '</button>'
+                  : '')
+              + (canGrant && m.role !== 'owner'
+                  ? '<button class="sm-btn provider-card-btn-danger" onclick="membersAction(\'' + esc(m.id) + '\',\'set-owner\')">' + esc(t('member_set_owner') || 'Set as Owner') + '</button>'
+                  : '')
               + '<button class="sm-btn provider-card-btn-danger" onclick="membersAction(\'' + esc(m.id) + '\',\'delete\')">' + esc(t('member_delete') || 'Delete') + '</button>')
         + '</div></td>'
         + '</tr>';
@@ -457,7 +462,9 @@ async function loadMembersList() {
 
 async function membersAction(memberId, action) {
   if (!memberId || !action) return;
-  var labels = { activate: 'Activate', deactivate: 'Deactivate', 'reset-password': 'Reset password', delete: 'Delete' };
+  var labels = { activate: 'Activate', deactivate: 'Deactivate', 'reset-password': 'Reset password', delete: 'Delete',
+    'set-admin': (t('member_set_admin') || 'Set as Admin'),
+    'set-owner': (t('member_set_owner') || 'Set as Owner') };
   var label = labels[action] || action;
   if (action === 'delete') {
     var ok = typeof showConfirmDialog === 'function'
@@ -465,11 +472,49 @@ async function membersAction(memberId, action) {
       : confirm('Delete member ' + memberId + '?');
     if (!ok) return;
   }
+  if (action === 'set-admin') {
+    var okAdmin = typeof showConfirmDialog === 'function'
+      ? await showConfirmDialog({ title: (t('member_set_admin_confirm_title') || 'Set as Admin'), message: (t('member_set_admin_confirm_msg') || 'Grant admin role to this member?'), confirmLabel: (t('member_set_admin') || 'Set as Admin'), danger: false, focusCancel: true })
+      : confirm('Grant admin role to ' + memberId + '?');
+    if (!okAdmin) return;
+  }
+  if (action === 'set-owner') {
+    var okOwner = typeof showConfirmDialog === 'function'
+      ? await showConfirmDialog({ title: (t('member_set_owner_confirm_title') || 'Transfer Ownership'), message: (t('member_set_owner_confirm_msg') || 'Transfer ownership to this member?'), confirmLabel: (t('member_set_owner') || 'Set as Owner'), danger: true, focusCancel: true })
+      : confirm('Transfer ownership to ' + memberId + '?');
+    if (!okOwner) return;
+  }
+  if (action === 'reset-password') {
+    var okReset = typeof showConfirmDialog === 'function'
+      ? await showConfirmDialog({ title: (t('member_reset_pw_confirm_title') || 'Reset Password'), message: (t('member_reset_pw_confirm_msg') || 'Generate a temporary password? The member will be required to change it on next login.'), confirmLabel: (t('member_reset_pw') || 'Reset Password'), danger: false, focusCancel: true })
+      : confirm('Reset password for ' + memberId + '?');
+    if (!okReset) return;
+  }
   try {
     var method = action === 'delete' ? 'DELETE' : 'POST';
     var url = '/api/members/' + encodeURIComponent(memberId) + (action === 'delete' ? '' : '/' + action);
     var res = await api(url, { method: method, body: '{}' });
-    if (typeof showToast === 'function') showToast(label + ' OK', 3000);
+    var data = (res && typeof res === 'object') ? res : {};
+    if (action === 'reset-password' && data.temp_password) {
+      var copied = typeof showConfirmDialog === 'function'
+        ? await showConfirmDialog({
+            title: (t('member_reset_pw_done_title') || 'Password Reset'),
+            message: (t('member_reset_pw_temp_label') || 'Temporary password:') + '\n\n' + data.temp_password + '\n\n' + (t('member_reset_pw_temp_hint') || 'Share this with the member. They must change it on next login.'),
+            confirmLabel: (t('copy_and_close') || 'Copy & Close'),
+            cancelLabel: (t('close') || 'Close'),
+            danger: false, focusCancel: false
+          })
+        : false;
+      if (copied && navigator && navigator.clipboard) {
+        try { await navigator.clipboard.writeText(data.temp_password); } catch (_) {}
+      }
+      if (typeof showToast === 'function') showToast((t('member_reset_pw_ok') || 'Password reset'), 3000);
+    } else {
+      var toastLabels = { activate: 'Activate', deactivate: 'Deactivate',
+        delete: 'Delete', 'set-admin': (t('member_set_admin_ok') || 'Admin role granted'),
+        'set-owner': (t('member_set_owner_ok') || 'Ownership transferred') };
+      if (typeof showToast === 'function') showToast((toastLabels[action] || (label + ' OK')), 3000);
+    }
     await loadMembersList();
   } catch (e) { if (typeof showToast === 'function') showToast(e.message || String(e), 3000); }
 }
