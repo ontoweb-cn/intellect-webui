@@ -3037,7 +3037,9 @@ def _json_loads_if_string(value):
         return value
 
 
-def get_state_db_session_messages(sid, *, stitch_continuations: bool = False, profile=None) -> list:
+def get_state_db_session_messages(
+    sid, *, stitch_continuations: bool = False, profile=None, member_id: str = None,
+) -> list:
     """Read messages for an Intellect session from state.db.
 
     When *profile* is supplied, reads from that profile's state.db; otherwise
@@ -3047,6 +3049,10 @@ def get_state_db_session_messages(sid, *, stitch_continuations: bool = False, pr
     ``stitch_continuations`` is true it preserves the historical CLI/external-agent
     behavior of walking compatible compression/close parent segments before reading
     messages.
+
+    When *member_id* is provided (multi-user mode), the session's owner is
+    validated before reading messages — returns an empty list if the session
+    belongs to a different member.
     """
     try:
         import sqlite3
@@ -3066,6 +3072,17 @@ def get_state_db_session_messages(sid, *, stitch_continuations: bool = False, pr
         with closing(sqlite3.connect(str(db_path))) as conn:
             conn.row_factory = sqlite3.Row
             cur = conn.cursor()
+
+            # ── member isolation ──────────────────────────────────────────
+            if member_id:
+                cur.execute(
+                    "SELECT member_id FROM sessions WHERE id = ?", (str(sid),),
+                )
+                owner_row = cur.fetchone()
+                if owner_row:
+                    owner = str(owner_row["member_id"] or "").strip() or None
+                    if owner is not None and owner != member_id:
+                        return []
             cur.execute("PRAGMA table_info(messages)")
             available = {str(row['name']) for row in cur.fetchall()}
             required = {'role', 'content', 'timestamp'}

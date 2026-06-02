@@ -3836,7 +3836,8 @@ def _deep_health_checks(stream_check: dict | None = None) -> tuple[dict, bool]:
 
     t0 = time.time()
     try:
-        sessions = all_sessions()
+        from api.session_visibility import apply_member_scope_to_session_rows
+        sessions = apply_member_scope_to_session_rows(all_sessions())
         checks["sessions"] = {
             "status": "ok",
             "count": len(sessions),
@@ -6815,8 +6816,10 @@ def handle_post(handler, parsed) -> bool:
         if pin_requested and not getattr(s, "pinned", False):
             # Pre-snapshot from persisted index (acquires LOCK internally,
             # so must run outside our own LOCK acquire below).
+            from api.session_visibility import apply_member_scope_to_session_rows
             persisted_pinned_ids = {
-                _session_field(existing, "session_id", None) for existing in all_sessions()
+                _session_field(existing, "session_id", None)
+                for existing in apply_member_scope_to_session_rows(all_sessions())
                 if _session_field(existing, "pinned", False)
                 and not _session_field(existing, "archived", False)
                 and not _is_hidden_empty_session(existing)
