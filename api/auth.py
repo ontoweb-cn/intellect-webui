@@ -558,7 +558,7 @@ def build_login_context(handler, parsed) -> dict:
             members_block["enabled"] = True
             members_block["config_enabled"] = True
 
-    show_local = mode == "multi_user" and is_loopback_client(handler)
+    show_local = False  # local dev picker is not used in multi-user mode
     ready = False
     if mode == "legacy":
         ready = (not webui_auth) or webui_logged_in

@@ -143,7 +143,21 @@ def build_profile_payload(handler, parsed) -> dict[str, Any]:
     display_name = ""
     username_editable = mode == "legacy"
     if mode == "multi_user":
-        display_name = oauth_name or str(member_id or "")
+        # Look up the member's actual display_name from the DB
+        db_name = ""
+        if member_id:
+            try:
+                from api.members import _store
+                store = _store()
+                try:
+                    row = store.get_member(member_id)
+                    if row:
+                        db_name = str(row.get("display_name") or row.get("login_name") or "")
+                finally:
+                    store.close()
+            except Exception:
+                pass
+        display_name = oauth_name or db_name or str(member_id or "")
     else:
         display_name = str(stored.get("display_name") or "").strip() or "User"
 

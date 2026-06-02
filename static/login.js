@@ -199,11 +199,9 @@ document.addEventListener('DOMContentLoaded', function () {
     syncOAuthTabVisibility(providers);
     renderOAuth(providers);
 
-    localDevAvailable = Boolean(ctx.show_local_dev_form && _clientIsLocalhost());
-    if (tabLocal) tabLocal.classList.toggle('hidden', !localDevAvailable);
-    if (localPwInput) {
-      localPwInput.hidden = Boolean(ctx.webui_auth_enabled === false);
-    }
+    // In multi-user mode, hide local dev tab — all members log in via password or OAuth
+    localDevAvailable = false;
+    if (tabLocal) tabLocal.classList.add('hidden');
 
     if (activeTab === 'local' && !localDevAvailable) activeTab = 'password';
     setTab(activeTab);
