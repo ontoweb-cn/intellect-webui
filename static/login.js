@@ -51,13 +51,13 @@ document.addEventListener('DOMContentLoaded', function () {
   function _safeNextPath() {
     try {
       var raw = new URL(window.location.href).searchParams.get('next');
-      if (!raw) return './';
-      if (raw.charAt(0) !== '/') return './';
-      if (raw.charAt(1) === '/' || raw.charAt(1) === '\\') return './';
-      if (/[\x00-\x1f\x7f\s]/.test(raw)) return './';
+      if (!raw) return (document.baseURI ? new URL('.', document.baseURI).pathname : '/');
+      if (raw.charAt(0) !== '/') return (document.baseURI ? new URL('.', document.baseURI).pathname : '/');
+      if (raw.charAt(1) === '/' || raw.charAt(1) === '\\') return (document.baseURI ? new URL('.', document.baseURI).pathname : '/');
+      if (/[\x00-\x1f\x7f\s]/.test(raw)) return (document.baseURI ? new URL('.', document.baseURI).pathname : '/');
       return raw;
     } catch (_) {
-      return './';
+      return '/';
     }
   }
 
