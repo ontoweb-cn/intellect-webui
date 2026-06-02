@@ -873,6 +873,8 @@ def _member_activate(handler, parsed, actor: str, member_id: str) -> None:
 
 def _member_deactivate(handler, parsed, actor: str, member_id: str) -> None:
     from agent.membership import Action, authorize
+    if actor == member_id:
+        return bad(handler, "Cannot deactivate your own account", status=403)
     store = _store()
     try:
         row = store.get_member(actor) if actor else None
@@ -905,6 +907,8 @@ def _member_reset_password(handler, parsed, actor: str, member_id: str) -> None:
 
 def _member_delete(handler, parsed, actor: str, member_id: str) -> None:
     from agent.membership import Action, authorize
+    if actor == member_id:
+        return bad(handler, "Cannot delete your own account", status=403)
     store = _store()
     try:
         row = store.get_member(actor) if actor else None

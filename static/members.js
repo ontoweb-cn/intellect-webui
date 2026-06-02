@@ -424,8 +424,10 @@ async function loadMembersList() {
       + '<th>' + esc(t('member_status') || 'Status') + '</th>'
       + '<th>' + esc(t('member_actions') || 'Actions') + '</th>'
       + '</tr></thead><tbody>';
+    var currentActorId = (_membersStatus && _membersStatus.actor_member_id) || '';
     for (var i = 0; i < members.length; i++) {
       var m = members[i];
+      var isSelf = m.id === currentActorId;
       var shortId = (m.id || '').substring(0, 10) + '…';
       var statusLabel = m.enabled ? (esc(t('member_active') || 'Active')) : (esc(t('member_inactive') || 'Inactive'));
       var statusClass = m.enabled ? 'oauth-connected' : 'oauth-disconnected';
@@ -437,11 +439,12 @@ async function loadMembersList() {
         + '<td style="font-size:11px">' + esc(teamsStr) + '</td>'
         + '<td><span class="oauth-badge ' + statusClass + '">' + statusLabel + '</span></td>'
         + '<td><div class="members-actions" data-member-id="' + esc(m.id) + '">'
-        + (m.enabled
-            ? '<button class="sm-btn" onclick="membersAction(\'' + esc(m.id) + '\',\'deactivate\')">' + esc(t('member_deactivate') || 'Deactivate') + '</button>'
-            : '<button class="sm-btn" onclick="membersAction(\'' + esc(m.id) + '\',\'activate\')">' + esc(t('member_activate') || 'Activate') + '</button>')
-        + '<button class="sm-btn" onclick="membersAction(\'' + esc(m.id) + '\',\'reset-password\')">' + esc(t('member_reset_pw') || 'Reset PW') + '</button>'
-        + '<button class="sm-btn provider-card-btn-danger" onclick="membersAction(\'' + esc(m.id) + '\',\'delete\')">' + esc(t('member_delete') || 'Delete') + '</button>'
+        + (isSelf ? '<span class="members-hint">' + esc(t('member_self') || 'You') + '</span>'
+            : (m.enabled
+                ? '<button class="sm-btn" onclick="membersAction(\'' + esc(m.id) + '\',\'deactivate\')">' + esc(t('member_deactivate') || 'Deactivate') + '</button>'
+                : '<button class="sm-btn" onclick="membersAction(\'' + esc(m.id) + '\',\'activate\')">' + esc(t('member_activate') || 'Activate') + '</button>')
+              + '<button class="sm-btn" onclick="membersAction(\'' + esc(m.id) + '\',\'reset-password\')">' + esc(t('member_reset_pw') || 'Reset PW') + '</button>'
+              + '<button class="sm-btn provider-card-btn-danger" onclick="membersAction(\'' + esc(m.id) + '\',\'delete\')">' + esc(t('member_delete') || 'Delete') + '</button>')
         + '</div></td>'
         + '</tr>';
     }
