@@ -7866,8 +7866,8 @@ async function handleMembersBootstrap(){
       var projectsOn=$('bsProjectsToggle')?$('bsProjectsToggle').classList.contains('on'):false;
       var res=await api('/api/members/bootstrap',{method:'POST',body:JSON.stringify({admin_login:mid,password:pw,teams_enabled:teamsOn,projects_enabled:projectsOn})});
       showToast((t('members_bootstrap_ok')||'Admin account created')+' — '+esc(res.display_name||res.member_id||'ok'),3000);
-      _membersBootstrapActive=false;
-      loadMembersSetupCard();
+      // Bootstrap cleared all sessions — redirect to login page
+      setTimeout(function(){window.location.href='login';},1500);
     }catch(e){
       if(errEl){errEl.textContent='Bootstrap failed: '+(e.message||'unknown error');errEl.style.display='';}
       runBtn.disabled=false;cancelBtn.disabled=false;

@@ -1081,11 +1081,18 @@ def handle_post(handler, parsed) -> bool:
             return bad(handler, str(exc), 400 if isinstance(exc, ValueError) else 500)
         finally:
             store.close()
-        # Log the operator in as the new admin member
+        # Bootstrap complete — clear all sessions so the operator logs in
+        # as the new member through the normal login flow
+        from api.auth import clear_auth_cookie, parse_cookie, invalidate_session
+        cookie_val = parse_cookie(handler)
+        if cookie_val:
+            invalidate_session(cookie_val)
+        clear_auth_cookie(handler)
+        cleared = _clear_session_cookie_lines(handler)
         return j_with_cookies(
             handler,
-            {"ok": True, "member_id": mid, "display_name": admin_login},
-            cookies=_session_cookie_lines(mid),
+            {"ok": True, "member_id": mid, "display_name": admin_login, "redirect": "login"},
+            cookies=cleared,
         )
 
     return False
