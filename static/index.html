@@ -342,15 +342,12 @@
       </div>
       <div style="flex:1;overflow-y:auto;padding:8px" id="profilesPanel"><div style="color:var(--muted);font-size:12px" data-i18n="loading">Loading...</div></div>
     </div>
-    <!-- Members panel -->
+    <!-- Members panel (menu list; actual panes render in mainMembers) -->
     <div class="panel-view" id="panelMembers">
       <div class="panel-head">
         <span data-i18n="tab_members">Members</span>
       </div>
-      <div style="display:flex;flex:1;min-height:0">
-        <div class="side-menu" id="membersSideMenu"><div style="padding:12px;color:var(--muted);font-size:12px" data-i18n="loading">Loading...</div></div>
-        <div style="flex:1;overflow-y:auto;padding:12px" id="membersContent"><div style="color:var(--muted);font-size:12px" data-i18n="loading">Loading...</div></div>
-      </div>
+      <div class="side-menu" id="membersSideMenu"><div style="padding:12px;color:var(--muted);font-size:12px" data-i18n="loading">Loading...</div></div>
     </div>
     <!-- Teams panel -->
     <div class="panel-view" id="panelTeams">
@@ -1332,6 +1329,12 @@
             <button class="sm-btn" onclick="saveSettings()" style="margin-top:12px;width:100%;padding:8px;font-weight:600" data-i18n="settings_save_btn">Save Settings</button>
           </div>
       </div>
+    </div>
+    <div id="mainMembers" class="main-view">
+      <div class="members-pane active" id="membersPanePassword"></div>
+      <div class="members-pane" id="membersPaneIdentities"></div>
+      <div class="members-pane" id="membersPaneTokens"></div>
+      <div class="members-pane" id="membersPaneMembers"></div>
     </div>
   </main>
   <button class="workspace-panel-edge-toggle has-tooltip has-tooltip--left" id="btnWorkspacePanelEdgeToggle" type="button" onclick="toggleWorkspacePanel(true)" data-tooltip="Show workspace panel" aria-label="Show workspace panel" aria-expanded="false">

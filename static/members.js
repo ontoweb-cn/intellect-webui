@@ -36,20 +36,21 @@ function membersRenderSignInPrompt() {
 
 async function loadMembersPanel() {
   var menu = document.getElementById('membersSideMenu');
-  var content = document.getElementById('membersContent');
-  if (!menu || !content) return;
+  if (!menu) return;
 
   var status = typeof fetchMembersStatus === 'function' ? await fetchMembersStatus() : null;
   _membersStatus = status;
 
   if (!status || !status.enabled) {
     menu.innerHTML = '';
-    content.innerHTML = '<p class="panel-empty">' + esc(t('members_disabled') || 'Members are not enabled for this profile.') + '</p>';
+    var mainMembers = document.getElementById('mainMembers');
+    if (mainMembers) mainMembers.innerHTML = '<div class="members-pane active"><p class="panel-empty" style="padding:20px">' + esc(t('members_disabled') || 'Members are not enabled for this profile.') + '</p></div>';
     return;
   }
   if (!status.actor_member_id) {
     menu.innerHTML = '';
-    content.innerHTML = membersRenderSignInPrompt();
+    var mm = document.getElementById('mainMembers');
+    if (mm) mm.innerHTML = '<div class="members-pane active">' + membersRenderSignInPrompt() + '</div>';
     return;
   }
 
@@ -96,16 +97,23 @@ function switchMembersSection(name) {
       el.classList.toggle('active', el.dataset.membersSection === name);
     });
   }
-  // Render pane
-  var content = document.getElementById('membersContent');
-  if (!content) return;
-  content.innerHTML = '<div style="padding:12px;color:var(--muted);font-size:12px">' + esc(t('loading') || 'Loading…') + '</div>';
+  // Toggle active on main-view panes
+  var panes = document.querySelectorAll('#mainMembers .members-pane');
+  for (var i = 0; i < panes.length; i++) {
+    panes[i].classList.toggle('active', panes[i].id === 'membersPane' + name.charAt(0).toUpperCase() + name.slice(1));
+  }
+
+  // Render into the corresponding pane
+  var paneId = 'membersPane' + name.charAt(0).toUpperCase() + name.slice(1);
+  var pane = document.getElementById(paneId);
+  if (!pane) return;
+  pane.innerHTML = '<div style="padding:12px;color:var(--muted);font-size:12px">' + esc(t('loading') || 'Loading…') + '</div>';
 
   switch (name) {
-    case 'password':   renderPasswordPane(content); break;
-    case 'identities': renderIdentitiesPane(content); break;
-    case 'tokens':     renderTokensPane(content); break;
-    case 'members':    renderMembersPane(content); break;
+    case 'password':   renderPasswordPane(pane); break;
+    case 'identities': renderIdentitiesPane(pane); break;
+    case 'tokens':     renderTokensPane(pane); break;
+    case 'members':    renderMembersPane(pane); break;
   }
 }
 
@@ -146,8 +154,8 @@ function _bindPasswordForm() {
       if (typeof showToast === 'function') showToast(t('member_password_saved') || 'Password saved', 3000);
       var fresh = typeof fetchMembersStatus === 'function' ? await fetchMembersStatus() : null;
       _membersStatus = fresh || _membersStatus;
-      var content = document.getElementById('membersContent');
-      if (content) renderPasswordPane(content);
+      var pane = document.getElementById('membersPanePassword');
+      if (pane) renderPasswordPane(pane);
       if (typeof refreshMemberChrome === 'function') await refreshMemberChrome();
     })();
   });
@@ -244,8 +252,8 @@ async function membersUnlinkIdentity(providerId, externalId) {
   if (typeof showToast === 'function') showToast(t('members_unlinked') || 'Identity unlinked', 3000);
   var status = await fetchMembersStatus();
   _membersStatus = status;
-  var content = document.getElementById('membersContent');
-  if (content) await renderIdentitiesPane(content);
+  var pane = document.getElementById('membersPaneIdentities');
+  if (pane) await renderIdentitiesPane(pane);
 }
 
 // ── Tokens pane ─────────────────────────────────────────────────────────────
