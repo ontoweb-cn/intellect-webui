@@ -787,6 +787,21 @@ def _actor_capabilities(store, member_id: str) -> dict[str, bool]:
     }
 
 
+def _resolve_actor_display_name(actor: str) -> str:
+    """Look up the display_name for a member_id."""
+    try:
+        store = _store()
+        try:
+            row = store.get_member(actor)
+            if row:
+                return str(row.get("display_name") or row.get("login_name") or actor)
+        finally:
+            store.close()
+    except Exception:
+        pass
+    return actor
+
+
 def _check_member_auth(store, actor, action) -> bool:
     """Check if *actor* has permission for *action* using agent's authorize()."""
     from agent.membership import authorize as _authz
@@ -842,6 +857,7 @@ def get_status(handler, parsed) -> dict[str, Any]:
         "projects_enabled": is_projects_enabled(config),
         "mode": members_mode(config),
         "actor_member_id": actor,
+        "actor_display_name": _resolve_actor_display_name(actor) if actor else None,
         "active_team_id": resolve_team_id(handler, parsed, member_id=actor) if actor else None,
         "agent_available": agent_membership_available(),
         "webui_auth_enabled": is_auth_enabled(),

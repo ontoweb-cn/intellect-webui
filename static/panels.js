@@ -7738,7 +7738,7 @@ function renderMembersSetupCard(card,s){
   // Status line
   var statusParts=[];
   if(enabled){statusParts.push('<strong>'+esc(t('members_setup_mode')||'Mode')+':</strong> '+esc(s.mode||'multi'));}
-  if(enabled&&actor){statusParts.push(esc(t('members_setup_actor')||'Signed in as')+': <code>'+esc(actor)+'</code>');}
+  if(enabled&&actor){statusParts.push(esc(t('members_setup_actor')||'Signed in as')+': <strong>'+esc(s.actor_display_name||actor)+'</strong>');}
   if(enabled&&teamsOn){statusParts.push(esc(t('members_setup_teams_on')||'Teams enabled'));}
   if(statusParts.length){
     html+='<div style="font-size:12px;color:var(--muted);margin-top:6px">'+statusParts.join(' &middot; ')+'</div>';
