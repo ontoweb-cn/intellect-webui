@@ -19,12 +19,18 @@ function setWebuiActiveTeamId(teamId) {
 }
 
 async function fetchMembersStatus() {
+    // Return cached result within 30s TTL to avoid repeated agent DB calls
+    if (_memberStatusCache && (Date.now() - _memberStatusCacheTime) < 30000) {
+        return _memberStatusCache;
+    }
     try {
         const data = await api('/api/members/status');
         _memberStatusCache = data;
+        _memberStatusCacheTime = Date.now();
         return data;
     } catch (e) {
         _memberStatusCache = null;
+        _memberStatusCacheTime = 0;
         return null;
     }
 }

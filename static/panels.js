@@ -5448,6 +5448,18 @@ function _syncMemberTabsVisibility(status){
     el.classList.toggle('nav-tab-hidden',!teamsOn);
   });
 }
+
+// Optimistic early init: if member cookies exist, show tabs immediately
+// without waiting for the slow /api/members/status call
+(function(){
+  if (typeof document === 'undefined') return;
+  var hasMemberCookie = document.cookie.indexOf('intellect_member') >= 0;
+  if (hasMemberCookie) {
+    document.querySelectorAll('[data-panel="members"]').forEach(function(el){
+      el.classList.remove('nav-tab-hidden');
+    });
+  }
+})();
 // Expose for user-profile.js
 if(typeof window!=='undefined') window._syncMemberTabsVisibility=_syncMemberTabsVisibility;
 

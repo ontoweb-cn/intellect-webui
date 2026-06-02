@@ -357,7 +357,4 @@ function initUserProfileMenu() {
 
     const disableBtn = document.getElementById('userProfileDisableAuth');
     if (disableBtn) disableBtn.addEventListener('click', function () { void userProfileDisableAuth(); });
-
-    // Eagerly load user profile so avatar/name appear without waiting for a click
-    refreshUserProfileChrome().catch(function(e){ console.warn('refreshUserProfileChrome failed:', e); });
 }

@@ -1697,8 +1697,8 @@ function applyBotName(){
   // Render the session list before restoring the saved conversation so a stale
   // saved-session/client-side boot error cannot leave the sidebar empty forever.
   await loadOnboardingWizard();
-  if(typeof initMemberAuth==='function') await initMemberAuth();
   await renderSessionList();
+  if(typeof initMemberAuth==='function') await initMemberAuth();
   _initResizePanels();
   // Workspace panel restore happens AFTER loadSession so we know if
   // the session has a workspace — prevents the snap-open-then-closed flash (#576).
