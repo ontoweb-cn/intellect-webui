@@ -270,6 +270,27 @@ End-user guide (Docusaurus): [Teams, Projects & Members](https://github.com/ONTO
 - Disabled members cannot be promoted (400)
 - `set_member_role` raises `ValueError` on auth failure (eliminates TOCTOU silent no-op)
 
+## Loopback-only sensitive endpoints
+
+When WebUI password auth is **disabled** (default), browser CSRF does not apply to
+non-browser clients (`curl`, scripts, MCP bridges). These POST endpoints therefore
+require a **loopback client** (`127.0.0.1`, `localhost`, or `::1` as seen in
+`handler.client_address[0]`, not `X-Forwarded-For`):
+
+| Endpoint | Non-loopback | Loopback additional rules |
+|----------|--------------|---------------------------|
+| `POST /api/config` | 403 — `Config changes require localhost access` | Only keys with prefix `members.` (e.g. toggles in Settings) |
+| `POST /api/members/bootstrap` | 403 — `Bootstrap requires localhost access` | Creates first owner + optional teams/projects flags |
+| `POST /api/members/session` | 403 — member picker disabled (use OAuth / password / invite) | Local dev sign-in when `members.enabled` |
+
+Binding WebUI to `0.0.0.0` or exposing it on a LAN does **not** weaken this gate:
+remote TCP clients still see a non-loopback address. Operators who terminate TLS on
+a reverse proxy should treat bootstrap and `members.*` config changes as
+**localhost-only** operations on the WebUI host.
+
+Implementation: `api/auth.py` (`is_loopback_host`, `is_loopback_client`). Regression:
+`tests/test_loopback_sensitive_api.py`.
+
 ## Logout Flow
 
 - Uses native `fetch()` for session-clear API calls (avoids `api()` 401 auto-redirect race)

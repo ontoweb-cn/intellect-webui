@@ -14,7 +14,7 @@
 | `fix-code-review-bugs.md` | member_id 迁移 Code Review 7 项修复 | ✅ 完成 |
 | `member-id-code-review-findings.md` | Code Review 发现的 7 项缺陷 | ✅ 完成 |
 | `members-toggle-ui-plan.md` | Settings → 多用户开关 + Bootstrap 对话框 | ✅ 完成 |
-| `code-review-fixes-2026-06-02.md` | 多用户开关 Code Review 8 项修复 | ✅ 完成 |
+| `code-review-fixes-2026-06-02.md` | 多用户开关 Code Review 8 项修复 + loopback 敏感 API 测试 | ✅ 完成 |
 
 ## 进行中 / 待开发
 
@@ -31,6 +31,8 @@
 - [x] Bootstrap 创建成员 + owner 角色 + 密码
 - [x] `members.enabled` 仅在 bootstrap 成功后写入
 - [x] 单用户模式无密码时锁定多用户开关
+- [x] Loopback 限制：`POST /api/config`（仅 `members.*`）、`POST /api/members/bootstrap`、远程拒绝 `POST /api/members/session`
+- [x] `tests/test_loopback_sensitive_api.py` 回归上述限制
 - [x] 多用户登录（member_id + 密码）
 - [x] 登出（清除所有 session 跳转 /login）
 - [x] Login 页面隐藏"本地开发"标签页

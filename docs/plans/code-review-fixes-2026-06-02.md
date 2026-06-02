@@ -4,6 +4,25 @@
 > 审查范围: `f56a8906..4a97b5b4`（6 个 commit）
 > 发现: 3 Bug + 4 关注项 + 1 改进项
 
+### 实施状态（2026-06-02）
+
+| 项 | 状态 | 说明 |
+|----|:---:|------|
+| #1–#3 | ✅ | i18n 缩进/重复键；`get_status()` 双 store 按方案 B 接受 |
+| #4 | ✅ | `POST /api/config`、`POST /api/members/bootstrap` loopback 限制（`api/auth.py` + `routes.py` / `members.py`） |
+| #4 测试 | ✅ | `tests/test_loopback_sensitive_api.py`（handler mock + `test_server` 集成） |
+| #5 | 暂缓 | `reload_config` 线程安全（单用户 localhost 风险可接受） |
+| #6–#7 | ✅ | `bootstrap_complete` 一致性；zh 引导表单键 |
+| #8 | ✅ | 多用户开关乐观 UI（`panels.js`） |
+
+运行 loopback 测试：
+
+```bash
+cd intellect-webui && python -m pytest tests/test_loopback_sensitive_api.py -q
+```
+
+（需可导入的 intellect-agent，与 `test_members_webui.py` 相同。）
+
 ---
 
 ## 🔴 Bug
@@ -82,6 +101,20 @@ if is_auth_enabled():
 但如果 auth 根本没启用（默认状态），此检查无效——用户无法设置密码，攻击者同样不受限。所以方案 B 必须配合 loopback 限制才有效。
 
 **建议**: 方案 A。简洁、有效，与已有的 `_post_session` 限制模式一致。
+
+**已实现（2026-06-02）**
+
+| 端点 | 非 loopback | loopback 额外约束 |
+|------|-------------|-------------------|
+| `POST /api/config` | 403 `Config changes require localhost access` | 仅允许 `members.*` 键前缀 |
+| `POST /api/members/bootstrap` | 403 `Bootstrap requires localhost access` | 常规 bootstrap 校验（`admin_login`、密码长度等） |
+| `POST /api/members/session` | 403（picker 禁用文案） | 与既有 localhost dev 登录一致 |
+
+Loopback 判定：`api/auth.py` 中 `is_loopback_host()` / `is_loopback_client()`（`127.0.0.1`、`localhost`、`::1`，含带端口形式）。
+
+**回归测试：** `tests/test_loopback_sensitive_api.py` — 单元（host/client）、handler 模拟远程 `client_address`、以及绑定 `127.0.0.1` 的 `test_server` 正向路径。
+
+用户文档：`docs/members-oauth-webui.md` § Loopback-only sensitive endpoints。
 
 ### 5. `reload_config` 线程安全
 
@@ -172,8 +205,8 @@ try {
   □ #7 zh 翻译补全 (i18n.js 7 行)
 
 短期修复 (30min):
-  □ #4 loopback 限制 (routes.py 2 处各 3 行)
-  □ #8 乐观 UI 反馈 (panels.js 4 行)
+  ☑ #4 loopback 限制 (routes.py + members.py) + tests/test_loopback_sensitive_api.py
+  ☑ #8 乐观 UI 反馈 (panels.js 4 行)
 
 暂缓:
   □ #3 双 store 连接 (收益太小，接受)
