@@ -183,4 +183,98 @@ Example:
 
 End-user guide (Docusaurus): [Teams, Projects & Members](https://github.com/ONTOWEB/intellect-agent/blob/main/website/docs/user-guide/features/teams-and-members.md) in the intellect-agent repo.
 
+## OAuth Provider Management (Settings → Auth Services)
+
+**Access**: Settings → Auth Services (认证服务). Only visible to the profile **owner**.
+
+### Features
+
+- **3 tabs**: Login Auth (登录认证), Model Auth (基座模型), Server Auth (服务认证)
+- **Provider cards**: Logo, name, auth flow type, config status (Configured/Incomplete/Not configured), enable/disable toggle
+- **Built-in providers** (9): GitHub, Google, Gitee, Azure AD, ONTOWEB, OpenAI Codex, xAI Grok, Gemini, Qwen — each with brand SVG logo
+- **Custom providers**: Add via "+ Add Provider" button, configurable per auth flow type
+
+### Auth Flow Types
+
+| Flow | Description | Required Fields |
+|------|-------------|----------------|
+| PKCE Loopback | OAuth 2.0 + PKCE | client_id, client_secret, authorize_url, token_url, userinfo_url |
+| OIDC Discovery | OpenID Connect auto-discovery | client_id, client_secret, oidc_discovery_url |
+| Device Code | Device authorization grant | client_id, client_secret, device_code_url, token_url |
+| Trusted Header | Reverse proxy header injection | header_name, map_mode (email/username) |
+
+### Logo Management
+
+- **Built-in**: 9 providers have pre-configured brand SVG logos
+- **Custom upload**: SVG or PNG files (Settings → Auth Services → Edit → Logo)
+- **Fallback**: Provider name initial letter when no logo is set
+
+### API Endpoints
+
+| Method | Path | Auth |
+|--------|------|------|
+| `GET` | `/api/oauth/providers` | Member login |
+| `POST` | `/api/oauth/providers` | Owner only |
+| `PUT` | `/api/oauth/providers/{id}` | Owner only |
+| `PUT` | `/api/oauth/providers/{id}/logo` | Owner only |
+| `DELETE` | `/api/oauth/providers/{id}` | Owner only |
+
+## Password Reset (Temporary Password)
+
+**Access**: Members list → "Reset PW" button. Requires **admin** or **owner** role.
+
+### Flow
+
+1. Admin clicks "Reset PW" on a member → confirmation dialog
+2. Server generates 12-character random temporary password
+3. Admin sees dialog with temporary password + "Copy & Close" button
+4. Admin shares temporary password with the member
+5. Member logs in with member_id + temporary password
+6. System detects `password_change_required` → blocking overlay before main UI
+7. Member enters current password (temporary) + new password + confirm
+8. Password updated, overlay dismissed, normal access resumes
+
+### Technical Details
+
+- `force_password_reset()` clears `password_set_at`, `failed_login_count`, and `locked_until`
+- Server-side CSS injection hides `.layout` and shows `#memberPasswordOverlay` before first paint
+- `_post_member_password` requires current password verification + rate limiting
+
+## Member Role Management
+
+**Access**: Members list → "Set as Admin" / "Set as Owner" buttons. Only visible to **owner**.
+
+### Roles
+
+| Role | Permissions |
+|------|------------|
+| **owner** | Full control: member management, team/project deletion, role changes |
+| **admin** | Member invite, team management, member activation |
+| **member** | Chat, read, team member list |
+| **guest** | Read-only access |
+
+### Actions
+
+| Action | Who can perform | Target constraint |
+|--------|----------------|-------------------|
+| Set as Admin (→admin) | owner | member/guest (non-admin) |
+| Set as Owner (→owner) | owner | non-owner |
+| Delete member | owner (MEMBER_KICK) | non-self, not last owner |
+| Reset password | admin/owner | non-self |
+
+### Constraints
+
+- Self-deletion prevented (403)
+- Self-role-change prevented (403)
+- Last owner cannot be deleted (403)
+- Disabled members cannot be promoted (400)
+- `set_member_role` raises `ValueError` on auth failure (eliminates TOCTOU silent no-op)
+
+## Logout Flow
+
+- Uses native `fetch()` for session-clear API calls (avoids `api()` 401 auto-redirect race)
+- Two calls parallelized: `DELETE /api/members/session` + `POST /api/auth/logout`
+- `/api/auth/logout` added to `PUBLIC_PATHS` to prevent 403 on logout
+- Login page reuses embedded context (eliminates duplicate `build_login_context()` server call)
+
 See also [`docs/webui-vs-dashboard.md`](webui-vs-dashboard.md).
