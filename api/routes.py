@@ -4122,6 +4122,12 @@ def _serve_manifest(handler) -> bool:
 def handle_get(handler, parsed) -> bool:
     """Handle all GET routes. Returns True if handled, False for 404."""
 
+    if parsed.path.startswith("/api/oauth/providers"):
+        from api import oauth_providers as oauth_p_api
+
+        if oauth_p_api.handle_get(handler, parsed):
+            return True
+
     if parsed.path.startswith("/api/members") or parsed.path.startswith("/api/teams"):
         from api import members as members_api
 
@@ -4183,6 +4189,22 @@ def handle_get(handler, parsed) -> bool:
                 .replace("__MAX_UPLOAD_BYTES__", str(MAX_UPLOAD_BYTES))
                 .replace("__CSRF_TOKEN_JSON__", json.dumps(csrf_token))
             )
+            # If the member must change their password, hide the main UI and
+            # show the password overlay before the first paint — no flash.
+            try:
+                from api.members import resolve_member_id, _member_password_change_blocks_request
+                actor = resolve_member_id(handler, parsed)
+                if actor and _member_password_change_blocks_request(handler, parsed, actor):
+                    css = (
+                        "<style>"
+                        ".layout{display:none!important}"
+                        "#memberPasswordOverlay{display:flex!important}"
+                        "#memberPasswordOverlay[hidden]{display:flex!important}"
+                        "</style>"
+                    )
+                    html = html.replace("</head>", css + "</head>")
+            except Exception:
+                pass
             return t(
                 handler,
                 inject_extension_tags(html),
@@ -5463,6 +5485,7 @@ def handle_get(handler, parsed) -> bool:
 def handle_post(handler, parsed) -> bool:
     """Handle all POST routes. Returns True if handled, False for 404."""
     diag = RequestDiagnostics.maybe_start("POST", parsed.path, logger=logger)
+
     if parsed.path.startswith("/api/members") or parsed.path.startswith("/api/teams"):
         from api import members as members_api
 
@@ -5489,6 +5512,16 @@ def handle_post(handler, parsed) -> bool:
         finally:
             if diag:
                 diag.finish()
+
+    if parsed.path.startswith("/api/oauth/providers"):
+        from api import oauth_providers as oauth_p_api
+        from api.helpers import read_body as _read_body_post
+
+        body = _read_body_post(handler)
+        if oauth_p_api.handle_post(handler, parsed, body):
+            if diag:
+                diag.finish()
+            return True
 
     if parsed.path.startswith("/api/user/"):
         from api import user_profile as user_profile_api
@@ -7276,6 +7309,9 @@ def handle_put(handler, parsed) -> bool:
     if not _check_csrf(handler):
         return j(handler, {"error": _csrf_rejection_error(handler)}, status=403)
     body = read_body(handler)
+    if parsed.path.startswith("/api/oauth/providers/"):
+        from api import oauth_providers as oauth_p_api
+        return oauth_p_api.handle_put(handler, parsed, body)
     if parsed.path.startswith("/api/mcp/servers/"):
         name = parsed.path[len("/api/mcp/servers/"):]
         return _handle_mcp_server_update(handler, name, body)
@@ -7286,6 +7322,9 @@ def handle_delete(handler, parsed) -> bool:
     """Handle all DELETE routes. Returns True if handled, False for 404."""
     if not _check_csrf(handler):
         return j(handler, {"error": _csrf_rejection_error(handler)}, status=403)
+    if parsed.path.startswith("/api/oauth/providers/"):
+        from api import oauth_providers as oauth_p_api
+        return oauth_p_api.handle_delete(handler, parsed)
     if parsed.path.startswith("/api/members"):
         from api import members as members_api
 

@@ -948,6 +948,13 @@
   .oauth-cli-row{display:flex;gap:8px;align-items:center;margin:6px 0}
   .oauth-cli-row code{flex:1;font-size:11px;background:rgba(255,255,255,.06);padding:4px 8px;border-radius:4px}
   .oauth-card-actions{display:flex;gap:6px;align-items:center;margin-top:10px;flex-wrap:wrap}
+  .oauth-edit-form{padding:0 16px 12px}
+  .oauth-tab{flex:1;padding:8px 12px;border:none;border-bottom:2px solid transparent;background:transparent;color:var(--muted);font-size:13px;font-weight:500;cursor:pointer;transition:all .15s}
+  .oauth-tab.active{border-bottom-color:var(--accent);color:var(--accent)}
+  .oauth-tab:hover{color:var(--text)}
+  .oauth-provider-logo{width:28px;height:28px;border-radius:6px;overflow:hidden;flex-shrink:0;display:flex;align-items:center;justify-content:center;background:rgba(255,255,255,.06)}
+  .oauth-provider-logo svg{width:18px;height:18px}
+  .oauth-provider-logo-fallback{font-size:13px;font-weight:700;color:var(--accent)}
   /* oauth login modal */
   .oauth-modal-overlay{position:fixed;inset:0;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;z-index:1000}
   .oauth-modal{background:var(--bg);border:1px solid var(--border);border-radius:14px;width:440px;max-width:90vw;max-height:85vh;overflow-y:auto;box-shadow:0 8px 32px rgba(0,0,0,.36)}

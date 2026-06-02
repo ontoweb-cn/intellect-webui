@@ -371,7 +371,7 @@ def test_members_reject_local_registration(members_enabled_home, base_url):
         headers={"Cookie": admin_cookie},
     )
     assert reject_status == 200
-    assert rejected.get("status") == "disabled"
+    assert rejected.get("status") == "deleted"
 
 
 def test_members_redeem_deprecated(members_enabled_home, base_url):

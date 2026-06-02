@@ -410,7 +410,11 @@
         </button>
         <button type="button" class="side-menu-item" data-settings-section="providers" onclick="switchSettingsSection('providers')">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
-          <span data-i18n="providers_tab_title">Providers</span>
+          <span data-i18n="providers_tab_title">基座模型</span>
+        </button>
+        <button type="button" class="side-menu-item" data-settings-section="oauth-providers" onclick="switchSettingsSection('oauth-providers')">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg>
+          <span data-i18n="settings_tab_oauth_providers">认证服务</span>
         </button>
         <button type="button" class="side-menu-item" data-settings-section="plugins" onclick="switchSettingsSection('plugins')">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2l3 7h7l-5.5 4.3 2.1 7L12 16.2 5.4 20.3l2.1-7L2 9h7z"/></svg>
@@ -1270,6 +1274,18 @@
               No configurable providers found.
             </div>
           </div>
+          <div class="settings-pane" id="settingsPaneOauthProviders">
+            <div class="settings-section-head">
+              <div>
+                <div class="settings-section-title" data-i18n="settings_oauth_providers_title">认证服务</div>
+                <div class="settings-section-meta" data-i18n="settings_oauth_providers_meta">管理成员登录认证服务（GitHub、Google 等 OAuth 提供商）。</div>
+              </div>
+              <button class="sm-btn" id="oauthProvidersAddBtn" onclick="showOAuthAddForm()" style="padding:6px 12px;white-space:nowrap" data-i18n="oauth_providers_add">+ Add Provider</button>
+            </div>
+            <div id="oauthProvidersList" style="display:flex;flex-direction:column;margin-top:4px">
+              <!-- Populated by loadOAuthProvidersPanel() -->
+            </div>
+          </div>
           <div class="settings-pane" id="settingsPanePlugins">
             <div class="settings-section-head">
               <div>
@@ -1336,6 +1352,7 @@
       <div class="members-pane" id="membersPaneTokens"></div>
       <div class="members-pane" id="membersPaneInvites"></div>
       <div class="members-pane" id="membersPaneMembersList"></div>
+      <div class="members-pane" id="membersPaneActivity"></div>
     </div>
   </main>
   <button class="workspace-panel-edge-toggle has-tooltip has-tooltip--left" id="btnWorkspacePanelEdgeToggle" type="button" onclick="toggleWorkspacePanel(true)" data-tooltip="Show workspace panel" aria-label="Show workspace panel" aria-expanded="false">
@@ -1464,6 +1481,7 @@
 <script src="static/panels.js?v=__WEBUI_VERSION__" defer></script>
 <script src="static/onboarding.js?v=__WEBUI_VERSION__" defer></script>
 <script src="static/oauth.js?v=__WEBUI_VERSION__" defer></script>
+<script src="static/oauth-providers.js?v=__WEBUI_VERSION__" defer></script>
 <script src="static/member-auth.js?v=__WEBUI_VERSION__" defer></script>
 <script src="static/member-oauth-providers.js?v=__WEBUI_VERSION__" defer></script>
 <script src="static/user-profile.js?v=__WEBUI_VERSION__" defer></script>

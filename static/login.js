@@ -213,7 +213,10 @@ document.addEventListener('DOMContentLoaded', function () {
     } catch (_) {
       loginSignedOut = false;
     }
-    var embedded = !loginSignedOut ? window.__LOGIN_CONTEXT__ : null;
+    // Always prefer the server-embedded context — it was computed during
+    // page render and is fresh.  When signed_out=1 we still use it but
+    // applyContext() skips showContinue() because loginSignedOut is true.
+    var embedded = window.__LOGIN_CONTEXT__;
     if (embedded && typeof embedded === 'object') {
       applyContext(embedded);
       return embedded;

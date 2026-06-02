@@ -23,16 +23,41 @@ Public APIs:
 - `GET /api/auth/login-context` — `/login` page
 - `GET /api/auth/register-context` — `/register` page
 - `GET /api/members/register/check` — member id / display name availability
-- `POST /api/members/register/local` — local self-registration (creates `invited` member; requires approval)
-- `POST /api/members/register` — invite-code registration
-- `POST /api/members/register/pending` — OAuth registration (returns `registration_token` for authorize URL)
+- `POST /api/members/register/local` — local self-registration when `local_requires_approval` is true: creates member with `enabled=0`, `registration_pending=1` (password hashed server-side)
+- `POST /api/members/register` — invite-code registration (`MembershipStore.register_from_invite`; honors `reserved_member_id` on the invite)
+- `POST /api/members/register/pending` — OAuth pre-registration (returns `registration_token` embedded in OAuth `state`; does **not** use the local approval queue)
 - `POST /api/members/login` — member id + password sign-in
 - `POST /api/members/me/password` — set or change member password (required on first login when none set)
-- `GET /api/members/registrations/pending` — profile admin: list pending local registrations
-- `POST /api/members/registrations/{id}/approve` — profile admin: activate member
-- `POST /api/members/registrations/{id}/reject` — profile admin: disable member
+- `GET /api/members/registrations/pending` — profile admin: members with `enabled=0` **and** `registration_pending=1`
+- `POST /api/members/registrations/{id}/approve` — profile admin: `enabled=1`, `registration_pending=0` (404 if not a pending row)
+- `POST /api/members/registrations/{id}/reject` — profile admin: **DELETE** pending row; JSON `status: "deleted"` (404 if not pending)
+- `DELETE /api/members/{id}` — profile admin (`Action.ADMIN`): permanent delete with agent-side cascade
 
 Legacy `POST /api/members/redeem` is deprecated (410); use `/register` instead.
+
+## Invite registration
+
+1. Profile **owner or admin** creates an invite (Members panel or agent `intellect members invite`).
+2. Optional **reserved member id** (`reserved_member_id` in `member_invites`) — registrant must use that id.
+3. User opens **`/register`** → invite tab → `POST /api/members/register` with code, member id, display name, password.
+4. Agent validates code, hashes password, creates active member (`enabled=1`), marks invite consumed.
+
+Invite TTL defaults from `members.registration.invite_ttl_hours` (168h). CLI: `intellect members register <code>`.
+
+## Local registration approval
+
+When `members.registration.local_requires_approval: true` (default in agent `DEFAULT_CONFIG`; WebUI Settings may persist `members_local_requires_approval`):
+
+| Field | Pending local signup | Deactivated account | Active |
+|-------|----------------------|---------------------|--------|
+| `enabled` | 0 | 0 | 1 |
+| `registration_pending` | 1 | 0 | 0 |
+
+Only **local** `/register/local` sets `registration_pending=1`. OAuth signup uses `register/pending` + `registration_token` in OAuth state — not listed in the pending queue unless you add a separate product flow.
+
+Profile admins (`members.profile_admins` in config — **login names**, not member ids) can **approve or reject** local sign-ups and **create invite codes**, same as global owner/admin for those actions. They cannot delete members or grant owner. Reject removes the DB row (response status label `deleted`); it is not the same as `deactivate`.
+
+**Display names** must be unique within the profile: `/api/members/register/check?display_name=` returns unavailable when taken, and registration rejects duplicates.
 
 ## Member account passwords
 
@@ -155,5 +180,7 @@ Example:
 | Members admin | **Members** rail panel — invites, API tokens, identities |
 | Teams | **Teams** rail panel — join, active team, admin approve |
 | Chat context | `INTELLECT_MEMBER` / `INTELLECT_TEAM` injected per request |
+
+End-user guide (Docusaurus): [Teams, Projects & Members](https://github.com/ONTOWEB/intellect-agent/blob/main/website/docs/user-guide/features/teams-and-members.md) in the intellect-agent repo.
 
 See also [`docs/webui-vs-dashboard.md`](webui-vs-dashboard.md).

@@ -5511,16 +5511,16 @@ function _toggleTabVisibilityChip(panel){
 }
 
 function switchSettingsSection(name){
-  const section=(name==='appearance'||name==='preferences'||name==='providers'||name==='plugins'||name==='system')?name:'conversation';
+  const section=(name==='appearance'||name==='preferences'||name==='providers'||name==='oauth-providers'||name==='plugins'||name==='system')?name:'conversation';
   _settingsSection=section;
   _currentSettingsSection=section;
-  const map={conversation:'Conversation',appearance:'Appearance',preferences:'Preferences',providers:'Providers',plugins:'Plugins',system:'System'};
+  const map={conversation:'Conversation',appearance:'Appearance',preferences:'Preferences',providers:'Providers','oauth-providers':'OauthProviders',plugins:'Plugins',system:'System'};
   // Sidebar menu items
   document.querySelectorAll('#settingsMenu .side-menu-item').forEach(it=>{
     it.classList.toggle('active', it.dataset.settingsSection===section);
   });
   // Panes in main
-  ['conversation','appearance','preferences','providers','plugins','system'].forEach(key=>{
+  ['conversation','appearance','preferences','providers','oauth-providers','plugins','system'].forEach(key=>{
     const pane=$('settingsPane'+map[key]);
     if(pane) pane.classList.toggle('active', key===section);
   });
@@ -5529,6 +5529,7 @@ function switchSettingsSection(name){
   if(dd && dd.value!==section) dd.value=section;
   // Lazy-load integration panels when their tabs are opened
   if(section==='providers') loadProvidersPanel();
+  if(section==='oauth-providers') loadOAuthProvidersPanel();
   if(section==='plugins') loadPluginsPanel();
 }
 
@@ -6221,13 +6222,23 @@ async function _fetchProviderQuotaStatus(force=false){
   return status;
 }
 
-async function loadProvidersPanel(){
+var _providersPanelLoaded = false;
+
+async function loadProvidersPanel(force){
   const list=$('providersList');
   const empty=$('providersEmpty');
   if(!list) return;
+  // Avoid duplicate load — called both from settings init and tab click
+  if (_providersPanelLoaded && !force) return;
+  _providersPanelLoaded = true;
+  // Show loading indicator
+  list.innerHTML = '<div style="text-align:center;padding:24px;color:var(--muted)">' + esc(t('loading') || 'Loading...') + '</div>';
   try{
-    const data=await api('/api/providers');
-    const quota=await _fetchProviderQuotaStatus(false).catch(e=>({ok:false,status:'unavailable',quota:null,message:e.message||t('provider_quota_unavailable'),client_fetched_at:new Date().toISOString()}));
+    // Fetch providers and quota in parallel
+    const [data, quota] = await Promise.all([
+      api('/api/providers'),
+      _fetchProviderQuotaStatus(false).catch(e => ({ok:false,status:'unavailable',quota:null,message:e.message||t('provider_quota_unavailable'),client_fetched_at:new Date().toISOString()}))
+    ]);
     const providers=(data.providers||[]).filter(p=>p.configurable||p.is_oauth||p.is_custom);
     list.innerHTML='';
     _providerCardEls.clear();
@@ -6243,18 +6254,8 @@ async function loadProvidersPanel(){
     for(const p of providers){
       list.appendChild(_buildProviderCard(p));
     }
-    // OAuth providers section
-    const oauthSection = document.createElement('div');
-    oauthSection.className = 'oauth-providers-section';
-    oauthSection.innerHTML = '<h3 class="provider-section-title">' + esc(t('providers_oauth_title') || 'OAuth Providers') + '</h3>';
-    const oauthContainer = document.createElement('div');
-    oauthContainer.className = 'oauth-providers-panel';
-    oauthSection.appendChild(oauthContainer);
-    list.appendChild(oauthSection);
-    if (typeof renderOAuthProvidersPanel === 'function') {
-      renderOAuthProvidersPanel(oauthContainer);
-    }
   }catch(e){
+    _providersPanelLoaded = false;  // allow retry on error
     list.innerHTML='<div style="color:var(--error);padding:12px;font-size:13px">Failed to load providers: '+esc(e.message||String(e))+'</div>';
   }
 }

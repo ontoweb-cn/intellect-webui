@@ -31,9 +31,9 @@
 | `role` | TEXT DEFAULT 'member' | 使用 ✓ | owner/admin/member/guest |
 | `password_hash` | TEXT | 使用 ✓ (通过 agent library) | agent 用 `sha256:hex`，webui 委托 agent |
 | `password_salt` | TEXT | 使用 ✓ | agent 随机 16 字节 hex |
-| `password_reset_code` | TEXT | **未使用** | webui 无密码重置 UI |
-| `password_reset_expiry` | REAL | **未使用** | |
-| `password_set_at` | REAL | **未使用** | |
+| `password_reset_code` | TEXT | **部分使用** | webui 改用临时密码方案（`set_member_password` + `force_password_reset`），不再依赖 reset_code |
+| `password_reset_expiry` | REAL | **未使用** | CLI 仍可使用 reset_code 流程 |
+| `password_set_at` | REAL | ✅ 使用 | `force_password_reset` 将 password_set_at 置 NULL 触发强制改密 |
 | `failed_login_count` | INTEGER DEFAULT 0 | 使用 ✓ (webui 自有 rate limiter) | webui 用 IP 级别限流，非 DB 字段 |
 | `locked_until` | REAL | **未使用** | |
 | `last_active_at` | REAL | **未使用** | Schema v18 新增 |

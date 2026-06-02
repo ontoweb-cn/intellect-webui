@@ -267,9 +267,57 @@ def _request_public_base(handler, parsed) -> str:
     return f"{req.url.scheme}://{_canonical_loopback_netloc(handler.headers.get('Host') or '')}".rstrip("/")
 
 
+def _provider_to_member_dict(p) -> dict[str, Any]:
+    """Convert an OAuth provider (engine config or legacy dict) to the member-facing shape."""
+    # OAuthEngine OAuthProviderConfig
+    if hasattr(p, "id") and hasattr(p, "name"):
+        return {
+            "id": p.id,
+            "display_name": p.name,
+            "type": p.auth_flow,
+            "auth_flow": p.auth_flow,
+            "scopes": p.scopes,
+            "logo_svg": p.logo_svg,
+            "description": p.description,
+        }
+    # Legacy dict from members_oauth
+    return {
+        "id": p.get("id", ""),
+        "display_name": p.get("display_name", p.get("id", "")),
+        "type": p.get("type", p.get("auth_flow", "")),
+    }
+
+
+def _oauth_error_redirect_path(payload: dict[str, Any] | None, *,
+                                message: str = "",
+                                prefer_register: bool = False) -> str:
+    """Build redirect URL for OAuth errors, pointing to login or register page."""
+    from urllib.parse import urlencode
+    params = {"error": message} if message else {}
+    base = "/register" if prefer_register else "/login"
+    qs = urlencode(params)
+    return f"{base}?{qs}" if qs else base
+
+
+def _sanitize_return_to(raw: str | None) -> str:
+    """Sanitize return_to to prevent open redirect."""
+    if not raw:
+        return "/"
+    from urllib.parse import urlparse
+    parsed = urlparse(str(raw))
+    if parsed.netloc:
+        return "/"
+    return str(raw) or "/"
+
+
+def _oauth_platform(provider_id: str) -> str:
+    """Normalize provider_id to a platform key for identity storage."""
+    return f"oauth:{provider_id}"
+
+
 def webui_oauth_callback_uri(config: dict[str, Any], handler, parsed) -> str:
     """OAuth redirect_uri for WebUI (normalizes callback_base_url misconfiguration)."""
-    from agent.members_oauth import callback_base_url, get_oauth_config
+    from agent.members_oauth import get_oauth_config
 
     from api.auth import is_loopback_client
 
@@ -282,8 +330,9 @@ def webui_oauth_callback_uri(config: dict[str, Any], handler, parsed) -> str:
         return f"{override.rstrip('/')}{_OAUTH_CALLBACK_SUFFIX}"
 
     req = _WebUIRequest(handler, parsed)
-    base = callback_base_url(config, req)
-    return f"{str(base).rstrip('/')}{_OAUTH_CALLBACK_SUFFIX}"
+    host = (handler.headers.get("Host") or "localhost").split(",")[0].strip()
+    origin = f"{req.url.scheme}://{host}"
+    return f"{origin.rstrip('/')}{_OAUTH_CALLBACK_SUFFIX}"
 
 
 def _oauth_status_fields(handler, parsed, config: dict[str, Any]) -> dict[str, Any]:
@@ -293,7 +342,6 @@ def _oauth_status_fields(handler, parsed, config: dict[str, Any]) -> dict[str, A
             get_oauth_config,
             is_oauth_enabled,
             is_trusted_header_enabled,
-            list_enabled_providers,
             oauth_require_for_dashboard,
         )
     except ImportError:
@@ -319,13 +367,32 @@ def _oauth_status_fields(handler, parsed, config: dict[str, Any]) -> dict[str, A
         and not members_on
         and not required
     )
+    # Try unified OAuthEngine first for richer provider data (DB + config + builtins)
+    providers = []
+    if oauth_on:
+        try:
+            from agent.oauth import OAuthEngine  # type: ignore[import-not-found]
+            store = _store()
+            try:
+                engine = OAuthEngine(config=config, db=store)
+                for p in engine.list_providers(usage="login", enabled_only=True):
+                    providers.append(_provider_to_member_dict(p))
+            finally:
+                store.close()
+        except Exception:
+            try:
+                from agent.members_oauth import list_enabled_providers
+                providers = list_enabled_providers(config)
+            except Exception:
+                pass
+
     fields = {
         "oauth_enabled": oauth_on,
         "oauth_required": required,
         "member_login_required": members_on,
         "allow_picker_on_localhost": picker_allowed,
         "trusted_header_enabled": is_trusted_header_enabled(config),
-        "oauth_providers": list_enabled_providers(config) if oauth_on else [],
+        "oauth_providers": providers,
     }
     if oauth_on:
         fields["oauth_callback_uri"] = webui_oauth_callback_uri(config, handler, parsed)
@@ -777,15 +844,26 @@ def check_member_access(handler, parsed) -> bool:
 
 
 def _actor_capabilities(store, member_id: str) -> dict[str, bool]:
-    from agent.membership import Action, authorize
+    from agent.membership import (
+        Action,
+        authorize,
+        can_create_invites,
+        can_manage_registrations,
+        can_view_member_audit,
+        is_profile_admin_login,
+    )
 
+    config = _load_config()
     row = store.get_member(member_id) if member_id else None
     role = str(row.get("role") or "member") if row else "member"
-    is_admin = authorize(role, Action.MEMBER_INVITE)
+    reg = can_manage_registrations(store, member_id, config)
+    inv = can_create_invites(store, member_id, config)
     return {
-        "profile_admin": is_admin,
-        "can_invite": is_admin,
-        "can_approve_registrations": is_admin,
+        "profile_admin": is_profile_admin_login(store, member_id, config)
+        or authorize(role, Action.MEMBER_INVITE),
+        "can_invite": inv,
+        "can_approve_registrations": reg,
+        "can_view_audit": can_view_member_audit(store, member_id, config),
         "can_create_team": authorize(role, Action.TEAM_CREATE),
         "can_manage_tokens": True,
         "can_grant_admin": authorize(role, Action.ADMIN),
@@ -816,6 +894,23 @@ def _check_member_auth(store, actor, action) -> bool:
     return _authz(role, action)
 
 
+def _resolve_member_target(store, raw: str) -> str | None:
+    """Resolve path/login to member id for mutations on existing rows."""
+    from agent.membership import validate_member_id_existing
+
+    key = (raw or "").strip().strip("/")
+    if not key:
+        return None
+    try:
+        mid = validate_member_id_existing(key)
+    except ValueError:
+        return None
+    if store.get_member(mid):
+        return mid
+    row = store.get_member_by_login(key)
+    return str(row["id"]) if row else None
+
+
 def _member_public(row: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": row["id"],
@@ -826,13 +921,12 @@ def _member_public(row: dict[str, Any]) -> dict[str, Any]:
 
 
 def _get_members(handler, parsed, actor: str) -> None:
-    from agent.membership import Action, authorize
+    from agent.membership import can_create_invites
 
+    config = _load_config()
     store = _store()
     try:
-        row = store.get_member(actor) if actor else None
-        role = str(row.get("role") or "member") if row else "member"
-        if not authorize(role, Action.MEMBER_INVITE):
+        if not can_create_invites(store, actor, config):
             return bad(handler, "Forbidden", status=403)
         members = store.list_members(enabled_only=False)
         result = []
@@ -922,20 +1016,47 @@ def _member_reset_password(handler, parsed, actor: str, member_id: str) -> None:
 
 
 def _member_delete(handler, parsed, actor: str, member_id: str) -> None:
+    import sqlite3
+
     from agent.membership import Action, authorize
-    if actor == member_id:
+
+    if actor == (member_id or "").strip().strip("/"):
         return bad(handler, "Cannot delete your own account", status=403)
     store = _store()
     try:
+        target_id = _resolve_member_target(store, member_id)
+        if not target_id:
+            return bad(handler, "Member not found", status=404)
+        member_id = target_id
+        if actor == member_id:
+            return bad(handler, "Cannot delete your own account", status=403)
         row = store.get_member(actor) if actor else None
         role = str(row.get("role") or "member") if row else "member"
-        # Only owner can delete members
-        if role != "owner":
+        if not authorize(role, Action.ADMIN):
             return bad(handler, "Only the profile owner can delete members", status=403)
-        store.delete_member(member_id)
+        target = store.get_member(member_id)
+        if not target:
+            return bad(handler, "Member not found", status=404)
+        # Prevent deleting the last owner — profile would be unmanageable.
+        if str(target.get("role") or "member") == "owner":
+            all_members = store.list_members(enabled_only=False)
+            owner_count = sum(1 for m in all_members if str(m.get("role") or "") == "owner")
+            if owner_count <= 1:
+                return bad(handler, "Cannot delete the last owner of the profile", status=403)
+        if not store.delete_member(
+            member_id, actor_role=role, deleted_by=actor, source="webui",
+        ):
+            return bad(handler, "Member not found", status=404)
         json_response(handler, {"ok": True, "member_id": member_id, "status": "deleted"})
     except ValueError as exc:
         bad(handler, str(exc))
+    except sqlite3.IntegrityError as exc:
+        bad(
+            handler,
+            f"Cannot delete member: database constraint ({exc}). "
+            "Remove project ownership or active sessions and retry.",
+            status=409,
+        )
     finally:
         store.close()
 
@@ -1103,13 +1224,26 @@ def handle_get(handler, parsed) -> bool:
         return True
 
     if path == "/api/members/oauth/providers":
-        from agent.members_oauth import list_enabled_providers
         from agent.membership import is_members_enabled
 
         config = _load_config()
         if not is_members_enabled(config):
             return bad(handler, "Members feature is disabled", status=404)
-        json_response(handler, {"providers": list_enabled_providers(config)})
+        providers = []
+        # Try unified OAuthEngine first
+        try:
+            from agent.oauth import OAuthEngine  # type: ignore[import-not-found]
+            store = _store()
+            try:
+                engine = OAuthEngine(config=config, db=store)
+                for p in engine.list_providers(usage="login", enabled_only=True):
+                    providers.append(_provider_to_member_dict(p))
+            finally:
+                store.close()
+        except Exception:
+            from agent.members_oauth import list_enabled_providers
+            providers = list_enabled_providers(config)
+        json_response(handler, {"providers": providers})
         return True
 
     if path == "/api/members":
@@ -1126,6 +1260,9 @@ def handle_get(handler, parsed) -> bool:
 
     if path == "/api/members/registrations/pending":
         return _require_actor(handler, parsed, _get_pending_registrations)
+
+    if path == "/api/members/audit":
+        return _require_actor(handler, parsed, _get_member_audit)
 
     if path == "/api/members":
         from agent.membership import is_members_enabled
@@ -1358,8 +1495,11 @@ def handle_delete(handler, parsed) -> bool:
 
     # Member management actions
     if path.startswith("/api/members/") and path.endswith("/delete"):
-        member_id = path[len("/api/members/"):-len("/delete")]
-        return _require_actor(handler, parsed, lambda h, p, a: _member_delete(h, p, a, member_id))
+        member_id = path[len("/api/members/") : -len("/delete")].strip("/")
+        if member_id:
+            return _require_actor(
+                handler, parsed, lambda h, p, a: _member_delete(h, p, a, member_id)
+            )
 
 
 
@@ -1380,8 +1520,13 @@ def _require_actor(handler, parsed, fn) -> bool:
 
 
 def _handle_oauth_authorize(handler, parsed) -> bool:
-    from agent.members_oauth import build_oauth_authorize_url, is_oauth_enabled
-    from agent.members_oauth import sanitize_return_to
+    from agent.members_oauth import (
+        build_authorization_url,
+        create_oauth_state,
+        generate_pkce_pair,
+        is_oauth_enabled,
+        resolve_provider,
+    )
 
     config = _load_config()
     if not is_oauth_enabled(config):
@@ -1390,27 +1535,38 @@ def _handle_oauth_authorize(handler, parsed) -> bool:
     provider_id = str(req.query_params.get("provider") or "").strip()
     if not provider_id:
         return bad(handler, "Missing provider query parameter")
+    provider = resolve_provider(config, provider_id)
+    if not provider:
+        return bad(handler, f"Unknown OAuth provider: {provider_id}", status=404)
     invite = str(req.query_params.get("invite") or "").strip() or None
-    return_to = _webui_return_to(req.query_params.get("return_to"))
-    redeem_member_id = str(req.query_params.get("member_id") or "").strip() or None
-    registration_token = str(req.query_params.get("registration_token") or "").strip() or None
+    return_to = _sanitize_return_to(req.query_params.get("return_to"))
+    registration_member_id = (
+        str(req.query_params.get("registration_token") or "").strip() or None
+    )
+    if registration_member_id:
+        from agent.membership import validate_member_id
+
+        try:
+            registration_member_id = validate_member_id(registration_member_id)
+        except ValueError as exc:
+            return bad(handler, str(exc), status=400)
     link_member_id = None
     if str(req.query_params.get("link") or "").strip().lower() in {"1", "true", "yes"}:
         link_member_id = resolve_member_id(handler, parsed)
         if not link_member_id:
             return bad(handler, "Login required to link OAuth identity", status=401)
     try:
-        redirect_uri = webui_oauth_callback_uri(config, handler, parsed)
-        url, _state = build_oauth_authorize_url(
-            config,
-            provider_id=provider_id,
-            redirect_uri=redirect_uri,
-            invite_code=invite,
-            return_to=return_to,
+        code_verifier, code_challenge = generate_pkce_pair()
+        state = create_oauth_state(
+            provider_id, code_verifier,
+            invite_code=invite, return_to=return_to,
             link_member_id=link_member_id,
-            redeem_member_id=redeem_member_id,
-            registration_token=registration_token,
+            registration_member_id=registration_member_id,
         )
+        redirect_uri = webui_oauth_callback_uri(config, handler, parsed)
+        url = build_authorization_url(provider, redirect_uri, state, code_challenge)
+        if not url:
+            return bad(handler, "Failed to build authorization URL")
         redirect(handler, url)
         return True
     except Exception as exc:
@@ -1422,14 +1578,13 @@ def _handle_oauth_callback(handler, parsed) -> bool:
     from agent.members_oauth import (
         OAuthMemberNotLinkedError,
         exchange_code_for_tokens,
-        fetch_oauth_user_claims,
+        extract_claims,
+        get_oauth_config,
         is_oauth_enabled,
-        oauth_error_redirect_path,
         resolve_oauth_member,
         resolve_provider,
         verify_and_consume_oauth_state,
     )
-    from agent.members_oauth import get_oauth_config
 
     config = _load_config()
     if not is_oauth_enabled(config):
@@ -1438,40 +1593,76 @@ def _handle_oauth_callback(handler, parsed) -> bool:
     error = str(req.query_params.get("error") or "").strip()
     if error:
         desc = str(req.query_params.get("error_description") or error)
-        loc = oauth_error_redirect_path(None, message=desc)
+        loc = _oauth_error_redirect_path(None, message=desc)
         redirect(handler, loc)
         return True
     code = str(req.query_params.get("code") or "").strip()
     state = str(req.query_params.get("state") or "").strip()
     if not code or not state:
-        loc = oauth_error_redirect_path(None, message="missing_code")
+        loc = _oauth_error_redirect_path(None, message="missing_code")
         redirect(handler, loc)
         return True
     payload: dict[str, Any] = {}
     try:
-        payload, code_verifier = verify_and_consume_oauth_state(state)
+        payload = verify_and_consume_oauth_state(state)
+        if not payload:
+            loc = _oauth_error_redirect_path(None, message="invalid_state")
+            redirect(handler, loc)
+            return True
         provider_id = str(payload.get("provider_id") or "")
+        code_verifier = str(payload.get("code_verifier") or "")
         provider = resolve_provider(config, provider_id)
+        if not provider:
+            loc = _oauth_error_redirect_path(payload, message="unknown_provider")
+            redirect(handler, loc)
+            return True
         redirect_uri = webui_oauth_callback_uri(config, handler, parsed)
         tokens = exchange_code_for_tokens(
-            provider, code=code, redirect_uri=redirect_uri, code_verifier=code_verifier
+            provider, code=code, redirect_uri=redirect_uri,
+            code_verifier=code_verifier,
         )
-        claims = fetch_oauth_user_claims(provider, tokens)
+        if not tokens:
+            loc = _oauth_error_redirect_path(payload, message="token_exchange_failed")
+            redirect(handler, loc)
+            return True
+        claims = extract_claims(provider, tokens)
+        if not claims:
+            loc = _oauth_error_redirect_path(payload, message="missing_claims")
+            redirect(handler, loc)
+            return True
+        link_member_id = str(payload.get("link_member_id") or "").strip() or None
+        registration_member_id = (
+            str(payload.get("registration_member_id") or "").strip() or None
+        )
         store = _store()
         try:
-            member_id = resolve_oauth_member(
-                provider_id,
-                claims,
-                store=store,
-                config=config,
-                invite_code=payload.get("invite"),
-                link_member_id=payload.get("link_member_id"),
-                redeem_member_id=payload.get("redeem_member_id"),
-                registration_token=payload.get("registration_token"),
-            )
+            if link_member_id:
+                # Identity linking flow: bind the OAuth identity to the existing member
+                external_id = str(claims.get("sub") or "")
+                store.bind_identity(
+                    link_member_id,
+                    _oauth_platform(provider_id),
+                    external_id,
+                    email=str(claims.get("email") or ""),
+                    display_name=str(claims.get("name") or ""),
+                )
+                member_id = link_member_id
+            elif registration_member_id:
+                member_id = store.complete_oauth_registration(
+                    registration_member_id,
+                    provider_id,
+                    claims,
+                )
+            else:
+                # Normal login flow: find or create member from OAuth identity
+                member_id = resolve_oauth_member(
+                    provider_id, claims,
+                    config=config, db=store,
+                    invite_code=payload.get("invite"),
+                )
         finally:
             store.close()
-        return_to = _webui_return_to(payload.get("return_to"))
+        return_to = _sanitize_return_to(payload.get("return_to"))
         oauth_cfg = get_oauth_config(config)
         ttl = float(oauth_cfg.get("session_ttl_hours") or 168)
         cookies = _session_cookie_lines(
@@ -1483,13 +1674,39 @@ def _handle_oauth_callback(handler, parsed) -> bool:
         redirect(handler, return_to, cookies=cookies)
         return True
     except OAuthMemberNotLinkedError as exc:
-        loc = oauth_error_redirect_path(payload, message=str(exc), prefer_register=True)
+        # If we have a link_member_id, bind the identity even on NotLinked error
+        link_member_id = str(payload.get("link_member_id") or "").strip() or None
+        if link_member_id and claims:
+            store = _store()
+            try:
+                external_id = str(claims.get("sub") or "")
+                store.bind_identity(
+                    link_member_id,
+                    _oauth_platform(provider_id),
+                    external_id,
+                    email=str(claims.get("email") or ""),
+                    display_name=str(claims.get("name") or ""),
+                )
+            finally:
+                store.close()
+            return_to = _sanitize_return_to(payload.get("return_to"))
+            oauth_cfg = get_oauth_config(config)
+            ttl = float(oauth_cfg.get("session_ttl_hours") or 168)
+            cookies = _session_cookie_lines(
+                link_member_id,
+                provider_id=provider_id,
+                external_id=str(claims.get("sub") or ""),
+                ttl_hours=ttl,
+            )
+            redirect(handler, return_to, cookies=cookies)
+            return True
+        loc = _oauth_error_redirect_path(payload, message=str(exc), prefer_register=True)
         redirect(handler, loc)
         return True
     except Exception as exc:
         logger.warning("OAuth callback failed: %s", exc)
         logger.exception("Unexpected error in OAuth callback")
-        loc = oauth_error_redirect_path(payload, message=str(exc))
+        loc = _oauth_error_redirect_path(payload, message=str(exc))
         redirect(handler, loc)
         return True
 
@@ -1674,12 +1891,16 @@ def _post_register_local(handler, body: dict[str, Any]) -> bool:
     fields, err = _parse_registration_fields(body)
     if err or not fields:
         return bad(handler, err or "Invalid registration fields")
+    from agent.membership import hash_password
+
     store = _store()
     try:
+        pw_hash, pw_salt = hash_password(fields["password"])
         mid = store.register_local_pending(
             member_id=fields["member_id"],
             display_name=fields["display_name"],
-            password=fields["password"],
+            password_hash=pw_hash,
+            password_salt=pw_salt,
         )
     except ValueError as exc:
         return bad(handler, str(exc))
@@ -1710,7 +1931,9 @@ def _get_pending_registrations(handler, parsed, actor: str) -> None:
     try:
         row = store.get_member(actor) if actor else None
         role = str(row.get("role") or "member") if row else "member"
-        if not authorize(role, Action.MEMBER_INVITE):
+        from agent.membership import can_manage_registrations
+
+        if not can_manage_registrations(store, actor, config):
             return bad(handler, "Forbidden", status=403)
         rows = store.list_pending_registrations()
         json_response(
@@ -1731,41 +1954,110 @@ def _get_pending_registrations(handler, parsed, actor: str) -> None:
 
 
 def _post_registration_approve(handler, parsed, actor: str, member_id: str) -> None:
-    from agent.membership import Action, authorize, is_members_enabled
+    from agent.membership import can_manage_registrations, is_members_enabled
 
     config = _load_config()
     if not is_members_enabled(config):
         return bad(handler, "Members feature is disabled", status=404)
+    if not local_registration_requires_approval(config):
+        return bad(handler, "Local registration approval is disabled", status=404)
     store = _store()
     try:
-        if not _check_member_auth(store, actor, Action.MEMBER_INVITE):
+        if not can_manage_registrations(store, actor, config):
             return bad(handler, "Forbidden", status=403)
-        store.approve_registration(member_id, approved_by=actor)
+        target_id = _resolve_member_target(store, member_id)
+        if not target_id:
+            return bad(handler, "Pending registration not found", status=404)
+        if not store.approve_registration(
+            target_id, approved_by=actor, source="webui",
+        ):
+            return bad(handler, "Pending registration not found", status=404)
     except ValueError as exc:
         return bad(handler, str(exc))
     finally:
         store.close()
-    json_response(handler, {"ok": True, "member_id": member_id, "status": "active"})
+    json_response(handler, {"ok": True, "member_id": target_id, "status": "active"})
     return
 
 
 def _post_registration_reject(handler, parsed, actor: str, member_id: str) -> None:
-    from agent.membership import Action, authorize, is_members_enabled
+    from agent.membership import can_manage_registrations, is_members_enabled
 
     config = _load_config()
     if not is_members_enabled(config):
         return bad(handler, "Members feature is disabled", status=404)
+    if not local_registration_requires_approval(config):
+        return bad(handler, "Local registration approval is disabled", status=404)
     store = _store()
     try:
-        if not _check_member_auth(store, actor, Action.MEMBER_INVITE):
+        if not can_manage_registrations(store, actor, config):
             return bad(handler, "Forbidden", status=403)
-        store.reject_registration(member_id, rejected_by=actor)
+        target_id = _resolve_member_target(store, member_id)
+        if not target_id:
+            return bad(handler, "Pending registration not found", status=404)
+        if not store.reject_registration(
+            target_id, rejected_by=actor, source="webui",
+        ):
+            return bad(handler, "Pending registration not found", status=404)
     except ValueError as exc:
         return bad(handler, str(exc))
     finally:
         store.close()
-    json_response(handler, {"ok": True, "member_id": member_id, "status": "disabled"})
+    json_response(handler, {"ok": True, "member_id": target_id, "status": "deleted"})
     return
+
+
+def _get_member_audit(handler, parsed, actor: str) -> None:
+    from agent.membership import can_view_member_audit, is_members_enabled
+    from urllib.parse import parse_qs
+
+    config = _load_config()
+    if not is_members_enabled(config):
+        return bad(handler, "Members feature is disabled", status=404)
+    qs = parse_qs(parsed.query or "", keep_blank_values=True)
+    limit = int((qs.get("limit") or ["50"])[0])
+    before_id = (qs.get("before_id") or [None])[0]
+    before_id_int = int(before_id) if before_id else None
+    action = (qs.get("action") or [None])[0]
+    target = (qs.get("target") or [None])[0]
+    store = _store()
+    try:
+        if not can_view_member_audit(store, actor, config):
+            return bad(handler, "Forbidden", status=403)
+        rows = store.list_member_admin_audit(
+            target_member_id=target,
+            action=action,
+            limit=limit,
+            before_id=before_id_int,
+        )
+        entries = []
+        for row in rows:
+            actor_row = store.get_member(row.get("actor_member_id") or "")
+            target_row = (
+                store.get_member(row["target_member_id"])
+                if row.get("target_member_id")
+                else None
+            )
+            entries.append({
+                "id": row.get("id"),
+                "timestamp": row.get("timestamp"),
+                "action": row.get("action"),
+                "source": row.get("source"),
+                "actor_member_id": row.get("actor_member_id"),
+                "actor_display_name": (
+                    (actor_row or {}).get("display_name")
+                    or (actor_row or {}).get("login_name")
+                ),
+                "target_member_id": row.get("target_member_id"),
+                "target_display_name": (
+                    (target_row or {}).get("display_name")
+                    or (target_row or {}).get("login_name")
+                ),
+                "detail": row.get("detail"),
+            })
+        json_response(handler, {"entries": entries})
+    finally:
+        store.close()
 
 
 def _post_member_login(handler, body: dict[str, Any]) -> bool:
@@ -1891,11 +2183,12 @@ def _post_member_password(handler, parsed, actor: str, body: dict[str, Any]) -> 
 
 
 def _post_invite(handler, parsed, actor: str, body: dict[str, Any]) -> None:
-    from agent.membership import Action, authorize
+    from agent.membership import can_create_invites
 
+    config = _load_config()
     store = _store()
     try:
-        if not _check_member_auth(store, actor, Action.MEMBER_INVITE):
+        if not can_create_invites(store, actor, config):
             bad(handler, "Profile admin required", status=403)
             return
         code = store.create_invite(
@@ -1922,7 +2215,13 @@ def _get_identities(handler, parsed, actor: str) -> None:
 
 
 def _post_identity_link(handler, parsed, actor: str, body: dict[str, Any]) -> None:
-    from agent.members_oauth import build_oauth_authorize_url, is_oauth_enabled
+    from agent.members_oauth import (
+        build_authorization_url,
+        create_oauth_state,
+        generate_pkce_pair,
+        is_oauth_enabled,
+        resolve_provider,
+    )
 
     config = _load_config()
     if not is_oauth_enabled(config):
@@ -1932,16 +2231,22 @@ def _post_identity_link(handler, parsed, actor: str, body: dict[str, Any]) -> No
     if not provider_id:
         bad(handler, "Missing provider")
         return
-    return_to = _webui_return_to(body.get("return_to") or "/")
+    provider = resolve_provider(config, provider_id)
+    if not provider:
+        bad(handler, f"Unknown OAuth provider: {provider_id}", status=404)
+        return
+    return_to = _sanitize_return_to(body.get("return_to") or "/")
     try:
-        redirect_uri = webui_oauth_callback_uri(config, handler, parsed)
-        authorize_url, _state = build_oauth_authorize_url(
-            config,
-            provider_id=provider_id,
-            redirect_uri=redirect_uri,
-            return_to=return_to,
-            link_member_id=actor,
+        code_verifier, code_challenge = generate_pkce_pair()
+        state = create_oauth_state(
+            provider_id, code_verifier,
+            return_to=return_to, link_member_id=actor,
         )
+        redirect_uri = webui_oauth_callback_uri(config, handler, parsed)
+        authorize_url = build_authorization_url(provider, redirect_uri, state, code_challenge)
+        if not authorize_url:
+            bad(handler, "Failed to build authorization URL")
+            return
         json_response(handler, {"authorize_url": authorize_url})
     except Exception as exc:
         logger.exception("Identity link failed")
@@ -1949,21 +2254,16 @@ def _post_identity_link(handler, parsed, actor: str, body: dict[str, Any]) -> No
 
 
 def _delete_identity(handler, parsed, actor: str, provider_id: str, external_id: str) -> None:
-    from agent.members_oauth import assert_can_unlink_oauth_identity, _oauth_platform
-
     config = _load_config()
     platform = _oauth_platform(provider_id)
     store = _store()
     try:
-        assert_can_unlink_oauth_identity(
-            store,
-            config,
-            actor,
-            platform,
-            external_id,
-            bound_host=_request_bound_host(),
-            client_host=_request_client_host(handler),
-        )
+        # Guard: prevent unlinking the last identity if member has no password
+        identities = store.list_identities(actor)
+        has_password = store.member_has_password(actor)
+        if len(identities) <= 1 and not has_password:
+            bad(handler, "Cannot unlink your only identity without a password set", status=403)
+            return
         if not store.unbind_identity(platform, external_id, member_id=actor):
             bad(handler, "Identity not found", status=404)
             return

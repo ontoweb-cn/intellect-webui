@@ -12,6 +12,7 @@ const MEMBERS_SECTIONS = [
   { key: 'tokens',      icon: 'file-text', labelKey: 'members_section_tokens',      group: 'personal' },
   { key: 'invites',     icon: 'users',     labelKey: 'members_section_invites',     group: 'management', requireCap: 'can_invite' },
   { key: 'membersList', icon: 'clipboard-list', labelKey: 'members_section_list', group: 'management', requireCap: 'can_invite' },
+  { key: 'activity',    icon: 'activity',  labelKey: 'members_section_activity',    group: 'management', requireCap: 'can_view_audit' },
 ];
 
 function membersRegisterUrl() {
@@ -116,6 +117,7 @@ function switchMembersSection(name) {
     case 'tokens':      renderTokensPane(pane); break;
     case 'invites':     renderInvitesPane(pane); break;
     case 'membersList': renderMembersListPane(pane); break;
+    case 'activity':    renderActivityPane(pane); break;
   }
 }
 
@@ -398,6 +400,77 @@ async function membersRejectRegistration(memberId) {
   } catch (e) { if (typeof showToast === 'function') showToast(e.message || String(e), 3000); }
 }
 
+// ── Admin activity / audit pane (v1.5) ───────────────────────────────────
+
+function renderActivityPane(content) {
+  content.innerHTML = '<section class="members-section"><h3 class="members-section-title">'
+    + esc(t('members_section_activity') || 'Admin Activity') + '</h3>'
+    + '<p class="members-hint">' + esc(t('members_activity_hint') || 'Recent profile admin actions (approvals, invites, deletions).') + '</p>'
+    + '<div id="membersAuditList"><span class="members-hint">' + esc(t('loading') || 'Loading…') + '</span></div>'
+    + '<button type="button" class="sm-btn" id="membersAuditRefresh" style="margin-top:8px">'
+    + esc(t('refresh') || 'Refresh') + '</button></section>';
+  var btn = document.getElementById('membersAuditRefresh');
+  if (btn) btn.onclick = function () { void membersLoadAuditList(); };
+  void membersLoadAuditList();
+}
+
+function _formatAuditTime(ts) {
+  if (!ts) return '—';
+  try {
+    return new Date(ts * 1000).toLocaleString();
+  } catch (e) {
+    return String(ts);
+  }
+}
+
+function _formatAuditAction(action) {
+  var labels = {
+    registration_approve: t('audit_action_approve') || 'Approved registration',
+    registration_reject: t('audit_action_reject') || 'Rejected registration',
+    invite_create: t('audit_action_invite') || 'Created invite',
+    invite_redeem: t('audit_action_redeem') || 'Redeemed invite',
+    member_delete: t('audit_action_delete') || 'Deleted member',
+    member_deactivate: t('audit_action_deactivate') || 'Deactivated member',
+    member_activate: t('audit_action_activate') || 'Activated member',
+  };
+  return labels[action] || action || '—';
+}
+
+async function membersLoadAuditList() {
+  var host = document.getElementById('membersAuditList');
+  if (!host) return;
+  host.innerHTML = '<span class="members-hint">' + esc(t('loading') || 'Loading…') + '</span>';
+  try {
+    var data = await api('/api/members/audit?limit=80');
+    var entries = data.entries || [];
+    if (!entries.length) {
+      host.innerHTML = '<p class="members-hint">' + esc(t('members_activity_empty') || 'No admin activity recorded yet.') + '</p>';
+      return;
+    }
+    var html = '<div style="overflow-x:auto"><table class="members-table"><thead><tr>'
+      + '<th>' + esc(t('audit_col_time') || 'Time') + '</th>'
+      + '<th>' + esc(t('audit_col_action') || 'Action') + '</th>'
+      + '<th>' + esc(t('audit_col_actor') || 'Actor') + '</th>'
+      + '<th>' + esc(t('audit_col_target') || 'Target') + '</th>'
+      + '<th>' + esc(t('audit_col_source') || 'Source') + '</th>'
+      + '</tr></thead><tbody>';
+    for (var i = 0; i < entries.length; i++) {
+      var e = entries[i];
+      html += '<tr>'
+        + '<td style="white-space:nowrap;font-size:11px">' + esc(_formatAuditTime(e.timestamp)) + '</td>'
+        + '<td>' + esc(_formatAuditAction(e.action)) + '</td>'
+        + '<td>' + esc(e.actor_display_name || e.actor_member_id || '—') + '</td>'
+        + '<td>' + esc(e.target_display_name || e.target_member_id || '—') + '</td>'
+        + '<td><code style="font-size:10px">' + esc(e.source || '') + '</code></td>'
+        + '</tr>';
+    }
+    html += '</tbody></table></div>';
+    host.innerHTML = html;
+  } catch (err) {
+    host.innerHTML = '<p class="members-error">' + esc(err.message || String(err)) + '</p>';
+  }
+}
+
 // ── Member list pane ───────────────────────────────────────────────────────
 
 function renderMembersListPane(content) {
@@ -492,7 +565,7 @@ async function membersAction(memberId, action) {
   }
   try {
     var method = action === 'delete' ? 'DELETE' : 'POST';
-    var url = '/api/members/' + encodeURIComponent(memberId) + (action === 'delete' ? '' : '/' + action);
+    var url = '/api/members/' + encodeURIComponent(memberId) + '/' + action;
     var res = await api(url, { method: method, body: '{}' });
     var data = (res && typeof res === 'object') ? res : {};
     if (action === 'reset-password' && data.temp_password) {

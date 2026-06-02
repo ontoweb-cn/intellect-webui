@@ -164,9 +164,12 @@ async function memberSignOut() {
     setWebuiActiveTeamId(null);
     _memberStatusCache = null;
     hideMemberPasswordOverlay();
+    // Use raw fetch() to avoid api()'s built-in 401 → redirectToMemberLogin()
+    // which would race with the explicit redirect below.
     await Promise.allSettled([
-        api('/api/members/session', { method: 'DELETE' }),
-        api('/api/auth/logout', { method: 'POST', body: '{}' }),
+        fetch('/api/members/session', { method: 'DELETE', credentials: 'include' }),
+        fetch('/api/auth/logout', { method: 'POST', credentials: 'include',
+            headers: { 'Content-Type': 'application/json' }, body: '{}' }),
     ]);
     redirectToMemberLogin();
 }
