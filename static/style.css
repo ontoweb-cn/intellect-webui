@@ -4702,3 +4702,8 @@ main.main.showing-logs > #mainLogs{display:flex;}
   text-align:left;
   unicode-bidi:isolate;
 }
+.members-table{width:100%;border-collapse:collapse;font-size:12px;}
+.members-table th{text-align:left;padding:8px 10px;border-bottom:1px solid var(--border2);color:var(--muted);font-weight:600;font-size:11px;text-transform:uppercase;letter-spacing:.04em;}
+.members-table td{padding:8px 10px;border-bottom:1px solid var(--border2);vertical-align:middle;}
+.members-table tr:hover{background:var(--hover-bg);}
+.members-actions{display:flex;gap:4px;flex-wrap:wrap;}

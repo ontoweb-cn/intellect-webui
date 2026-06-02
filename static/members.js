@@ -7,10 +7,11 @@ var _membersCurrentSection = 'password';
 var _membersStatus = null;
 
 const MEMBERS_SECTIONS = [
-  { key: 'password',   icon: 'lock',      labelKey: 'members_section_password',   group: 'personal' },
-  { key: 'identities', icon: 'globe',     labelKey: 'members_section_identities', group: 'personal' },
-  { key: 'tokens',     icon: 'file-text', labelKey: 'members_section_tokens',     group: 'personal' },
-  { key: 'members',    icon: 'users',     labelKey: 'members_section_members',    group: 'management', requireCap: 'can_invite' },
+  { key: 'password',    icon: 'lock',      labelKey: 'members_section_password',    group: 'personal' },
+  { key: 'identities',  icon: 'globe',     labelKey: 'members_section_identities',  group: 'personal' },
+  { key: 'tokens',      icon: 'file-text', labelKey: 'members_section_tokens',      group: 'personal' },
+  { key: 'invites',     icon: 'users',     labelKey: 'members_section_invites',     group: 'management', requireCap: 'can_invite' },
+  { key: 'membersList', icon: 'clipboard-list', labelKey: 'members_section_list', group: 'management', requireCap: 'can_invite' },
 ];
 
 function membersRegisterUrl() {
@@ -110,10 +111,11 @@ function switchMembersSection(name) {
   pane.innerHTML = '<div style="padding:12px;color:var(--muted);font-size:12px">' + esc(t('loading') || 'Loading…') + '</div>';
 
   switch (name) {
-    case 'password':   renderPasswordPane(pane); break;
-    case 'identities': renderIdentitiesPane(pane); break;
-    case 'tokens':     renderTokensPane(pane); break;
-    case 'members':    renderMembersPane(pane); break;
+    case 'password':    renderPasswordPane(pane); break;
+    case 'identities':  renderIdentitiesPane(pane); break;
+    case 'tokens':      renderTokensPane(pane); break;
+    case 'invites':     renderInvitesPane(pane); break;
+    case 'membersList': renderMembersListPane(pane); break;
   }
 }
 
@@ -310,7 +312,7 @@ async function membersRevokeToken(tokenId) {
 
 // ── Member management pane (invites + pending registrations) ───────────────
 
-function renderMembersPane(content) {
+function renderInvitesPane(content) {
   var s = _membersStatus || {};
   var caps = s.capabilities || {};
   var html = '<section class="members-section"><h3 class="members-section-title">' + esc(t('members_section_members') || 'Member Management') + '</h3>';
@@ -393,5 +395,78 @@ async function membersRejectRegistration(memberId) {
     await api('/api/members/registrations/' + encodeURIComponent(memberId) + '/reject', { method: 'POST', body: '{}' });
     if (typeof showToast === 'function') showToast(t('members_registration_rejected') || 'Registration rejected', 3000);
     await membersLoadPendingRegistrations();
+  } catch (e) { if (typeof showToast === 'function') showToast(e.message || String(e), 3000); }
+}
+
+// ── Member list pane ───────────────────────────────────────────────────────
+
+function renderMembersListPane(content) {
+  content.innerHTML = '<div class="members-pane-inner"><h3 class="members-section-title">' + esc(t('members_section_list') || 'Member List') + '</h3>'
+    + '<div id="membersListTable"><span class="members-hint">' + esc(t('loading') || 'Loading…') + '</span></div></div>';
+  void loadMembersList();
+}
+
+async function loadMembersList() {
+  var host = document.getElementById('membersListTable');
+  if (!host) return;
+  try {
+    var data = await api('/api/members');
+    var members = data.members || [];
+    if (!members.length) {
+      host.innerHTML = '<p class="members-hint">' + esc(t('members_no_members') || 'No members found.') + '</p>';
+      return;
+    }
+    var html = '<div style="overflow-x:auto"><table class="members-table"><thead><tr>'
+      + '<th>' + esc(t('member_id') || 'ID') + '</th>'
+      + '<th>' + esc(t('member_display_name') || 'Name') + '</th>'
+      + '<th>' + esc(t('member_role') || 'Role') + '</th>'
+      + '<th>' + esc(t('member_teams') || 'Teams') + '</th>'
+      + '<th>' + esc(t('member_status') || 'Status') + '</th>'
+      + '<th>' + esc(t('member_actions') || 'Actions') + '</th>'
+      + '</tr></thead><tbody>';
+    for (var i = 0; i < members.length; i++) {
+      var m = members[i];
+      var shortId = (m.id || '').substring(0, 10) + '…';
+      var statusLabel = m.enabled ? (esc(t('member_active') || 'Active')) : (esc(t('member_inactive') || 'Inactive'));
+      var statusClass = m.enabled ? 'oauth-connected' : 'oauth-disconnected';
+      var teamsStr = (m.teams || []).join(', ') || '—';
+      html += '<tr>'
+        + '<td><code title="' + esc(m.id) + '">' + esc(shortId) + '</code></td>'
+        + '<td>' + esc(m.display_name || m.login_name || '') + '</td>'
+        + '<td><span class="oauth-badge">' + esc(m.role || 'member') + '</span></td>'
+        + '<td style="font-size:11px">' + esc(teamsStr) + '</td>'
+        + '<td><span class="oauth-badge ' + statusClass + '">' + statusLabel + '</span></td>'
+        + '<td><div class="members-actions" data-member-id="' + esc(m.id) + '">'
+        + (m.enabled
+            ? '<button class="sm-btn" onclick="membersAction(\'' + esc(m.id) + '\',\'deactivate\')">' + esc(t('member_deactivate') || 'Deactivate') + '</button>'
+            : '<button class="sm-btn" onclick="membersAction(\'' + esc(m.id) + '\',\'activate\')">' + esc(t('member_activate') || 'Activate') + '</button>')
+        + '<button class="sm-btn" onclick="membersAction(\'' + esc(m.id) + '\',\'reset-password\')">' + esc(t('member_reset_pw') || 'Reset PW') + '</button>'
+        + '<button class="sm-btn provider-card-btn-danger" onclick="membersAction(\'' + esc(m.id) + '\',\'delete\')">' + esc(t('member_delete') || 'Delete') + '</button>'
+        + '</div></td>'
+        + '</tr>';
+    }
+    html += '</tbody></table></div>';
+    host.innerHTML = html;
+  } catch (e) {
+    host.innerHTML = '<p class="members-error">' + esc(e.message) + '</p>';
+  }
+}
+
+async function membersAction(memberId, action) {
+  if (!memberId || !action) return;
+  var labels = { activate: 'Activate', deactivate: 'Deactivate', 'reset-password': 'Reset password', delete: 'Delete' };
+  var label = labels[action] || action;
+  if (action === 'delete') {
+    var ok = typeof showConfirmDialog === 'function'
+      ? await showConfirmDialog({ title: (t('member_delete_confirm_title') || 'Delete Member'), message: (t('member_delete_confirm_msg') || 'Permanently delete this member? This cannot be undone.'), confirmLabel: 'Delete', danger: true, focusCancel: true })
+      : confirm('Delete member ' + memberId + '?');
+    if (!ok) return;
+  }
+  try {
+    var method = action === 'delete' ? 'DELETE' : 'POST';
+    var url = '/api/members/' + encodeURIComponent(memberId) + (action === 'delete' ? '' : '/' + action);
+    var res = await api(url, { method: method, body: '{}' });
+    if (typeof showToast === 'function') showToast(label + ' OK', 3000);
+    await loadMembersList();
   } catch (e) { if (typeof showToast === 'function') showToast(e.message || String(e), 3000); }
 }

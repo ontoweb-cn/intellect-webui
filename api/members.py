@@ -819,6 +819,107 @@ def _member_public(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _get_members(handler, parsed, actor: str) -> None:
+    from agent.membership import Action, authorize
+
+    store = _store()
+    try:
+        row = store.get_member(actor) if actor else None
+        role = str(row.get("role") or "member") if row else "member"
+        if not authorize(role, Action.MEMBER_INVITE):
+            return bad(handler, "Forbidden", status=403)
+        members = store.list_members(enabled_only=False)
+        result = []
+        for m in members:
+            # Get teams
+            teams = []
+            try:
+                tms = store.list_member_team_memberships(m["id"])
+                for tm in tms:
+                    if tm.get("status") == "active":
+                        teams.append(tm.get("slug") or tm.get("team_id") or "")
+            except Exception:
+                pass
+            result.append({
+                "id": m["id"],
+                "display_name": m.get("display_name") or "",
+                "login_name": m.get("login_name") or "",
+                "role": m.get("role") or "member",
+                "enabled": bool(m.get("enabled")),
+                "created_at": m.get("created_at"),
+                "teams": teams,
+                "projects": [],  # TODO: add project memberships
+            })
+        json_response(handler, {"members": result})
+    finally:
+        store.close()
+
+
+def _member_activate(handler, parsed, actor: str, member_id: str) -> None:
+    from agent.membership import Action, authorize
+    store = _store()
+    try:
+        row = store.get_member(actor) if actor else None
+        role = str(row.get("role") or "member") if row else "member"
+        if not authorize(role, Action.MEMBER_INVITE):
+            return bad(handler, "Forbidden", status=403)
+        store.activate_member(member_id)
+        json_response(handler, {"ok": True, "member_id": member_id, "status": "active"})
+    except ValueError as exc:
+        bad(handler, str(exc))
+    finally:
+        store.close()
+
+
+def _member_deactivate(handler, parsed, actor: str, member_id: str) -> None:
+    from agent.membership import Action, authorize
+    store = _store()
+    try:
+        row = store.get_member(actor) if actor else None
+        role = str(row.get("role") or "member") if row else "member"
+        if not authorize(role, Action.MEMBER_INVITE):
+            return bad(handler, "Forbidden", status=403)
+        store.deactivate_member(member_id)
+        json_response(handler, {"ok": True, "member_id": member_id, "status": "deactivated"})
+    except ValueError as exc:
+        bad(handler, str(exc))
+    finally:
+        store.close()
+
+
+def _member_reset_password(handler, parsed, actor: str, member_id: str) -> None:
+    from agent.membership import Action, authorize
+    store = _store()
+    try:
+        row = store.get_member(actor) if actor else None
+        role = str(row.get("role") or "member") if row else "member"
+        if not authorize(role, Action.MEMBER_INVITE):
+            return bad(handler, "Forbidden", status=403)
+        code = store.set_member_reset_code(member_id)
+        json_response(handler, {"ok": True, "member_id": member_id, "reset_code": code})
+    except ValueError as exc:
+        bad(handler, str(exc))
+    finally:
+        store.close()
+
+
+def _member_delete(handler, parsed, actor: str, member_id: str) -> None:
+    from agent.membership import Action, authorize
+    store = _store()
+    try:
+        row = store.get_member(actor) if actor else None
+        role = str(row.get("role") or "member") if row else "member"
+        # Only owner can delete members
+        if role != "owner":
+            return bad(handler, "Only the profile owner can delete members", status=403)
+        store.delete_member(member_id)
+        json_response(handler, {"ok": True, "member_id": member_id, "status": "deleted"})
+    except ValueError as exc:
+        bad(handler, str(exc))
+    finally:
+        store.close()
+
+
 def _membership_team_public(row: dict[str, Any], *, actor: str, store) -> dict[str, Any]:
     from agent.membership import Action, Resource, authorize, validate_team_id
 
@@ -939,6 +1040,9 @@ def handle_get(handler, parsed) -> bool:
         json_response(handler, {"providers": list_enabled_providers(config)})
         return True
 
+    if path == "/api/members":
+        return _require_actor(handler, parsed, _get_members)
+
     if path == "/api/members/oauth/authorize":
         return _handle_oauth_authorize(handler, parsed)
 
@@ -1058,6 +1162,18 @@ def handle_post(handler, parsed) -> bool:
                 lambda h, p, a: _post_registration_reject(h, p, a, member_id),
             )
 
+    # Member management: activate / deactivate / reset-password
+    if path.startswith("/api/members/") and (
+        path.endswith("/activate") or path.endswith("/deactivate") or path.endswith("/reset-password")
+    ):
+        member_id = path[len("/api/members/"):]
+        if member_id.endswith("/activate"):
+            return _require_actor(handler, parsed, lambda h, p, a: _member_activate(h, p, a, member_id[:-len("/activate")]))
+        elif member_id.endswith("/deactivate"):
+            return _require_actor(handler, parsed, lambda h, p, a: _member_deactivate(h, p, a, member_id[:-len("/deactivate")]))
+        elif member_id.endswith("/reset-password"):
+            return _require_actor(handler, parsed, lambda h, p, a: _member_reset_password(h, p, a, member_id[:-len("/reset-password")]))
+
     if path == "/api/members/bootstrap":
         from api.auth import is_loopback_client
         if not is_loopback_client(handler):
@@ -1160,6 +1276,11 @@ def handle_delete(handler, parsed) -> bool:
             return _require_actor(
                 handler, parsed, lambda h, p, a: _delete_token(h, p, a, token_id)
             )
+
+    # Member management actions
+    if path.startswith("/api/members/") and path.endswith("/delete"):
+        member_id = path[len("/api/members/"):-len("/delete")]
+        return _require_actor(handler, parsed, lambda h, p, a: _member_delete(h, p, a, member_id))
 
 
 
