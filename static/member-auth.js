@@ -6,6 +6,12 @@
 const WEBUI_ACTIVE_TEAM_KEY = 'intellect_webui_active_team';
 
 let _memberStatusCache = null;
+let _memberStatusCacheTime = 0;
+
+function invalidateMembersStatusCache() {
+    _memberStatusCache = null;
+    _memberStatusCacheTime = 0;
+}
 
 function getWebuiActiveTeamId() {
     try { return localStorage.getItem(WEBUI_ACTIVE_TEAM_KEY) || ''; } catch (e) { return ''; }
@@ -43,10 +49,22 @@ function _isLoginPagePath() {
     }
 }
 
+function _memberLoginNextAfterSignOut() {
+    let nextPath = window.location.pathname + window.location.search;
+    if (typeof window.isSessionDeeplinkPath === 'function' && window.isSessionDeeplinkPath(nextPath)) {
+        try {
+            return new URL('.', document.baseURI || window.location.href).pathname;
+        } catch (_) {
+            return '/';
+        }
+    }
+    return nextPath;
+}
+
 function memberLoginRedirectUrl(message) {
     const url = new URL('login', document.baseURI || window.location.href);
     url.searchParams.set('signed_out', '1');
-    url.searchParams.set('next', window.location.pathname + window.location.search);
+    url.searchParams.set('next', _memberLoginNextAfterSignOut());
     if (message) url.searchParams.set('error', message);
     return url.href;
 }
@@ -163,7 +181,7 @@ async function memberSignOut() {
     if (typeof clearChatUiForSignOut === 'function') clearChatUiForSignOut();
     if (typeof rememberWebuiActorMemberId === 'function') rememberWebuiActorMemberId(null);
     setWebuiActiveTeamId(null);
-    _memberStatusCache = null;
+    invalidateMembersStatusCache();
     hideMemberPasswordOverlay();
     // Use raw fetch() to avoid api()'s built-in 401 → redirectToMemberLogin()
     // which would race with the explicit redirect below.
@@ -201,19 +219,23 @@ async function refreshMemberChrome() {
 
     if (!status || !status.enabled) {
         hideMemberPasswordOverlay();
-        if (typeof refreshUserProfileChrome === 'function') await refreshUserProfileChrome();
+        if (typeof refreshUserProfileChrome === 'function') await refreshUserProfileChrome(status);
         return;
     }
 
     if (status.actor_member_id && typeof rememberWebuiActorMemberId === 'function') {
         const prevActor = localStorage.getItem('intellect_webui_actor_member') || '';
+        const actorChanged = Boolean(prevActor && prevActor !== status.actor_member_id);
         rememberWebuiActorMemberId(status.actor_member_id);
-        if (
-            prevActor
-            && prevActor !== status.actor_member_id
-            && typeof renderSessionList === 'function'
-        ) {
-            void renderSessionList();
+        if (actorChanged) {
+            invalidateMembersStatusCache();
+            _memberStatusCache = status;
+            _memberStatusCacheTime = Date.now();
+            if (typeof refreshChatAfterMemberContextChange === 'function') {
+                await refreshChatAfterMemberContextChange({ showToast: false });
+            } else if (typeof renderSessionList === 'function') {
+                await renderSessionList();
+            }
         }
     }
 
@@ -222,7 +244,7 @@ async function refreshMemberChrome() {
         // Defer to refreshUserProfileChrome which checks whether the user
         // already has a valid webui session. Only redirect if they are
         // fully unauthenticated (neither member nor webui session).
-        if (typeof refreshUserProfileChrome === 'function') await refreshUserProfileChrome();
+        if (typeof refreshUserProfileChrome === 'function') await refreshUserProfileChrome(status);
         return;
     }
 
@@ -232,7 +254,7 @@ async function refreshMemberChrome() {
         hideMemberPasswordOverlay();
     }
 
-    if (typeof refreshUserProfileChrome === 'function') await refreshUserProfileChrome();
+    if (typeof refreshUserProfileChrome === 'function') await refreshUserProfileChrome(status);
 }
 
 function initMemberPasswordOverlay() {
@@ -265,4 +287,8 @@ async function initMemberAuth() {
     initMemberPasswordOverlay();
     if (typeof initUserProfileMenu === 'function') initUserProfileMenu();
     await refreshMemberChrome();
+}
+
+if (typeof window !== 'undefined') {
+    window.invalidateMembersStatusCache = invalidateMembersStatusCache;
 }

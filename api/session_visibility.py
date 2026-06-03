@@ -380,7 +380,16 @@ def _session_row_needs_disk_hydrate(row: dict, session_path: Path) -> bool:
         return True
 
 
-def hydrate_session_rows_from_disk(rows: list[dict]) -> list[dict]:
+# Cap disk reads per sidebar list request so first login with many legacy
+# sessions (missing index member_id) does not block GET /api/sessions.
+_LIST_HYDRATE_DISK_READ_CAP = 48
+
+
+def hydrate_session_rows_from_disk(
+    rows: list[dict],
+    *,
+    max_disk_reads: int | None = _LIST_HYDRATE_DISK_READ_CAP,
+) -> list[dict]:
     """Refresh member_id/team_id on list rows from on-disk session JSON when needed.
 
     The sidebar index (_index.json) can lag behind the canonical session file
@@ -398,6 +407,7 @@ def hydrate_session_rows_from_disk(rows: list[dict]) -> list[dict]:
 
     hydrated: list[dict] = []
     index_repairs: list = []
+    disk_reads = 0
     for row in rows:
         if not isinstance(row, dict):
             continue
@@ -409,6 +419,14 @@ def hydrate_session_rows_from_disk(rows: list[dict]) -> list[dict]:
         if not _session_row_needs_disk_hydrate(row, session_path):
             hydrated.append(row)
             continue
+        if (
+            max_disk_reads is not None
+            and max_disk_reads >= 0
+            and disk_reads >= max_disk_reads
+        ):
+            hydrated.append(row)
+            continue
+        disk_reads += 1
         meta = Session.load_metadata_only(sid)
         if meta is None:
             hydrated.append(row)

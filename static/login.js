@@ -48,13 +48,19 @@ document.addEventListener('DOMContentLoaded', function () {
     if (errEl) errEl.style.display = 'none';
   }
 
+  function _homePath() {
+    return document.baseURI ? new URL('.', document.baseURI).pathname : '/';
+  }
+
   function _safeNextPath() {
     try {
       var raw = new URL(window.location.href).searchParams.get('next');
-      if (!raw) return (document.baseURI ? new URL('.', document.baseURI).pathname : '/');
-      if (raw.charAt(0) !== '/') return (document.baseURI ? new URL('.', document.baseURI).pathname : '/');
-      if (raw.charAt(1) === '/' || raw.charAt(1) === '\\') return (document.baseURI ? new URL('.', document.baseURI).pathname : '/');
-      if (/[\x00-\x1f\x7f\s]/.test(raw)) return (document.baseURI ? new URL('.', document.baseURI).pathname : '/');
+      if (!raw) return _homePath();
+      if (raw.charAt(0) !== '/') return _homePath();
+      if (raw.charAt(1) === '/' || raw.charAt(1) === '\\') return _homePath();
+      if (/[\x00-\x1f\x7f\s]/.test(raw)) return _homePath();
+      // After sign-out, never resume another member's /session/<id> deeplink.
+      if (loginSignedOut && _isSessionDeeplinkPath(raw)) return _homePath();
       return raw;
     } catch (_) {
       return '/';
@@ -302,6 +308,7 @@ document.addEventListener('DOMContentLoaded', function () {
         return;
       }
       if (typeof rememberWebuiActorMemberId === 'function') rememberWebuiActorMemberId(mid);
+      if (typeof window.invalidateMembersStatusCache === 'function') window.invalidateMembersStatusCache();
       window.location.href = _safeNextPath();
     } catch (ex) {
       showErr(connFailed);
@@ -360,6 +367,7 @@ document.addEventListener('DOMContentLoaded', function () {
         }
       }
       if (typeof rememberWebuiActorMemberId === 'function') rememberWebuiActorMemberId(mid);
+      if (typeof window.invalidateMembersStatusCache === 'function') window.invalidateMembersStatusCache();
       window.location.href = _safeNextPath();
     } catch (ex) {
       showErr(connFailed);

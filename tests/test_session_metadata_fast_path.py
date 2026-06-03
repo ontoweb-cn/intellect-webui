@@ -141,12 +141,14 @@ def test_settings_exposes_default_model_provider_for_lazy_boot_catalog():
 
 def test_boot_renders_session_list_before_workspace_and_onboarding_settle():
     src = (ROOT / "static" / "boot.js").read_text(encoding="utf-8")
-    workspace_start = src.index("const _workspaceListReady=loadWorkspaceList();")
-    onboarding_start = src.index("const _onboardingReady=_bootSettings.onboarding_completed?Promise.resolve(false):loadOnboardingWizard();")
-    render_pos = src.index("await renderSessionList();", onboarding_start)
-    workspace_await = src.index("await _workspaceListReady;", render_pos)
-    onboarding_await = src.index("await _onboardingReady;", render_pos)
+    workspace_start = src.index("const _workspaceListReady = loadWorkspaceList();")
+    onboarding_start = src.index(
+        "const _onboardingReady=_bootSettings.onboarding_completed"
+    )
+    init_auth = src.index("await initMemberAuth();")
+    parallel_block = src.index("await Promise.all([renderSessionList(),_onboardingReady]);")
 
-    assert workspace_start < render_pos < workspace_await
-    assert onboarding_start < render_pos < onboarding_await
+    assert workspace_start < init_auth < parallel_block
+    assert onboarding_start < parallel_block
     assert "_bootSettings.onboarding_completed" in src
+    assert "_sessionIdVisibleInSidebar" in src

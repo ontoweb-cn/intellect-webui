@@ -51,6 +51,8 @@ async function loadTeamsPanel() {
             if (tm.status === 'active') {
                 html += '<button type="button" class="sm-btn' + (active ? ' provider-card-btn-primary' : '') + '" data-team-use="' + esc(tm.id) + '">' +
                     esc(active ? (t('teams_active') || 'Active') : (t('teams_use') || 'Use')) + '</button>';
+                html += ' <button type="button" class="sm-btn" data-team-leave="' + esc(tm.id) + '">' +
+                    esc(t('teams_leave') || 'Leave') + '</button>';
             }
             html += '</li>';
         }
@@ -69,6 +71,18 @@ async function loadTeamsPanel() {
         html += '<button type="button" class="sm-btn" onclick="teamsCreateTeam()">' + esc(t('create') || 'Create') + '</button></div></section>';
     }
 
+    if (caps.can_archive_team || caps.can_manage_team_memberships) {
+        html += '<section class="members-section"><h3 class="members-section-title">' + esc(t('teams_tools') || 'Team tools') + '</h3>';
+        html += '<div class="members-token-row"><input type="text" id="teamsToolId" class="input" placeholder="' + esc(t('members_team_id') || 'team id') + '">';
+        if (caps.can_manage_team_memberships) {
+            html += '<button type="button" class="sm-btn" onclick="teamsRefreshSoul()">' + esc(t('teams_soul_refresh') || 'Refresh SOUL') + '</button>';
+        }
+        if (caps.can_archive_team) {
+            html += '<button type="button" class="sm-btn provider-card-btn-danger" onclick="teamsArchiveTeam()">' + esc(t('teams_archive') || 'Archive') + '</button>';
+        }
+        html += '</div></section>';
+    }
+
     if (caps.can_manage_team_memberships || caps.can_approve_registrations) {
         html += '<section class="members-section"><h3 class="members-section-title">' + esc(t('teams_admin') || 'Admin') + '</h3>';
         html += '<div id="teamsAdminPending"></div></section>';
@@ -80,6 +94,12 @@ async function loadTeamsPanel() {
         btn.addEventListener('click', function () {
             const teamId = btn.getAttribute('data-team-use');
             if (teamId) void teamsUseTeam(teamId);
+        });
+    });
+    root.querySelectorAll('button[data-team-leave]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+            const teamId = btn.getAttribute('data-team-leave');
+            if (teamId) void teamsLeaveTeam(teamId);
         });
     });
 
@@ -182,4 +202,33 @@ async function teamsReject(teamId, memberId) {
     });
     toast(t('teams_rejected') || 'Rejected');
     await teamsLoadAdminPending();
+}
+
+async function teamsLeaveTeam(teamId) {
+    await api('/api/teams/' + encodeURIComponent(teamId) + '/leave', { method: 'POST', body: '{}' });
+    if (typeof showToast === 'function') {
+        showToast(t('teams_left') || 'Left team');
+    } else if (typeof toast === 'function') {
+        toast(t('teams_left') || 'Left team');
+    }
+    if (typeof setActiveTeam === 'function') {
+        const active = typeof getWebuiActiveTeamId === 'function' ? getWebuiActiveTeamId() : '';
+        if (active === teamId) await setActiveTeam(null, { silent: true });
+    }
+    await loadTeamsPanel();
+}
+
+async function teamsArchiveTeam() {
+    const tid = (document.getElementById('teamsToolId') || {}).value || '';
+    if (!tid) return;
+    await api('/api/teams/' + encodeURIComponent(tid) + '/archive', { method: 'POST', body: '{}' });
+    toast(t('teams_archived') || 'Team archived');
+    await loadTeamsPanel();
+}
+
+async function teamsRefreshSoul() {
+    const tid = (document.getElementById('teamsToolId') || {}).value || '';
+    if (!tid) return;
+    const res = await api('/api/teams/' + encodeURIComponent(tid) + '/soul/refresh', { method: 'POST', body: '{}' });
+    toast((res && res.message) || (t('teams_soul_refreshed') || 'SOUL refreshed'));
 }

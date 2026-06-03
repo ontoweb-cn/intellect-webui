@@ -1704,10 +1704,13 @@ function applyBotName(){
   const _workspaceListReady = loadWorkspaceList();
   // Render the session list before restoring the saved conversation so a stale
   // saved-session/client-side boot error cannot leave the sidebar empty forever.
-  await loadOnboardingWizard();
-  // Resolve member TLS before /api/sessions so list scope matches the signed-in actor.
+  const _onboardingReady=_bootSettings.onboarding_completed
+    ?Promise.resolve(false)
+    :loadOnboardingWizard();
+  // Resolve actor (localStorage + status cache) before listing sessions or resuming
+  // a saved session id — avoids loading the previous member's session after switch.
   if(typeof initMemberAuth==='function') await initMemberAuth();
-  await renderSessionList();
+  await Promise.all([renderSessionList(),_onboardingReady]);
   _initResizePanels();
   // Workspace panel restore happens AFTER loadSession so we know if
   // the session has a workspace — prevents the snap-open-then-closed flash (#576).
@@ -1719,8 +1722,25 @@ function applyBotName(){
   // Initialize reasoning chip on boot (fixes #1103 — chip hidden until session load)
   if(typeof fetchReasoningChip==='function') fetchReasoningChip();
   if(typeof refreshProviderQuotaIndicator==='function') refreshProviderQuotaIndicator();
-  const urlSession=(typeof _sessionIdFromLocation==='function')?_sessionIdFromLocation():null;
-  const savedLocal=(typeof getSavedWebuiSessionId==='function')?getSavedWebuiSessionId():'';
+  let urlSession=(typeof _sessionIdFromLocation==='function')?_sessionIdFromLocation():null;
+  let savedLocal=(typeof getSavedWebuiSessionId==='function')?getSavedWebuiSessionId():'';
+  if(
+    savedLocal
+    &&typeof _sessionIdVisibleInSidebar==='function'
+    &&!_sessionIdVisibleInSidebar(savedLocal)
+  ){
+    if(typeof clearSavedWebuiSessionIds==='function') clearSavedWebuiSessionIds();
+    savedLocal='';
+  }
+  if(
+    urlSession
+    &&typeof _sessionIdVisibleInSidebar==='function'
+    &&!_sessionIdVisibleInSidebar(urlSession)
+  ){
+    if(typeof clearSavedWebuiSessionIds==='function') clearSavedWebuiSessionIds();
+    if(typeof _abandonInaccessibleSession==='function') _abandonInaccessibleSession(urlSession, {});
+    urlSession=null;
+  }
   const saved=urlSession||savedLocal;
   if(saved){
     try{
@@ -1865,11 +1885,16 @@ window.addEventListener('pageshow', async (event) => {
   // doesn't re-run. Each call is guarded so missing helpers degrade silently.
   if (typeof syncTopbar === 'function') try { syncTopbar(); } catch (_) {}
   if (typeof syncWorkspacePanelState === 'function') try { syncWorkspacePanelState(); } catch (_) {}
-  if (typeof initMemberAuth === 'function') try { await initMemberAuth(); } catch (_) {}
+  const _bfcacheChrome = (typeof initMemberAuth === 'function')
+    ? initMemberAuth().catch(() => {})
+    : Promise.resolve();
   if (typeof renderSessionList === 'function') {
-    try { await renderSessionList(); } catch (_) {}
-  } else if (typeof renderSessionListFromCache === 'function') {
-    try { renderSessionListFromCache(); } catch (_) {}
+    try { await Promise.all([_bfcacheChrome, renderSessionList()]); } catch (_) {}
+  } else {
+    try { await _bfcacheChrome; } catch (_) {}
+    if (typeof renderSessionListFromCache === 'function') {
+      try { renderSessionListFromCache(); } catch (_) {}
+    }
   }
   // Restart the gateway SSE watcher — the persisted connection is dead after bfcache
   if (typeof startGatewaySSE === 'function') try { startGatewaySSE(); } catch (_) {}

@@ -81,3 +81,39 @@ def test_hydrate_reads_disk_when_index_member_id_missing(webui_sessions_dir, mon
         [{"session_id": sid, "title": "from file"}]
     )
     assert out[0]["member_id"] == "bob"
+
+
+def test_hydrate_caps_disk_reads_per_list_request(webui_sessions_dir, monkeypatch):
+    from api.session_visibility import (
+        _LIST_HYDRATE_DISK_READ_CAP,
+        hydrate_session_rows_from_disk,
+    )
+
+    rows = []
+    for i in range(_LIST_HYDRATE_DISK_READ_CAP + 5):
+        sid = f"captest{i:04d}deadbeef"
+        (webui_sessions_dir / f"{sid}.json").write_text(
+            json.dumps(
+                {
+                    "session_id": sid,
+                    "member_id": f"member{i}",
+                    "messages": [],
+                    "tool_calls": [],
+                }
+            ),
+            encoding="utf-8",
+        )
+        rows.append({"session_id": sid, "title": f"s{i}"})
+
+    mock_load = MagicMock(
+        side_effect=lambda sid: MagicMock(
+            member_id=json.loads(
+                (webui_sessions_dir / f"{sid}.json").read_text(encoding="utf-8")
+            )["member_id"],
+            team_id=None,
+        )
+    )
+    monkeypatch.setattr("api.models.Session.load_metadata_only", mock_load)
+
+    hydrate_session_rows_from_disk(rows)
+    assert mock_load.call_count == _LIST_HYDRATE_DISK_READ_CAP

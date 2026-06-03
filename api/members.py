@@ -868,6 +868,7 @@ def _actor_capabilities(store, member_id: str) -> dict[str, bool]:
         "can_approve_registrations": reg,
         "can_view_audit": can_view_member_audit(store, member_id, config),
         "can_create_team": authorize(role, Action.TEAM_CREATE),
+        "can_archive_team": authorize(role, Action.TEAM_ARCHIVE),
         "can_manage_team_memberships": (
             authorize(role, Action.TEAM_MEMBER_ADD)
             or authorize(role, Action.TEAM_MANAGE)
@@ -1145,14 +1146,15 @@ def _member_set_owner(handler, parsed, actor: str, member_id: str) -> None:
 
 
 def _membership_team_public(row: dict[str, Any], *, actor: str, store) -> dict[str, Any]:
-    from agent.membership import Action, Resource, authorize, validate_team_id
+    from agent.membership import Action, authorize, validate_team_id
 
-    tid = validate_team_id(str(row.get("id") or row.get("team_id")))
+    slug = str(row.get("slug") or row.get("team_slug") or "").strip()
+    tid = validate_team_id(slug) if slug else validate_team_id(str(row.get("team_id") or ""))
     role = str(row.get("role") or "member")
     status = str(row.get("membership_status") or row.get("status") or "active")
     actor_row = store.get_member(actor) if actor else None
     actor_role = str(actor_row.get("role") or "member") if actor_row else "member"
-    is_team_admin = role == "team_admin" or authorize(actor_role, Action.TEAM_MEMBER_ADD)
+    is_team_admin = role == "admin" or authorize(actor_role, Action.TEAM_MEMBER_ADD)
     return {
         "id": tid,
         "display_name": row.get("display_name"),
@@ -1182,7 +1184,9 @@ def get_status(handler, parsed) -> dict[str, Any]:
         "projects_enabled": is_projects_enabled(config),
         "mode": members_mode(config),
         "actor_member_id": actor,
-        "actor_display_name": _resolve_actor_display_name(actor) if actor else None,
+        "actor_display_name": None,
+        "actor_has_avatar": False,
+        "actor_avatar_url": None,
         "active_team_id": resolve_team_id(handler, parsed, member_id=actor) if actor else None,
         "agent_available": agent_membership_available(),
         "webui_auth_enabled": is_auth_enabled(),
@@ -1200,9 +1204,26 @@ def get_status(handler, parsed) -> dict[str, Any]:
         payload.update(_oauth_status_fields(handler, parsed, config))
         payload["local_registration_requires_approval"] = local_registration_requires_approval(config)
     if actor:
+        from api.user_profile import _find_avatar_path, _sanitize_profile_key
+
         store = _store()
         try:
             actor_row = store.get_member(actor)
+            if actor_row:
+                payload["actor_display_name"] = str(
+                    actor_row.get("display_name")
+                    or actor_row.get("login_name")
+                    or actor
+                )
+            else:
+                payload["actor_display_name"] = actor
+            profile_key = _sanitize_profile_key(actor)
+            avatar_path = _find_avatar_path(profile_key)
+            payload["actor_has_avatar"] = avatar_path is not None
+            if avatar_path:
+                payload["actor_avatar_url"] = (
+                    f"/api/user/profile/avatar?k={profile_key}"
+                )
             payload["actor_role"] = (
                 str(actor_row.get("role") or "member") if actor_row else "member"
             )
@@ -1326,6 +1347,8 @@ def handle_get(handler, parsed) -> bool:
         parts = path.strip("/").split("/")
         if len(parts) == 3 and parts[0] == "api" and parts[1] == "teams":
             return _require_actor(handler, parsed, lambda h, p, a: _get_team_detail(h, p, a, parts[2]))
+        if len(parts) == 4 and parts[0] == "api" and parts[1] == "teams" and parts[3] == "soul":
+            return _require_actor(handler, parsed, lambda h, p, a: _get_team_soul(h, p, a, parts[2]))
 
     if path == "/api/teams":
         return _require_actor(handler, parsed, _get_teams_list)
@@ -1386,6 +1409,22 @@ def handle_post(handler, parsed) -> bool:
         if len(parts) == 4 and parts[3] == "reject":
             return _require_actor(
                 handler, parsed, lambda h, p, a: _post_team_reject(h, p, a, parts[2], body)
+            )
+        if len(parts) == 4 and parts[3] == "leave":
+            return _require_actor(
+                handler, parsed, lambda h, p, a: _post_team_leave(h, p, a, parts[2])
+            )
+        if len(parts) == 4 and parts[3] == "archive":
+            return _require_actor(
+                handler, parsed, lambda h, p, a: _post_team_archive(h, p, a, parts[2])
+            )
+        if len(parts) == 4 and parts[3] == "admin":
+            return _require_actor(
+                handler, parsed, lambda h, p, a: _post_team_admin(h, p, a, parts[2], body)
+            )
+        if len(parts) == 5 and parts[3] == "soul" and parts[4] == "refresh":
+            return _require_actor(
+                handler, parsed, lambda h, p, a: _post_team_soul_refresh(h, p, a, parts[2])
             )
 
     if path.startswith("/api/members/registrations/") and path.endswith("/approve"):
@@ -2341,8 +2380,8 @@ def _post_token(handler, parsed, actor: str, body: dict[str, Any]) -> None:
         if not authorize(
             store=store,
             actor_member_id=actor,
-            action=Action.TOKEN_CREATE,
-            resource=Resource(scope="member", id=actor),
+            action=Action.API_TOKEN_MANAGE,
+            resource=Resource.for_scope("member", actor),
         ):
             bad(handler, "Not authorized", status=403)
             return
@@ -2365,8 +2404,8 @@ def _delete_token(handler, parsed, actor: str, token_id: str) -> None:
         if not authorize(
             store=store,
             actor_member_id=actor,
-            action=Action.TOKEN_REVOKE,
-            resource=Resource(scope="member", id=owner),
+            action=Action.API_TOKEN_MANAGE,
+            resource=Resource.for_scope("member", owner or actor),
         ):
             bad(handler, "Not authorized", status=403)
             return
@@ -2452,9 +2491,9 @@ def _get_teams_list(handler, parsed, actor: str) -> None:
             if not _check_member_auth(store, actor, Action.MEMBER_INVITE):
                 bad(handler, "Owner or admin required", status=403)
                 return
-            teams = store.list_teams()
+            teams = store.list_teams_brief()
         elif scope in {"", "mine"}:
-            teams = store.list_active_teams(actor)
+            teams = store.list_teams_brief(actor)
         else:
             bad(handler, f"Unknown scope {scope!r}")
             return
@@ -2465,6 +2504,7 @@ def _get_teams_list(handler, parsed, actor: str) -> None:
 
 def _get_team_detail(handler, parsed, actor: str, team_id: str) -> None:
     from agent.membership import Action, Resource, authorize, is_teams_enabled, validate_team_id
+    from agent.members_teams_webui import team_row_for_api
 
     config = _load_config()
     if not is_teams_enabled(config):
@@ -2473,7 +2513,7 @@ def _get_team_detail(handler, parsed, actor: str, team_id: str) -> None:
     tid = validate_team_id(team_id)
     store = _store()
     try:
-        team = store.get_team(tid)
+        team = store.get_team_by_ref(tid)
         if not team:
             bad(handler, "Team not found", status=404)
             return
@@ -2481,7 +2521,7 @@ def _get_team_detail(handler, parsed, actor: str, team_id: str) -> None:
             store=store,
             actor_member_id=actor,
             action=Action.TEAM_APPROVE_JOIN,
-            resource=Resource(scope="team", id=tid),
+            resource=Resource.for_scope("team", tid),
         )
         m = store.get_membership(tid, actor)
         if not is_admin and (not m or m.get("status") != "active"):
@@ -2495,7 +2535,7 @@ def _get_team_detail(handler, parsed, actor: str, team_id: str) -> None:
         json_response(
             handler,
             {
-                "team": team,
+                "team": team_row_for_api(team),
                 "memberships": memberships,
                 "pending": pending,
                 "can_approve": is_admin,
@@ -2506,7 +2546,7 @@ def _get_team_detail(handler, parsed, actor: str, team_id: str) -> None:
 
 
 def _post_team_create(handler, parsed, actor: str, body: dict[str, Any]) -> None:
-    from agent.membership import Action, authorize, is_teams_enabled, validate_team_id
+    from agent.membership import Action, is_teams_enabled, validate_team_id
 
     config = _load_config()
     if not is_teams_enabled(config):
@@ -2519,16 +2559,18 @@ def _post_team_create(handler, parsed, actor: str, body: dict[str, Any]) -> None
         if not _check_member_auth(store, actor, Action.TEAM_CREATE):
             bad(handler, "Owner or admin required", status=403)
             return
-        if store.get_team(tid):
+        if store.get_team_by_ref(tid):
             bad(handler, f"Team {tid!r} already exists")
             return
-        from agent.membership import _seed_team_tree
-
-        store.create_team(tid, display_name=name)
-        _seed_team_tree(tid)
-        store.create_member(actor, status="active")
-        store.upsert_membership(tid, actor, role="team_admin", status="active", approved_by=actor)
-        json_response(handler, {"ok": True, "team": store.get_team(tid)})
+        actor_row = store.get_member(actor)
+        actor_role = str(actor_row.get("role") or "member") if actor_row else "member"
+        team = store.create_team_for_webui(
+            tid, name, actor, actor_role=actor_role,
+        )
+        if not team:
+            bad(handler, "Could not create team", status=500)
+            return
+        json_response(handler, {"ok": True, "team": team})
     finally:
         store.close()
 
@@ -2548,17 +2590,20 @@ def _post_team_join(handler, parsed, actor: str, team_id: str) -> None:
 
 
 def _post_team_approve(handler, parsed, actor: str, team_id: str, body: dict[str, Any]) -> None:
-    from agent.membership import Action, Resource, authorize, validate_member_id, validate_team_id
+    from agent.membership import Action, Resource, authorize, validate_team_id
 
     tid = validate_team_id(team_id)
-    target = validate_member_id(str(body.get("member_id") or ""))
     store = _store()
+    target = _resolve_member_target(store, str(body.get("member_id") or ""))
+    if not target:
+        bad(handler, "member_id required", status=400)
+        return
     try:
         if not authorize(
             store=store,
             actor_member_id=actor,
             action=Action.TEAM_APPROVE_JOIN,
-            resource=Resource(scope="team", id=tid),
+            resource=Resource.for_scope("team", tid),
         ):
             bad(handler, "Team admin required", status=403)
             return
@@ -2571,17 +2616,20 @@ def _post_team_approve(handler, parsed, actor: str, team_id: str, body: dict[str
 
 
 def _post_team_reject(handler, parsed, actor: str, team_id: str, body: dict[str, Any]) -> None:
-    from agent.membership import Action, Resource, authorize, validate_member_id, validate_team_id
+    from agent.membership import Action, Resource, authorize, validate_team_id
 
     tid = validate_team_id(team_id)
-    target = validate_member_id(str(body.get("member_id") or ""))
     store = _store()
+    target = _resolve_member_target(store, str(body.get("member_id") or ""))
+    if not target:
+        bad(handler, "member_id required", status=400)
+        return
     try:
         if not authorize(
             store=store,
             actor_member_id=actor,
             action=Action.TEAM_APPROVE_JOIN,
-            resource=Resource(scope="team", id=tid),
+            resource=Resource.for_scope("team", tid),
         ):
             bad(handler, "Team admin required", status=403)
             return
@@ -2589,5 +2637,131 @@ def _post_team_reject(handler, parsed, actor: str, team_id: str, body: dict[str,
         json_response(handler, {"ok": True, "member_id": target, "status": "rejected"})
     except ValueError as exc:
         bad(handler, str(exc))
+    finally:
+        store.close()
+
+
+def _post_team_leave(handler, parsed, actor: str, team_id: str) -> None:
+    from agent.membership import validate_team_id
+
+    tid = validate_team_id(team_id)
+    store = _store()
+    try:
+        actor_row = store.get_member(actor)
+        actor_role = str(actor_row.get("role") or "member") if actor_row else "member"
+        store.leave_team(tid, actor, actor_role=actor_role, actor_member_id=actor)
+        json_response(handler, {"ok": True, "team_id": tid})
+    except ValueError as exc:
+        bad(handler, str(exc))
+    finally:
+        store.close()
+
+
+def _post_team_archive(handler, parsed, actor: str, team_id: str) -> None:
+    from agent.membership import Action, is_teams_enabled, validate_team_id
+
+    config = _load_config()
+    if not is_teams_enabled(config):
+        bad(handler, "Teams feature is disabled", status=404)
+        return
+    tid = validate_team_id(team_id)
+    store = _store()
+    try:
+        if not _check_member_auth(store, actor, Action.TEAM_ARCHIVE):
+            bad(handler, "Owner required", status=403)
+            return
+        actor_row = store.get_member(actor)
+        actor_role = str(actor_row.get("role") or "member") if actor_row else "member"
+        store.archive_team_by_ref(tid, actor_role=actor_role)
+        json_response(handler, {"ok": True, "team_id": tid})
+    except ValueError as exc:
+        bad(handler, str(exc))
+    finally:
+        store.close()
+
+
+def _post_team_admin(handler, parsed, actor: str, team_id: str, body: dict[str, Any]) -> None:
+    from agent.membership import Action, Resource, authorize, validate_team_id
+
+    tid = validate_team_id(team_id)
+    store = _store()
+    target = _resolve_member_target(store, str(body.get("member_id") or ""))
+    if not target:
+        bad(handler, "member_id required", status=400)
+        return
+    op = str(body.get("action") or "add").strip().lower()
+    promote = op in {"add", "promote"}
+    try:
+        if not authorize(
+            store=store,
+            actor_member_id=actor,
+            action=Action.TEAM_MEMBER_ADD,
+            resource=Resource.for_scope("team", tid),
+        ):
+            bad(handler, "Team admin required", status=403)
+            return
+        actor_row = store.get_member(actor)
+        actor_role = str(actor_row.get("role") or "member") if actor_row else "member"
+        store.set_team_admin(
+            tid, target, promote=promote, actor_role=actor_role, actor_member_id=actor,
+        )
+        json_response(handler, {"ok": True, "member_id": target, "role": "admin" if promote else "member"})
+    except ValueError as exc:
+        bad(handler, str(exc))
+    finally:
+        store.close()
+
+
+def _get_team_soul(handler, parsed, actor: str, team_id: str) -> None:
+    from agent.membership import is_teams_enabled, validate_team_id
+    from intellect_constants import get_intellect_home
+
+    config = _load_config()
+    if not is_teams_enabled(config):
+        bad(handler, "Teams feature is disabled", status=404)
+        return
+    tid = validate_team_id(team_id)
+    store = _store()
+    try:
+        m = store.get_membership(tid, actor)
+        if not m or m.get("status") != "active":
+            bad(handler, "Not a member of this team", status=403)
+            return
+        path = get_intellect_home() / "teams" / tid / "SOUL.md"
+        text = path.read_text(encoding="utf-8") if path.is_file() else ""
+        json_response(handler, {"team_id": tid, "path": str(path), "content": text})
+    finally:
+        store.close()
+
+
+def _post_team_soul_refresh(handler, parsed, actor: str, team_id: str) -> None:
+    from agent.membership import Action, Resource, authorize, is_teams_enabled, validate_team_id
+    from agent.team_soul import synthesize_team_soul
+
+    config = _load_config()
+    if not is_teams_enabled(config):
+        bad(handler, "Teams feature is disabled", status=404)
+        return
+    tid = validate_team_id(team_id)
+    store = _store()
+    try:
+        if not authorize(
+            store=store,
+            actor_member_id=actor,
+            action=Action.TEAM_MANAGE,
+            resource=Resource.for_scope("team", tid),
+        ) and not authorize(
+            store=store,
+            actor_member_id=actor,
+            action=Action.TEAM_APPROVE_JOIN,
+            resource=Resource.for_scope("team", tid),
+        ):
+            bad(handler, "Team admin required", status=403)
+            return
+        ok, msg = synthesize_team_soul(tid, config=config)
+        if not ok:
+            bad(handler, msg or "SOUL refresh failed", status=500)
+            return
+        json_response(handler, {"ok": True, "team_id": tid, "message": msg})
     finally:
         store.close()

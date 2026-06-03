@@ -22,6 +22,29 @@ class TestLoginSignedOutNoSessionBounce:
         assert "loginSignedOut && ctx.login_complete" in legacy_block
         assert "_isSessionDeeplinkPath(nextPath)" in legacy_block
 
+    def test_safe_next_path_strips_session_deeplink_after_sign_out(self):
+        body = LOGIN_JS.split("function _safeNextPath()", 1)[1].split("function _isSessionDeeplinkPath", 1)[0]
+        assert "loginSignedOut && _isSessionDeeplinkPath(raw)" in body
+
+
+class TestSignOutLoginNextSessionStrip:
+    MEMBER_AUTH_JS = (REPO / "static" / "member-auth.js").read_text(encoding="utf-8")
+    SESSIONS_JS = (REPO / "static" / "sessions.js").read_text(encoding="utf-8")
+    BOOT_JS = (REPO / "static" / "boot.js").read_text(encoding="utf-8")
+
+    def test_member_sign_out_does_not_carry_session_deeplink_in_next(self):
+        assert "_memberLoginNextAfterSignOut" in self.MEMBER_AUTH_JS
+        assert "isSessionDeeplinkPath" in self.MEMBER_AUTH_JS
+
+    def test_shared_session_deeplink_helper_in_sessions_js(self):
+        assert "function isSessionDeeplinkPath(path)" in self.SESSIONS_JS
+        assert "window.isSessionDeeplinkPath=isSessionDeeplinkPath" in self.SESSIONS_JS
+
+    def test_boot_validates_url_session_against_sidebar(self):
+        assert "let urlSession=" in self.BOOT_JS
+        assert "!_sessionIdVisibleInSidebar(urlSession)" in self.BOOT_JS
+        assert "_abandonInaccessibleSession(urlSession" in self.BOOT_JS
+
 
 class TestLoginRedirectLocation:
     def test_session_deeplink_uses_parent_relative_login(self):

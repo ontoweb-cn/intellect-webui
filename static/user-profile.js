@@ -125,6 +125,23 @@ async function refreshUserProfileTeams() {
     }
 }
 
+function profileFromMembersStatus(status) {
+    if (!status || !status.enabled || !status.actor_member_id) return null;
+    return {
+        mode: 'multi_user',
+        member_id: status.actor_member_id,
+        display_name: status.actor_display_name || status.actor_member_id,
+        has_avatar: Boolean(status.actor_has_avatar),
+        avatar_url: status.actor_avatar_url || null,
+        auth_enabled: Boolean(status.webui_auth_enabled),
+        logged_in: true,
+        username_editable: false,
+        show_sign_out: true,
+        show_disable_auth: false,
+        password_env_var: false,
+    };
+}
+
 function applyUserProfileUi(profile) {
     const menu = document.getElementById('userProfileMenu');
     if (!menu || !profile) {
@@ -188,14 +205,19 @@ function applyUserProfileUi(profile) {
     if (signOutBtn) signOutBtn.hidden = !profile.show_sign_out;
 }
 
-async function refreshUserProfileChrome() {
+async function refreshUserProfileChrome(prefetchedStatus) {
+    const status = prefetchedStatus
+        || (typeof fetchMembersStatus === 'function' ? await fetchMembersStatus() : null);
+
+    const optimistic = profileFromMembersStatus(status);
+    if (optimistic) applyUserProfileUi(optimistic);
+
+    if (status && typeof _syncMemberTabsVisibility === 'function') {
+        _syncMemberTabsVisibility(status);
+    }
+
     const profile = await fetchUserProfile();
     applyUserProfileUi(profile);
-
-    const status = typeof fetchMembersStatus === 'function' ? await fetchMembersStatus() : null;
-
-    // Sync sidebar tab visibility based on members mode
-    if (status && typeof _syncMemberTabsVisibility === 'function') _syncMemberTabsVisibility(status);
 
     // When members are enabled but no member session exists, only redirect
     // to member login if the user also lacks a valid webui session.

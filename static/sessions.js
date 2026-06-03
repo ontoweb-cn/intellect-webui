@@ -53,7 +53,12 @@ function rememberWebuiActorMemberId(memberId){
     }else{
       localStorage.removeItem(WEBUI_ACTOR_MEMBER_LS_KEY);
     }
-    if(prev&&next&&prev!==next) _resetSessionsForMemberContextChange();
+    const switched=Boolean(prev&&next&&prev!==next);
+    const signedOut=Boolean(prev&&!next);
+    if(switched||signedOut) _resetSessionsForMemberContextChange();
+    if(switched&&typeof window!=='undefined'&&typeof window.invalidateMembersStatusCache==='function'){
+      window.invalidateMembersStatusCache();
+    }
   }catch(_){}
 }
 
@@ -559,7 +564,7 @@ function _sessionIdVisibleInSidebar(sid){
 
 /** Wipe in-memory chat state on sign-out (before redirect to /login). */
 function clearChatUiForSignOut(){
-  clearSavedWebuiSessionIds();
+  clearSavedWebuiSessionIds({allMembers:true});
   rememberWebuiActorMemberId(null);
   if(typeof S!=='undefined'){
     if(typeof cancelStream==='function'&&S.activeStreamId){void cancelStream();}
@@ -1789,6 +1794,18 @@ function _optimisticallyRemoveSessionFromList(sid){
   if(typeof _dropStaleOptimisticSessionRow==='function') _dropStaleOptimisticSessionRow(sid);
   if(_allSessions.length!==before) renderSessionListFromCache();
 }
+
+/** True when path is /session/<id> (not login/manifest/static subpaths). */
+function isSessionDeeplinkPath(path){
+  if(!path) return false;
+  const p=String(path).split('?')[0];
+  if(p.indexOf('/session/')!==0) return false;
+  const tail=p.slice('/session/'.length).replace(/^\/+|\/+$/g,'');
+  if(!tail||tail==='login'||tail==='manifest.json'||tail==='manifest.webmanifest') return false;
+  if(tail.indexOf('static/')===0) return false;
+  return tail.indexOf('/')===-1;
+}
+if(typeof window!=='undefined') window.isSessionDeeplinkPath=isSessionDeeplinkPath;
 
 function _sessionIdFromLocation(){
   if(typeof window==='undefined'||!window.location) return null;
