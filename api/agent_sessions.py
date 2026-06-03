@@ -394,6 +394,7 @@ def read_importable_agent_session_rows(
         origin_chat_id_expr = _optional_col('origin_chat_id', session_cols)
         origin_user_id_expr = _optional_col('origin_user_id', session_cols)
         platform_expr = _optional_col('platform', session_cols)
+        member_id_expr = _optional_col('member_id', session_cols)
         user_message_count_expr = (
             "COUNT(CASE WHEN LOWER(m.role) = 'user' THEN 1 END)"
             if 'role' in message_cols
@@ -421,6 +422,7 @@ def read_importable_agent_session_rows(
                    {origin_chat_id_expr},
                    {origin_user_id_expr},
                    {platform_expr},
+                   {member_id_expr},
                    {parent_expr},
                    {ended_expr},
                    {end_reason_expr},

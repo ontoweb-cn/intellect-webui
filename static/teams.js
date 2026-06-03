@@ -69,7 +69,7 @@ async function loadTeamsPanel() {
         html += '<button type="button" class="sm-btn" onclick="teamsCreateTeam()">' + esc(t('create') || 'Create') + '</button></div></section>';
     }
 
-    if (caps.profile_admin) {
+    if (caps.can_manage_team_memberships || caps.can_approve_registrations) {
         html += '<section class="members-section"><h3 class="members-section-title">' + esc(t('teams_admin') || 'Admin') + '</h3>';
         html += '<div id="teamsAdminPending"></div></section>';
     }
@@ -83,7 +83,7 @@ async function loadTeamsPanel() {
         });
     });
 
-    if (caps.profile_admin) {
+    if (caps.can_manage_team_memberships || caps.can_approve_registrations) {
         await teamsLoadAdminPending();
     }
 }

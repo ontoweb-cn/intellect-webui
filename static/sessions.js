@@ -17,6 +17,103 @@ const ICONS={
 // before the first request completes (#1060).
 let _loadingSessionId = null;
 
+const WEBUI_SESSION_LS_PREFIX = 'intellect-webui-session';
+const WEBUI_ACTOR_MEMBER_LS_KEY = 'intellect_webui_actor_member';
+
+function _multiUserMembersEnabled(){
+  try{
+    return !!(typeof _memberStatusCache!=='undefined'&&_memberStatusCache&&_memberStatusCache.enabled);
+  }catch(_){return false;}
+}
+
+/** Drop sidebar cache when the signed-in member changes (multi-user). */
+function _resetSessionsForMemberContextChange(){
+  _allSessions=[];
+  _contentSearchResults=[];
+  _otherProfileCount=0;
+  _renderSessionListGen++;
+  if(typeof S!=='undefined'){
+    if(typeof cancelStream==='function'&&S.activeStreamId){try{void cancelStream();}catch(_){}}
+    S.session=null;
+    S.messages=[];
+    S.toolCalls=[];
+  }
+  const empty=typeof $==='function'?$('emptyState'):document.getElementById('emptyState');
+  if(empty) empty.style.display='';
+}
+
+function rememberWebuiActorMemberId(memberId){
+  try{
+    const prev=localStorage.getItem(WEBUI_ACTOR_MEMBER_LS_KEY)||'';
+    const next=memberId?String(memberId):'';
+    if(next){
+      localStorage.setItem(WEBUI_ACTOR_MEMBER_LS_KEY, next);
+      // Legacy unscoped key predates per-member isolation — never reuse across actors.
+      localStorage.removeItem(WEBUI_SESSION_LS_PREFIX);
+    }else{
+      localStorage.removeItem(WEBUI_ACTOR_MEMBER_LS_KEY);
+    }
+    if(prev&&next&&prev!==next) _resetSessionsForMemberContextChange();
+  }catch(_){}
+}
+
+function memberScopedSessionStorageKey(){
+  let mid='';
+  try{
+    mid=(typeof _memberStatusCache!=='undefined'&&_memberStatusCache&&_memberStatusCache.actor_member_id)
+      ||localStorage.getItem(WEBUI_ACTOR_MEMBER_LS_KEY)||'';
+  }catch(_){}
+  // Multi-user: do not fall back to the shared legacy key (another member's session id).
+  if(_multiUserMembersEnabled()){
+    if(!mid) return null;
+    return WEBUI_SESSION_LS_PREFIX+':'+mid;
+  }
+  return mid?(WEBUI_SESSION_LS_PREFIX+':'+mid):WEBUI_SESSION_LS_PREFIX;
+}
+
+function getSavedWebuiSessionId(){
+  try{
+    const key=memberScopedSessionStorageKey();
+    if(!key) return '';
+    return localStorage.getItem(key)||'';
+  }catch(_){return '';}
+}
+
+function setSavedWebuiSessionId(sid){
+  try{
+    const key=memberScopedSessionStorageKey();
+    if(!key) return;
+    if(sid) localStorage.setItem(key, sid);
+    else localStorage.removeItem(key);
+  }catch(_){}
+}
+
+function clearSavedWebuiSessionIds(opts={}){
+  try{
+    // Always drop legacy unscoped resume key (pre–per-member localStorage).
+    localStorage.removeItem(WEBUI_SESSION_LS_PREFIX);
+    if(opts.allMembers){
+      for(let i=localStorage.length-1;i>=0;i--){
+        const k=localStorage.key(i);
+        if(k&&k.indexOf(WEBUI_SESSION_LS_PREFIX+':')===0) localStorage.removeItem(k);
+      }
+    }else{
+      localStorage.removeItem(memberScopedSessionStorageKey());
+    }
+  }catch(_){}
+}
+
+function isWebuiSessionStorageKey(key){
+  return !!key&&(key===WEBUI_SESSION_LS_PREFIX||key.indexOf(WEBUI_SESSION_LS_PREFIX+':')===0);
+}
+if(typeof window!=='undefined'){
+  window.getSavedWebuiSessionId=getSavedWebuiSessionId;
+  window.setSavedWebuiSessionId=setSavedWebuiSessionId;
+  window.clearSavedWebuiSessionIds=clearSavedWebuiSessionIds;
+  window.rememberWebuiActorMemberId=rememberWebuiActorMemberId;
+  window._resetSessionsForMemberContextChange=_resetSessionsForMemberContextChange;
+}
+
 // ── Composer draft persistence ────────────────────────────────────────────────
 
 // Debounced save — prevents hammering the server on every keystroke.
@@ -462,7 +559,8 @@ function _sessionIdVisibleInSidebar(sid){
 
 /** Wipe in-memory chat state on sign-out (before redirect to /login). */
 function clearChatUiForSignOut(){
-  try{localStorage.removeItem('intellect-webui-session');}catch(e){}
+  clearSavedWebuiSessionIds();
+  rememberWebuiActorMemberId(null);
   if(typeof S!=='undefined'){
     if(typeof cancelStream==='function'&&S.activeStreamId){void cancelStream();}
     S.session=null;
@@ -545,7 +643,7 @@ async function newSession(flash, options={}){
   S.session=data.session;S.messages=data.session.messages||[];
   S.lastUsage={...(data.session.last_usage||{})};
   if(flash)S.session._flash=true;
-  try{localStorage.setItem('intellect-webui-session',S.session.session_id);}catch(_){}
+  setSavedWebuiSessionId(S.session.session_id);
   _setActiveSessionUrl(S.session.session_id);
   _setSessionViewedCount(S.session.session_id, S.session.message_count || 0);
   // Sync chat-header dropdown to the session's model so the UI reflects
@@ -626,15 +724,28 @@ async function loadSession(sid, options={}){
     const _msgInner = $('msgInner');
     if(_msgInner){
       if(e.status===404){
-        _msgInner.innerHTML='<div style="display:flex;align-items:center;justify-content:center;height:100%;color:var(--text-muted);font-size:14px;padding:40px;text-align:center;">Session not available in web UI.</div>';
-        // If this 404 was for the saved active-session ID (not a click-into request),
-        // wipe the stale localStorage value and rethrow so boot can fall through to
-        // the empty-state instead of sticking to a broken "Session not available" view.
-        if(!currentSid&&localStorage.getItem('intellect-webui-session')===sid){
-          localStorage.removeItem('intellect-webui-session');
+        const inaccessibleMsg='Session not available in web UI.';
+        const savedMatch=getSavedWebuiSessionId()===sid;
+        const deeplinkSid=(typeof _sessionIdFromLocation==='function')?_sessionIdFromLocation():null;
+        const deeplink=deeplinkSid===sid;
+        if(savedMatch&&typeof clearSavedWebuiSessionIds==='function') clearSavedWebuiSessionIds();
+        if(deeplink||savedMatch){
+          if(typeof _abandonInaccessibleSession==='function'){
+            _abandonInaccessibleSession(sid, {toast: inaccessibleMsg});
+          }else if(_msgInner){
+            _msgInner.innerHTML='<div style="display:flex;align-items:center;justify-content:center;height:100%;color:var(--text-muted);font-size:14px;padding:40px;text-align:center;">'+inaccessibleMsg+'</div>';
+          }
           if (_loadingSessionId === sid) _loadingSessionId = null;
-          throw e;
+          if(!currentSid) throw e;
+          return;
         }
+        if(typeof _abandonInaccessibleSession==='function'){
+          _abandonInaccessibleSession(sid, {toast: inaccessibleMsg});
+        }else if(_msgInner){
+          _msgInner.innerHTML='<div style="display:flex;align-items:center;justify-content:center;height:100%;color:var(--text-muted);font-size:14px;padding:40px;text-align:center;">'+inaccessibleMsg+'</div>';
+        }
+        if (_loadingSessionId === sid) _loadingSessionId = null;
+        return;
       } else {
         _msgInner.innerHTML='<div style="display:flex;align-items:center;justify-content:center;height:100%;color:var(--text-muted);font-size:14px;padding:40px;text-align:center;">Failed to load session. Try switching sessions or refreshing.</div>';
         if(typeof showToast==='function') showToast('Failed to load session',3000,'error');
@@ -651,6 +762,7 @@ async function loadSession(sid, options={}){
   }
   // Stale response? A newer loadSession() call has already started (#1060).
   if (_loadingSessionId !== sid) return;
+  if (_rejectSessionIfWrongMember(data.session, sid)) return;
   S.session=data.session;
   S.session._modelResolutionDeferred=true;
   S.lastUsage={...(data.session.last_usage||{})};
@@ -667,7 +779,7 @@ async function loadSession(sid, options={}){
   if(typeof syncTopbar==='function') syncTopbar();
   _setSessionViewedCount(S.session.session_id, Number(data.session.message_count || 0));
   _clearSessionCompletionUnread(S.session.session_id);
-  try{localStorage.setItem('intellect-webui-session',S.session.session_id);}catch(_){}
+  setSavedWebuiSessionId(S.session.session_id);
   _setActiveSessionUrl(S.session.session_id);
 
   const activeStreamId=S.session.active_stream_id||null;
@@ -1817,7 +1929,7 @@ function _renderBatchActionBar(){
       const retainedCount=_worktreeResponseCount(results);
       ids.forEach(_clearHandoffStorageForSession);
       if(S.session&&ids.includes(S.session.session_id)){
-        S.session=null;S.messages=[];S.entries=[];localStorage.removeItem('intellect-webui-session');
+        S.session=null;S.messages=[];S.entries=[];clearSavedWebuiSessionIds();
         const remaining=await api('/api/sessions');
         if(remaining.sessions&&remaining.sessions.length){await loadSession(remaining.sessions[0].session_id);}
         else{$('msgInner').innerHTML='';$('emptyState').style.display='';}
@@ -2255,6 +2367,111 @@ function _schedulePendingSessionListApply(){
   }, Math.max(120, SESSION_LIST_INTERACTION_IDLE_MS));
 }
 
+function _currentActorMemberId(){
+  try{
+    const actor=(_memberStatusCache&&_memberStatusCache.actor_member_id)
+      ||localStorage.getItem(WEBUI_ACTOR_MEMBER_LS_KEY)||'';
+    return String(actor||'').trim();
+  }catch(_){return '';}
+}
+
+function _sessionVisibleInServerSidebar(sid){
+  if(!sid||!Array.isArray(_allSessions)) return false;
+  return _allSessions.some(s=>s&&s.session_id===sid);
+}
+
+function _sessionOwnedByCurrentActor(session){
+  if(!session||!_multiUserMembersEnabled()) return true;
+  const sid=session.session_id;
+  // Sidebar rows already passed server member scope; trust that list.
+  if(sid&&_sessionVisibleInServerSidebar(sid)) return true;
+  const actor=_currentActorMemberId();
+  // Actor not resolved yet (boot race) — server already authorized GET /api/session.
+  if(!actor) return true;
+  const owner=String(session.member_id||'').trim();
+  // Missing owner on payload: do not reject; server visibility already enforced.
+  if(!owner) return true;
+  return owner===actor;
+}
+
+function _abandonInaccessibleSession(sid, opts={}){
+  const showToastMsg=opts&&opts.toast;
+  if(S&&S.session&&S.session.session_id===sid){
+    S.session=null;
+    S.messages=[];
+    S.toolCalls=[];
+    S.activeStreamId=null;
+    S.busy=false;
+  }
+  if(typeof clearSavedWebuiSessionIds==='function') clearSavedWebuiSessionIds();
+  else try{localStorage.removeItem(memberScopedSessionStorageKey());}catch(_){}
+  if(INFLIGHT&&sid&&INFLIGHT[sid]){
+    delete INFLIGHT[sid];
+    if(typeof clearInflightState==='function') clearInflightState(sid);
+  }
+  if(_loadingSessionId===sid) _loadingSessionId=null;
+  if(typeof window!=='undefined'&&window.history&&window.location){
+    const path=window.location.pathname||'';
+    if(path.indexOf('/session/')>=0){
+      try{
+        const next=new URL('/', window.location.origin);
+        next.search=window.location.search;
+        next.hash=window.location.hash;
+        window.history.replaceState({}, '', next.pathname+next.search+next.hash);
+      }catch(_){
+        window.history.replaceState({}, '', '/');
+      }
+    }
+  }
+  const empty=typeof $==='function'?$('emptyState'):document.getElementById('emptyState');
+  if(empty) empty.style.display='';
+  const msgInner=typeof $==='function'?$('msgInner'):document.getElementById('msgInner');
+  if(msgInner) msgInner.innerHTML='';
+  if(typeof syncTopbar==='function') syncTopbar();
+  if(typeof renderSessionListFromCache==='function') renderSessionListFromCache();
+  if(showToastMsg&&typeof showToast==='function') showToast(showToastMsg, 4000, 'error');
+}
+
+function _rejectSessionIfWrongMember(session, sid){
+  if(!session||!_multiUserMembersEnabled()) return false;
+  if(_sessionOwnedByCurrentActor(session)) return false;
+  const actor=_currentActorMemberId();
+  const owner=String(session.member_id||'').trim();
+  // Only reject explicit cross-member access (both ids present and differ).
+  if(!actor||!owner||owner===actor) return false;
+  if(sid&&_sessionVisibleInServerSidebar(sid)) return false;
+  _abandonInaccessibleSession(sid, {
+    toast: 'Session not available in web UI.',
+  });
+  return true;
+}
+
+function _reconcileActiveSessionWithSidebarScope(){
+  if(!_multiUserMembersEnabled()||!S||!S.session||!S.session.session_id) return;
+  const sid=S.session.session_id;
+  if(_sessionVisibleInServerSidebar(sid)) return;
+  if(_sessionOwnedByCurrentActor(S.session)) return;
+  const actor=_currentActorMemberId();
+  const owner=String(S.session.member_id||'').trim();
+  if(!actor||!owner||owner===actor) return;
+  _abandonInaccessibleSession(sid, {
+    toast: 'Session not available in web UI.',
+  });
+}
+
+function _filterSessionsForCurrentMember(rows){
+  const list=Array.isArray(rows)?rows:[];
+  if(!_multiUserMembersEnabled()) return list;
+  const actor=_currentActorMemberId();
+  // Server already scoped /api/sessions; trust it while actor cache is still loading.
+  if(!actor) return list;
+  return list.filter(s=>{
+    if(!s||!s.session_id) return false;
+    const owner=String(s.member_id||'').trim();
+    return owner===actor;
+  });
+}
+
 function _applySessionListPayload(sessData, projData){
   // Server's other_profile_count tells us how many sessions exist outside the
   // active profile so the "Show N from other profiles" toggle can render
@@ -2270,8 +2487,10 @@ function _applySessionListPayload(sessData, projData){
   if (typeof sessData.server_tz === 'string') {
     _serverTz = sessData.server_tz;
   }
-  _reconcileActiveSessionIdleStateFromList(sessData.sessions||[]);
-  _allSessions = _mergeOptimisticFirstTurnSessions(sessData.sessions||[]);
+  const serverSessions=_filterSessionsForCurrentMember(sessData.sessions||[]);
+  _reconcileActiveSessionIdleStateFromList(serverSessions);
+  _allSessions = _mergeOptimisticFirstTurnSessions(serverSessions);
+  _reconcileActiveSessionWithSidebarScope();
   _clearLineageReportCache();
   _allProjects = projData.projects||[];
   _markPollingCompletionUnreadTransitions(_allSessions);
@@ -3446,25 +3665,9 @@ function renderSessionListFromCache(){
     bar.appendChild(addBtn);
     list.appendChild(bar);
   }
-  // Profile filter toggle (show sessions from other profiles).
-  // Cross-profile rows live SERVER-SIDE behind ?all_profiles=1, so the toggle
-  // must trigger a refetch — there's no client-cached aggregate to slice through.
-  // The server is authoritative for the count (renamed-root cross-alias is
-  // server-side). A naive strict-equality client fallback would mis-count.
-  const otherProfileCount = _otherProfileCount;
-  if(otherProfileCount>0&&!_showAllProfiles){
-    const pfToggle=document.createElement('div');
-    pfToggle.style.cssText='font-size:10px;padding:4px 10px;color:var(--muted);cursor:pointer;text-align:center;opacity:.7;';
-    pfToggle.textContent='Show '+otherProfileCount+' from other profiles';
-    pfToggle.onclick=()=>{_showAllProfiles=true;renderSessionList();};
-    list.appendChild(pfToggle);
-  } else if(_showAllProfiles){
-    const pfToggle=document.createElement('div');
-    pfToggle.style.cssText='font-size:10px;padding:4px 10px;color:var(--muted);cursor:pointer;text-align:center;opacity:.7;';
-    pfToggle.textContent='Show active profile only';
-    pfToggle.onclick=()=>{_showAllProfiles=false;renderSessionList();};
-    list.appendChild(pfToggle);
-  }
+  // TEMPORARY: "show sessions from other profiles" disabled while
+  // profiles.management_enabled is false (server ignores ?all_profiles=1 too).
+  // Profile filter toggle was here; re-enable with profiles.management_enabled.
   // Show/hide archived toggle if there are archived sessions
   if(archivedCount>0){
     const toggle=document.createElement('div');
@@ -4074,7 +4277,12 @@ function renderSessionListFromCache(){
           }catch(e){ /* import failed -- fall through to read-only view */ }
         }
         if(($('sessionSearch').value||'').trim()) _hideSearchPreviewsAfterSelect=true;
-        await loadSession(s.session_id);renderSessionListFromCache();
+        try{
+          await loadSession(s.session_id);
+          renderSessionListFromCache();
+        }catch(_loadErr){
+          if(typeof renderSessionList==='function') void renderSessionList();
+        }
         if(typeof closeMobileSidebar==='function')closeMobileSidebar();
       }, delay);
     };
@@ -4093,7 +4301,7 @@ function renderSessionListFromCache(){
 }
 
 async function _handleActiveSessionStorageEvent(e){
-  if(!e || e.key !== 'intellect-webui-session') return;
+  if(!e || !isWebuiSessionStorageKey(e.key)) return;
   // Do not treat localStorage as a global active-session bus. Each tab owns its
   // active conversation via its URL (/session/<id>), so another tab switching
   // sessions must not force this tab to navigate away from an in-flight turn.
@@ -4207,7 +4415,7 @@ async function deleteSession(sid){
   }catch(e){setStatus(`Delete failed: ${e.message}`);return;}
   if(S.session&&S.session.session_id===sid){
     S.session=null;S.messages=[];S.entries=[];
-    localStorage.removeItem('intellect-webui-session');
+    clearSavedWebuiSessionIds();
     // load the most recent remaining session, or show blank if none left
     const remaining=await api('/api/sessions');
     if(remaining.sessions&&remaining.sessions.length){

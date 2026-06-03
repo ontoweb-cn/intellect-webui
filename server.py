@@ -155,7 +155,7 @@ def _build_csp_report_only_policy() -> str:
         "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
         "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
         "img-src 'self' data: blob:; "
-        "font-src 'self' data:; "
+        "font-src 'self' data: https://fonts.gstatic.com; "
         "media-src 'self' data: blob:; "
         f"connect-src {connect_src}; "
         "report-uri /api/csp-report; report-to csp-endpoint"
@@ -166,6 +166,7 @@ from api.config import HOST, PORT, STATE_DIR, SESSION_DIR, DEFAULT_WORKSPACE
 from api.helpers import j, get_profile_cookie, _CLIENT_DISCONNECT_ERRORS
 from api.profiles import set_request_profile, clear_request_profile
 from api.routes import handle_delete, handle_get, handle_patch, handle_post, handle_put
+from api.session_visibility import SessionAccessDenied
 from api.startup import auto_install_agent_deps, fix_credential_permissions
 from api.updates import WEBUI_VERSION
 
@@ -318,6 +319,9 @@ class Handler(BaseHTTPRequestHandler):
             # response. This is expected for probes, tab closes, and SSE
             # reconnect races; do not convert it into a misleading server 500.
             return
+        except SessionAccessDenied:
+            j(self, {'error': 'Session not found'}, status=404)
+            return
         except Exception:
             print(f'[webui] ERROR {self.command} {self.path}\n' + traceback.format_exc(), flush=True)
             try:
@@ -374,6 +378,11 @@ class Handler(BaseHTTPRequestHandler):
             # Drain any unread body so keep-alive connections are not corrupted.
             from api.helpers import drain_body
             drain_body(self)
+            return
+        except SessionAccessDenied:
+            from api.helpers import drain_body
+            drain_body(self)
+            j(self, {'error': 'Session not found'}, status=404)
             return
         except Exception:
             from api.helpers import drain_body

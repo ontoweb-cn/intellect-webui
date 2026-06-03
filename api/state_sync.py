@@ -20,10 +20,11 @@ from pathlib import Path
 logger = logging.getLogger(__name__)
 
 
-def _get_state_db():
-    """Get a SessionDB instance for the active profile's state.db.
-    Returns None if intellect_state is not importable or DB is unavailable.
-    Each caller is responsible for calling db.close() when done.
+def _get_state_db(profile: str = None):
+    """Get a SessionDB instance for the active or named profile's state.db.
+
+    When *profile* is set, resolves that profile's home directly (fixes #2762
+    TLS mismatch in streaming worker threads).
     """
     try:
         from intellect_state import SessionDB
@@ -31,8 +32,16 @@ def _get_state_db():
         return None
 
     try:
-        from api.profiles import get_active_intellect_home
-        intellect_home = Path(get_active_intellect_home()).expanduser().resolve()
+        if profile:
+            from api.profiles import _resolve_profile_home_for_name
+
+            intellect_home = Path(
+                _resolve_profile_home_for_name(profile)
+            ).expanduser().resolve()
+        else:
+            from api.profiles import get_active_intellect_home
+
+            intellect_home = Path(get_active_intellect_home()).expanduser().resolve()
     except Exception:
         logger.debug("Failed to resolve intellect home, using default")
         intellect_home = Path(os.getenv('INTELLECT_HOME', str(Path.home() / '.intellect')))
@@ -48,14 +57,18 @@ def _get_state_db():
         return None
 
 
-def sync_session_start(session_id: str, model=None, profile: str=None) -> None:
+def sync_session_start(
+    session_id: str,
+    model=None,
+    profile: str = None,
+    *,
+    member_id: str = None,
+    team_id: str = None,
+) -> None:
     """Register a WebUI session in state.db (idempotent).
-    Called when a session's first message is sent.
 
-    ``profile`` lets the caller name the target state.db explicitly,
-    avoiding the TLS-vs-background-thread mismatch in #2762. When
-    omitted, the active profile is resolved from TLS (then process
-    globals) as before.
+    Called when a session's first message is sent.  *member_id* / *team_id*
+    stamp multi-user ownership in state.db (Phase B session isolation).
     """
     db = _get_state_db(profile=profile)
     if not db:
@@ -65,6 +78,8 @@ def sync_session_start(session_id: str, model=None, profile: str=None) -> None:
             session_id=session_id,
             source='webui',
             model=model,
+            member_id=member_id,
+            team_id=team_id,
         )
     except Exception:
         logger.debug("Failed to sync session start to state.db")
@@ -76,8 +91,9 @@ def sync_session_start(session_id: str, model=None, profile: str=None) -> None:
 
 
 def sync_session_usage(session_id: str, input_tokens: int=0, output_tokens: int=0,
-                       estimated_cost=None, model=None, title: str=None,
-                       message_count: int=None, profile: str=None) -> None:
+                       estimated_cost=None, model=None, title: str = None,
+                       message_count: int = None, profile: str = None,
+                       *, member_id: str = None, team_id: str = None) -> None:
     """Update token usage and title for a WebUI session in state.db.
     Called after each turn completes. Uses absolute=True to set totals
     (the WebUI Session already accumulates across turns).
@@ -95,7 +111,13 @@ def sync_session_usage(session_id: str, input_tokens: int=0, output_tokens: int=
         return
     try:
         # Ensure session exists first (idempotent)
-        db.ensure_session(session_id=session_id, source='webui', model=model)
+        db.ensure_session(
+            session_id=session_id,
+            source='webui',
+            model=model,
+            member_id=member_id,
+            team_id=team_id,
+        )
         # Set absolute token counts
         db.update_token_counts(
             session_id=session_id,

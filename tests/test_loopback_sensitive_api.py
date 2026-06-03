@@ -178,7 +178,7 @@ def test_member_session_rejects_non_loopback(intellect_sandbox) -> None:
 
     _bootstrap_config(
         "members:\n  enabled: true\n  teams:\n    enabled: true\n"
-        "  profile_admins:\n    - alice\n"
+        "  bootstrap:\n    default_admin_login: alice\n"
         "  oauth:\n    enabled: false\n"
     )
     try:

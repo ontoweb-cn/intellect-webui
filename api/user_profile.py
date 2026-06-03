@@ -1,7 +1,7 @@
 """
 WebUI user profile — display name and avatar stored under STATE_DIR.
 
-Single-user (legacy) profiles use key ``local``. Multi-user profiles are keyed
+Legacy profile (``members.enabled: false``) uses key ``local``. Multi-user profiles are keyed
 by sanitized member id so each member can have their own avatar.
 """
 

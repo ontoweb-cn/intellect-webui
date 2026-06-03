@@ -1634,9 +1634,17 @@ function applyBotName(){
     const _checkUrl='api/updates/check'+(_testUpdates?'?simulate=1':'');
     api(_checkUrl).then(d=>{if(!_testUpdates)sessionStorage.setItem('intellect-update-checked','1');if((d.webui&&d.webui.behind>0)||(d.agent&&d.agent.behind>0))_showUpdateBanner(d);}).catch(()=>{});
   }
-  // Fetch active profile
-  try{const p=await api('/api/profile/active');S.activeProfile=p.name||'default';}catch(e){S.activeProfile='default';}
-  // Update profile chip label immediately
+  // Fetch active profile (management_enabled gates create/switch/delete UI)
+  try{
+    const p=await api('/api/profile/active');
+    if(typeof _applyProfileManagementUiGate==='function'){
+      _applyProfileManagementUiGate(p.management_enabled!==false);
+    }
+    S.activeProfile=p.name||'default';
+  }catch(e){
+    S.activeProfile='default';
+  }
+  // Update profile chip label immediately (chip hidden when management disabled)
   const profileLabel=$('profileChipLabel');
   if(profileLabel) profileLabel.textContent=S.activeProfile||'default';
   // Fetch available models without blocking session restore. The static HTML
@@ -1697,8 +1705,9 @@ function applyBotName(){
   // Render the session list before restoring the saved conversation so a stale
   // saved-session/client-side boot error cannot leave the sidebar empty forever.
   await loadOnboardingWizard();
-  await renderSessionList();
+  // Resolve member TLS before /api/sessions so list scope matches the signed-in actor.
   if(typeof initMemberAuth==='function') await initMemberAuth();
+  await renderSessionList();
   _initResizePanels();
   // Workspace panel restore happens AFTER loadSession so we know if
   // the session has a workspace — prevents the snap-open-then-closed flash (#576).
@@ -1711,7 +1720,7 @@ function applyBotName(){
   if(typeof fetchReasoningChip==='function') fetchReasoningChip();
   if(typeof refreshProviderQuotaIndicator==='function') refreshProviderQuotaIndicator();
   const urlSession=(typeof _sessionIdFromLocation==='function')?_sessionIdFromLocation():null;
-  const savedLocal=localStorage.getItem('intellect-webui-session');
+  const savedLocal=(typeof getSavedWebuiSessionId==='function')?getSavedWebuiSessionId():'';
   const saved=urlSession||savedLocal;
   if(saved){
     try{
@@ -1799,7 +1808,7 @@ function applyBotName(){
       }
       S._bootReady=true;
       syncTopbar();syncWorkspacePanelState();await renderSessionList();if(typeof startGatewaySSE==='function')startGatewaySSE();await checkInflightOnBoot(saved);return;}
-    catch(e){localStorage.removeItem('intellect-webui-session');}
+    catch(e){if(typeof clearSavedWebuiSessionIds==='function')clearSavedWebuiSessionIds();else localStorage.removeItem('intellect-webui-session');}
   }
   // no saved session - show empty state, wait for user to hit +
   S._bootReady=true;
@@ -1856,8 +1865,10 @@ window.addEventListener('pageshow', async (event) => {
   // doesn't re-run. Each call is guarded so missing helpers degrade silently.
   if (typeof syncTopbar === 'function') try { syncTopbar(); } catch (_) {}
   if (typeof syncWorkspacePanelState === 'function') try { syncWorkspacePanelState(); } catch (_) {}
-  if (typeof initMemberAuth === 'function') try { void initMemberAuth(); } catch (_) {}
-  if (typeof renderSessionListFromCache === 'function') {
+  if (typeof initMemberAuth === 'function') try { await initMemberAuth(); } catch (_) {}
+  if (typeof renderSessionList === 'function') {
+    try { await renderSessionList(); } catch (_) {}
+  } else if (typeof renderSessionListFromCache === 'function') {
     try { renderSessionListFromCache(); } catch (_) {}
   }
   // Restart the gateway SSE watcher — the persisted connection is dead after bfcache

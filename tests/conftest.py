@@ -27,6 +27,8 @@ import pytest
 # ── Repo root discovery ────────────────────────────────────────────────────
 # conftest.py lives at <repo>/tests/conftest.py
 TESTS_DIR  = pathlib.Path(__file__).parent.resolve()
+if str(TESTS_DIR) not in sys.path:
+    sys.path.insert(0, str(TESTS_DIR))
 REPO_ROOT  = TESTS_DIR.parent.resolve()
 HOME       = pathlib.Path.home()
 INTELLECT_HOME = pathlib.Path(os.getenv('INTELLECT_HOME', str(HOME / '.intellect')))
@@ -735,3 +737,7 @@ def make_session_tracked(created_list, ws=None):
     ws_path = pathlib.Path(d["session"]["workspace"])
     created_list.append(sid)
     return sid, ws_path
+
+
+# Multi-user session isolation integration fixture (see fixtures_members_scope.py).
+from fixtures_members_scope import members_scope_home  # noqa: E402, F401

@@ -275,13 +275,38 @@ def _profiles_match(row_profile, active_profile) -> bool:
     return False
 
 
+def is_profile_management_enabled() -> bool:
+    """TEMPORARY gate — see intellect_cli.profile_gate and profiles.management_enabled."""
+    try:
+        from intellect_cli.profile_gate import is_profile_management_enabled as _enabled
+
+        return _enabled()
+    except ImportError:
+        # Agent tree unavailable (minimal checkout): do not block WebUI.
+        return True
+
+
+def _require_profile_management_enabled() -> None:
+    """Raise ValueError when create/switch/delete profiles is temporarily disabled."""
+    if not is_profile_management_enabled():
+        raise ValueError(
+            "Profile management is temporarily disabled "
+            "(set profiles.management_enabled: true in config.yaml to re-enable)."
+        )
+
+
 def get_active_profile_name() -> str:
     """Return the currently active profile name.
 
     Priority:
       1. Thread-local (set per-request from intellect_profile cookie) — issue #798
       2. Process-level default (_active_profile)
+
+    While profile management is disabled, always ``default`` so cookies cannot
+    switch INTELLECT_HOME away from the primary instance.
     """
+    if not is_profile_management_enabled():
+        return "default"
     tls_name = getattr(_tls, 'profile', None)
     if tls_name is not None:
         return tls_name
@@ -294,7 +319,11 @@ def set_request_profile(name: str) -> None:
     Called by server.py at the start of each request when a intellect_profile
     cookie is present.  Always paired with clear_request_profile() in a
     finally block so the thread-local is released after the request.
+
+    TEMPORARY: ignore non-default cookies while profile management is disabled.
     """
+    if not is_profile_management_enabled():
+        name = "default"
     _tls.profile = name
 
 
@@ -864,6 +893,9 @@ def switch_profile(name: str, *, process_wide: bool = True) -> dict:
     Returns: {'profiles': [...], 'active': name}
     Raises ValueError if profile doesn't exist or agent is busy.
     """
+    # TEMPORARY: WebUI/CLI profile switching disabled via profiles.management_enabled.
+    _require_profile_management_enabled()
+
     global _active_profile
 
     # Import here to avoid circular import at module load
@@ -1260,6 +1292,8 @@ def create_profile_api(name: str, clone_from: str = None,
                        default_model: str = None,
                        model_provider: str = None) -> dict:
     """Create a new profile. Returns the new profile info dict."""
+    # TEMPORARY: profile creation disabled via profiles.management_enabled.
+    _require_profile_management_enabled()
     _validate_profile_name(name)
     # Defense-in-depth: validate clone_from here too, even though routes.py
     # also validates it. Any caller that bypasses the HTTP layer gets protection.
@@ -1349,6 +1383,8 @@ def create_profile_api(name: str, clone_from: str = None,
 
 def delete_profile_api(name: str) -> dict:
     """Delete a profile. Switches to default first if it's the active one."""
+    # TEMPORARY: profile deletion disabled via profiles.management_enabled.
+    _require_profile_management_enabled()
     if _is_root_profile(name):
         raise ValueError("Cannot delete the default profile.")
     _validate_profile_name(name)

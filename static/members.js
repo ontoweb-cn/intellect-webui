@@ -405,7 +405,7 @@ async function membersRejectRegistration(memberId) {
 function renderActivityPane(content) {
   content.innerHTML = '<section class="members-section"><h3 class="members-section-title">'
     + esc(t('members_section_activity') || 'Admin Activity') + '</h3>'
-    + '<p class="members-hint">' + esc(t('members_activity_hint') || 'Recent profile admin actions (approvals, invites, deletions).') + '</p>'
+    + '<p class="members-hint">' + esc(t('members_activity_hint') || 'Recent owner/admin actions (approvals, invites, deletions).') + '</p>'
     + '<div id="membersAuditList"><span class="members-hint">' + esc(t('loading') || 'Loading…') + '</span></div>'
     + '<button type="button" class="sm-btn" id="membersAuditRefresh" style="margin-top:8px">'
     + esc(t('refresh') || 'Refresh') + '</button></section>';
@@ -499,9 +499,14 @@ async function loadMembersList() {
     var currentActorId = (_membersStatus && _membersStatus.actor_member_id) || '';
     var caps = (_membersStatus && _membersStatus.capabilities) || {};
     var canGrant = caps.can_grant_admin || caps.can_grant_owner;
+    var canLifecycleOwners = Boolean(caps.can_lifecycle_manage_owners);
+    var canDeleteMembers = Boolean(caps.can_delete_members);
+    var canInvite = Boolean(caps.can_invite);
     for (var i = 0; i < members.length; i++) {
       var m = members[i];
       var isSelf = m.id === currentActorId;
+      var targetIsOwner = (m.role || '') === 'owner';
+      var canLifecycle = !isSelf && canInvite && (!targetIsOwner || canLifecycleOwners);
       var statusLabel = m.enabled ? (esc(t('member_active') || 'Active')) : (esc(t('member_inactive') || 'Inactive'));
       var statusClass = m.enabled ? 'oauth-connected' : 'oauth-disconnected';
       var teamsStr = (m.teams || []).join(', ') || '—';
@@ -512,17 +517,23 @@ async function loadMembersList() {
         + '<td><span class="oauth-badge ' + statusClass + '">' + statusLabel + '</span></td>'
         + '<td><div class="members-actions" data-member-id="' + esc(m.id) + '">'
         + (isSelf ? '<span class="members-hint">' + esc(t('member_self') || 'You') + '</span>'
-            : (m.enabled
-                ? '<button class="sm-btn" onclick="membersAction(\'' + esc(m.id) + '\',\'deactivate\')">' + esc(t('member_deactivate') || 'Deactivate') + '</button>'
-                : '<button class="sm-btn" onclick="membersAction(\'' + esc(m.id) + '\',\'activate\')">' + esc(t('member_activate') || 'Activate') + '</button>')
-              + '<button class="sm-btn" onclick="membersAction(\'' + esc(m.id) + '\',\'reset-password\')">' + esc(t('member_reset_pw') || 'Reset PW') + '</button>'
+            : (canLifecycle
+                ? (m.enabled
+                    ? '<button class="sm-btn" onclick="membersAction(\'' + esc(m.id) + '\',\'deactivate\')">' + esc(t('member_deactivate') || 'Deactivate') + '</button>'
+                    : '<button class="sm-btn" onclick="membersAction(\'' + esc(m.id) + '\',\'activate\')">' + esc(t('member_activate') || 'Activate') + '</button>')
+                  + '<button class="sm-btn" onclick="membersAction(\'' + esc(m.id) + '\',\'reset-password\')">' + esc(t('member_reset_pw') || 'Reset PW') + '</button>'
+                : (targetIsOwner && !canLifecycleOwners
+                    ? '<span class="members-hint">' + esc(t('member_owner_protected') || 'Owner — owner only') + '</span>'
+                    : ''))
               + (canGrant && m.role !== 'owner' && m.role !== 'admin'
                   ? '<button class="sm-btn" onclick="membersAction(\'' + esc(m.id) + '\',\'set-admin\')">' + esc(t('member_set_admin') || 'Set as Admin') + '</button>'
                   : '')
               + (canGrant && m.role !== 'owner'
                   ? '<button class="sm-btn provider-card-btn-danger" onclick="membersAction(\'' + esc(m.id) + '\',\'set-owner\')">' + esc(t('member_set_owner') || 'Set as Owner') + '</button>'
                   : '')
-              + '<button class="sm-btn provider-card-btn-danger" onclick="membersAction(\'' + esc(m.id) + '\',\'delete\')">' + esc(t('member_delete') || 'Delete') + '</button>')
+              + (canDeleteMembers
+                  ? '<button class="sm-btn provider-card-btn-danger" onclick="membersAction(\'' + esc(m.id) + '\',\'delete\')">' + esc(t('member_delete') || 'Delete') + '</button>'
+                  : ''))
         + '</div></td>'
         + '</tr>';
     }

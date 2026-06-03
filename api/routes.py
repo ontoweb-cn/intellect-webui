@@ -2842,7 +2842,7 @@ _LOGIN_LOCALE = {
         "register_tab_local": "Local account",
         "register_tab_oauth": "OAuth",
         "register_tab_invite": "Invite code",
-        "register_local_hint": "Your account will be created after a profile admin approves it.",
+        "register_local_hint": "Your account will be created after an administrator approves it.",
         "register_submitted_pending": "Registration submitted. Sign in after an admin approves your account.",
         "login_pending_approval": "Your account is pending admin approval.",
         "register_member_id": "Member id",
@@ -4552,6 +4552,8 @@ def handle_get(handler, parsed) -> bool:
         return True
 
     if parsed.path == "/api/session":
+        from api.session_visibility import SessionAccessDenied
+
         import time as _time
         _t0 = _time.monotonic()
         _debug_slow = os.environ.get("INTELLECT_DEBUG_SLOW", "")
@@ -4597,7 +4599,7 @@ def handle_get(handler, parsed) -> bool:
             if is_messaging_session:
                 cli_messages = get_cli_session_messages(sid)
             elif load_messages:
-                state_db_messages = get_state_db_session_messages(sid, profile=_session_profile)
+                state_db_messages = get_state_db_session_messages(sid, profile=_session_profile, member_id=getattr(s, 'member_id', None))
             elif not is_messaging_session:
                 # Metadata-only callers still need the same append-only
                 # reconciliation contract as full loads so stale/replayed
@@ -4806,9 +4808,16 @@ def handle_get(handler, parsed) -> bool:
                     (_t5-_t4)*1000, (_t6-_t5)*1000, (_t6-_t0)*1000,
                 )
             return resp
+        except SessionAccessDenied:
+            return bad(handler, "Session not found", 404)
         except KeyError:
-            # Not a WebUI session -- try CLI store
+            # WebUI session missing — try CLI / state.db import path
             cli_meta = _lookup_cli_session_metadata(sid)
+            if cli_meta:
+                from api.session_visibility import session_row_visible_for_request
+
+                if not session_row_visible_for_request(cli_meta):
+                    return bad(handler, "Session not found", 404)
             msgs = get_cli_session_messages(sid)
             if msgs:
                 sess = {
@@ -4946,9 +4955,15 @@ def handle_get(handler, parsed) -> bool:
             # source. Filter first so the dedupe operates only within the active
             # profile's rows.
             diag.stage("active_profile")
-            from api.profiles import get_active_profile_name
+            from api.profiles import get_active_profile_name, is_profile_management_enabled
             active_profile = get_active_profile_name()
-            all_profiles = _all_profiles_query_flag(parsed)
+            # TEMPORARY: cross-profile session list disabled while profile
+            # management is off (no "show other profiles" toggle).
+            all_profiles = (
+                _all_profiles_query_flag(parsed)
+                if is_profile_management_enabled()
+                else False
+            )
             diag.stage("profile_filter")
             if all_profiles:
                 scoped = merged
@@ -4996,10 +5011,15 @@ def handle_get(handler, parsed) -> bool:
         # ── Profile scoping (#1614) ────────────────────────────────────────
         # Default: filter to the active profile. ?all_profiles=1 returns the
         # aggregate list so settings/admin UIs can still see everything.
-        from api.profiles import get_active_profile_name
+        from api.profiles import get_active_profile_name, is_profile_management_enabled
         active_profile = get_active_profile_name()
         all_projects = load_projects()
-        all_profiles = _all_profiles_query_flag(parsed)
+        # TEMPORARY: same gate as /api/sessions — no aggregate profile view.
+        all_profiles = (
+            _all_profiles_query_flag(parsed)
+            if is_profile_management_enabled()
+            else False
+        )
         if all_profiles:
             scoped = all_projects
         else:
@@ -5331,19 +5351,41 @@ def handle_get(handler, parsed) -> bool:
 
     # ── Profile API (GET) ──
     if parsed.path == "/api/profiles":
-        from api.profiles import list_profiles_api, get_active_profile_name
+        from api.profiles import (
+            get_active_profile_name,
+            is_profile_management_enabled,
+            list_profiles_api,
+        )
 
+        # TEMPORARY: hide profile list from UI while management is disabled.
+        profiles_payload = (
+            list_profiles_api()
+            if is_profile_management_enabled()
+            else []
+        )
         return j(
             handler,
-            {"profiles": list_profiles_api(), "active": get_active_profile_name()},
+            {
+                "profiles": profiles_payload,
+                "active": get_active_profile_name(),
+                "management_enabled": is_profile_management_enabled(),
+            },
         )
 
     if parsed.path == "/api/profile/active":
-        from api.profiles import get_active_profile_name, get_active_intellect_home
+        from api.profiles import (
+            get_active_profile_name,
+            get_active_intellect_home,
+            is_profile_management_enabled,
+        )
 
         return j(
             handler,
-            {"name": get_active_profile_name(), "path": str(get_active_intellect_home())},
+            {
+                "name": get_active_profile_name(),
+                "path": str(get_active_intellect_home()),
+                "management_enabled": is_profile_management_enabled(),
+            },
         )
 
     # ── Gateway Status (GET) ──
@@ -5600,10 +5642,23 @@ def handle_post(handler, parsed) -> bool:
         if prev_session_id:
             try:
                 from api.session_lifecycle import commit_session_memory
-                from api.config import SESSION_AGENT_CACHE, SESSION_AGENT_CACHE_LOCK
+                from api.config import (
+                    SESSION_AGENT_CACHE,
+                    SESSION_AGENT_CACHE_LOCK,
+                    session_agent_cache_key,
+                )
                 prev_agent = None
+                _prev_mid = None
+                try:
+                    _prev_sess = get_session(prev_session_id, metadata_only=True)
+                    _prev_mid = getattr(_prev_sess, "member_id", None)
+                except KeyError:
+                    pass
+                _prev_key = session_agent_cache_key(prev_session_id, _prev_mid)
                 with SESSION_AGENT_CACHE_LOCK:
-                    _cached = SESSION_AGENT_CACHE.get(prev_session_id)
+                    _cached = SESSION_AGENT_CACHE.get(_prev_key)
+                    if not _cached:
+                        _cached = SESSION_AGENT_CACHE.get(prev_session_id)
                     if _cached:
                         prev_agent = _cached[0]
                 commit_session_memory(prev_session_id, agent=prev_agent)
@@ -5617,9 +5672,9 @@ def handle_post(handler, parsed) -> bool:
             project_id=body.get("project_id") or None,
             worktree_info=worktree_info,
         )
-        from api.session_visibility import stamp_session_member_context
+        from api.session_visibility import ensure_session_owner
 
-        stamp_session_member_context(s)
+        ensure_session_owner(s)
         return j(handler, {"session": s.compact() | {"messages": s.messages}})
 
     if parsed.path == "/api/session/duplicate":
@@ -6034,6 +6089,10 @@ def handle_post(handler, parsed) -> bool:
             return bad(handler, "session_id is required")
         if not is_safe_session_id(sid):
             return bad(handler, "Invalid session_id", 400)
+        try:
+            s = get_session(sid, metadata_only=True)
+        except KeyError:
+            return bad(handler, "Session not found", 404)
         cli_meta_for_delete = _lookup_cli_session_metadata(sid)
         if cli_meta_for_delete.get("read_only"):
             return bad(handler, "Read-only imported sessions cannot be deleted from WebUI", 400)
@@ -6217,6 +6276,8 @@ def handle_post(handler, parsed) -> bool:
             context_engine_state=copy.deepcopy(getattr(source, "context_engine_state", None) or {}),
             parent_session_id=source.session_id,
             session_source="fork",
+            member_id=getattr(source, "member_id", None),
+            team_id=getattr(source, "team_id", None),
         )
         with LOCK:
             SESSIONS[branch.session_id] = branch
@@ -6490,6 +6551,15 @@ def handle_post(handler, parsed) -> bool:
 
     # ── Profile API (POST) ──
     if parsed.path == "/api/profile/switch":
+        # TEMPORARY: profile switching disabled (profiles.management_enabled).
+        from api.profiles import is_profile_management_enabled
+
+        if not is_profile_management_enabled():
+            return bad(
+                handler,
+                "Profile management is temporarily disabled",
+                status=403,
+            )
         name = body.get("name", "").strip()
         if not name:
             return bad(handler, "name is required")
@@ -6515,6 +6585,15 @@ def handle_post(handler, parsed) -> bool:
             return bad(handler, str(e), 409)
 
     if parsed.path == "/api/profile/create":
+        # TEMPORARY: profile creation disabled (profiles.management_enabled).
+        from api.profiles import is_profile_management_enabled
+
+        if not is_profile_management_enabled():
+            return bad(
+                handler,
+                "Profile management is temporarily disabled",
+                status=403,
+            )
         name = body.get("name", "").strip()
         if not name:
             return bad(handler, "name is required")
@@ -6553,6 +6632,15 @@ def handle_post(handler, parsed) -> bool:
             return bad(handler, str(e))
 
     if parsed.path == "/api/profile/delete":
+        # TEMPORARY: profile deletion disabled (profiles.management_enabled).
+        from api.profiles import is_profile_management_enabled
+
+        if not is_profile_management_enabled():
+            return bad(
+                handler,
+                "Profile management is temporarily disabled",
+                status=403,
+            )
         name = body.get("name", "").strip()
         if not name:
             return bad(handler, "name is required")
@@ -9375,6 +9463,7 @@ def _handle_btw(handler, body):
         model_provider=model_provider,
         profile=getattr(s, 'profile', None),
     )
+    ephemeral.parent_session_id = s.session_id
     # Copy conversation history for context (agent reads from messages)
     ephemeral.messages = list(s.messages or [])
     ephemeral.title = f"btw: {question[:60]}"
@@ -9390,7 +9479,8 @@ def _handle_btw(handler, body):
     thr = threading.Thread(
         target=_run_agent_streaming,
         args=(ephemeral.session_id, question, s.model, s.workspace, stream_id, None),
-        kwargs={"ephemeral": True, "model_provider": model_provider},
+        kwargs={"ephemeral": True, "model_provider": model_provider,
+                "member_id": getattr(ephemeral, 'member_id', None)},
         daemon=True,
     )
     thr.start()
@@ -9423,6 +9513,7 @@ def _handle_background(handler, body):
         model_provider=model_provider,
         profile=getattr(s, 'profile', None),
     )
+    bg.parent_session_id = s.session_id
     bg.title = f"bg: {prompt[:60]}"
     bg.save()
     stream_id = uuid.uuid4().hex
@@ -9452,6 +9543,7 @@ def _handle_background(handler, body):
                 stream_id,
                 None,
                 model_provider=model_provider,
+                member_id=getattr(bg, 'member_id', None),
             )
             # Reload the bg session from disk and extract the final assistant reply.
             try:
@@ -9564,6 +9656,21 @@ def _prepare_chat_start_session_for_stream(
             s.pending_started_at,
         )
     s.save()
+    try:
+        from api.config import load_settings
+
+        if load_settings().get("sync_to_insights"):
+            from api.state_sync import sync_session_start
+
+            sync_session_start(
+                s.session_id,
+                model=s.model,
+                profile=getattr(s, "profile", None),
+                member_id=getattr(s, "member_id", None),
+                team_id=getattr(s, "team_id", None),
+            )
+    except Exception:
+        logger.debug("state.db session start sync failed", exc_info=True)
 
 
 def _is_hidden_empty_session(s) -> bool:
@@ -9663,11 +9770,38 @@ def _start_chat_stream_for_session(
     # #1932: mark stream as goal-related so the streaming hook evaluates the goal.
     if goal_related:
         STREAM_GOAL_RELATED[stream_id] = True
+    # Capture member context from the request thread before spawning the
+    # worker thread.  _tls (threading.local) is NOT inherited by new threads,
+    # so we must pass member_id explicitly.
+    _worker_member_id = getattr(s, 'member_id', None)
+    if not _worker_member_id:
+        try:
+            from api.members import get_bound_runtime_context
+            _ctx = get_bound_runtime_context()
+            if _ctx and _ctx.member_id:
+                _worker_member_id = str(_ctx.member_id)
+        except Exception:
+            pass
     diag.stage("worker_thread_start") if diag else None
+    _worker_scope = None
+    try:
+        from api.session_visibility import capture_worker_session_scope
+
+        _worker_scope = capture_worker_session_scope(
+            member_id=_worker_member_id,
+            team_id=getattr(s, "team_id", None),
+        )
+    except Exception:
+        pass
     thr = threading.Thread(
         target=_run_agent_streaming,
         args=(s.session_id, msg, model, workspace, stream_id, attachments),
-        kwargs={"model_provider": model_provider, "goal_related": goal_related},
+        kwargs={
+            "model_provider": model_provider,
+            "goal_related": goal_related,
+            "member_id": _worker_member_id,
+            "session_scope": _worker_scope,
+        },
         daemon=True,
     )
     thr.start()
@@ -9967,6 +10101,7 @@ def _handle_chat_start(handler, body, diag=None):
                         provider=model_provider,
                         model=model,
                         source="webui",
+                        member_id=getattr(s, 'member_id', None),
                         metadata={"route": "/api/chat/start"},
                     )
                 )
@@ -10205,6 +10340,8 @@ def _handle_chat_sync(handler, body):
                 # the wrong profile's state.db. HTTP thread today, but
                 # defense-in-depth. Opus pre-release advisor MUST-FIX.
                 profile=getattr(s, 'profile', None),
+                member_id=getattr(s, 'member_id', None),
+                team_id=getattr(s, 'team_id', None),
             )
     except Exception:
         logger.debug("Failed to update session cost tracking")

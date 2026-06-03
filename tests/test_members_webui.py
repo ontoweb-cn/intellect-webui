@@ -45,7 +45,7 @@ def _cookie_header(headers) -> str:
 
 
 def _admin_session_cookie(base_url: str, *, password: str = "password123") -> str:
-    """Profile-admin dev session with password already on file (avoids force-change gate)."""
+    """Bootstrap owner (alice) session with password on file (avoids force-change gate)."""
     _ensure_agent_on_path()
     from agent.membership import MembershipStore
 
@@ -92,7 +92,7 @@ def members_enabled_home(test_server):
 
     _bootstrap_config(
         "members:\n  enabled: true\n  teams:\n    enabled: true\n"
-        "  profile_admins:\n    - alice\n"
+        "  bootstrap:\n    default_admin_login: alice\n"
         "  oauth:\n    enabled: false\n"
     )
     yield TEST_STATE_DIR
@@ -109,7 +109,7 @@ def members_oauth_home(test_server):
         "  enabled: true\n"
         "  teams:\n"
         "    enabled: true\n"
-        "  profile_admins:\n"
+        "  bootstrap:\n    default_admin_login: alice\n"
         "    - alice\n"
         "  oauth:\n"
         "    enabled: true\n"
@@ -350,6 +350,41 @@ def test_members_approve_local_registration(members_enabled_home, base_url):
     assert "intellect_member_session=" in _cookie_header(login_headers)
 
 
+def test_admin_cannot_deactivate_owner(members_enabled_home, base_url):
+    """Global admin must not lifecycle-manage owner accounts."""
+    _ensure_agent_on_path()
+    from agent.membership import MembershipStore
+    from intellect_cli.config import load_config
+
+    store = MembershipStore(config=load_config())
+    try:
+        owner_row = store.get_member_by_login("alice")
+        assert owner_row and owner_row.get("role") == "owner"
+        admin_id = store.create_member("Bob Admin", login_name="bobadmin", actor_role="owner")
+        store.set_member_role(admin_id, "admin")
+        store.set_member_password(admin_id, "password123")
+    finally:
+        store.close()
+
+    _, admin_status, admin_headers = _request_json(
+        base_url,
+        "POST",
+        "/api/members/session",
+        {"member_id": "bobadmin"},
+    )
+    assert admin_status == 200
+    admin_cookie = _cookie_header(admin_headers)
+
+    payload, status, _ = _request_json(
+        base_url,
+        "POST",
+        "/api/members/alice/deactivate",
+        headers={"Cookie": admin_cookie},
+    )
+    assert status == 403
+    assert "owner" in (payload.get("error") or "").lower()
+
+
 def test_members_reject_local_registration(members_enabled_home, base_url):
     _request_json(
         base_url,
@@ -403,7 +438,7 @@ def test_webui_oauth_callback_uri_strips_duplicate_path(members_oauth_home):
         "  enabled: true\n"
         "  teams:\n"
         "    enabled: true\n"
-        "  profile_admins:\n"
+        "  bootstrap:\n    default_admin_login: alice\n"
         "    - alice\n"
         "  oauth:\n"
         "    enabled: true\n"
@@ -440,7 +475,7 @@ def test_webui_oauth_callback_uri_canonicalizes_127_to_localhost(members_oauth_h
         "  enabled: true\n"
         "  teams:\n"
         "    enabled: true\n"
-        "  profile_admins:\n"
+        "  bootstrap:\n    default_admin_login: alice\n"
         "    - alice\n"
         "  oauth:\n"
         "    enabled: true\n"
@@ -475,7 +510,7 @@ def test_webui_oauth_callback_uri_prefers_host_port_on_loopback(members_oauth_ho
         "  enabled: true\n"
         "  teams:\n"
         "    enabled: true\n"
-        "  profile_admins:\n"
+        "  bootstrap:\n    default_admin_login: alice\n"
         "    - alice\n"
         "  oauth:\n"
         "    enabled: true\n"
@@ -548,7 +583,7 @@ def test_members_status_lists_feishu_oauth_provider(test_server, base_url):
         "  enabled: true\n"
         "  teams:\n"
         "    enabled: true\n"
-        "  profile_admins:\n"
+        "  bootstrap:\n    default_admin_login: alice\n"
         "    - alice\n"
         "  oauth:\n"
         "    enabled: true\n"
@@ -577,7 +612,7 @@ def test_members_status_lists_gitee_and_feishu_with_app_secret(test_server, base
         "  enabled: true\n"
         "  teams:\n"
         "    enabled: true\n"
-        "  profile_admins:\n"
+        "  bootstrap:\n    default_admin_login: alice\n"
         "    - alice\n"
         "  oauth:\n"
         "    enabled: true\n"

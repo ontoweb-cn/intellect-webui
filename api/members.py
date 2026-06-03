@@ -697,6 +697,11 @@ def get_request_session_scope():
     return getattr(_tls, "session_scope", None)
 
 
+def bind_worker_session_scope(scope) -> None:
+    """Install session list scope on the current (worker) thread."""
+    _tls.session_scope = scope
+
+
 def clear_request_member_context() -> None:
     _tls.member_id = None
     _tls.team_id = None
@@ -709,15 +714,15 @@ def get_bound_runtime_context():
 
 
 def push_member_runtime_env() -> dict[str, Optional[str]]:
-    """Apply INTELLECT_MEMBER/TEAM for agent runs; returns prior env snapshot."""
+    """Apply INTELLECT_MEMBER_ID/TEAM for agent runs; returns prior env snapshot."""
     ctx = get_bound_runtime_context()
     old = {
-        "INTELLECT_MEMBER": os.environ.get("INTELLECT_MEMBER"),
+        "INTELLECT_MEMBER_ID": os.environ.get("INTELLECT_MEMBER_ID"),
         "INTELLECT_TEAM": os.environ.get("INTELLECT_TEAM"),
     }
     if not ctx or not ctx.member_id:
         return old
-    os.environ["INTELLECT_MEMBER"] = str(ctx.member_id)
+    os.environ["INTELLECT_MEMBER_ID"] = str(ctx.member_id)
     if ctx.team_id:
         os.environ["INTELLECT_TEAM"] = str(ctx.team_id)
     else:
@@ -850,7 +855,6 @@ def _actor_capabilities(store, member_id: str) -> dict[str, bool]:
         can_create_invites,
         can_manage_registrations,
         can_view_member_audit,
-        is_profile_admin_login,
     )
 
     config = _load_config()
@@ -858,17 +862,48 @@ def _actor_capabilities(store, member_id: str) -> dict[str, bool]:
     role = str(row.get("role") or "member") if row else "member"
     reg = can_manage_registrations(store, member_id, config)
     inv = can_create_invites(store, member_id, config)
+    is_owner = role == "owner"
     return {
-        "profile_admin": is_profile_admin_login(store, member_id, config)
-        or authorize(role, Action.MEMBER_INVITE),
         "can_invite": inv,
         "can_approve_registrations": reg,
         "can_view_audit": can_view_member_audit(store, member_id, config),
         "can_create_team": authorize(role, Action.TEAM_CREATE),
+        "can_manage_team_memberships": (
+            authorize(role, Action.TEAM_MEMBER_ADD)
+            or authorize(role, Action.TEAM_MANAGE)
+        ),
         "can_manage_tokens": True,
         "can_grant_admin": authorize(role, Action.ADMIN),
         "can_grant_owner": authorize(role, Action.ADMIN),
+        "can_delete_members": authorize(role, Action.ADMIN),
+        "can_lifecycle_manage_owners": is_owner,
     }
+
+
+def _lifecycle_manage_guard(
+    store, actor: str, raw_target: str,
+) -> tuple[str | None, str | None, str | None, int | None]:
+    """Return (actor_role, target_id, error_message, http_status) or (role, id, None, None)."""
+    from agent.membership import (
+        Action,
+        actor_may_lifecycle_manage_target,
+        authorize,
+    )
+
+    actor_row = store.get_member(actor) if actor else None
+    actor_role = str(actor_row.get("role") or "member") if actor_row else "member"
+    if not authorize(actor_role, Action.MEMBER_INVITE):
+        return None, None, "Forbidden", 403
+    target_id = _resolve_member_target(store, raw_target)
+    if not target_id:
+        return None, None, "Member not found", 404
+    target = store.get_member(target_id)
+    if not target:
+        return None, None, "Member not found", 404
+    target_role = str(target.get("role") or "member")
+    if not actor_may_lifecycle_manage_target(actor_role, target_role):
+        return None, None, "Admins cannot modify owner accounts", 403
+    return actor_role, target_id, None, None
 
 
 def _resolve_actor_display_name(actor: str) -> str:
@@ -956,15 +991,14 @@ def _get_members(handler, parsed, actor: str) -> None:
 
 
 def _member_activate(handler, parsed, actor: str, member_id: str) -> None:
-    from agent.membership import Action, authorize
     store = _store()
     try:
-        row = store.get_member(actor) if actor else None
-        role = str(row.get("role") or "member") if row else "member"
-        if not authorize(role, Action.MEMBER_INVITE):
-            return bad(handler, "Forbidden", status=403)
-        store.activate_member(member_id)
-        json_response(handler, {"ok": True, "member_id": member_id, "status": "active"})
+        actor_role, target_id, err, status = _lifecycle_manage_guard(store, actor, member_id)
+        if err:
+            return bad(handler, err, status=status or 403)
+        if not store.activate_member(target_id, actor_role=actor_role):
+            return bad(handler, "Member not found", status=404)
+        json_response(handler, {"ok": True, "member_id": target_id, "status": "active"})
     except ValueError as exc:
         bad(handler, str(exc))
     finally:
@@ -972,17 +1006,16 @@ def _member_activate(handler, parsed, actor: str, member_id: str) -> None:
 
 
 def _member_deactivate(handler, parsed, actor: str, member_id: str) -> None:
-    from agent.membership import Action, authorize
-    if actor == member_id:
-        return bad(handler, "Cannot deactivate your own account", status=403)
     store = _store()
     try:
-        row = store.get_member(actor) if actor else None
-        role = str(row.get("role") or "member") if row else "member"
-        if not authorize(role, Action.MEMBER_INVITE):
-            return bad(handler, "Forbidden", status=403)
-        store.deactivate_member(member_id)
-        json_response(handler, {"ok": True, "member_id": member_id, "status": "deactivated"})
+        actor_role, target_id, err, status = _lifecycle_manage_guard(store, actor, member_id)
+        if err:
+            return bad(handler, err, status=status or 403)
+        if actor == target_id:
+            return bad(handler, "Cannot deactivate your own account", status=403)
+        if not store.deactivate_member(target_id, actor_role=actor_role):
+            return bad(handler, "Member not found", status=404)
+        json_response(handler, {"ok": True, "member_id": target_id, "status": "deactivated"})
     except ValueError as exc:
         bad(handler, str(exc))
     finally:
@@ -990,23 +1023,21 @@ def _member_deactivate(handler, parsed, actor: str, member_id: str) -> None:
 
 
 def _member_reset_password(handler, parsed, actor: str, member_id: str) -> None:
-    from agent.membership import Action, authorize
     import secrets
+
     store = _store()
     try:
-        row = store.get_member(actor) if actor else None
-        role = str(row.get("role") or "member") if row else "member"
-        if not authorize(role, Action.MEMBER_INVITE):
-            return bad(handler, "Forbidden", status=403)
-        target = store.get_member(member_id)
-        if not target:
-            return bad(handler, "Member not found", status=404)
+        actor_role, target_id, err, status = _lifecycle_manage_guard(store, actor, member_id)
+        if err:
+            return bad(handler, err, status=status or 403)
+        if actor == target_id:
+            return bad(handler, "Cannot reset your own password via admin action", status=403)
         temp_password = secrets.token_hex(6)
-        store.set_member_password(member_id, temp_password)
-        store.force_password_reset(member_id)
+        store.set_member_password(target_id, temp_password)
+        store.force_password_reset(target_id)
         json_response(handler, {
             "ok": True,
-            "member_id": member_id,
+            "member_id": target_id,
             "temp_password": temp_password,
         })
     except ValueError as exc:
@@ -1171,6 +1202,10 @@ def get_status(handler, parsed) -> dict[str, Any]:
     if actor:
         store = _store()
         try:
+            actor_row = store.get_member(actor)
+            payload["actor_role"] = (
+                str(actor_row.get("role") or "member") if actor_row else "member"
+            )
             payload["capabilities"] = _actor_capabilities(store, actor)
             payload.update(_member_password_fields(store, actor))
             if payload.get("local_registration_requires_approval") and payload["capabilities"].get(
@@ -2189,7 +2224,7 @@ def _post_invite(handler, parsed, actor: str, body: dict[str, Any]) -> None:
     store = _store()
     try:
         if not can_create_invites(store, actor, config):
-            bad(handler, "Profile admin required", status=403)
+            bad(handler, "Owner or admin required", status=403)
             return
         code = store.create_invite(
             actor,
@@ -2415,7 +2450,7 @@ def _get_teams_list(handler, parsed, actor: str) -> None:
     try:
         if scope == "all":
             if not _check_member_auth(store, actor, Action.MEMBER_INVITE):
-                bad(handler, "Profile admin required", status=403)
+                bad(handler, "Owner or admin required", status=403)
                 return
             teams = store.list_teams()
         elif scope in {"", "mine"}:
@@ -2482,7 +2517,7 @@ def _post_team_create(handler, parsed, actor: str, body: dict[str, Any]) -> None
     store = _store()
     try:
         if not _check_member_auth(store, actor, Action.TEAM_CREATE):
-            bad(handler, "Profile admin required", status=403)
+            bad(handler, "Owner or admin required", status=403)
             return
         if store.get_team(tid):
             bad(handler, f"Team {tid!r} already exists")

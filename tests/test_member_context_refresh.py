@@ -32,7 +32,8 @@ class TestMemberContextChatRefresh:
     def test_member_sign_out_clears_saved_session_id(self):
         body = _function_body(MEMBER_AUTH_JS, "async function memberSignOut")
         assert "clearChatUiForSignOut" in body
-        assert "intellect-webui-session" in SESSIONS_JS
+        assert "memberScopedSessionStorageKey" in SESSIONS_JS
+        assert "clearSavedWebuiSessionIds" in SESSIONS_JS
         assert "/api/auth/logout" in body
         assert "location.replace" in MEMBER_AUTH_JS
         assert "signed_out" in MEMBER_AUTH_JS
@@ -40,7 +41,7 @@ class TestMemberContextChatRefresh:
     def test_member_sign_out_redirects_when_actor_missing(self):
         body = _function_body(MEMBER_AUTH_JS, "async function refreshMemberChrome")
         assert "actor_member_id" in body
-        assert "redirectToMemberLogin" in body
+        assert "rememberWebuiActorMemberId" in body
         profile_body = (REPO / "static" / "user-profile.js").read_text(encoding="utf-8")
         refresh_profile = _function_body(profile_body, "async function refreshUserProfileChrome")
         assert "redirectToMemberLogin" in refresh_profile

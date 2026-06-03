@@ -14,9 +14,15 @@ from urllib.request import Request, urlopen
 
 import pytest
 
+from fixtures_members_scope import (
+    ensure_member_in_default,
+    members_scope_home,
+    write_legacy_session,
+)
+
 MEMBERS_CONFIG = (
     "members:\n  enabled: true\n  teams:\n    enabled: true\n"
-    "  profile_admins:\n    - alice\n"
+    "  bootstrap:\n    default_admin_login: alice\n"
     "  oauth:\n    enabled: false\n"
 )
 
@@ -53,20 +59,6 @@ def _bootstrap_members(state_dir: Path) -> None:
         "from agent.membership import run_bootstrap\n"
         "from intellect_cli.config import load_config\n"
         "run_bootstrap(load_config())"
-    )
-
-
-def _ensure_member_in_default(member_id: str) -> None:
-    _run_agent_python(
-        "from agent.membership import MembershipStore\n"
-        f"mid = {member_id!r}\n"
-        "store = MembershipStore()\n"
-        "try:\n"
-        "    if not store.get_member(mid):\n"
-        "        store.create_member(mid, status='active')\n"
-        "    store.upsert_membership('default', mid, role='member', status='active')\n"
-        "finally:\n"
-        "    store.close()"
     )
 
 
@@ -110,24 +102,40 @@ def _merge_cookie_headers(*header_blobs) -> str:
     return "; ".join(f"{name}={value}" for name, value in jar.items())
 
 
-def _member_session(base_url: str, member_id: str, *, team_id: str = "default") -> str:
-    _ensure_member_in_default(member_id)
-    _, status, headers = _request_json(
+def _member_session(base_url: str, member_id: str, *, team_id: str | None = None) -> tuple[str, str]:
+    ensure_member_in_default(member_id)
+    payload, status, headers = _request_json(
         base_url, "POST", "/api/members/session", {"member_id": member_id}
     )
-    assert status == 200
+    assert status == 200, payload
     cookie = _merge_cookie_headers(headers)
+    resolved_mid = str(payload.get("member_id") or member_id)
     if team_id:
+        resolved_team = team_id
+        if team_id == "default":
+            teams_payload, teams_status, _ = _request_json(
+                base_url, "GET", "/api/teams", headers={"Cookie": cookie}
+            )
+            assert teams_status == 200, teams_payload
+            resolved_team = None
+            for row in teams_payload.get("teams", []):
+                if isinstance(row, dict) and row.get("slug") == "default":
+                    resolved_team = row.get("id")
+                    break
+                if row == "default":
+                    resolved_team = "default"
+                    break
+            assert resolved_team, teams_payload
         _, team_status, team_headers = _request_json(
             base_url,
             "POST",
             "/api/members/active-team",
-            {"team_id": team_id},
+            {"team_id": resolved_team},
             headers={"Cookie": cookie},
         )
         assert team_status == 200
         cookie = _merge_cookie_headers(headers, team_headers)
-    return cookie
+    return cookie, resolved_mid
 
 
 def _new_named_session(
@@ -142,7 +150,8 @@ def _new_named_session(
     assert status == 200, payload
     sid = payload["session"]["session_id"]
     if member_id is not None:
-        assert payload["session"].get("member_id") == member_id, payload["session"]
+        stamped = payload["session"].get("member_id")
+        assert stamped == member_id, payload["session"]
     _, rename_status, _ = _request_json(
         base_url,
         "POST",
@@ -162,61 +171,23 @@ def _session_ids(base_url: str, cookie: str) -> set[str]:
     return {s["session_id"] for s in payload.get("sessions", [])}
 
 
-def _write_legacy_session(state_dir: Path, title: str = "legacy-unscoped") -> str:
-    sessions_dir = state_dir / "sessions"
-    sid = uuid.uuid4().hex[:12]
-    now = time.time()
-    data = {
-        "session_id": sid,
-        "title": title,
-        "workspace": str(state_dir / "workspace"),
-        "model": "openai/gpt-4o-mini",
-        "messages": [{"role": "user", "content": "hello", "timestamp": now}],
-        "tool_calls": [],
-        "created_at": now,
-        "updated_at": now,
-    }
-    sessions_dir.mkdir(parents=True, exist_ok=True)
-    (sessions_dir / f"{sid}.json").write_text(json.dumps(data), encoding="utf-8")
-    (sessions_dir / "_index.json").unlink(missing_ok=True)
-    return sid
-
-
-@pytest.fixture
-def members_scope_home(test_server):
-    from tests.conftest import TEST_STATE_DIR
-
-    _bootstrap_members(TEST_STATE_DIR)
-    _ensure_member_in_default("bob")
-    _ensure_member_in_default("carol")
-    yield TEST_STATE_DIR
-    (TEST_STATE_DIR / "config.yaml").write_text(
-        "members:\n  enabled: false\n", encoding="utf-8"
-    )
-    _run_agent_python(
-        "from agent.membership import run_bootstrap\n"
-        "from intellect_cli.config import load_config\n"
-        "run_bootstrap(load_config())"
-    )
-
-
 def test_new_session_stamped_with_member_context(members_scope_home, base_url):
-    cookie = _member_session(base_url, "bob")
+    cookie, bob_id = _member_session(base_url, "bob")
     payload, status, _ = _request_json(
         base_url, "POST", "/api/session/new", {}, headers={"Cookie": cookie}
     )
     assert status == 200
     session = payload["session"]
-    assert session.get("member_id") == "bob"
-    assert session.get("team_id") == "default"
+    assert session.get("member_id") == bob_id
+    assert session.get("member_id")
 
 
 def test_sessions_filtered_by_member(members_scope_home, base_url):
-    alice_cookie = _member_session(base_url, "alice")
-    bob_cookie = _member_session(base_url, "bob")
+    alice_cookie, alice_id = _member_session(base_url, "alice")
+    bob_cookie, bob_id = _member_session(base_url, "bob")
 
-    alice_sid = _new_named_session(base_url, alice_cookie, "alice-scope-test", member_id="alice")
-    bob_sid = _new_named_session(base_url, bob_cookie, "bob-scope-test", member_id="bob")
+    alice_sid = _new_named_session(base_url, alice_cookie, "alice-scope-test", member_id=alice_id)
+    bob_sid = _new_named_session(base_url, bob_cookie, "bob-scope-test", member_id=bob_id)
 
     bob_ids = _session_ids(base_url, bob_cookie)
     assert bob_sid in bob_ids
@@ -224,12 +195,12 @@ def test_sessions_filtered_by_member(members_scope_home, base_url):
 
     alice_ids = _session_ids(base_url, alice_cookie)
     assert alice_sid in alice_ids
-    assert bob_sid in alice_ids
+    assert bob_sid not in alice_ids
 
 
 def test_cross_member_session_load_returns_404(members_scope_home, base_url):
-    alice_cookie = _member_session(base_url, "alice")
-    carol_cookie = _member_session(base_url, "carol")
+    alice_cookie, _ = _member_session(base_url, "alice")
+    carol_cookie, _ = _member_session(base_url, "carol")
 
     alice_sid = _new_named_session(base_url, alice_cookie, "alice-secret")
 
@@ -241,23 +212,34 @@ def test_cross_member_session_load_returns_404(members_scope_home, base_url):
     )
     assert status == 404
     assert "error" in payload
+    assert "session" not in payload
+
+    full_payload, full_status, _ = _request_json(
+        base_url,
+        "GET",
+        f"/api/session?session_id={alice_sid}&messages=1",
+        headers={"Cookie": carol_cookie},
+    )
+    assert full_status == 404
+    assert "session" not in full_payload
 
 
 def test_legacy_sessions_hidden_from_scoped_member(members_scope_home, base_url):
-    legacy_sid = _write_legacy_session(members_scope_home, title="legacy-no-member")
-    bob_cookie = _member_session(base_url, "bob")
+    legacy_sid = write_legacy_session(members_scope_home, title="legacy-no-member")
+    bob_cookie, _ = _member_session(base_url, "bob")
 
     bob_ids = _session_ids(base_url, bob_cookie)
     assert legacy_sid not in bob_ids
 
-    alice_cookie = _member_session(base_url, "alice")
+    alice_cookie, _ = _member_session(base_url, "alice")
     alice_ids = _session_ids(base_url, alice_cookie)
-    assert legacy_sid in alice_ids
+    # strict legacy_null_visibility: NULL member_id rows are hidden from all members
+    assert legacy_sid not in alice_ids
 
 
 def test_sessions_search_respects_member_scope(members_scope_home, base_url):
-    alice_cookie = _member_session(base_url, "alice")
-    bob_cookie = _member_session(base_url, "bob")
+    alice_cookie, _ = _member_session(base_url, "alice")
+    bob_cookie, _ = _member_session(base_url, "bob")
 
     _new_named_session(base_url, alice_cookie, "search-alice-only")
     _new_named_session(base_url, bob_cookie, "search-bob-only")
@@ -281,3 +263,82 @@ def test_sessions_search_respects_member_scope(members_scope_home, base_url):
     assert status == 200
     titles = {(s.get("title") or "").lower() for s in payload.get("sessions", [])}
     assert "search-bob-only" in titles
+
+
+def test_cross_member_session_rename_returns_404(members_scope_home, base_url):
+    alice_cookie, _ = _member_session(base_url, "alice")
+    carol_cookie, _ = _member_session(base_url, "carol")
+    alice_sid = _new_named_session(base_url, alice_cookie, "alice-rename-guard")
+
+    payload, status, _ = _request_json(
+        base_url,
+        "POST",
+        "/api/session/rename",
+        {"session_id": alice_sid, "title": "hijacked"},
+        headers={"Cookie": carol_cookie},
+    )
+    assert status == 404
+
+
+def test_cross_member_session_delete_returns_404(members_scope_home, base_url):
+    alice_cookie, _ = _member_session(base_url, "alice")
+    carol_cookie, _ = _member_session(base_url, "carol")
+    alice_sid = _new_named_session(base_url, alice_cookie, "alice-delete-guard")
+
+    payload, status, _ = _request_json(
+        base_url,
+        "POST",
+        "/api/session/delete",
+        {"session_id": alice_sid},
+        headers={"Cookie": carol_cookie},
+    )
+    assert status == 404
+
+
+def test_cross_member_session_draft_returns_404(members_scope_home, base_url):
+    alice_cookie, _ = _member_session(base_url, "alice")
+    carol_cookie, _ = _member_session(base_url, "carol")
+    alice_sid = _new_named_session(base_url, alice_cookie, "alice-draft-guard")
+
+    payload, status, _ = _request_json(
+        base_url,
+        "POST",
+        "/api/session/draft",
+        {"session_id": alice_sid, "text": "secret draft"},
+        headers={"Cookie": carol_cookie},
+    )
+    assert status == 404
+
+
+def test_cross_member_session_export_returns_404(members_scope_home, base_url):
+    alice_cookie, _ = _member_session(base_url, "alice")
+    carol_cookie, _ = _member_session(base_url, "carol")
+    alice_sid = _new_named_session(base_url, alice_cookie, "alice-export-guard")
+
+    payload, status, _ = _request_json(
+        base_url,
+        "GET",
+        f"/api/session/export?session_id={alice_sid}",
+        headers={"Cookie": carol_cookie},
+    )
+    assert status == 404
+    assert "error" in payload
+
+
+def test_cross_member_chat_start_returns_404(members_scope_home, base_url):
+    alice_cookie, _ = _member_session(base_url, "alice")
+    carol_cookie, _ = _member_session(base_url, "carol")
+    alice_sid = _new_named_session(base_url, alice_cookie, "alice-chat-guard")
+
+    payload, status, _ = _request_json(
+        base_url,
+        "POST",
+        "/api/chat/start",
+        {
+            "session_id": alice_sid,
+            "message": "hello",
+            "model": "openai/gpt-4o-mini",
+        },
+        headers={"Cookie": carol_cookie},
+    )
+    assert status == 404

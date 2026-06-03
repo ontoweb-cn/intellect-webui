@@ -1,6 +1,6 @@
 # intellect-webui 开发计划索引
 
-> 最后更新: 2026-06-02
+> 最后更新: 2026-06-03（Profile 管理临时屏蔽恢复手册已录入）
 
 ---
 
@@ -16,12 +16,19 @@
 | `members-toggle-ui-plan.md` | Settings → 多用户开关 + Bootstrap 对话框 | ✅ 完成 |
 | `code-review-fixes-2026-06-02.md` | 多用户开关 Code Review 8 项修复 + loopback 敏感 API 测试 | ✅ 完成 |
 
+## 运维 / 临时门控
+
+| 计划文档 | 内容 | 状态 |
+|----------|------|:---:|
+| `profile-management-disabled-restore.md` | Profile 管理屏蔽 — **WebUI 索引**；完整文件/函数清单见 intellect-agent 同主题文档 | 📋 参考 |
+
 ## 进行中 / 待开发
 
 | 计划文档 | 内容 | 状态 |
 |----------|------|:---:|
 | `sidebar-avatar-slow-fix.md` | Sidebar + Avatar 更新慢修复 + 团队/项目管理员 | 🔄 4 项优化已完成，管理员功能待开发 |
 | `webui-agent-gap-analysis.md` | intellect-webui ↔ agent 协议差异分析 | ⏳ 待推进 |
+| `session-member-isolation-plan.md` | 多用户会话隔离加固（A–E 阶段） | ⏳ 待开发 |
 
 ## 已完成的功能清单
 
@@ -64,6 +71,12 @@
 ---
 
 ## 待开发清单
+
+### P0 — 多用户会话隔离 ✅（详见 `session-member-isolation-plan.md`）
+
+> 阶段 A–E 已落地（E.1 物理分目录暂缓）。配置：`members.session_isolation.*`；CLI 迁移：`intellect members sessions migrate-ownership`。
+
+---
 
 ### P0 — 团队/项目管理角色
 - [ ] 成员列表中显示团队角色（team_admin / member）

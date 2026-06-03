@@ -161,6 +161,7 @@ async function submitMemberPasswordChange(form, errorEl) {
 
 async function memberSignOut() {
     if (typeof clearChatUiForSignOut === 'function') clearChatUiForSignOut();
+    if (typeof rememberWebuiActorMemberId === 'function') rememberWebuiActorMemberId(null);
     setWebuiActiveTeamId(null);
     _memberStatusCache = null;
     hideMemberPasswordOverlay();
@@ -202,6 +203,18 @@ async function refreshMemberChrome() {
         hideMemberPasswordOverlay();
         if (typeof refreshUserProfileChrome === 'function') await refreshUserProfileChrome();
         return;
+    }
+
+    if (status.actor_member_id && typeof rememberWebuiActorMemberId === 'function') {
+        const prevActor = localStorage.getItem('intellect_webui_actor_member') || '';
+        rememberWebuiActorMemberId(status.actor_member_id);
+        if (
+            prevActor
+            && prevActor !== status.actor_member_id
+            && typeof renderSessionList === 'function'
+        ) {
+            void renderSessionList();
+        }
     }
 
     if (!status.actor_member_id) {

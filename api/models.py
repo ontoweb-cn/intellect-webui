@@ -611,6 +611,23 @@ class Session:
                 f"Reload with metadata_only=False before mutating state. "
                 f"See #1558."
             )
+        try:
+            from api.session_visibility import (
+                ensure_session_owner,
+                members_require_member_id_on_save,
+            )
+
+            ensure_session_owner(self)
+            if members_require_member_id_on_save() and not getattr(self, "member_id", None):
+                raise RuntimeError(
+                    f"Refusing to save session {self.session_id!r} without member_id "
+                    f"while multi-user mode is enabled"
+                )
+        except ImportError:
+            logger.debug(
+                "Session.save: member ownership stamp skipped (session_visibility unavailable)",
+                exc_info=True,
+            )
         if touch_updated_at:
             self.updated_at = time.time()
         self._maybe_clear_truncation_watermark()
@@ -2963,6 +2980,7 @@ def _load_cli_sessions_uncached(intellect_home: Path, db_path: Path, _cli_profil
             'thread_id': row.get('thread_id'),
             'session_key': row.get('session_key'),
             'platform': row.get('platform'),
+            'member_id': row.get('member_id'),
             'session_source': row.get('session_source'),
             'source_label': row.get('source_label'),
             'parent_session_id': row.get('parent_session_id'),
@@ -3520,7 +3538,10 @@ def reconciled_state_db_messages_for_session(
     if not local_messages:
         local_messages = getattr(session, 'messages', None) or []
     if state_messages is None:
-        state_messages = get_state_db_session_messages(getattr(session, 'session_id', None))
+        state_messages = get_state_db_session_messages(
+            getattr(session, 'session_id', None),
+            member_id=getattr(session, 'member_id', None),
+        )
     if prefer_context and local_messages:
         state_messages = state_db_delta_after_context(local_messages, state_messages)
     return merge_session_messages_append_only(

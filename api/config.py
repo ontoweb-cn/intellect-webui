@@ -4528,7 +4528,16 @@ SESSION_AGENT_CACHE_MAX = 50  # Maximum cached agents (each holds full conversat
 SESSION_AGENT_CACHE_LOCK = threading.Lock()
 
 
-def _evict_session_agent(session_id: str) -> None:
+def session_agent_cache_key(session_id: str, member_id: str | None = None) -> str:
+    """Cache key scoped by member to prevent cross-member agent reuse."""
+    sid = str(session_id or "").strip()
+    mid = str(member_id or "").strip()
+    if mid:
+        return f"{mid}:{sid}"
+    return sid
+
+
+def _evict_session_agent(session_id: str, member_id: str | None = None) -> None:
     """Remove a cached agent for a session (on delete, clear, or model switch).
 
     Attempts a lifecycle commit before dropping the agent handle so that
@@ -4538,10 +4547,13 @@ def _evict_session_agent(session_id: str) -> None:
     retry.
     """
     agent = None
+    keys = {session_id, session_agent_cache_key(session_id, member_id)}
     with SESSION_AGENT_CACHE_LOCK:
-        entry = SESSION_AGENT_CACHE.pop(session_id, None)
-        if entry is not None:
-            agent = entry[0] if isinstance(entry, tuple) else None
+        for key in list(SESSION_AGENT_CACHE.keys()):
+            if key in keys or key.endswith(f":{session_id}"):
+                entry = SESSION_AGENT_CACHE.pop(key, None)
+                if entry is not None and agent is None:
+                    agent = entry[0] if isinstance(entry, tuple) else None
     if agent is None:
         return
     should_close = True

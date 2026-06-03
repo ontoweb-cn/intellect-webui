@@ -6,17 +6,28 @@ intellect-agent membership stack on port **9119**. It does **not** proxy to
 
 ## Login and registration
 
-| Mode | Config | Pages |
-|------|--------|-------|
-| **Single-user** | `members.enabled: false` | **`/login`** — WebUI access password only (if configured). No member OAuth. |
-| **Multi-user** | `members.enabled: true` | **`/login`** — tabbed sign-in: OAuth, member id/password, and (on localhost) local dev. **`/register`** — new members via local account (admin approval), OAuth, or invite code (member id, display name, password). |
-| **Multi-user (localhost)** | same + browser on `localhost` / `127.0.0.1` | **`/login`** also shows local dev form: member id + WebUI access password. |
+Two **mutually exclusive** profiles (API field `mode`: `legacy` vs `multi_user`). Enabling members does not leave a “single-user” session path active in parallel.
 
-In multi-user mode, a valid **member session** (OAuth, password login, or post-registration) satisfies the WebUI gate on non-localhost hosts — the shared WebUI password is **not** required in production even if it is still configured.
+| Profile | Config | Pages |
+|---------|--------|-------|
+| **Legacy** (`mode: legacy`) | `members.enabled: false` | **`/login`** — WebUI access password only (if configured). No member OAuth. |
+| **Multi-user** (`mode: multi_user`) | `members.enabled: true` | **`/login`** — tabbed sign-in: OAuth, member id/password, and (on localhost) local dev. **`/register`** — new members via local account (admin approval), OAuth, or invite code. |
 
-Multi-user **`/login`** uses three tabs: **Account** (member id + password), **OAuth** (Gitee/GitHub/etc.), and **Local dev** (localhost only — member id + WebUI access password).
+**Multi-user (localhost):** same config + browser on `localhost` / `127.0.0.1` — **`/login`** also shows local dev form (member id + WebUI access password).
 
-Single-user mode never shows member sign-in. Multi-user mode redirects unsigned users from the main app to `/login` instead of an in-app overlay.
+In multi-user, a valid **member session** satisfies the WebUI gate on non-localhost hosts — the shared WebUI password is **not** required in production even if still configured.
+
+Multi-user **`/login`** tabs: **Account**, **OAuth**, **Local dev** (localhost only).
+
+Legacy profile never shows member sign-in. Multi-user redirects unsigned users to `/login` (not an in-app overlay). Session lists are always member-scoped in multi-user — there is no unfiltered “single-user” session view inside that profile.
+
+### INTELLECT_HOME profiles (multi-instance) — temporary gate
+
+Separate from **legacy / multi_user** above: **INTELLECT_HOME profiles** (`coder`, `research`, …) are gated by `profiles.management_enabled` (default **`false`** as of 2026-06).
+
+While disabled, WebUI hides the **Profiles** panel and profile chip, ignores profile switch/create/delete APIs (403), and does not list sessions from other INTELLECT_HOME profiles. **`intellect -p <existing>`** and read-only `intellect profile list|show|…` still work.
+
+Re-enable: `profiles.management_enabled: true` in `config.yaml`, restart WebUI. Full file/function restore list: [`intellect-agent/docs/plans/2026-06-profile-management-disabled-restore.md`](../../intellect-agent/docs/plans/2026-06-profile-management-disabled-restore.md).
 
 Public APIs:
 
@@ -28,10 +39,10 @@ Public APIs:
 - `POST /api/members/register/pending` — OAuth pre-registration (returns `registration_token` embedded in OAuth `state`; does **not** use the local approval queue)
 - `POST /api/members/login` — member id + password sign-in
 - `POST /api/members/me/password` — set or change member password (required on first login when none set)
-- `GET /api/members/registrations/pending` — profile admin: members with `enabled=0` **and** `registration_pending=1`
-- `POST /api/members/registrations/{id}/approve` — profile admin: `enabled=1`, `registration_pending=0` (404 if not a pending row)
-- `POST /api/members/registrations/{id}/reject` — profile admin: **DELETE** pending row; JSON `status: "deleted"` (404 if not pending)
-- `DELETE /api/members/{id}` — profile admin (`Action.ADMIN`): permanent delete with agent-side cascade
+- `GET /api/members/registrations/pending` — owner/admin: members with `enabled=0` **and** `registration_pending=1`
+- `POST /api/members/registrations/{id}/approve` — owner/admin: `enabled=1`, `registration_pending=0` (404 if not a pending row)
+- `POST /api/members/registrations/{id}/reject` — owner/admin: **DELETE** pending row; JSON `status: "deleted"` (404 if not pending)
+- `DELETE /api/members/{id}` — owner only (`Action.ADMIN`): permanent delete with agent-side cascade
 
 Legacy `POST /api/members/redeem` is deprecated (410); use `/register` instead.
 
@@ -55,7 +66,7 @@ When `members.registration.local_requires_approval: true` (default in agent `DEF
 
 Only **local** `/register/local` sets `registration_pending=1`. OAuth signup uses `register/pending` + `registration_token` in OAuth state — not listed in the pending queue unless you add a separate product flow.
 
-Profile admins (`members.profile_admins` in config — **login names**, not member ids) can **approve or reject** local sign-ups and **create invite codes**, same as global owner/admin for those actions. They cannot delete members or grant owner. Reject removes the DB row (response status label `deleted`); it is not the same as `deactivate`.
+Only members with global role **`owner`** or **`admin`** can **approve or reject** local sign-ups and **create invite codes**. They cannot delete members or grant owner (owner-only). **Admins cannot activate, deactivate, or reset passwords for `owner` accounts** — those lifecycle actions on owners require a signed-in **owner**. Reject removes the DB row (response status label `deleted`); it is not the same as `deactivate`.
 
 **Display names** must be unique within the profile: `/api/members/register/check?display_name=` returns unavailable when taken, and registration rejects duplicates.
 
@@ -90,8 +101,8 @@ members:
   enabled: true
   teams:
     enabled: true
-  profile_admins:
-    - alice
+  bootstrap:
+    default_admin_login: alice   # first member when DB is empty
   registration:
     local_requires_approval: true   # WebUI Settings can override via members_local_requires_approval
   oauth:
@@ -175,7 +186,7 @@ Example:
 | Register | **`/register`** — local account (when enabled), OAuth icons, or invite code |
 | First-time password | **Blocking modal** after OAuth or dev session when no account password is set |
 | Change password | **Members** panel → **Account password** (current + new + confirm when a password exists) |
-| Pending registrations | **Members** panel — profile admins approve/reject local sign-ups |
+| Pending registrations | **Members** panel — owner/admin approve/reject local sign-ups |
 | Active team | Title bar team dropdown + `X-Intellect-Team` on API calls |
 | Members admin | **Members** rail panel — invites, API tokens, identities |
 | Teams | **Teams** rail panel — join, active team, admin approve |
@@ -221,7 +232,7 @@ End-user guide (Docusaurus): [Teams, Projects & Members](https://github.com/ONTO
 
 ## Password Reset (Temporary Password)
 
-**Access**: Members list → "Reset PW" button. Requires **admin** or **owner** role.
+**Access**: Members list → "Reset PW" button. Requires **admin** or **owner** role. Admins may reset passwords for **member/admin/guest** targets only, not **owner**.
 
 ### Flow
 
@@ -257,10 +268,13 @@ End-user guide (Docusaurus): [Teams, Projects & Members](https://github.com/ONTO
 
 | Action | Who can perform | Target constraint |
 |--------|----------------|-------------------|
+| Activate / Deactivate | owner; admin | non-self; admin **cannot** target `owner` |
 | Set as Admin (→admin) | owner | member/guest (non-admin) |
 | Set as Owner (→owner) | owner | non-owner |
-| Delete member | owner (MEMBER_KICK) | non-self, not last owner |
-| Reset password | admin/owner | non-self |
+| Delete member | owner (`Action.ADMIN`) | non-self, not last owner |
+| Reset password | owner; admin | non-self; admin **cannot** target `owner` |
+
+Enforcement: `agent.membership.actor_may_lifecycle_manage_target()` in WebUI API (`_lifecycle_manage_guard`) and DB (`activate_member` / `deactivate_member` when `actor_role` is set). `GET /api/members/status` exposes `capabilities.can_lifecycle_manage_owners` (owners only) and `capabilities.can_delete_members`.
 
 ### Constraints
 
@@ -269,6 +283,34 @@ End-user guide (Docusaurus): [Teams, Projects & Members](https://github.com/ONTO
 - Last owner cannot be deleted (403)
 - Disabled members cannot be promoted (400)
 - `set_member_role` raises `ValueError` on auth failure (eliminates TOCTOU silent no-op)
+
+## Session isolation
+
+When `members.enabled: true`, WebUI and agent share the same visibility rules (`agent/session_visibility.py`, `api/session_visibility.py`):
+
+| Setting | Default | Effect |
+|---------|---------|--------|
+| `members.session_isolation.legacy_null_visibility` | `strict` | JSON/state.db rows with `member_id` NULL are hidden from normal members |
+| `members.session_isolation.owner_sees_all_sessions` | `false` | When `true`, global **owner** may list/read all members' sessions |
+| `members.session_isolation.admin_sees_all_sessions` | `false` | Global **admin** sees only their own unless enabled |
+
+**Write path:** new sessions are stamped with the active member (`POST /api/session/new`, `POST /api/chat/start`, `Session.save()`).
+
+**Read path:** `GET /api/sessions`, `GET /api/session`, and mutating session APIs return **404** for another member’s `session_id`. Streaming workers bind `SessionListScope` and scope `SESSION_AGENT_CACHE` keys as `{member_id}:{session_id}`.
+
+**Browser:** `localStorage` uses `intellect-webui-session:<member_id>` (plus `intellect_webui_actor_member` for boot). Sign-out clears the current member’s key so the next login does not restore a prior member’s chat. The sidebar trusts server-scoped `/api/sessions` while `actor_member_id` is still loading (no empty flash).
+
+**Index hydrate:** `hydrate_session_rows_from_disk()` re-reads session JSON only when the index row lacks `member_id` or the file is newer than the index timestamp (avoids O(n) disk I/O every poll).
+
+**Teams panel:** pending join approvals use `capabilities.can_manage_team_memberships` (`TEAM_MEMBER_ADD` / `TEAM_MANAGE`), not `can_approve_registrations` (local registration queue).
+
+**Scope helpers (P2):** `members_enabled_without_scope()` centralizes deny-by-default when TLS scope is missing; `check_session_access()` no longer double-resolves scope. `Session.save()` stamps `member_id` (including via `parent_session_id` for btw/background child sessions); only `/api/session/new` calls `ensure_session_owner()` explicitly before any disk write.
+
+**Migration:** assign NULL ownership before enabling strict in production:
+
+```bash
+intellect members sessions migrate-ownership --member-id <owner-id> [--team-id default] [--dry-run]
+```
 
 ## Loopback-only sensitive endpoints
 

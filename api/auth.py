@@ -521,7 +521,7 @@ def _members_flag_from_config() -> bool:
 
 
 def build_login_context(handler, parsed) -> dict:
-    """Public login page context (single-user vs multi-user modes)."""
+    """Public login page context (legacy vs multi_user — mutually exclusive)."""
     from api.members import agent_membership_available, resolve_member_id
 
     webui_auth = is_auth_enabled()

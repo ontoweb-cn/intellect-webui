@@ -260,7 +260,13 @@ async function switchPanel(name, opts = {}) {
   if (nextPanel === 'skills') await loadSkills();
   if (nextPanel === 'memory') await loadMemory();
   if (nextPanel === 'workspaces') await loadWorkspacesPanel();
-  if (nextPanel === 'profiles') await loadProfilesPanel();
+  // TEMPORARY: Profiles sidebar/panel hidden while profile management is disabled.
+  if (nextPanel === 'profiles') {
+    if (typeof isProfileManagementEnabled === 'function' && !isProfileManagementEnabled()) {
+      return switchPanel('chat', opts);
+    }
+    await loadProfilesPanel();
+  }
   if (nextPanel === 'members') await loadMembersPanel();
   if (nextPanel === 'teams') await loadTeamsPanel();
   if (nextPanel === 'todos') loadTodos();
@@ -4170,6 +4176,35 @@ function _positionComposerWsDropdown(){
   dd.style.left=`${left}px`;
 }
 
+// TEMPORARY: profiles.management_enabled gate (config.yaml + api/profile/active).
+// Hides Profiles nav/panel and composer chip; blocks client-side switch/create/delete.
+let _profileManagementEnabled = true;
+
+function isProfileManagementEnabled() {
+  return _profileManagementEnabled !== false;
+}
+
+function _applyProfileManagementUiGate(enabled) {
+  _profileManagementEnabled = enabled !== false;
+  if (_profileManagementEnabled) return;
+  document.querySelectorAll('[data-panel="profiles"]').forEach((el) => {
+    el.classList.add('nav-tab-hidden');
+    el.setAttribute('aria-hidden', 'true');
+  });
+  ['profileChipWrap', 'panelProfiles', 'mainProfiles'].forEach((id) => {
+    const el = $(id);
+    if (el) el.style.display = 'none';
+  });
+  const dd = $('profileDropdown');
+  if (dd) dd.style.display = 'none';
+  if (typeof S !== 'undefined') S.activeProfile = 'default';
+  // TEMPORARY: do not aggregate sessions across profiles in the sidebar.
+  if (typeof _showAllProfiles !== 'undefined') _showAllProfiles = false;
+  if (_currentPanel === 'profiles' && typeof switchPanel === 'function') {
+    switchPanel('chat');
+  }
+}
+
 function _positionProfileDropdown(){
   const dd=$('profileDropdown');
   const chip=$('profileChip');
@@ -4980,6 +5015,10 @@ function _clearProfileDetail(){
 }
 
 async function activateCurrentProfile(){
+  // TEMPORARY: profile activation disabled (profiles.management_enabled).
+  if (typeof isProfileManagementEnabled === 'function' && !isProfileManagementEnabled()) {
+    return;
+  }
   if (!_currentProfileDetail) return;
   await switchToProfile(_currentProfileDetail.name);
 }
@@ -5033,6 +5072,10 @@ function renderProfileDropdown(data) {
 }
 
 function toggleProfileDropdown() {
+  // TEMPORARY: composer profile chip hidden when management disabled.
+  if (typeof isProfileManagementEnabled === 'function' && !isProfileManagementEnabled()) {
+    return;
+  }
   const dd = $('profileDropdown');
   if (!dd) return;
   if (dd.classList.contains('open')) { closeProfileDropdown(); return; }
@@ -5062,6 +5105,10 @@ window.addEventListener('resize',()=>{
 });
 
 async function switchToProfile(name) {
+  // TEMPORARY: profile switching disabled (profiles.management_enabled).
+  if (typeof isProfileManagementEnabled === 'function' && !isProfileManagementEnabled()) {
+    return;
+  }
   // Profile switches are per-client cookie/TLS scoped, so a running stream in
   // the current session can safely continue while this tab moves to another
   // profile. The in-flight session stays attached to its original profile.
@@ -5186,6 +5233,10 @@ async function switchToProfile(name) {
 }
 
 function openProfileCreate(){
+  // TEMPORARY: profile creation UI disabled (profiles.management_enabled).
+  if (typeof isProfileManagementEnabled === 'function' && !isProfileManagementEnabled()) {
+    return;
+  }
   if (typeof switchPanel === 'function' && _currentPanel !== 'profiles') switchPanel('profiles');
   _profilePreFormDetail = _currentProfileDetail ? { ..._currentProfileDetail } : null;
   _profileMode = 'create';
@@ -5275,6 +5326,10 @@ function cancelProfileForm(){
 }
 
 async function saveProfileForm(){
+  // TEMPORARY: profile creation disabled (profiles.management_enabled).
+  if (typeof isProfileManagementEnabled === 'function' && !isProfileManagementEnabled()) {
+    return;
+  }
   const nameEl = $('profileFormName');
   const cloneEl = $('profileFormClone');
   const modelEl = $('profileFormModel');
@@ -5320,6 +5375,10 @@ function toggleProfileForm(){ openProfileCreate();
 }
 
 async function deleteProfile(name) {
+  // TEMPORARY: profile deletion disabled (profiles.management_enabled).
+  if (typeof isProfileManagementEnabled === 'function' && !isProfileManagementEnabled()) {
+    return;
+  }
   const _delProf=await showConfirmDialog({title:t('profile_delete_confirm_title',name),message:t('profile_delete_confirm_message'),confirmLabel:t('delete_title'),danger:true,focusCancel:true});
   if(!_delProf) return;
   try {

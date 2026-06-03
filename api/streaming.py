@@ -3259,7 +3259,7 @@ def _attempt_credential_self_heal(
             resolve_runtime_provider_with_anthropic_env_lock,
         )
         from api.config import (
-            SESSION_AGENT_CACHE, SESSION_AGENT_CACHE_LOCK,
+            _evict_session_agent,
             invalidate_credential_pool_cache,
         )
         from intellect_cli.runtime_provider import resolve_runtime_provider
@@ -3270,9 +3270,8 @@ def _attempt_credential_self_heal(
             logger.debug('[webui] self-heal: auth.json empty or missing, skipping')
             return None
 
-        # 2. Evict the cached agent for this session
-        with SESSION_AGENT_CACHE_LOCK:
-            SESSION_AGENT_CACHE.pop(session_id, None)
+        # 2. Evict the cached agent for this session (all member-scoped keys)
+        _evict_session_agent(session_id)
 
         # 3. Invalidate the credential pool for this provider
         invalidate_credential_pool_cache(provider_id)
@@ -3446,6 +3445,8 @@ def _run_agent_streaming(
     ephemeral=False,
     model_provider=None,
     goal_related=False,
+    member_id=None,
+    session_scope=None,
 ):
     """Run agent in background thread, writing SSE events to STREAMS[stream_id].
 
@@ -3501,6 +3502,17 @@ def _run_agent_streaming(
         STREAM_PARTIAL_TEXT[stream_id] = ''  # start accumulating partial text (#893)
         STREAM_REASONING_TEXT[stream_id] = ''  # start accumulating reasoning trace (#1361 §A)
         STREAM_LIVE_TOOL_CALLS[stream_id] = []  # start accumulating tool calls (#1361 §B)
+
+    try:
+        from api.members import bind_worker_session_scope
+        from api.session_visibility import capture_worker_session_scope
+
+        bind_worker_session_scope(
+            session_scope
+            or capture_worker_session_scope(member_id=member_id)
+        )
+    except Exception:
+        logger.debug("Failed to bind worker session scope", exc_info=True)
 
     agent = None
     _live_prompt_estimate_tokens = [0]
@@ -3785,8 +3797,24 @@ def _run_agent_streaming(
             os.environ['INTELLECT_SESSION_ID'] = session_id
             os.environ['INTELLECT_SESSION_PLATFORM'] = 'webui'
             try:
-                from api.members import push_member_runtime_env
-                _member_env_snapshot = push_member_runtime_env()
+                # Set member context from the parameter passed by the request
+                # thread.  push_member_runtime_env() reads thread-local storage
+                # (_tls) which is NOT inherited by this worker thread, so we
+                # inject the value that was captured on the request thread.
+                _member_env_snapshot = {
+                    "INTELLECT_MEMBER_ID": os.environ.get("INTELLECT_MEMBER_ID"),
+                    "INTELLECT_TEAM": os.environ.get("INTELLECT_TEAM"),
+                }
+                if member_id:
+                    os.environ["INTELLECT_MEMBER_ID"] = str(member_id)
+                # Also try push_member_runtime_env for cases where the worker
+                # thread runs on the same thread (e.g. synchronous tests).
+                from api.members import get_bound_runtime_context
+                _ctx = get_bound_runtime_context()
+                if _ctx and _ctx.member_id:
+                    os.environ["INTELLECT_MEMBER_ID"] = str(_ctx.member_id)
+                    if _ctx.team_id:
+                        os.environ["INTELLECT_TEAM"] = str(_ctx.team_id)
             except Exception:
                 _member_env_snapshot = {}
             if _profile_home:
@@ -4475,7 +4503,15 @@ def _run_agent_streaming(
             else:
                 import hashlib as _hashlib
                 import json as _json
-                from api.config import SESSION_AGENT_CACHE, SESSION_AGENT_CACHE_LOCK
+                from api.config import (
+                    SESSION_AGENT_CACHE,
+                    SESSION_AGENT_CACHE_LOCK,
+                    session_agent_cache_key,
+                )
+                _cache_key = session_agent_cache_key(
+                    session_id,
+                    member_id or getattr(s, "member_id", None),
+                )
                 _credential_pool = _rt.get('credential_pool')
                 _sig_blob = _json.dumps([
                     resolved_model or '',
@@ -4503,10 +4539,10 @@ def _run_agent_streaming(
 
                 agent = None
                 with SESSION_AGENT_CACHE_LOCK:
-                    _cached = SESSION_AGENT_CACHE.get(session_id)
+                    _cached = SESSION_AGENT_CACHE.get(_cache_key)
                     if _cached and _cached[1] == _agent_sig:
                         agent = _cached[0]
-                        SESSION_AGENT_CACHE.move_to_end(session_id)  # LRU: mark as recently used
+                        SESSION_AGENT_CACHE.move_to_end(_cache_key)
                         logger.debug('[webui] Reusing cached agent for session %s', session_id)
                         # Reopened/cache-hit sessions must register the agent
                         # so later lifecycle commits can find it.
@@ -4530,8 +4566,21 @@ def _run_agent_streaming(
                         except Exception:
                             pass
                         with SESSION_AGENT_CACHE_LOCK:
-                            SESSION_AGENT_CACHE.pop(session_id, None)
+                            SESSION_AGENT_CACHE.pop(_cache_key, None)
                         agent = None
+
+                if agent is not None:
+                    try:
+                        _s_check = get_session(session_id)
+                        _owner = getattr(_s_check, "member_id", None)
+                        if member_id and _owner and str(_owner) != str(member_id):
+                            agent = None
+                            with SESSION_AGENT_CACHE_LOCK:
+                                SESSION_AGENT_CACHE.pop(_cache_key, None)
+                    except KeyError:
+                        agent = None
+                        with SESSION_AGENT_CACHE_LOCK:
+                            SESSION_AGENT_CACHE.pop(_cache_key, None)
 
                 if agent is not None:
                     # Refresh per-turn callbacks — these close over request-scoped
@@ -4582,8 +4631,8 @@ def _run_agent_streaming(
                         logger.debug("Lifecycle register_agent failed for new session %s", session_id, exc_info=True)
                     _evicted_items = []
                     with SESSION_AGENT_CACHE_LOCK:
-                        SESSION_AGENT_CACHE[session_id] = (agent, _agent_sig)
-                        SESSION_AGENT_CACHE.move_to_end(session_id)  # LRU: mark as recently used
+                        SESSION_AGENT_CACHE[_cache_key] = (agent, _agent_sig)
+                        SESSION_AGENT_CACHE.move_to_end(_cache_key)
                         from api.config import SESSION_AGENT_CACHE_MAX
                         while len(SESSION_AGENT_CACHE) > SESSION_AGENT_CACHE_MAX:
                             evicted_sid, evicted_entry = SESSION_AGENT_CACHE.popitem(last=False)
@@ -4682,7 +4731,7 @@ def _run_agent_streaming(
             # or has been zeroed out (e.g. via a buggy migration / manual file edit).
             # Truthy-check covers None, missing-attr, and 0 uniformly.
             _turn_started_at = _pending_started_at if _pending_started_at else time.time()
-            _external_state_messages = get_state_db_session_messages(getattr(s, 'session_id', None))
+            _external_state_messages = get_state_db_session_messages(getattr(s, 'session_id', None), member_id=getattr(s, 'member_id', None))
             _previous_messages = list(
                 reconciled_state_db_messages_for_session(
                     s,
@@ -5163,11 +5212,20 @@ def _run_agent_streaming(
                         SESSION_AGENT_LOCKS.pop(old_sid, None)
                     # Migrate cached agent to the new session ID so the turn
                     # count survives context compression.
-                    from api.config import SESSION_AGENT_CACHE, SESSION_AGENT_CACHE_LOCK
+                    from api.config import (
+                        SESSION_AGENT_CACHE,
+                        SESSION_AGENT_CACHE_LOCK,
+                        session_agent_cache_key,
+                    )
+                    _cache_mid = member_id or getattr(s, "member_id", None)
+                    _old_key = session_agent_cache_key(old_sid, _cache_mid)
+                    _new_key = session_agent_cache_key(new_sid, _cache_mid)
                     with SESSION_AGENT_CACHE_LOCK:
-                        _cached_entry = SESSION_AGENT_CACHE.pop(old_sid, None)
+                        _cached_entry = SESSION_AGENT_CACHE.pop(_old_key, None)
+                        if _cached_entry is None:
+                            _cached_entry = SESSION_AGENT_CACHE.pop(old_sid, None)
                         if _cached_entry:
-                            SESSION_AGENT_CACHE[new_sid] = _cached_entry
+                            SESSION_AGENT_CACHE[_new_key] = _cached_entry
                     _compressed = True
                 # Also detect compression via the result dict or compressor state
                 if not _compressed:
@@ -5538,6 +5596,8 @@ def _run_agent_streaming(
                         # write to the wrong DB (TLS profile is set on the
                         # HTTP thread but not propagated to this worker).
                         profile=getattr(s, 'profile', None),
+                        member_id=getattr(s, 'member_id', None),
+                        team_id=getattr(s, 'team_id', None),
                     )
             except Exception:
                 logger.debug("Failed to sync session to insights")
@@ -6048,8 +6108,18 @@ def _handle_chat_steer(handler, body: dict) -> bool:
     if not text:
         return bad(handler, "text required")
 
+    try:
+        s_meta = get_session(sid, metadata_only=True)
+    except KeyError:
+        return j(handler, {"accepted": False, "fallback": "session_not_found",
+                           "stream_id": None})
+    from api.config import session_agent_cache_key
+
+    _steer_key = session_agent_cache_key(sid, getattr(s_meta, "member_id", None))
     with _cfg.SESSION_AGENT_CACHE_LOCK:
-        cached = _cfg.SESSION_AGENT_CACHE.get(sid)
+        cached = _cfg.SESSION_AGENT_CACHE.get(_steer_key)
+        if not cached:
+            cached = _cfg.SESSION_AGENT_CACHE.get(sid)
     if not cached:
         # No active agent for this session — caller falls back to interrupt
         return j(handler, {"accepted": False, "fallback": "no_cached_agent",
@@ -6063,11 +6133,7 @@ def _handle_chat_steer(handler, body: dict) -> bool:
     # Verify the agent is currently running. Use the session's
     # active_stream_id rather than calling load_session_locked() which
     # would block on the streaming thread's lock.
-    try:
-        s = get_session(sid)
-    except KeyError:
-        return j(handler, {"accepted": False, "fallback": "session_not_found",
-                           "stream_id": None})
+    s = s_meta
     active_stream_id = getattr(s, "active_stream_id", None) or None
     if not active_stream_id:
         return j(handler, {"accepted": False, "fallback": "not_running",

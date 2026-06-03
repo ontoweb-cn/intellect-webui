@@ -1,4 +1,4 @@
-/* Login page — single-user (WebUI password) vs multi-user (tabbed member sign-in). */
+/* Login page — legacy profile (WebUI password) vs multi_user (tabbed member sign-in). */
 document.addEventListener('DOMContentLoaded', function () {
   var I18N = window.__LOGIN_I18N__ || {};
   function L(key, fallback) {
@@ -301,6 +301,7 @@ document.addEventListener('DOMContentLoaded', function () {
         }
         return;
       }
+      if (typeof rememberWebuiActorMemberId === 'function') rememberWebuiActorMemberId(mid);
       window.location.href = _safeNextPath();
     } catch (ex) {
       showErr(connFailed);
@@ -358,6 +359,7 @@ document.addEventListener('DOMContentLoaded', function () {
           return;
         }
       }
+      if (typeof rememberWebuiActorMemberId === 'function') rememberWebuiActorMemberId(mid);
       window.location.href = _safeNextPath();
     } catch (ex) {
       showErr(connFailed);
