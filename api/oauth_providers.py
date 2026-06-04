@@ -109,8 +109,19 @@ def _get_engine_with_store():
 
 # ── Provider listing ─────────────────────────────────────────────────────────
 
+def _catalog_credential_fields(provider_id: str) -> list[dict[str, Any]]:
+    try:
+        from agent.oauth.builtin_catalog import credential_fields_for  # type: ignore[import-not-found]
+
+        return credential_fields_for(provider_id)
+    except Exception:
+        return []
+
+
 def _provider_to_public_dict(p, *, has_token: bool = False) -> dict:
     """Convert an OAuthProviderConfig to the public API dict shape."""
+    tenant = p.tenant_config if isinstance(getattr(p, "tenant_config", None), dict) else {}
+    cred_fields = _catalog_credential_fields(p.id)
     return {
         "id": p.id,
         "name": p.name,
@@ -122,6 +133,7 @@ def _provider_to_public_dict(p, *, has_token: bool = False) -> dict:
         "logo_type": p.logo_type,
         "client_id": p.client_id[:8] + "…" if p.client_id else "",
         "has_client_id": bool(p.client_id),
+        "has_client_secret": bool(getattr(p, "client_secret_encrypted", "") or ""),
         "has_token": has_token,
         "scopes": p.scopes,
         "authorize_url": p.authorize_url,
@@ -135,6 +147,8 @@ def _provider_to_public_dict(p, *, has_token: bool = False) -> dict:
         "claim_sub": p.claim_sub,
         "claim_email": p.claim_email,
         "claim_name": p.claim_name,
+        "tenant_config": dict(tenant),
+        "credential_fields": cred_fields,
     }
 
 
@@ -261,6 +275,26 @@ def _update_oauth_provider(handler, parsed, provider_id: str, body: dict[str, An
             updates["enabled"] = 1 if body["enabled"] else 0
         if "display_order" in body:
             updates["display_order"] = int(body["display_order"])
+
+        if "tenant_config" in body and isinstance(body["tenant_config"], dict):
+            existing_raw = row["tenant_config"] if row["tenant_config"] else "{}"
+            try:
+                existing = (
+                    json.loads(existing_raw)
+                    if isinstance(existing_raw, str)
+                    else dict(existing_raw or {})
+                )
+            except json.JSONDecodeError:
+                existing = {}
+            if not isinstance(existing, dict):
+                existing = {}
+            merged = dict(existing)
+            for key, value in body["tenant_config"].items():
+                if value is None:
+                    merged.pop(str(key), None)
+                else:
+                    merged[str(key)] = str(value).strip() if value != "" else ""
+            updates["tenant_config"] = json.dumps(merged)
 
         now = time.time()
         if updates:

@@ -4,6 +4,8 @@
 
 ### Added
 
+- **OAuth Settings dynamic credential forms (W0)** — Auth Services edit form reads `credential_fields` from `GET /api/oauth/providers` (builtin catalog via agent). Enterprise providers (WeCom, DingTalk, Feishu, etc.) show tenant-scoped fields; PUT merges `tenant_config` in `state.db`.
+
 - **Member OAuth login icons** — Login/register provider grid prefers `logo_svg` from the members OAuth API before built-in SVG fallbacks.
 
 - **Member session DB parity tests** — `tests/test_member_db_session_sync.py` covers WebUI cookie helpers writing `member_sessions` in `state.db`.

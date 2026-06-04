@@ -8,15 +8,52 @@ var OAUTH_FLOW_FIELDS = {
   pkce_loopback:    ['client_id', 'client_secret', 'authorize_url', 'token_url', 'userinfo_url', 'scopes', 'logo'],
   oidc_discovery:   ['client_id', 'client_secret', 'oidc_discovery_url', 'scopes', 'logo'],
   device_code:      ['client_id', 'client_secret', 'device_code_url', 'token_url', 'scopes', 'logo'],
-  trusted_header:   ['tenant_config', 'logo']
+  trusted_header:   ['tenant_config', 'logo'],
+  oauth2_wecom:     ['client_id', 'client_secret', 'scopes', 'logo'],
+  oauth2_dingtalk:  ['client_id', 'client_secret', 'scopes', 'logo'],
+  oauth2_feishu:    ['client_id', 'client_secret', 'scopes', 'logo']
 };
+
+function _fieldDefKey(fieldDef) {
+  if (!fieldDef) return '';
+  return typeof fieldDef === 'string' ? fieldDef : String(fieldDef.key || '');
+}
+
+/** Prefer API ``credential_fields``; fall back to flow-specific legacy field names. */
+function _editFieldsForProvider(p) {
+  if (p && Array.isArray(p.credential_fields) && p.credential_fields.length) {
+    var out = p.credential_fields.slice();
+    var hasLogo = false;
+    for (var i = 0; i < out.length; i++) {
+      if (_fieldDefKey(out[i]) === 'logo') hasLogo = true;
+    }
+    if (!hasLogo) {
+      out.push({ key: 'logo', label: (t('oauth_field_logo') || 'Logo'), legacy: true });
+    }
+    return out;
+  }
+  var flow = (p && p.auth_flow) || 'pkce_loopback';
+  return _editFieldsForFlow(flow);
+}
+
+function _editFieldsForFlow(flow) {
+  var legacy = OAUTH_FLOW_FIELDS[flow] || OAUTH_FLOW_FIELDS.pkce_loopback;
+  var rows = [];
+  for (var i = 0; i < legacy.length; i++) {
+    rows.push({ key: legacy[i], legacy: true });
+  }
+  return rows;
+}
 
 function _flowLabel(flow) {
   var map = {
     pkce_loopback:  t('oauth_flow_pkce_loopback')  || 'PKCE Loopback',
     oidc_discovery: t('oauth_flow_oidc_discovery') || 'OIDC Discovery',
     device_code:    t('oauth_flow_device_code')    || 'Device Code',
-    trusted_header: t('oauth_flow_trusted_header') || 'Trusted Header'
+    trusted_header: t('oauth_flow_trusted_header') || 'Trusted Header',
+    oauth2_wecom:   t('oauth_flow_wecom') || 'WeCom',
+    oauth2_dingtalk: t('oauth_flow_dingtalk') || 'DingTalk',
+    oauth2_feishu:  t('oauth_flow_feishu') || 'Feishu'
   };
   return map[flow] || flow;
 }
@@ -73,9 +110,38 @@ function _getProviderLogo(p) {
   return '<div class="oauth-provider-logo oauth-provider-logo-fallback">' + esc(initial) + '</div>';
 }
 
+function _catalogRequiredFieldsMet(p) {
+  var defs = p.credential_fields;
+  if (!Array.isArray(defs) || !defs.length) return null;
+  for (var i = 0; i < defs.length; i++) {
+    var f = defs[i];
+    if (!f || !f.required) continue;
+    if (f.secret) {
+      if (!p.has_client_secret) return false;
+      continue;
+    }
+    if (f.scope === 'tenant') {
+      var tc = p.tenant_config || {};
+      if (!tc[f.key]) return false;
+      continue;
+    }
+    if (f.db_column === 'client_id' || f.key === 'client_id') {
+      if (!p.has_client_id) return false;
+    }
+  }
+  return true;
+}
+
 function _getConfigStatus(p) {
   if (p.has_token) {
     return { ok: true, label: (t('oauth_status_authenticated') || 'Authenticated'), cls: 'oauth-connected' };
+  }
+  var catalogOk = _catalogRequiredFieldsMet(p);
+  if (catalogOk === true) {
+    return { ok: true, label: (t('oauth_status_configured') || 'Configured'), cls: 'oauth-connected' };
+  }
+  if (catalogOk === false) {
+    return { ok: false, label: (t('oauth_status_not_configured') || 'Not configured'), cls: 'oauth-disconnected' };
   }
   // Check if the provider has minimum required configuration
   var flow = p.auth_flow || 'pkce_loopback';
@@ -275,7 +341,7 @@ function showOAuthEditForm(id) {
   }
   if (!p) return;
 
-  var fields = OAUTH_FLOW_FIELDS[p.auth_flow] || OAUTH_FLOW_FIELDS['pkce_loopback'];
+  var fields = _editFieldsForProvider(p);
 
   var html = '<div style="border-top:1px solid var(--border2);margin-top:8px;padding-top:8px">';
   html += '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">';
@@ -300,27 +366,91 @@ function showOAuthEditForm(id) {
   container.style.display = 'block';
 }
 
+function _collectCredentialBody(p, fieldDefs) {
+  var body = {};
+  var tenant = {};
+  for (var i = 0; i < fieldDefs.length; i++) {
+    var def = fieldDefs[i];
+    var key = _fieldDefKey(def);
+    if (!key || key === 'logo') continue;
+    if (key === 'scopes') {
+      var se = document.getElementById('opfield-scopes');
+      if (se && se.value) body.scopes = se.value.split(/\s+/).filter(Boolean);
+      continue;
+    }
+    if (key === 'tenant_config' && def.legacy) {
+      var th = document.getElementById('opfield-tenant-header');
+      var tm = document.getElementById('opfield-tenant-map');
+      if (th || tm) body.tenant_config = { header: th ? th.value : 'X-Forwarded-User', map: tm ? tm.value : 'email' };
+      continue;
+    }
+    var el = document.getElementById('opfield-' + key);
+    if (!el || !el.value) continue;
+    var value = el.value;
+    if (typeof def === 'object' && def.scope === 'tenant') {
+      tenant[key] = value;
+    } else if (key === 'client_secret' || (typeof def === 'object' && def.db_column === 'client_secret_encrypted')) {
+      body.client_secret = value;
+    } else if (typeof def === 'object' && def.db_column && def.db_column !== 'client_secret_encrypted') {
+      body[def.db_column] = value;
+    } else {
+      body[key] = value;
+    }
+  }
+  if (Object.keys(tenant).length) {
+    body.tenant_config = Object.assign({}, (p && p.tenant_config) || {}, tenant);
+  }
+  return body;
+}
+
 function _editFieldForProvider(p, field) {
-  if (field === 'scopes') {
+  var key = _fieldDefKey(field);
+  if (!key) return '';
+
+  if (typeof field === 'object' && !field.legacy) {
+    if (key === 'scopes') {
+      return '<div><label style="font-size:11px;color:var(--muted);display:block;margin-bottom:2px">' + esc(t('oauth_field_scopes') || 'Scopes') + '</label><input type="text" id="opfield-scopes" value="' + esc((p.scopes || []).join(' ')) + '" style="width:100%;padding:6px 8px;background:var(--code-bg);color:var(--text);border:1px solid var(--border2);border-radius:6px;font-size:12px"></div>';
+    }
+    var label = field.label || key.replace(/_/g, ' ');
+    var isSecret = !!field.secret;
+    var val = '';
+    var placeholder = label;
+    if (field.scope === 'tenant') {
+      var tc = p.tenant_config || {};
+      val = tc[key] != null ? String(tc[key]) : '';
+    } else if (field.db_column === 'client_id' || key === 'client_id') {
+      val = '';
+      if (p.has_client_id) placeholder = (t('oauth_field_configured') || 'Configured — enter to replace');
+    } else if (isSecret) {
+      val = '';
+      if (p.has_client_secret) placeholder = (t('oauth_field_secret_keep') || 'Leave blank to keep current secret');
+    } else {
+      val = p[key] || '';
+    }
+    var reqMark = field.required ? ' *' : '';
+    return '<div><label style="font-size:11px;color:var(--muted);display:block;margin-bottom:2px">' + esc(label) + esc(reqMark) + '</label><input type="' + (isSecret ? 'password' : 'text') + '" id="opfield-' + esc(key) + '" value="' + esc(val) + '" placeholder="' + esc(placeholder) + '" style="width:100%;padding:6px 8px;background:var(--code-bg);color:var(--text);border:1px solid var(--border2);border-radius:6px;font-size:12px"></div>';
+  }
+
+  if (key === 'scopes') {
     return '<div><label style="font-size:11px;color:var(--muted);display:block;margin-bottom:2px">' + esc(t('oauth_field_scopes') || 'Scopes') + '</label><input type="text" id="opfield-scopes" value="' + esc((p.scopes || []).join(' ')) + '" style="width:100%;padding:6px 8px;background:var(--code-bg);color:var(--text);border:1px solid var(--border2);border-radius:6px;font-size:12px"></div>';
   }
-  if (field === 'tenant_config') {
+  if (key === 'tenant_config') {
     var tc = p.tenant_config || {};
     var headerName = tc.header || 'X-Forwarded-User';
     var mapMode = tc.map || 'email';
     return '<div><label style="font-size:11px;color:var(--muted);display:block;margin-bottom:2px">' + esc(t('oauth_field_header_name') || 'Header Name') + '</label><input type="text" id="opfield-tenant-header" value="' + esc(headerName) + '" style="width:100%;padding:6px 8px;background:var(--code-bg);color:var(--text);border:1px solid var(--border2);border-radius:6px;font-size:12px"></div>'
       + '<div><label style="font-size:11px;color:var(--muted);display:block;margin-bottom:2px">' + esc(t('oauth_field_map_mode') || 'Map Mode') + '</label><select id="opfield-tenant-map" style="width:100%;padding:6px 8px;background:var(--code-bg);color:var(--text);border:1px solid var(--border2);border-radius:6px;font-size:12px"><option value="email"' + (mapMode === 'email' ? ' selected' : '') + '>email</option><option value="username"' + (mapMode === 'username' ? ' selected' : '') + '>username</option></select></div>';
   }
-  if (field === 'logo') {
+  if (key === 'logo') {
     var logoPreview = p.logo_svg ? '<div class="oauth-provider-logo" style="margin-bottom:4px">' + p.logo_svg + '</div>' : '';
     var logoHint = (t('oauth_field_logo_hint') || 'Upload SVG or PNG file (optional)');
     return logoPreview + '<div><label style="font-size:11px;color:var(--muted);display:block;margin-bottom:2px">' + esc(t('oauth_field_logo') || 'Logo') + '</label><input type="file" id="opfield-logo_file" accept=".svg,.png" onchange="_readLogoFile(this)" style="width:100%;padding:6px 8px;background:var(--code-bg);color:var(--text);border:1px solid var(--border2);border-radius:6px;font-size:12px" title="' + esc(logoHint) + '"><input type="hidden" id="opfield-logo_svg" value="' + esc(p.logo_svg || '') + '"></div>';
   }
 
-  var label = field.replace(/_/g, ' ').replace(/\b\w/g, function(c) { return c.toUpperCase(); });
-  var isSecret = field.indexOf('secret') >= 0;
-  var val = p[field] || '';
-  return '<div><label style="font-size:11px;color:var(--muted);display:block;margin-bottom:2px">' + esc(label) + '</label><input type="' + (isSecret ? 'password' : 'text') + '" id="opfield-' + field + '" value="' + esc(val) + '" placeholder="' + esc(label) + '" style="width:100%;padding:6px 8px;background:var(--code-bg);color:var(--text);border:1px solid var(--border2);border-radius:6px;font-size:12px"></div>';
+  var label = key.replace(/_/g, ' ').replace(/\b\w/g, function(c) { return c.toUpperCase(); });
+  var isSecret = key.indexOf('secret') >= 0;
+  var val = p[key] || '';
+  return '<div><label style="font-size:11px;color:var(--muted);display:block;margin-bottom:2px">' + esc(label) + '</label><input type="' + (isSecret ? 'password' : 'text') + '" id="opfield-' + key + '" value="' + esc(val) + '" placeholder="' + esc(label) + '" style="width:100%;padding:6px 8px;background:var(--code-bg);color:var(--text);border:1px solid var(--border2);border-radius:6px;font-size:12px"></div>';
 }
 
 function _readLogoFile(input) {
@@ -351,26 +481,8 @@ async function saveOAuthEdit(id) {
       if (_memberOAuthProvidersCache[i].id === id) { p = _memberOAuthProvidersCache[i]; break; }
     }
   }
-  var flow = p ? p.auth_flow : 'pkce_loopback';
-  var fields = OAUTH_FLOW_FIELDS[flow] || OAUTH_FLOW_FIELDS['pkce_loopback'];
-  var body = {};
-
-  for (var f = 0; f < fields.length; f++) {
-    if (fields[f] === 'scopes') {
-      var se = document.getElementById('opfield-scopes');
-      if (se && se.value) body.scopes = se.value.split(/\s+/).filter(Boolean);
-    } else if (fields[f] === 'tenant_config') {
-      var th = document.getElementById('opfield-tenant-header');
-      var tm = document.getElementById('opfield-tenant-map');
-      if (th || tm) body.tenant_config = { header: th ? th.value : 'X-Forwarded-User', map: tm ? tm.value : 'email' };
-    } else if (fields[f] === 'logo') {
-      var le = document.getElementById('opfield-logo_svg');
-      if (le && le.value) body.logo_svg = le.value;
-    } else {
-      var el = document.getElementById('opfield-' + fields[f]);
-      if (el && el.value) body[fields[f]] = el.value;
-    }
-  }
+  var fields = p ? _editFieldsForProvider(p) : _editFieldsForFlow('pkce_loopback');
+  var body = _collectCredentialBody(p, fields);
   // Always send logo update separately if modified
   var le2 = document.getElementById('opfield-logo_svg');
   if (le2 && le2.value) {
@@ -428,21 +540,22 @@ function _onAddFormFlowChange() {
 function _renderAddFlowFields(flow) {
   var container = document.getElementById('opadd-flow-fields');
   if (!container) return;
-  var fields = OAUTH_FLOW_FIELDS[flow] || OAUTH_FLOW_FIELDS['pkce_loopback'];
+  var fields = _editFieldsForFlow(flow);
   var html = '';
   for (var i = 0; i < fields.length; i++) {
-    if (fields[i] === 'tenant_config') {
+    var key = _fieldDefKey(fields[i]);
+    if (key === 'tenant_config') {
       html += '<div><label style="font-size:11px;color:var(--muted);display:block;margin-bottom:2px">' + esc(t('oauth_field_header_name') || 'Header Name') + '</label><input type="text" id="opfield-tenant-header" value="X-Forwarded-User" style="width:100%;padding:6px 8px;background:var(--code-bg);color:var(--text);border:1px solid var(--border2);border-radius:6px;font-size:12px"></div>';
       html += '<div><label style="font-size:11px;color:var(--muted);display:block;margin-bottom:2px">' + esc(t('oauth_field_map_mode') || 'Map Mode') + '</label><select id="opfield-tenant-map" style="width:100%;padding:6px 8px;background:var(--code-bg);color:var(--text);border:1px solid var(--border2);border-radius:6px;font-size:12px"><option value="email">email</option><option value="username">username</option></select></div>';
-    } else if (fields[i] === 'scopes') {
+    } else if (key === 'scopes') {
       html += _editFieldHTML('scopes', 'oauth_field_scopes', 'text', 'openid profile email');
-    } else if (fields[i] === 'logo') {
+    } else if (key === 'logo') {
       var logoHint2 = (t('oauth_field_logo_hint') || 'Upload SVG or PNG file (optional)');
       html += '<div><label style="font-size:11px;color:var(--muted);display:block;margin-bottom:2px">' + esc(t('oauth_field_logo') || 'Logo') + '</label><input type="file" id="opfield-logo_file" accept=".svg,.png" onchange="_readLogoFile(this)" style="width:100%;padding:6px 8px;background:var(--code-bg);color:var(--text);border:1px solid var(--border2);border-radius:6px;font-size:12px" title="' + esc(logoHint2) + '"><input type="hidden" id="opfield-logo_svg" value=""></div>';
     } else {
-      var i18nKey = 'oauth_field_' + fields[i];
-      var isSecret = fields[i].indexOf('secret') >= 0;
-      html += _editFieldHTML(fields[i], i18nKey, isSecret ? 'password' : 'text', '');
+      var i18nKey = 'oauth_field_' + key;
+      var isSecret = key.indexOf('secret') >= 0;
+      html += _editFieldHTML(key, i18nKey, isSecret ? 'password' : 'text', '');
     }
   }
   container.innerHTML = html;
@@ -470,23 +583,10 @@ async function createOAuthProvider() {
   var usage = (document.getElementById('opfield-usage') || {}).value || _oauthPanelActiveTab || 'login';
   var body = { id: id.trim(), name: name.trim(), auth_flow: flow, usage: usage, enabled: true };
 
-  var fields = OAUTH_FLOW_FIELDS[flow] || OAUTH_FLOW_FIELDS['pkce_loopback'];
-  for (var i = 0; i < fields.length; i++) {
-    if (fields[i] === 'scopes') {
-      var se = document.getElementById('opfield-scopes');
-      if (se && se.value) body.scopes = se.value.split(/\s+/).filter(Boolean);
-    } else if (fields[i] === 'tenant_config') {
-      var th = document.getElementById('opfield-tenant-header');
-      var tm = document.getElementById('opfield-tenant-map');
-      body.tenant_config = { header: th ? th.value : 'X-Forwarded-User', map: tm ? tm.value : 'email' };
-    } else if (fields[i] === 'logo') {
-      var le = document.getElementById('opfield-logo_svg');
-      if (le && le.value) body.logo_svg = le.value;
-    } else {
-      var el = document.getElementById('opfield-' + fields[i]);
-      if (el && el.value) body[fields[i]] = el.value;
-    }
-  }
+  var merged = _collectCredentialBody(null, _editFieldsForFlow(flow));
+  Object.assign(body, merged);
+  var le = document.getElementById('opfield-logo_svg');
+  if (le && le.value) body.logo_svg = le.value;
 
   try {
     await api('/api/oauth/providers', { method: 'POST', body: JSON.stringify(body) });
