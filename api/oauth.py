@@ -205,12 +205,79 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+def _persist_model_token_to_db(provider_id: str, token_data: dict[str, Any]) -> None:
+    """Mirror model OAuth tokens into state.db (PR-A4 / W4)."""
+    access_token = str(token_data.get("access_token") or "").strip()
+    if not access_token:
+        return
+    try:
+        from agent.membership import MembershipStore  # type: ignore[import-not-found]
+        from agent.oauth.model_tokens import persist_model_token  # type: ignore[import-not-found]
+
+        refresh_token = str(token_data.get("refresh_token") or "").strip() or None
+        expires_in = int(token_data.get("expires_in") or 0)
+        store = MembershipStore()
+        try:
+            persist_model_token(
+                store,
+                provider_id,
+                access_token=access_token,
+                refresh_token=refresh_token,
+                expires_in=expires_in,
+            )
+        finally:
+            store.close()
+    except Exception:
+        logger.debug("Failed to persist %s token to oauth_tokens", provider_id, exc_info=True)
+
+
 def _persist_codex_credentials(intellect_home: Path, token_data: dict[str, Any]) -> Path:
-    """Persist Codex OAuth credentials to active-profile auth.json."""
+    """Persist Codex OAuth credentials to state.db (PR-A10; auth.json optional)."""
     access_token = str(token_data.get("access_token") or "").strip()
     refresh_token = str(token_data.get("refresh_token") or "").strip()
     if not access_token:
         raise RuntimeError("Codex token exchange did not return an access_token")
+
+    _persist_model_token_to_db("openai-codex", token_data)
+
+    now = _now_iso()
+    try:
+        from agent.oauth.pool_storage import try_write_pool_entries  # type: ignore[import-not-found]
+
+        try_write_pool_entries(
+            "openai-codex",
+            [
+                {
+                    "id": "codex-oauth-webui",
+                    "label": "Codex OAuth",
+                    "auth_type": "oauth",
+                    "priority": 0,
+                    "source": "manual:device_code",
+                    "access_token": access_token,
+                    "refresh_token": refresh_token,
+                    "base_url": CODEX_BASE_URL,
+                    "last_refresh": now,
+                    "updated_at": now,
+                }
+            ],
+        )
+    except Exception:
+        logger.debug("persist Codex pool entry failed", exc_info=True)
+
+    try:
+        from api.config import invalidate_credential_pool_cache
+
+        invalidate_credential_pool_cache("openai-codex")
+    except Exception:
+        logger.debug("Failed to invalidate openai-codex credential cache", exc_info=True)
+
+    try:
+        from agent.oauth.runtime_settings import should_write_auth_json  # type: ignore[import-not-found]
+
+        if not should_write_auth_json():
+            return Path(intellect_home) / "state.db"
+    except Exception:
+        return Path(intellect_home) / "state.db"
 
     auth_path = Path(intellect_home) / "auth.json"
     auth = _read_auth_json(auth_path)
@@ -322,6 +389,57 @@ def _clear_anthropic_env_values(intellect_home: Path) -> None:
     _clear_process_anthropic_env_values()
 
 
+def _persist_anthropic_link_to_db(creds: dict[str, Any] | None) -> None:
+    """Mirror Claude Code OAuth into ``oauth_tokens`` + pool marker (PR-A8)."""
+    access = ""
+    refresh = None
+    expires_ms = 0
+    if creds:
+        access = str(creds.get("accessToken") or "").strip()
+        refresh = str(creds.get("refreshToken") or "").strip() or None
+        expires_ms = int(creds.get("expiresAt") or 0)
+    if access:
+        try:
+            from agent.oauth.model_tokens import try_persist_model_token  # type: ignore[import-not-found]
+
+            expires_in = 0
+            if expires_ms:
+                import time
+
+                expires_in = max(60, int((expires_ms / 1000.0) - time.time()))
+            try_persist_model_token(
+                "anthropic",
+                access_token=access,
+                refresh_token=refresh,
+                expires_in=expires_in,
+                metadata={"expires_at_ms": expires_ms, "source": "claude_code_linked"},
+            )
+        except Exception:
+            logger.debug("persist anthropic link to oauth_tokens failed", exc_info=True)
+
+    now = _now_iso()
+    marker = {
+        "id": "anthropic-claude-code-linked",
+        "label": "Claude Code (linked)",
+        "auth_type": "oauth",
+        "priority": 0,
+        "source": "claude_code_linked",
+        "updated_at": now,
+    }
+    if access:
+        marker["access_token"] = access
+        if refresh:
+            marker["refresh_token"] = refresh
+        if expires_ms:
+            marker["expires_at_ms"] = expires_ms
+    try:
+        from agent.oauth.pool_storage import try_write_pool_entries  # type: ignore[import-not-found]
+
+        try_write_pool_entries("anthropic", [marker])
+    except Exception:
+        logger.debug("persist anthropic pool marker failed", exc_info=True)
+
+
 def _link_anthropic_credentials(intellect_home: Path) -> None:
     """Link Intellect to use Claude Code's credential store.
 
@@ -330,13 +448,25 @@ def _link_anthropic_credentials(intellect_home: Path) -> None:
     ~/.claude/.credentials.json directly — the same thing the CLI's
     ``use_anthropic_claude_code_credentials()`` does.
 
-    Also writes a marker entry in auth.json credential_pool so that
-    ``_provider_oauth_authenticated("anthropic", ...)`` can detect the
-    linked state without touching the actual credential files.
+    Persists tokens to state.db and optionally writes a marker in auth.json.
     """
     _clear_anthropic_env_values(intellect_home)
+    cc_creds = _read_claude_code_credentials()
+    _persist_anthropic_link_to_db(cc_creds)
 
-    # Write a pool marker (no secrets) so onboarding status can detect linkage.
+    try:
+        from agent.oauth.runtime_settings import should_write_auth_json  # type: ignore[import-not-found]
+
+        if not should_write_auth_json():
+            try:
+                from api.config import invalidate_credential_pool_cache
+                invalidate_credential_pool_cache("anthropic")
+            except Exception:
+                pass
+            return
+    except Exception:
+        pass
+
     auth_path = Path(intellect_home) / "auth.json"
     auth = _read_auth_json(auth_path)
     auth.setdefault("version", 1)
@@ -875,12 +1005,11 @@ def _resolve_oauth_provider_status(provider_id: str) -> dict[str, Any]:
                 has_refresh_token=bool(creds.get("refreshToken")),
             )
             return status
-        # 3) auth.json credential_pool marker
-        auth = _read_auth_json(home / "auth.json")
-        entries = auth.get("credential_pool", {}).get("anthropic", [])
-        if isinstance(entries, list):
-            for e in entries:
-                if isinstance(e, dict) and (e.get("source") == "claude_code_linked" or e.get("auth_type") == "oauth"):
+        try:
+            from agent.oauth.pool_storage import try_read_pool_entries  # type: ignore[import-not-found]
+
+            for e in try_read_pool_entries("anthropic"):
+                if e.get("source") == "claude_code_linked" or e.get("access_token"):
                     status.update(
                         logged_in=True,
                         source=e.get("source") or "credential_pool",
@@ -888,6 +1017,28 @@ def _resolve_oauth_provider_status(provider_id: str) -> dict[str, Any]:
                         has_refresh_token=bool(e.get("refresh_token")),
                     )
                     return status
+        except Exception:
+            pass
+        try:
+            from agent.oauth.runtime_settings import should_read_auth_json  # type: ignore[import-not-found]
+
+            if should_read_auth_json():
+                auth = _read_auth_json(home / "auth.json")
+                entries = auth.get("credential_pool", {}).get("anthropic", [])
+                if isinstance(entries, list):
+                    for e in entries:
+                        if isinstance(e, dict) and (
+                            e.get("source") == "claude_code_linked" or e.get("auth_type") == "oauth"
+                        ):
+                            status.update(
+                                logged_in=True,
+                                source=e.get("source") or "credential_pool",
+                                source_label=e.get("label") or "Credential pool",
+                                has_refresh_token=bool(e.get("refresh_token")),
+                            )
+                            return status
+        except Exception:
+            pass
         return status
 
     if provider_id == "claude-code":
@@ -903,11 +1054,25 @@ def _resolve_oauth_provider_status(provider_id: str) -> dict[str, Any]:
         return status
 
     if provider_id == "openai-codex":
-        auth = _read_auth_json(home / "auth.json")
-        entries = auth.get("credential_pool", {}).get("openai-codex", [])
-        if isinstance(entries, list):
-            for e in entries:
-                if isinstance(e, dict) and (e.get("access_token") or e.get("refresh_token")):
+        try:
+            from agent.oauth.model_tokens import try_model_token_auth_status  # type: ignore[import-not-found]
+
+            db_st = try_model_token_auth_status("openai-codex")
+            if db_st and db_st.get("logged_in"):
+                status.update(
+                    logged_in=True,
+                    source="oauth_tokens",
+                    source_label="state.db",
+                    has_refresh_token=bool(db_st.get("has_refresh_token")),
+                )
+                return status
+        except Exception:
+            pass
+        try:
+            from agent.oauth.pool_storage import try_read_pool_entries  # type: ignore[import-not-found]
+
+            for e in try_read_pool_entries("openai-codex"):
+                if e.get("access_token") or e.get("refresh_token"):
                     status.update(
                         logged_in=True,
                         source=e.get("source") or "device_code",
@@ -916,6 +1081,27 @@ def _resolve_oauth_provider_status(provider_id: str) -> dict[str, Any]:
                         has_refresh_token=bool(e.get("refresh_token")),
                     )
                     return status
+        except Exception:
+            pass
+        try:
+            from agent.oauth.runtime_settings import should_read_auth_json  # type: ignore[import-not-found]
+
+            if should_read_auth_json():
+                auth = _read_auth_json(home / "auth.json")
+                entries = auth.get("credential_pool", {}).get("openai-codex", [])
+                if isinstance(entries, list):
+                    for e in entries:
+                        if isinstance(e, dict) and (e.get("access_token") or e.get("refresh_token")):
+                            status.update(
+                                logged_in=True,
+                                source=e.get("source") or "device_code",
+                                source_label=e.get("label") or "Codex OAuth",
+                                token_preview=_truncate_token(e.get("access_token")),
+                                has_refresh_token=bool(e.get("refresh_token")),
+                            )
+                            return status
+        except Exception:
+            pass
         # Fall back to CLI auth
         try:
             from intellect_cli.auth import get_codex_auth_status
@@ -1019,7 +1205,41 @@ def list_oauth_providers() -> dict[str, Any]:
 
 
 def _remove_credential_pool_entries(provider_id: str, source_filter: str | None = None) -> bool:
-    """Remove entries from auth.json credential_pool. Returns True if anything was deleted."""
+    """Remove pool entries from state.db and optionally auth.json (A10)."""
+    cleared = False
+    try:
+        from agent.membership import MembershipStore  # type: ignore[import-not-found]
+        from agent.oauth.pool_storage import delete_pool_entries, try_read_pool_entries  # type: ignore[import-not-found]
+
+        store = MembershipStore()
+        try:
+            entries = try_read_pool_entries(provider_id)
+            if source_filter:
+                kept = [
+                    e for e in entries
+                    if not (isinstance(e, dict) and e.get("source") == source_filter)
+                ]
+                if len(kept) != len(entries):
+                    from agent.oauth.pool_storage import try_write_pool_entries
+
+                    try_write_pool_entries(provider_id, kept)
+                    cleared = True
+            elif entries and delete_pool_entries(store, provider_id):
+                cleared = True
+        finally:
+            store.close()
+    except Exception:
+        pass
+
+    try:
+        from agent.oauth.runtime_settings import should_read_auth_json  # type: ignore[import-not-found]
+
+        if not should_read_auth_json():
+            return cleared
+    except Exception:
+        if cleared:
+            return True
+
     home = _get_active_intellect_home()
     auth_path = home / "auth.json"
     auth = _read_auth_json(auth_path)
@@ -1070,6 +1290,19 @@ def disconnect_oauth_provider(provider_id: str) -> dict[str, Any]:
         _remove_credential_pool_entries("anthropic", "manual:dashboard_pkce")
         _remove_credential_pool_entries("anthropic", "claude_code_linked")
         try:
+            from agent.membership import MembershipStore  # type: ignore[import-not-found]
+            from agent.oauth.model_tokens import delete_model_token  # type: ignore[import-not-found]
+            from agent.oauth.pool_storage import delete_pool_entries  # type: ignore[import-not-found]
+
+            store = MembershipStore()
+            try:
+                delete_model_token(store, "anthropic")
+                delete_pool_entries(store, "anthropic")
+            finally:
+                store.close()
+        except Exception:
+            pass
+        try:
             from api.config import invalidate_credential_pool_cache
             invalidate_credential_pool_cache("anthropic")
         except Exception:
@@ -1078,15 +1311,32 @@ def disconnect_oauth_provider(provider_id: str) -> dict[str, Any]:
         return {"ok": True, "provider": provider_id}
 
     # For other providers, try CLI helper first, then manual credential_pool removal.
+    cleared = False
     try:
         from intellect_cli.auth import clear_provider_auth
-        cleared = clear_provider_auth(provider_id)
-        logger.info("oauth/disconnect: %s (cleared=%s)", provider_id, cleared)
-        return {"ok": bool(cleared), "provider": provider_id}
+
+        cleared = bool(clear_provider_auth(provider_id))
     except Exception:
         cleared = _remove_credential_pool_entries(provider_id)
-        logger.info("oauth/disconnect: %s (pool_cleared=%s)", provider_id, cleared)
-        return {"ok": cleared, "provider": provider_id}
+    if not cleared:
+        cleared = _remove_credential_pool_entries(provider_id)
+    try:
+        from agent.membership import MembershipStore  # type: ignore[import-not-found]
+        from agent.oauth.model_tokens import delete_model_token  # type: ignore[import-not-found]
+        from agent.oauth.pool_storage import delete_pool_entries  # type: ignore[import-not-found]
+
+        store = MembershipStore()
+        try:
+            if delete_model_token(store, provider_id):
+                cleared = True
+            if delete_pool_entries(store, provider_id):
+                cleared = True
+        finally:
+            store.close()
+    except Exception:
+        pass
+    logger.info("oauth/disconnect: %s (cleared=%s)", provider_id, cleared)
+    return {"ok": bool(cleared), "provider": provider_id}
 
 
 # ── PKCE helpers ─────────────────────────────────────────────────────────────

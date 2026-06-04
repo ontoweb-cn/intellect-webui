@@ -29,7 +29,10 @@ class TestBuildSetupCatalog(unittest.TestCase):
         cfg = {}
         if provider:
             cfg = {"model": {"provider": provider, "default": model, "base_url": base_url}}
-        with patch.object(mod, "get_config", return_value=cfg):
+        isolated_home = pathlib.Path("/nonexistent/intellect-home-sprint40-catalog")
+        with patch.object(mod, "get_config", return_value=cfg), patch.object(
+            mod, "_get_active_intellect_home", return_value=isolated_home
+        ):
             return mod._build_setup_catalog(cfg)
 
     def test_oauth_provider_sets_current_is_oauth_true(self):

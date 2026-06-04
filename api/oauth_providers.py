@@ -42,6 +42,55 @@ def _require_admin(handler, parsed) -> str | None:
 logger = logging.getLogger(__name__)
 
 
+def yaml_oauth_migration_notice(config: dict[str, Any] | None) -> dict[str, Any]:
+    """Surface legacy ``members.oauth.providers`` YAML for Settings migration UI."""
+    empty = {
+        "deprecated": False,
+        "yaml_provider_count": 0,
+        "migration_marker": False,
+        "cli_command": "",
+    }
+    if not isinstance(config, dict):
+        return empty
+    try:
+        from agent.oauth.migrate_from_config import (  # type: ignore[import-not-found]
+            migration_marker_exists,
+            yaml_providers_from_config,
+        )
+    except ImportError:
+        return empty
+
+    entries = yaml_providers_from_config(config)
+    if not entries:
+        oauth = config.get("members", {}).get("oauth", {})
+        if isinstance(oauth, dict):
+            raw = oauth.get("providers")
+            if isinstance(raw, dict):
+                entries = []
+                for pid, entry in raw.items():
+                    if isinstance(entry, dict):
+                        row = dict(entry)
+                        row.setdefault("id", str(pid))
+                        if row.get("id"):
+                            entries.append(row)
+    if not entries:
+        return empty
+
+    migrated = migration_marker_exists()
+    cli = "intellect oauth migrate-from-config --write-config"
+    if migrated:
+        cli = (
+            "intellect oauth migrate-from-config --write-config "
+            "(or remove members.oauth.providers from config.yaml)"
+        )
+    return {
+        "deprecated": True,
+        "yaml_provider_count": len(entries),
+        "migration_marker": migrated,
+        "cli_command": cli,
+    }
+
+
 # ── Engine helpers ────────────────────────────────────────────────────────────
 
 def _get_engine_with_store():
@@ -60,7 +109,7 @@ def _get_engine_with_store():
 
 # ── Provider listing ─────────────────────────────────────────────────────────
 
-def _provider_to_public_dict(p) -> dict:
+def _provider_to_public_dict(p, *, has_token: bool = False) -> dict:
     """Convert an OAuthProviderConfig to the public API dict shape."""
     return {
         "id": p.id,
@@ -73,6 +122,7 @@ def _provider_to_public_dict(p) -> dict:
         "logo_type": p.logo_type,
         "client_id": p.client_id[:8] + "…" if p.client_id else "",
         "has_client_id": bool(p.client_id),
+        "has_token": has_token,
         "scopes": p.scopes,
         "authorize_url": p.authorize_url,
         "token_url": p.token_url,
@@ -88,6 +138,14 @@ def _provider_to_public_dict(p) -> dict:
     }
 
 
+def _oauth_providers_payload(providers: list[dict[str, Any]]) -> dict[str, Any]:
+    config = _load_config()
+    return {
+        "providers": providers,
+        "yaml_migration": yaml_oauth_migration_notice(config),
+    }
+
+
 def _list_oauth_providers(handler) -> None:
     """GET /api/oauth/providers — list all login OAuth providers."""
     engine, store = _get_engine_with_store()
@@ -96,7 +154,14 @@ def _list_oauth_providers(handler) -> None:
         try:
             providers = engine.list_providers(usage="", enabled_only=False)
             result = [_provider_to_public_dict(p) for p in providers]
-            json_response(handler, {"providers": result})
+            if store:
+                try:
+                    from agent.oauth.model_tokens import enrich_providers_with_token_status  # type: ignore[import-not-found]
+
+                    enrich_providers_with_token_status(result, store)
+                except Exception:
+                    pass
+            json_response(handler, _oauth_providers_payload(result))
             return
         except Exception:
             pass
@@ -111,9 +176,9 @@ def _list_oauth_providers(handler) -> None:
         providers = list_enabled_providers(config)
         result = [{"id": p.get("id", ""), "name": p.get("display_name", ""),
                     "enabled": True, "is_builtin": True} for p in providers]
-        json_response(handler, {"providers": result})
+        json_response(handler, _oauth_providers_payload(result))
     except Exception:
-        json_response(handler, {"providers": []})
+        json_response(handler, _oauth_providers_payload([]))
 
 
 # ── Provider CRUD ────────────────────────────────────────────────────────────

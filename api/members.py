@@ -19,9 +19,12 @@ from types import SimpleNamespace
 from typing import Any, Optional
 
 _MIN_PASSWORD_LENGTH = 8
+_WEBUI_PLATFORM = "webui"
+_ACTIVITY_TOUCH_INTERVAL = 300.0  # seconds between DB presence refreshes
 
 # ── member_id cache (TTL 60s) ───────────────────────────────────────────────
 _member_id_cache: dict[str, tuple[str, float]] = {}  # raw_cookie → (hex_id, expiry)
+_activity_touch_at: dict[tuple[str, str], float] = {}  # (member_id, session_token) → monotonic
 
 
 def _resolve_or_create_member(store, display_name: str) -> str:
@@ -287,6 +290,80 @@ def _provider_to_member_dict(p) -> dict[str, Any]:
         "display_name": p.get("display_name", p.get("id", "")),
         "type": p.get("type", p.get("auth_flow", "")),
     }
+
+
+def _oauth_engine(config: dict[str, Any], store) -> Any:
+    from agent.oauth import OAuthEngine  # type: ignore[import-not-found]
+
+    return OAuthEngine(config=config, db=store)
+
+
+def _oauth_get_login_provider(
+    config: dict[str, Any],
+    provider_id: str,
+    store,
+) -> Any | None:
+    from agent.oauth.provider_resolution import normalize_provider_id  # type: ignore[import-not-found]
+
+    engine = _oauth_engine(config, store)
+    return engine.get_provider(normalize_provider_id(provider_id))
+
+
+def _oauth_build_authorize_url(
+    config: dict[str, Any],
+    provider_id: str,
+    *,
+    store,
+    redirect_uri: str,
+    state: str,
+    code_challenge: str | None,
+) -> tuple[str | None, str | None]:
+    """Return (authorization_url, error_code)."""
+    from agent.oauth.login_flow import (  # type: ignore[import-not-found]
+        build_authorization_url,
+        provider_login_ready,
+    )
+
+    cfg = _oauth_get_login_provider(config, provider_id, store)
+    if not cfg:
+        return None, "unknown_provider"
+    if not cfg.enabled:
+        return None, "provider_disabled"
+    if not provider_login_ready(cfg):
+        return None, "incomplete_credentials"
+    url = build_authorization_url(cfg, redirect_uri, state, code_challenge)
+    if not url:
+        return None, "build_failed"
+    return url, None
+
+
+def _oauth_exchange_and_claims(
+    config: dict[str, Any],
+    provider_id: str,
+    *,
+    store,
+    code: str,
+    redirect_uri: str,
+    code_verifier: str,
+) -> tuple[dict[str, Any] | None, dict[str, str] | None]:
+    from agent.oauth.login_flow import (  # type: ignore[import-not-found]
+        exchange_authorization_code,
+        extract_login_claims,
+    )
+
+    cfg = _oauth_get_login_provider(config, provider_id, store)
+    if not cfg:
+        return None, None
+    tokens = exchange_authorization_code(
+        cfg,
+        code,
+        redirect_uri,
+        code_verifier=code_verifier or None,
+    )
+    if not tokens:
+        return None, None
+    claims = extract_login_claims(cfg, tokens)
+    return tokens, claims
 
 
 def _oauth_error_redirect_path(payload: dict[str, Any] | None, *,
@@ -595,6 +672,53 @@ def _member_has_team(member_id: str, team_id: str) -> bool:
         store.close()
 
 
+def _record_db_member_session(store, member_id: str, external_id: str) -> None:
+    """Mirror WebUI login into state.db ``member_sessions`` (best-effort)."""
+    if not member_id or not external_id:
+        return
+    try:
+        record = getattr(store, "record_session", None)
+        if callable(record):
+            record(
+                member_id,
+                _WEBUI_PLATFORM,
+                session_type="login",
+                external_id=external_id,
+            )
+    except Exception:
+        logger.debug("record_session failed for member %s", member_id, exc_info=True)
+
+
+def _end_db_member_session(store, member_id: str, external_id: str = "") -> None:
+    """End WebUI DB presence row on logout (best-effort)."""
+    if not member_id:
+        return
+    try:
+        end = getattr(store, "end_session", None)
+        if callable(end):
+            end(member_id, _WEBUI_PLATFORM, external_id=external_id or "")
+    except Exception:
+        logger.debug("end_session failed for member %s", member_id, exc_info=True)
+
+
+def _touch_db_member_activity(store, member_id: str, external_id: str = "") -> None:
+    """Refresh DB online status while the browser session cookie is valid."""
+    if not member_id:
+        return
+    key = (member_id, external_id or "")
+    now = time.time()
+    last = _activity_touch_at.get(key, 0.0)
+    if now - last < _ACTIVITY_TOUCH_INTERVAL:
+        return
+    try:
+        touch = getattr(store, "update_activity", None)
+        if callable(touch):
+            touch(member_id, _WEBUI_PLATFORM, external_id=external_id or "")
+            _activity_touch_at[key] = now
+    except Exception:
+        logger.debug("update_activity failed for member %s", member_id, exc_info=True)
+
+
 def _session_cookie_lines(
     member_id: str,
     *,
@@ -611,6 +735,14 @@ def _session_cookie_lines(
         external_id=external_id,
         ttl_hours=ttl_hours,
     )
+    try:
+        store = _store()
+        try:
+            _record_db_member_session(store, member_id, session_id)
+        finally:
+            store.close()
+    except Exception:
+        logger.debug("DB member session record skipped", exc_info=True)
     max_age = int(max(float(ttl_hours), 0.01) * 3600)
     lines = [
         _morsel(member_cookie_name(), member_id, max_age=60 * 60 * 24 * 365),
@@ -621,9 +753,24 @@ def _session_cookie_lines(
 
 def _clear_session_cookie_lines(handler) -> list[str]:
     from intellect_cli.members_http import member_cookie_name, project_cookie_name, team_cookie_name
-    from agent.member_session import delete_member_session, member_session_cookie_name
+    from agent.member_session import delete_member_session, member_session_cookie_name, resolve_member_session
     req = _WebUIRequest(handler, urlparse(handler.path))
     sid = req.cookies.get(member_session_cookie_name(), "").strip()
+    member_id = req.cookies.get(member_cookie_name(), "").strip() or None
+    if sid:
+        data = resolve_member_session(sid)
+        if data and data.get("member_id"):
+            member_id = str(data["member_id"])
+    if member_id:
+        try:
+            store = _store()
+            try:
+                _end_db_member_session(store, member_id, sid)
+            finally:
+                store.close()
+        except Exception:
+            logger.debug("DB member session end skipped", exc_info=True)
+        _activity_touch_at.pop((member_id, sid or ""), None)
     if sid:
         delete_member_session(sid)
     expired = "Max-Age=0"
@@ -795,6 +942,15 @@ def bind_request_member_context(handler, parsed) -> None:
         _tls.team_id = tid
         _tls.project_id = pid
         _tls.runtime_context = ctx
+        if mid:
+            try:
+                from agent.member_session import member_session_cookie_name
+
+                req = _WebUIRequest(handler, parsed)
+                sid = req.cookies.get(member_session_cookie_name(), "").strip()
+                _touch_db_member_activity(store, mid, sid)
+            except Exception:
+                logger.debug("DB member activity touch skipped", exc_info=True)
         try:
             from agent.session_visibility import SessionListScope, resolve_session_list_scope
 
@@ -983,13 +1139,37 @@ def check_member_access(handler, parsed) -> bool:
     return False
 
 
-def _role_authorize(role: str, action) -> bool:
+def _actor_role(store, actor: str | None) -> str:
+    if not actor:
+        return "member"
+    row = store.get_member(actor)
+    return str(row.get("role") or "member") if row else "member"
+
+
+def _member_authorize(
+    store,
+    actor: str | None,
+    action,
+    *,
+    resource=None,
+    config: dict[str, Any] | None = None,
+) -> bool:
+    """Scoped authorize() wrapper — supports v1 role matrix and v2 custom roles."""
     from agent.membership import authorize
 
-    if action is None:
+    if action is None or not actor:
         return False
+    cfg = config if config is not None else _load_config()
+    role = _actor_role(store, actor)
     try:
-        return authorize(role, action)
+        return authorize(
+            role,
+            action,
+            store=store,
+            actor_member_id=actor,
+            resource=resource,
+            config=cfg,
+        )
     except (TypeError, ValueError):
         return False
 
@@ -997,6 +1177,7 @@ def _role_authorize(role: str, action) -> bool:
 def _actor_capabilities(store, member_id: str) -> dict[str, bool]:
     from agent.membership import (
         Action,
+        Resource,
         can_create_invites,
         can_manage_registrations,
         can_view_member_audit,
@@ -1011,8 +1192,8 @@ def _actor_capabilities(store, member_id: str) -> dict[str, bool]:
     project_manage = False
     try:
         project_manage = (
-            _role_authorize(role, getattr(Action, "PROJECT_MANAGE", None))
-            or _role_authorize(role, getattr(Action, "PROJECT_APPROVE_JOIN", None))
+            _member_authorize(store, member_id, getattr(Action, "PROJECT_MANAGE", None))
+            or _member_authorize(store, member_id, getattr(Action, "PROJECT_APPROVE_JOIN", None))
             or (
                 bool(member_id)
                 and _member_is_project_admin_on_any(store, member_id)
@@ -1020,23 +1201,29 @@ def _actor_capabilities(store, member_id: str) -> dict[str, bool]:
         )
     except Exception:
         project_manage = False
+    member_resource = Resource.for_scope("member", member_id) if member_id else None
     return {
         "can_invite": inv,
         "can_approve_registrations": reg,
         "can_view_audit": can_view_member_audit(store, member_id, config),
-        "can_create_team": _role_authorize(role, getattr(Action, "TEAM_CREATE", None)),
-        "can_archive_team": _role_authorize(role, getattr(Action, "TEAM_ARCHIVE", None)),
+        "can_create_team": _member_authorize(store, member_id, getattr(Action, "TEAM_CREATE", None)),
+        "can_archive_team": _member_authorize(store, member_id, getattr(Action, "TEAM_ARCHIVE", None)),
         "can_manage_team_memberships": (
-            _role_authorize(role, getattr(Action, "TEAM_MEMBER_ADD", None))
-            or _role_authorize(role, getattr(Action, "TEAM_MANAGE", None))
+            _member_authorize(store, member_id, getattr(Action, "TEAM_MEMBER_ADD", None))
+            or _member_authorize(store, member_id, getattr(Action, "TEAM_MANAGE", None))
         ),
-        "can_create_project": _role_authorize(role, getattr(Action, "PROJECT_CREATE", None)),
-        "can_archive_project": _role_authorize(role, getattr(Action, "PROJECT_ARCHIVE", None)),
+        "can_create_project": _member_authorize(store, member_id, getattr(Action, "PROJECT_CREATE", None)),
+        "can_archive_project": _member_authorize(store, member_id, getattr(Action, "PROJECT_ARCHIVE", None)),
         "can_manage_project_memberships": project_manage,
-        "can_manage_tokens": True,
-        "can_grant_admin": _role_authorize(role, getattr(Action, "ADMIN", None)),
-        "can_grant_owner": _role_authorize(role, getattr(Action, "ADMIN", None)),
-        "can_delete_members": _role_authorize(role, getattr(Action, "ADMIN", None)),
+        "can_manage_tokens": _member_authorize(
+            store,
+            member_id,
+            getattr(Action, "API_TOKEN_MANAGE", None),
+            resource=member_resource,
+        ),
+        "can_grant_admin": _member_authorize(store, member_id, getattr(Action, "ADMIN", None)),
+        "can_grant_owner": _member_authorize(store, member_id, getattr(Action, "ADMIN", None)),
+        "can_delete_members": _member_authorize(store, member_id, getattr(Action, "ADMIN", None)),
         "can_lifecycle_manage_owners": is_owner,
     }
 
@@ -1048,12 +1235,11 @@ def _lifecycle_manage_guard(
     from agent.membership import (
         Action,
         actor_may_lifecycle_manage_target,
-        authorize,
     )
 
     actor_row = store.get_member(actor) if actor else None
     actor_role = str(actor_row.get("role") or "member") if actor_row else "member"
-    if not authorize(actor_role, Action.MEMBER_INVITE):
+    if not _member_authorize(store, actor, Action.MEMBER_INVITE):
         return None, None, "Forbidden", 403
     target_id = _resolve_member_target(store, raw_target)
     if not target_id:
@@ -1083,11 +1269,8 @@ def _resolve_actor_display_name(actor: str) -> str:
 
 
 def _check_member_auth(store, actor, action) -> bool:
-    """Check if *actor* has permission for *action* using agent's authorize()."""
-    from agent.membership import authorize as _authz
-    row = store.get_member(actor) if actor else None
-    role = str(row.get("role") or "member") if row else "member"
-    return _authz(role, action)
+    """Check if *actor* has permission for *action* using scoped authorize()."""
+    return _member_authorize(store, actor, action)
 
 
 def _resolve_member_target(store, raw: str) -> str | None:
@@ -1143,6 +1326,9 @@ def _get_members(handler, parsed, actor: str) -> None:
                 "role": m.get("role") or "member",
                 "enabled": bool(m.get("enabled")),
                 "created_at": m.get("created_at"),
+                "online_status": m.get("online_status") or "offline",
+                "last_active_at": m.get("last_active_at"),
+                "last_active_platform": m.get("last_active_platform"),
                 "teams": teams,
                 "projects": [],  # TODO: add project memberships
             })
@@ -1210,7 +1396,7 @@ def _member_reset_password(handler, parsed, actor: str, member_id: str) -> None:
 def _member_delete(handler, parsed, actor: str, member_id: str) -> None:
     import sqlite3
 
-    from agent.membership import Action, authorize
+    from agent.membership import Action
 
     if actor == (member_id or "").strip().strip("/"):
         return bad(handler, "Cannot delete your own account", status=403)
@@ -1222,9 +1408,8 @@ def _member_delete(handler, parsed, actor: str, member_id: str) -> None:
         member_id = target_id
         if actor == member_id:
             return bad(handler, "Cannot delete your own account", status=403)
-        row = store.get_member(actor) if actor else None
-        role = str(row.get("role") or "member") if row else "member"
-        if not authorize(role, Action.ADMIN):
+        role = _actor_role(store, actor)
+        if not _member_authorize(store, actor, Action.ADMIN):
             return bad(handler, "Only the profile owner can delete members", status=403)
         target = store.get_member(member_id)
         if not target:
@@ -1254,14 +1439,13 @@ def _member_delete(handler, parsed, actor: str, member_id: str) -> None:
 
 
 def _member_set_admin(handler, parsed, actor: str, member_id: str) -> None:
-    from agent.membership import Action, authorize
+    from agent.membership import Action
     if actor == member_id:
         return bad(handler, "Cannot change your own role", status=403)
     store = _store()
     try:
-        row = store.get_member(actor) if actor else None
-        role = str(row.get("role") or "member") if row else "member"
-        if not authorize(role, Action.ADMIN):
+        role = _actor_role(store, actor)
+        if not _member_authorize(store, actor, Action.ADMIN):
             return bad(handler, "Only the profile owner can grant admin role", status=403)
         target = store.get_member(member_id)
         if not target:
@@ -1280,14 +1464,13 @@ def _member_set_admin(handler, parsed, actor: str, member_id: str) -> None:
 
 
 def _member_set_owner(handler, parsed, actor: str, member_id: str) -> None:
-    from agent.membership import Action, authorize
+    from agent.membership import Action
     if actor == member_id:
         return bad(handler, "Cannot change your own role", status=403)
     store = _store()
     try:
-        row = store.get_member(actor) if actor else None
-        role = str(row.get("role") or "member") if row else "member"
-        if not authorize(role, Action.ADMIN):
+        role = _actor_role(store, actor)
+        if not _member_authorize(store, actor, Action.ADMIN):
             return bad(handler, "Only the profile owner can transfer ownership", status=403)
         target = store.get_member(member_id)
         if not target:
@@ -1306,18 +1489,17 @@ def _member_set_owner(handler, parsed, actor: str, member_id: str) -> None:
 
 
 def _membership_project_public(row: dict[str, Any], *, actor: str, store) -> dict[str, Any]:
-    from agent.membership import Action, authorize, validate_project_id
+    from agent.membership import Action, Resource, validate_project_id
 
     slug = str(row.get("slug") or row.get("project_slug") or "").strip()
     pid = validate_project_id(slug) if slug else validate_project_id(str(row.get("project_id") or ""))
     role = str(row.get("role") or "member")
     status = str(row.get("membership_status") or row.get("status") or "active")
-    actor_row = store.get_member(actor) if actor else None
-    actor_role = str(actor_row.get("role") or "member") if actor_row else "member"
+    project_resource = Resource.for_scope("project", pid)
     is_project_admin = (
         role == "project_admin"
-        or authorize(actor_role, Action.PROJECT_MANAGE)
-        or authorize(actor_role, Action.PROJECT_APPROVE_JOIN)
+        or _member_authorize(store, actor, Action.PROJECT_MANAGE, resource=project_resource)
+        or _member_authorize(store, actor, Action.PROJECT_APPROVE_JOIN, resource=project_resource)
     )
     display = row.get("project_display_name") or row.get("display_name")
     return {
@@ -1331,15 +1513,21 @@ def _membership_project_public(row: dict[str, Any], *, actor: str, store) -> dic
 
 
 def _membership_team_public(row: dict[str, Any], *, actor: str, store) -> dict[str, Any]:
-    from agent.membership import Action, authorize, validate_team_id
+    from agent.membership import Action, Resource, validate_team_id
 
     slug = str(row.get("slug") or row.get("team_slug") or "").strip()
     tid = validate_team_id(slug) if slug else validate_team_id(str(row.get("team_id") or ""))
     role = str(row.get("role") or "member")
     status = str(row.get("membership_status") or row.get("status") or "active")
-    actor_row = store.get_member(actor) if actor else None
-    actor_role = str(actor_row.get("role") or "member") if actor_row else "member"
-    is_team_admin = role == "admin" or authorize(actor_role, Action.TEAM_MEMBER_ADD)
+    is_team_admin = (
+        role == "admin"
+        or _member_authorize(
+            store,
+            actor,
+            Action.TEAM_MEMBER_ADD,
+            resource=Resource.for_scope("team", tid),
+        )
+    )
     return {
         "id": tid,
         "display_name": row.get("display_name"),
@@ -1890,23 +2078,19 @@ def _require_actor(handler, parsed, fn) -> bool:
 
 def _handle_oauth_authorize(handler, parsed) -> bool:
     from agent.members_oauth import (
-        build_authorization_url,
         create_oauth_state,
         generate_pkce_pair,
         is_oauth_enabled,
-        resolve_provider,
     )
+    from agent.oauth.provider_resolution import normalize_provider_id  # type: ignore[import-not-found]
 
     config = _load_config()
     if not is_oauth_enabled(config):
         return bad(handler, "Member OAuth is disabled", status=404)
     req = _WebUIRequest(handler, parsed)
-    provider_id = str(req.query_params.get("provider") or "").strip()
+    provider_id = normalize_provider_id(str(req.query_params.get("provider") or "").strip())
     if not provider_id:
         return bad(handler, "Missing provider query parameter")
-    provider = resolve_provider(config, provider_id)
-    if not provider:
-        return bad(handler, f"Unknown OAuth provider: {provider_id}", status=404)
     invite = str(req.query_params.get("invite") or "").strip() or None
     return_to = _sanitize_return_to(req.query_params.get("return_to"))
     registration_member_id = (
@@ -1924,8 +2108,18 @@ def _handle_oauth_authorize(handler, parsed) -> bool:
         link_member_id = resolve_member_id(handler, parsed)
         if not link_member_id:
             return bad(handler, "Login required to link OAuth identity", status=401)
+    store = _store()
     try:
+        cfg = _oauth_get_login_provider(config, provider_id, store)
+        if not cfg:
+            return bad(handler, f"Unknown OAuth provider: {provider_id}", status=404)
+        if not cfg.enabled:
+            return bad(handler, f"OAuth provider not enabled: {provider_id}", status=404)
+
         code_verifier, code_challenge = generate_pkce_pair()
+        if not cfg.pkce:
+            code_verifier, code_challenge = "", None
+
         state = create_oauth_state(
             provider_id, code_verifier,
             invite_code=invite, return_to=return_to,
@@ -1933,7 +2127,16 @@ def _handle_oauth_authorize(handler, parsed) -> bool:
             registration_member_id=registration_member_id,
         )
         redirect_uri = webui_oauth_callback_uri(config, handler, parsed)
-        url = build_authorization_url(provider, redirect_uri, state, code_challenge)
+        url, err = _oauth_build_authorize_url(
+            config,
+            provider_id,
+            store=store,
+            redirect_uri=redirect_uri,
+            state=state,
+            code_challenge=code_challenge if cfg.pkce else None,
+        )
+        if err == "incomplete_credentials":
+            return bad(handler, "OAuth provider credentials incomplete", status=400)
         if not url:
             return bad(handler, "Failed to build authorization URL")
         redirect(handler, url)
@@ -1941,17 +2144,16 @@ def _handle_oauth_authorize(handler, parsed) -> bool:
     except Exception as exc:
         logger.exception("OAuth authorize failed")
         return bad(handler, str(exc))
+    finally:
+        store.close()
 
 
 def _handle_oauth_callback(handler, parsed) -> bool:
     from agent.members_oauth import (
         OAuthMemberNotLinkedError,
-        exchange_code_for_tokens,
-        extract_claims,
         get_oauth_config,
         is_oauth_enabled,
         resolve_oauth_member,
-        resolve_provider,
         verify_and_consume_oauth_state,
     )
 
@@ -1972,6 +2174,8 @@ def _handle_oauth_callback(handler, parsed) -> bool:
         redirect(handler, loc)
         return True
     payload: dict[str, Any] = {}
+    claims: dict[str, str] | None = None
+    provider_id = ""
     try:
         payload = verify_and_consume_oauth_state(state)
         if not payload:
@@ -1980,33 +2184,36 @@ def _handle_oauth_callback(handler, parsed) -> bool:
             return True
         provider_id = str(payload.get("provider_id") or "")
         code_verifier = str(payload.get("code_verifier") or "")
-        provider = resolve_provider(config, provider_id)
-        if not provider:
-            loc = _oauth_error_redirect_path(payload, message="unknown_provider")
-            redirect(handler, loc)
-            return True
         redirect_uri = webui_oauth_callback_uri(config, handler, parsed)
-        tokens = exchange_code_for_tokens(
-            provider, code=code, redirect_uri=redirect_uri,
-            code_verifier=code_verifier,
-        )
-        if not tokens:
-            loc = _oauth_error_redirect_path(payload, message="token_exchange_failed")
-            redirect(handler, loc)
-            return True
-        claims = extract_claims(provider, tokens)
-        if not claims:
-            loc = _oauth_error_redirect_path(payload, message="missing_claims")
-            redirect(handler, loc)
-            return True
-        link_member_id = str(payload.get("link_member_id") or "").strip() or None
-        registration_member_id = (
-            str(payload.get("registration_member_id") or "").strip() or None
-        )
         store = _store()
         try:
+            cfg = _oauth_get_login_provider(config, provider_id, store)
+            if not cfg:
+                loc = _oauth_error_redirect_path(payload, message="unknown_provider")
+                redirect(handler, loc)
+                return True
+            tokens, claims = _oauth_exchange_and_claims(
+                config,
+                provider_id,
+                store=store,
+                code=code,
+                redirect_uri=redirect_uri,
+                code_verifier=code_verifier,
+            )
+            if not tokens:
+                loc = _oauth_error_redirect_path(payload, message="token_exchange_failed")
+                redirect(handler, loc)
+                return True
+            if not claims:
+                loc = _oauth_error_redirect_path(payload, message="missing_claims")
+                redirect(handler, loc)
+                return True
+
+            link_member_id = str(payload.get("link_member_id") or "").strip() or None
+            registration_member_id = (
+                str(payload.get("registration_member_id") or "").strip() or None
+            )
             if link_member_id:
-                # Identity linking flow: bind the OAuth identity to the existing member
                 external_id = str(claims.get("sub") or "")
                 store.bind_identity(
                     link_member_id,
@@ -2023,25 +2230,26 @@ def _handle_oauth_callback(handler, parsed) -> bool:
                     claims,
                 )
             else:
-                # Normal login flow: find or create member from OAuth identity
                 member_id = resolve_oauth_member(
-                    provider_id, claims,
-                    config=config, db=store,
+                    provider_id,
+                    claims,
+                    config=config,
+                    db=store,
                     invite_code=payload.get("invite"),
                 )
+            return_to = _sanitize_return_to(payload.get("return_to"))
+            oauth_cfg = get_oauth_config(config)
+            ttl = float(oauth_cfg.get("session_ttl_hours") or 168)
+            cookies = _session_cookie_lines(
+                member_id,
+                provider_id=provider_id,
+                external_id=str(claims.get("sub") or ""),
+                ttl_hours=ttl,
+            )
+            redirect(handler, return_to, cookies=cookies)
+            return True
         finally:
             store.close()
-        return_to = _sanitize_return_to(payload.get("return_to"))
-        oauth_cfg = get_oauth_config(config)
-        ttl = float(oauth_cfg.get("session_ttl_hours") or 168)
-        cookies = _session_cookie_lines(
-            member_id,
-            provider_id=provider_id,
-            external_id=str(claims.get("sub") or ""),
-            ttl_hours=ttl,
-        )
-        redirect(handler, return_to, cookies=cookies)
-        return True
     except OAuthMemberNotLinkedError as exc:
         # If we have a link_member_id, bind the identity even on NotLinked error
         link_member_id = str(payload.get("link_member_id") or "").strip() or None
@@ -2585,34 +2793,43 @@ def _get_identities(handler, parsed, actor: str) -> None:
 
 def _post_identity_link(handler, parsed, actor: str, body: dict[str, Any]) -> None:
     from agent.members_oauth import (
-        build_authorization_url,
         create_oauth_state,
         generate_pkce_pair,
         is_oauth_enabled,
-        resolve_provider,
     )
+    from agent.oauth.provider_resolution import normalize_provider_id  # type: ignore[import-not-found]
 
     config = _load_config()
     if not is_oauth_enabled(config):
         bad(handler, "Member OAuth is disabled", status=404)
         return
-    provider_id = str(body.get("provider") or "").strip()
+    provider_id = normalize_provider_id(str(body.get("provider") or "").strip())
     if not provider_id:
         bad(handler, "Missing provider")
         return
-    provider = resolve_provider(config, provider_id)
-    if not provider:
-        bad(handler, f"Unknown OAuth provider: {provider_id}", status=404)
-        return
     return_to = _sanitize_return_to(body.get("return_to") or "/")
+    store = _store()
     try:
+        cfg = _oauth_get_login_provider(config, provider_id, store)
+        if not cfg:
+            bad(handler, f"Unknown OAuth provider: {provider_id}", status=404)
+            return
         code_verifier, code_challenge = generate_pkce_pair()
+        if not cfg.pkce:
+            code_verifier, code_challenge = "", None
         state = create_oauth_state(
             provider_id, code_verifier,
             return_to=return_to, link_member_id=actor,
         )
         redirect_uri = webui_oauth_callback_uri(config, handler, parsed)
-        authorize_url = build_authorization_url(provider, redirect_uri, state, code_challenge)
+        authorize_url, err = _oauth_build_authorize_url(
+            config,
+            provider_id,
+            store=store,
+            redirect_uri=redirect_uri,
+            state=state,
+            code_challenge=code_challenge if cfg.pkce else None,
+        )
         if not authorize_url:
             bad(handler, "Failed to build authorization URL")
             return
@@ -2620,6 +2837,8 @@ def _post_identity_link(handler, parsed, actor: str, body: dict[str, Any]) -> No
     except Exception as exc:
         logger.exception("Identity link failed")
         bad(handler, str(exc))
+    finally:
+        store.close()
 
 
 def _delete_identity(handler, parsed, actor: str, provider_id: str, external_id: str) -> None:

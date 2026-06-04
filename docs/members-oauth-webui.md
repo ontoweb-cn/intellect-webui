@@ -220,11 +220,22 @@ End-user guide (Docusaurus): [Teams, Projects & Members](https://github.com/ONTO
 - **Custom upload**: SVG or PNG files (Settings → Auth Services → Edit → Logo)
 - **Fallback**: Provider name initial letter when no logo is set
 
+### Legacy `config.yaml` providers
+
+Built-in and custom login providers are stored in `state.db` (`oauth_providers`). If you still have `members.oauth.providers` in `config.yaml`, **Settings → Auth Services** shows a migration banner. On the server run:
+
+```bash
+intellect oauth migrate-from-config --dry-run
+intellect oauth migrate-from-config --write-config
+```
+
+After migration, manage credentials in this panel (or `intellect oauth` CLI); keep other `members.oauth.*` settings (`enabled`, `callback_base_url`, …) as needed.
+
 ### API Endpoints
 
 | Method | Path | Auth |
 |--------|------|------|
-| `GET` | `/api/oauth/providers` | Member login |
+| `GET` | `/api/oauth/providers` | Member login; includes `yaml_migration` (legacy YAML) and `has_token` per provider (model/server usage, PR-W4) |
 | `POST` | `/api/oauth/providers` | Owner only |
 | `PUT` | `/api/oauth/providers/{id}` | Owner only |
 | `PUT` | `/api/oauth/providers/{id}/logo` | Owner only |

@@ -4,6 +4,22 @@
 
 ### Added
 
+- **auth.json deprecation (PR-A10 / W7)** — Default runtime OAuth uses `state.db` only (`oauth_tokens` / `oauth_pool_entries`); `auth.json` reads/writes require `INTELLECT_OAUTH_READ_AUTH_JSON=1` / `INTELLECT_OAUTH_WRITE_AUTH_JSON=1` or `oauth.read_auth_json_fallback` / `oauth.write_auth_json` in config. Anthropic Claude Code link markers persist to the pool without secrets.
+
+- **auth.json deprecation (PR-A8 / W7)** — Anthropic onboarding link and `_provider_oauth_authenticated` consult `state.db` (`oauth_tokens` / pool) when `auth.json` is absent; requires intellect-agent A8.
+
+- **auth.json deprecation (PR-W7)** — OAuth disconnect clears `oauth_pool_entries` in addition to `oauth_tokens` (requires intellect-agent PR-A7). Regression tests in `tests/test_oauth_disconnect_pool.py` use DB-only fixtures (no `auth.json`).
+
+- **auth.json deprecation (PR-W6)** — Codex device-code flow respects agent `oauth.write_auth_json` (default off): tokens persist to `oauth_tokens` only unless explicitly enabled. Requires intellect-agent A5–A6.
+
+- **Model OAuth via state.db (PR-W4)** — Settings → Auth Services **Model Auth** tab shows **Authenticated** when tokens exist in `oauth_tokens`. Codex device-code onboarding dual-writes to DB + `auth.json`. Disconnect clears DB rows. Requires intellect-agent PR-A4.
+
+- **Auth Services YAML migration banner (PR-W3)** — Settings → Auth Services shows a warning when `members.oauth.providers` is still defined in `config.yaml`, with the `intellect oauth migrate-from-config --write-config` command. `GET /api/oauth/providers` includes a `yaml_migration` object for the panel.
+
+- **Member online status parity** — WebUI login/logout now mirrors intellect-agent `member_sessions` rows in `state.db` (platform `webui`), refreshes presence on authenticated requests, and exposes `online_status` / `last_active_at` on `GET /api/members`.
+
+- **Scoped RBAC checks** — Members/teams/projects mutations and capability flags use scoped `authorize(store=, actor_member_id=, resource=)` so `members.rbac.version: 2` custom roles apply consistently in the WebUI.
+
 - **Upstream merge conflict resolution** — Resolved partial-patch fallout: dynamic CSP via `_build_csp_report_only_policy()`, session-bound CSRF in `index.html`, `handle_put`, `/api/settings` `requested_passwordless` NameError (500 on save), profile-scoped `SessionDB`, auxiliary-models UI in `panels.js`, and journal recovery marker constants in `api/models.py`.
 
 - **Upstream hermes-webui v0.51.85–v0.51.145 merge** — Ported 61 releases of single-user upstream fixes and features (2026-05-17 through 2026-05-26) with `HERMES_*` env vars renamed to `INTELLECT_*` where applicable. Highlights: session-bound CSRF tokens (`X-Intellect-CSRF-Token`), optional passkey auth (`INTELLECT_WEBUI_PASSKEY`), `workspace://` chat links, cron delivery-platform picker (`GET /api/crons/delivery-options`), terminal spawn supervisor hardening, profile-scoped `SessionDB` for streaming, merged `fallback_providers` + `fallback_model` chain, WebUI prefill script/file parity, CLI session source sidebar tab, workspace Git panel, notes drawer, PWA swipe, image lightbox navigation, `renderMessages()` perf cache, and dozens of streaming/session-index/compression fixes. Intellect-only member/team session isolation and `/login` + `/register` flows are preserved.

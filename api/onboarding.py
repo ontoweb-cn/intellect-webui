@@ -685,6 +685,40 @@ def _provider_oauth_authenticated(provider: str, intellect_home: "Path") -> bool
         return False
 
     try:
+        db_path = intellect_home / "state.db"
+        if db_path.exists():
+            from agent.membership import MembershipDB  # type: ignore[import-not-found]
+            from agent.oauth.model_tokens import provider_has_db_token  # type: ignore[import-not-found]
+            from agent.oauth.pool_storage import read_pool_entries  # type: ignore[import-not-found]
+
+            db = MembershipDB(db_path=db_path)
+            try:
+                if provider_has_db_token(db, provider):
+                    return True
+                for entry in read_pool_entries(db, provider):
+                    if _oauth_payload_has_token(entry):
+                        return True
+                    if (
+                        provider == "anthropic"
+                        and isinstance(entry, dict)
+                        and entry.get("auth_type") == "oauth"
+                        and entry.get("source") == "claude_code_linked"
+                    ):
+                        return True
+            finally:
+                db.close()
+    except Exception:
+        pass
+
+    try:
+        from agent.oauth.runtime_settings import should_read_auth_json  # type: ignore[import-not-found]
+
+        if not should_read_auth_json():
+            return False
+    except Exception:
+        pass
+
+    try:
         import json as _j
 
         auth_path = intellect_home / "auth.json"

@@ -1,6 +1,7 @@
 /** Settings → OAuth Providers panel — manage login, model, and server OAuth providers. */
 
 var _memberOAuthProvidersCache = null;
+var _oauthYamlMigration = null;
 var _oauthPanelActiveTab = 'login';
 
 var OAUTH_FLOW_FIELDS = {
@@ -73,6 +74,9 @@ function _getProviderLogo(p) {
 }
 
 function _getConfigStatus(p) {
+  if (p.has_token) {
+    return { ok: true, label: (t('oauth_status_authenticated') || 'Authenticated'), cls: 'oauth-connected' };
+  }
   // Check if the provider has minimum required configuration
   var flow = p.auth_flow || 'pkce_loopback';
   var hasClientId = !!(p.has_client_id);
@@ -102,11 +106,38 @@ async function fetchOAuthProviders() {
   try {
     var res = await api('/api/oauth/providers');
     _memberOAuthProvidersCache = (res && res.providers) ? res.providers : [];
+    _oauthYamlMigration = (res && res.yaml_migration) ? res.yaml_migration : null;
     return _memberOAuthProvidersCache;
   } catch (e) {
     _memberOAuthProvidersCache = [];
+    _oauthYamlMigration = null;
     return [];
   }
+}
+
+function _oauthYamlMigrationBannerHTML() {
+  var m = _oauthYamlMigration;
+  if (!m || !m.deprecated) return '';
+  var count = m.yaml_provider_count || 0;
+  var title = t('oauth_yaml_migration_title') || 'Legacy config.yaml OAuth providers';
+  var bodyTpl = t('oauth_yaml_migration_body') || (
+    '{count} provider(s) are still defined under members.oauth.providers in config.yaml. '
+    + 'Provider settings now live in state.db (this panel). Migrate once on the server:'
+  );
+  var body = bodyTpl.replace(/\{count\}/g, String(count));
+  var cmd = m.cli_command || 'intellect oauth migrate-from-config --write-config';
+  var markerNote = '';
+  if (m.migration_marker) {
+    markerNote = '<div style="margin-top:6px;font-size:11px;opacity:.85">'
+      + esc(t('oauth_yaml_migration_marker_note') || 'A prior migration ran; clear the YAML list when ready.')
+      + '</div>';
+  }
+  return '<div class="teams-banner oauth-migration-banner" role="status">'
+    + '<strong>' + esc(title) + '</strong>'
+    + '<div style="margin-top:6px;line-height:1.45">' + esc(body) + '</div>'
+    + '<code style="display:block;margin-top:8px;font-size:11px;word-break:break-all">' + esc(cmd) + '</code>'
+    + markerNote
+    + '</div>';
 }
 
 function loadOAuthProvidersPanel() {
@@ -124,8 +155,10 @@ function renderOAuthProvidersPanel() {
 
   var allProviders = _memberOAuthProvidersCache || [];
 
+  var html = _oauthYamlMigrationBannerHTML();
+
   // Tab bar
-  var html = '<div class="oauth-tabs" style="display:flex;gap:4px;margin-bottom:12px;border-bottom:1px solid var(--border2);padding-bottom:0">';
+  html += '<div class="oauth-tabs" style="display:flex;gap:4px;margin-bottom:12px;border-bottom:1px solid var(--border2);padding-bottom:0">';
   var tabs = [
     { key: 'login',  label: t('oauth_tab_login')  || 'Login Auth' },
     { key: 'model',  label: t('oauth_tab_model')  || 'Model Auth' },

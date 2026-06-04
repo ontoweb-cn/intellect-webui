@@ -949,14 +949,16 @@ def test_reload_recovery_persists_durable_inflight_state(cleanup_test_sessions):
 # ── R18: OAuth onboarding must recognize credential_pool-only auth ───────────
 
 def test_provider_oauth_authenticated_accepts_credential_pool_entries(
-    cleanup_test_sessions, tmp_path
+    cleanup_test_sessions, tmp_path, monkeypatch
 ):
-    """R18a: pool-only OAuth auth.json should count as authenticated.
+    """R18a: pool OAuth in state.db should count as authenticated (A10)."""
+    monkeypatch.setenv("INTELLECT_HOME", str(tmp_path))
+    from intellect_state import SessionDB
 
-    Intellect runtime resolves Codex credentials from credential_pool; onboarding
-    must not insist on stale or duplicated providers[provider_id] entries.
-    """
-    _make_auth_json_with_credential_pool(
+    SessionDB(tmp_path / "state.db")
+    from agent.oauth.pool_storage import try_write_pool_entries  # type: ignore[import-not-found]
+
+    try_write_pool_entries(
         "openai-codex",
         [
             {
@@ -964,12 +966,11 @@ def test_provider_oauth_authenticated_accepts_credential_pool_entries(
                 "label": "device_code",
                 "source": "device_code",
                 "auth_type": "oauth",
-                "access_token": "***",
-                "refresh_token": "***",
+                "access_token": "access-token",
+                "refresh_token": "refresh-token",
                 "base_url": "https://chatgpt.com/backend-api/codex",
             }
         ],
-        tmp_path,
     )
 
     from api.onboarding import _provider_oauth_authenticated
@@ -978,9 +979,16 @@ def test_provider_oauth_authenticated_accepts_credential_pool_entries(
 
 
 def test_provider_oauth_authenticated_rejects_flag_only_credential_pool_entries(
-    cleanup_test_sessions, tmp_path
+    cleanup_test_sessions, tmp_path, monkeypatch
 ):
     """R18a2: metadata flags alone must not count as usable OAuth auth."""
+    monkeypatch.setenv("INTELLECT_OAUTH_READ_AUTH_JSON", "1")
+    try:
+        from agent.oauth.runtime_settings import get_oauth_runtime_settings
+
+        get_oauth_runtime_settings.cache_clear()
+    except ImportError:
+        pass
     _make_auth_json_with_credential_pool(
         "openai-codex",
         [

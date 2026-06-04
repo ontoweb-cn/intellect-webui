@@ -25,6 +25,25 @@ REPO = pathlib.Path(__file__).parent.parent
 from tests._pytest_port import BASE
 
 
+@pytest.fixture(autouse=True)
+def _allow_auth_json_oauth_reads(monkeypatch):
+    """These tests assert legacy auth.json OAuth layout (pre-A10 file reads)."""
+    monkeypatch.setenv("INTELLECT_OAUTH_READ_AUTH_JSON", "1")
+    try:
+        from agent.oauth.runtime_settings import get_oauth_runtime_settings
+
+        get_oauth_runtime_settings.cache_clear()
+    except ImportError:
+        pass
+    yield
+    try:
+        from agent.oauth.runtime_settings import get_oauth_runtime_settings
+
+        get_oauth_runtime_settings.cache_clear()
+    except ImportError:
+        pass
+
+
 # ── Helpers ──────────────────────────────────────────────────────────────────
 
 def _make_auth_json(provider_id: str, tokens: dict, tmp_dir: pathlib.Path) -> pathlib.Path:

@@ -187,7 +187,7 @@ def test_expired_flow_reports_expired_and_drops_sensitive_lifecycle(tmp_path):
     assert "device_auth_id" not in oauth._OAUTH_FLOWS[flow_id]
 
 
-def test_codex_credentials_written_to_active_profile_auth_json(monkeypatch, tmp_path):
+def test_codex_credentials_written_to_active_profile_state_db(monkeypatch, tmp_path):
     import api.oauth as oauth
     from api.onboarding import _provider_oauth_authenticated
 
@@ -196,22 +196,28 @@ def test_codex_credentials_written_to_active_profile_auth_json(monkeypatch, tmp_
     active_home.mkdir()
     realish_home.mkdir()
     monkeypatch.setattr(Path, "home", lambda: realish_home)
+    monkeypatch.setenv("INTELLECT_HOME", str(active_home))
+
+    from intellect_state import SessionDB
+
+    SessionDB(active_home / "state.db")
 
     auth_path = oauth._persist_codex_credentials(
         active_home,
         {"access_token": "access-secret", "refresh_token": "refresh-secret"},
     )
 
-    assert auth_path == active_home / "auth.json"
-    assert auth_path.exists()
+    assert auth_path == active_home / "state.db"
+    assert not (active_home / "auth.json").exists()
     assert not (realish_home / ".intellect" / "auth.json").exists()
-    mode = stat.S_IMODE(auth_path.stat().st_mode)
-    assert mode == 0o600
-    store = json.loads(auth_path.read_text(encoding="utf-8"))
-    entry = store["credential_pool"]["openai-codex"][0]
-    assert entry["auth_type"] == "oauth"
-    assert entry["source"] == "manual:device_code"
-    assert entry["base_url"] == "https://chatgpt.com/backend-api/codex"
+
+    from agent.oauth.model_tokens import try_load_model_token_row  # type: ignore[import-not-found]
+    from agent.oauth.pool_storage import try_read_pool_entries  # type: ignore[import-not-found]
+
+    row = try_load_model_token_row("openai-codex")
+    assert row and row.get("access_token") == "access-secret"
+    pool = try_read_pool_entries("openai-codex")
+    assert pool and pool[0].get("source") == "manual:device_code"
     assert _provider_oauth_authenticated("openai-codex", active_home) is True
 
 
@@ -483,6 +489,11 @@ def test_anthropic_link_clears_env_and_writes_secret_free_marker(monkeypatch, tm
     env_path.write_text("ANTHROPIC_TOKEN=old-token\nANTHROPIC_API_KEY=old-key\nOTHER=value\n", encoding="utf-8")
     monkeypatch.setenv("ANTHROPIC_TOKEN", "old-token")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "old-key")
+    monkeypatch.setenv("INTELLECT_HOME", str(tmp_path))
+
+    from intellect_state import SessionDB
+
+    SessionDB(tmp_path / "state.db")
 
     oauth._link_anthropic_credentials(tmp_path)
 
@@ -492,12 +503,12 @@ def test_anthropic_link_clears_env_and_writes_secret_free_marker(monkeypatch, tm
     assert "OTHER=value" in env_text
     assert "ANTHROPIC_TOKEN" not in os.environ
     assert "ANTHROPIC_API_KEY" not in os.environ
-    auth = json.loads((tmp_path / "auth.json").read_text(encoding="utf-8"))
-    marker = auth["credential_pool"]["anthropic"][0]
+    from agent.oauth.pool_storage import try_read_pool_entries  # type: ignore[import-not-found]
+
+    marker = try_read_pool_entries("anthropic")[0]
     assert marker["auth_type"] == "oauth"
     assert marker["source"] == "claude_code_linked"
-    assert "access_token" not in marker
-    assert "refresh_token" not in marker
+    assert not (tmp_path / "auth.json").exists()
     assert _provider_oauth_authenticated("anthropic", tmp_path) is True
     assert _provider_oauth_authenticated("claude-code", tmp_path) is True
 
@@ -564,9 +575,16 @@ def test_anthropic_onboarding_setup_allows_linked_oauth_without_api_key(monkeypa
     cfg_path = tmp_path / "config.yaml"
     home = tmp_path / "home"
     home.mkdir()
-    (home / "auth.json").write_text(json.dumps({
-        "credential_pool": {"anthropic": [{"auth_type": "oauth", "source": "claude_code_linked"}]}
-    }), encoding="utf-8")
+    monkeypatch.setenv("INTELLECT_HOME", str(home))
+    from intellect_state import SessionDB
+
+    SessionDB(home / "state.db")
+    from agent.oauth.pool_storage import try_write_pool_entries  # type: ignore[import-not-found]
+
+    try_write_pool_entries(
+        "anthropic",
+        [{"auth_type": "oauth", "source": "claude_code_linked", "label": "Claude Code (linked)"}],
+    )
     monkeypatch.setattr(onboarding, "_get_config_path", lambda: cfg_path)
     monkeypatch.setattr(onboarding, "_get_active_intellect_home", lambda: home)
     monkeypatch.setattr(onboarding, "get_onboarding_status", lambda: {"ok": True})

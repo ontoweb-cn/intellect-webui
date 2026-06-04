@@ -26,9 +26,10 @@
 
 | 计划文档 | 内容 | 状态 |
 |----------|------|:---:|
+| `oauth-db-only-migration-pr-plan.md` | OAuth 只配 DB + 内置目录（企微/钉钉/飞书）+ `intellect setup` 种子 — **WebUI stub** | 📋 待实施 |
 | `sidebar-avatar-slow-fix.md` | Sidebar + Avatar 更新慢修复 + 团队/项目管理员 | 🔄 4 项优化已完成，管理员功能待开发 |
 | `webui-agent-gap-analysis.md` | intellect-webui ↔ agent 协议差异分析 | ⏳ 待推进 |
-| `session-member-isolation-plan.md` | 多用户会话隔离加固（A–E 阶段） | ⏳ 待开发 |
+| `session-member-isolation-plan.md` | 多用户会话隔离加固（A–E 阶段） | ⏳ 待实施 |
 
 ## 已完成的功能清单
 
