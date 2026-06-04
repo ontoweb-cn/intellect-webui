@@ -85,7 +85,13 @@
   }
 
   function buildIconNode(provider) {
-    var name = provider.display_name || provider.id || 'OAuth';
+    if (provider && provider.logo_svg) {
+      var dbWrap = document.createElement('span');
+      dbWrap.className = 'oauth-provider-icon oauth-provider-icon--db';
+      dbWrap.setAttribute('aria-hidden', 'true');
+      dbWrap.innerHTML = provider.logo_svg;
+      return { node: dbWrap, bg: '#fff' };
+    }
     if (provider.icon_url) {
       var img = document.createElement('img');
       img.className = 'oauth-provider-img';

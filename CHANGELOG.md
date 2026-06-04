@@ -4,6 +4,10 @@
 
 ### Added
 
+- **Member OAuth login icons** — Login/register provider grid prefers `logo_svg` from the members OAuth API before built-in SVG fallbacks.
+
+- **Member session DB parity tests** — `tests/test_member_db_session_sync.py` covers WebUI cookie helpers writing `member_sessions` in `state.db`.
+
 - **auth.json deprecation (PR-A10 / W7)** — Default runtime OAuth uses `state.db` only (`oauth_tokens` / `oauth_pool_entries`); `auth.json` reads/writes require `INTELLECT_OAUTH_READ_AUTH_JSON=1` / `INTELLECT_OAUTH_WRITE_AUTH_JSON=1` or `oauth.read_auth_json_fallback` / `oauth.write_auth_json` in config. Anthropic Claude Code link markers persist to the pool without secrets.
 
 - **auth.json deprecation (PR-A8 / W7)** — Anthropic onboarding link and `_provider_oauth_authenticated` consult `state.db` (`oauth_tokens` / pool) when `auth.json` is absent; requires intellect-agent A8.
