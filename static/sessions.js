@@ -2392,6 +2392,14 @@ function _currentActorMemberId(){
   }catch(_){return '';}
 }
 
+/** True once /api/members/status has been applied (multi-user boot complete). */
+function _memberActorContextResolved(){
+  try{
+    return !!(typeof _memberStatusCache!=='undefined'&&_memberStatusCache
+      &&typeof _memberStatusCache.enabled==='boolean');
+  }catch(_){return false;}
+}
+
 function _sessionVisibleInServerSidebar(sid){
   if(!sid||!Array.isArray(_allSessions)) return false;
   return _allSessions.some(s=>s&&s.session_id===sid);
@@ -2403,7 +2411,9 @@ function _sessionOwnedByCurrentActor(session){
   // Sidebar rows already passed server member scope; trust that list.
   if(sid&&_sessionVisibleInServerSidebar(sid)) return true;
   const actor=_currentActorMemberId();
-  // Actor not resolved yet (boot race) — server already authorized GET /api/session.
+  // After status is loaded, hide rows until actor is known (fail-closed).
+  if(_memberActorContextResolved()&&!actor) return false;
+  // Boot race before first /api/members/status — server list is already scoped.
   if(!actor) return true;
   const owner=String(session.member_id||'').trim();
   // Missing owner on payload: do not reject; server visibility already enforced.
