@@ -691,18 +691,85 @@ def _member_is_project_admin_on_any(store, member_id: str) -> bool:
     return row is not None
 
 
+def _resolve_bound_project_id(
+    handler,
+    parsed,
+    *,
+    member_id: str | None,
+    team_id: str | None,
+    config: dict,
+    store,
+) -> str | None:
+    """Cookie/header project, then agent 8-step resolution (single-project auto-select, etc.)."""
+    from agent.membership import is_projects_enabled
+    from agent.runtime_context import resolve_project_id as agent_resolve_project_id
+
+    if not member_id or not is_projects_enabled(config):
+        return None
+    pid = resolve_project_id(handler, parsed, member_id=member_id)
+    if pid:
+        return pid
+    headers = {k: v for k, v in handler.headers.items()}
+    return agent_resolve_project_id(
+        config=config,
+        member_id=member_id,
+        team_id=team_id,
+        headers=headers,
+        db=store,
+    )
+
+
+def build_runtime_context(
+    *,
+    member_id: str | None,
+    team_id: str | None = None,
+    project_id: str | None = None,
+    config: dict | None = None,
+    platform: str = "webui",
+) -> Any:
+    """Build a full RuntimeContext (cwd + project workspace) for WebUI agent runs."""
+    from agent.runtime_context import (
+        RuntimeContext,
+        resolve_effective_member_id,
+        resolve_project_workspace,
+        resolve_terminal_cwd,
+    )
+
+    if not member_id:
+        return None
+    config = config or _load_config()
+    member_resolved = resolve_effective_member_id(
+        config=config, explicit_member_id=member_id,
+    )
+    base = RuntimeContext(
+        member_id=member_resolved,
+        team_id=team_id,
+        project_id=project_id,
+        platform=platform,
+    )
+    pws = resolve_project_workspace(project_id, config) if project_id else None
+    return RuntimeContext(
+        member_id=member_resolved,
+        team_id=team_id,
+        project_id=project_id,
+        platform=platform,
+        terminal_cwd=resolve_terminal_cwd(base, config=config),
+        project_workspace=pws,
+    )
+
+
 def bind_request_member_context(handler, parsed) -> None:
-    """Resolve member/team for this HTTP request (thread-local)."""
+    """Resolve member/team/project for this HTTP request (thread-local)."""
     _tls.member_id = None
     _tls.team_id = None
+    _tls.project_id = None
     _tls.runtime_context = None
     _tls.session_scope = None
     if not agent_membership_available():
         return
     try:
-        from agent.membership import is_members_enabled, is_teams_enabled
+        from agent.membership import is_members_enabled, is_projects_enabled, is_teams_enabled
         from agent.members_team import TeamRequiredError, resolve_member_team_id
-        from agent.runtime_context import RuntimeContext, resolve_effective_member_id
     except ImportError:
         return
 
@@ -711,38 +778,36 @@ def bind_request_member_context(handler, parsed) -> None:
         return
     mid = resolve_member_id(handler, parsed)
     tid = resolve_team_id(handler, parsed, member_id=mid) if mid else None
-    if tid is None and mid and is_teams_enabled(config):
-        store = _store()
-        try:
-            tid = resolve_member_team_id(mid, config, store=store, for_dashboard=True)
-        except TeamRequiredError:
-            tid = None
-        finally:
-            store.close()
-    member_resolved = resolve_effective_member_id(config=config, explicit_member_id=mid) if mid else None
-    ctx = RuntimeContext(member_id=member_resolved, team_id=tid)
-    _tls.member_id = mid
-    _tls.team_id = tid
-    _tls.runtime_context = ctx
+    store = _store()
     try:
-        from agent.membership import is_members_enabled
-        from agent.session_visibility import SessionListScope, resolve_session_list_scope
-
-        if is_members_enabled(config):
-            store = _store()
+        if tid is None and mid and is_teams_enabled(config):
             try:
-                _tls.session_scope = resolve_session_list_scope(
-                    config=config,
-                    store=store,
-                    actor_member_id=mid,
-                    active_team_id=tid,
-                )
-            finally:
-                store.close()
-        else:
-            _tls.session_scope = SessionListScope(unrestricted=True)
-    except ImportError:
-        pass
+                tid = resolve_member_team_id(mid, config, store=store, for_dashboard=True)
+            except TeamRequiredError:
+                tid = None
+        pid = None
+        if mid and is_projects_enabled(config):
+            pid = _resolve_bound_project_id(
+                handler, parsed, member_id=mid, team_id=tid, config=config, store=store,
+            )
+        ctx = build_runtime_context(member_id=mid, team_id=tid, project_id=pid, config=config)
+        _tls.member_id = mid
+        _tls.team_id = tid
+        _tls.project_id = pid
+        _tls.runtime_context = ctx
+        try:
+            from agent.session_visibility import SessionListScope, resolve_session_list_scope
+
+            _tls.session_scope = resolve_session_list_scope(
+                config=config,
+                store=store,
+                actor_member_id=mid,
+                active_team_id=tid,
+            )
+        except ImportError:
+            pass
+    finally:
+        store.close()
 
 
 def get_request_session_scope():
@@ -757,6 +822,7 @@ def bind_worker_session_scope(scope) -> None:
 def clear_request_member_context() -> None:
     _tls.member_id = None
     _tls.team_id = None
+    _tls.project_id = None
     _tls.runtime_context = None
     _tls.session_scope = None
 
@@ -765,12 +831,21 @@ def get_bound_runtime_context():
     return getattr(_tls, "runtime_context", None)
 
 
+def apply_runtime_context_to_agent(agent, ctx=None) -> None:
+    """Attach resolved member/team/project context to an AIAgent instance."""
+    if ctx is None:
+        ctx = get_bound_runtime_context()
+    if ctx and getattr(ctx, "member_id", None):
+        agent.runtime_context = ctx
+
+
 def push_member_runtime_env() -> dict[str, Optional[str]]:
-    """Apply INTELLECT_MEMBER_ID/TEAM for agent runs; returns prior env snapshot."""
+    """Apply INTELLECT_MEMBER_ID/TEAM/PROJECT for agent runs; returns prior env snapshot."""
     ctx = get_bound_runtime_context()
     old = {
         "INTELLECT_MEMBER_ID": os.environ.get("INTELLECT_MEMBER_ID"),
         "INTELLECT_TEAM": os.environ.get("INTELLECT_TEAM"),
+        "INTELLECT_PROJECT": os.environ.get("INTELLECT_PROJECT"),
     }
     if not ctx or not ctx.member_id:
         return old
@@ -779,6 +854,10 @@ def push_member_runtime_env() -> dict[str, Optional[str]]:
         os.environ["INTELLECT_TEAM"] = str(ctx.team_id)
     else:
         os.environ.pop("INTELLECT_TEAM", None)
+    if ctx.project_id:
+        os.environ["INTELLECT_PROJECT"] = str(ctx.project_id)
+    else:
+        os.environ.pop("INTELLECT_PROJECT", None)
     return old
 
 
@@ -1486,6 +1565,10 @@ def handle_get(handler, parsed) -> bool:
 
     if path.startswith("/api/member-projects/") and path.count("/") >= 3:
         parts = path.strip("/").split("/")
+        if len(parts) == 4 and parts[0] == "api" and parts[1] == "member-projects" and parts[3] == "soul":
+            return _require_actor(
+                handler, parsed, lambda h, p, a: _get_project_soul(h, p, a, parts[2])
+            )
         if len(parts) == 3 and parts[0] == "api" and parts[1] == "member-projects":
             return _require_actor(
                 handler, parsed, lambda h, p, a: _get_project_detail(h, p, a, parts[2])
@@ -1576,6 +1659,22 @@ def handle_post(handler, parsed) -> bool:
         if len(parts) == 4 and parts[3] == "archive":
             return _require_actor(
                 handler, parsed, lambda h, p, a: _post_project_archive(h, p, a, parts[2])
+            )
+        if len(parts) == 4 and parts[3] == "admin":
+            return _require_actor(
+                handler, parsed, lambda h, p, a: _post_project_admin(h, p, a, parts[2], body)
+            )
+        if len(parts) == 4 and parts[3] == "link-team":
+            return _require_actor(
+                handler, parsed, lambda h, p, a: _post_project_link_team(h, p, a, parts[2], body)
+            )
+        if len(parts) == 4 and parts[3] == "unlink-team":
+            return _require_actor(
+                handler, parsed, lambda h, p, a: _post_project_unlink_team(h, p, a, parts[2], body)
+            )
+        if len(parts) == 4 and parts[3] == "soul":
+            return _require_actor(
+                handler, parsed, lambda h, p, a: _post_project_soul(h, p, a, parts[2], body)
             )
 
     if path.startswith("/api/teams/"):
@@ -3217,5 +3316,152 @@ def _post_project_archive(handler, parsed, actor: str, project_id: str) -> None:
         json_response(handler, {"ok": True, "project_id": pid})
     except ValueError as exc:
         bad(handler, str(exc))
+    finally:
+        store.close()
+
+
+def _post_project_admin(handler, parsed, actor: str, project_id: str, body: dict[str, Any]) -> None:
+    from agent.membership import Action, Resource, authorize, validate_project_id
+
+    pid = validate_project_id(project_id)
+    store = _store()
+    target = _resolve_member_target(store, str(body.get("member_id") or ""))
+    if not target:
+        bad(handler, "member_id required", status=400)
+        return
+    op = str(body.get("action") or "add").strip().lower()
+    promote = op in {"add", "promote"}
+    try:
+        if not authorize(
+            store=store,
+            actor_member_id=actor,
+            action=Action.PROJECT_MANAGE,
+            resource=Resource.for_scope("project", pid),
+        ) and not authorize(
+            store=store,
+            actor_member_id=actor,
+            action=Action.PROJECT_APPROVE_JOIN,
+            resource=Resource.for_scope("project", pid),
+        ):
+            bad(handler, "Project admin required", status=403)
+            return
+        actor_row = store.get_member(actor)
+        actor_role = str(actor_row.get("role") or "member") if actor_row else "member"
+        store.set_project_admin(
+            pid, target, promote=promote, actor_role=actor_role, actor_member_id=actor,
+        )
+        role = "project_admin" if promote else "member"
+        json_response(handler, {"ok": True, "member_id": target, "role": role})
+    except ValueError as exc:
+        bad(handler, str(exc))
+    finally:
+        store.close()
+
+
+def _get_project_soul(handler, parsed, actor: str, project_id: str) -> None:
+    from agent.membership import is_projects_enabled, validate_project_id
+    from agent.project_env import read_project_soul
+    from agent.projects import get_project_dir
+
+    config = _load_config()
+    if not is_projects_enabled(config):
+        bad(handler, "Projects feature is disabled", status=404)
+        return
+    pid = validate_project_id(project_id)
+    store = _store()
+    try:
+        m = store.get_project_membership(pid, actor)
+        if not m or m.get("status") != "active":
+            bad(handler, "Not a member of this project", status=403)
+            return
+        path = get_project_dir(pid, config) / "SOUL.md"
+        text = read_project_soul(pid, config) or ""
+        json_response(handler, {"project_id": pid, "path": str(path), "content": text})
+    finally:
+        store.close()
+
+
+def _post_project_soul(handler, parsed, actor: str, project_id: str, body: dict[str, Any]) -> None:
+    from agent.membership import Action, Resource, authorize, is_projects_enabled, validate_project_id
+    from agent.project_env import write_project_soul
+
+    config = _load_config()
+    if not is_projects_enabled(config):
+        bad(handler, "Projects feature is disabled", status=404)
+        return
+    pid = validate_project_id(project_id)
+    content = str(body.get("content") or "")
+    store = _store()
+    try:
+        if not authorize(
+            store=store,
+            actor_member_id=actor,
+            action=Action.PROJECT_MANAGE,
+            resource=Resource.for_scope("project", pid),
+        ):
+            bad(handler, "Project admin required", status=403)
+            return
+        write_project_soul(pid, content, config=config)
+        json_response(handler, {"ok": True, "project_id": pid})
+    finally:
+        store.close()
+
+
+def _post_project_link_team(handler, parsed, actor: str, project_id: str, body: dict[str, Any]) -> None:
+    from agent.membership import Action, Resource, authorize, is_projects_enabled, validate_project_id, validate_team_id
+
+    config = _load_config()
+    if not is_projects_enabled(config):
+        bad(handler, "Projects feature is disabled", status=404)
+        return
+    pid = validate_project_id(project_id)
+    team_slug = validate_team_id(str(body.get("team_id") or ""))
+    store = _store()
+    try:
+        if not authorize(
+            store=store,
+            actor_member_id=actor,
+            action=Action.PROJECT_MANAGE,
+            resource=Resource.for_scope("project", pid),
+        ):
+            bad(handler, "Project admin required", status=403)
+            return
+        project = store.get_project_by_ref(pid)
+        team = store.get_team_by_ref(team_slug)
+        if not project or not team:
+            bad(handler, "Project or team not found", status=404)
+            return
+        store.link_project_team(project["id"], team["id"])
+        json_response(handler, {"ok": True, "project_id": pid, "team_id": team_slug})
+    finally:
+        store.close()
+
+
+def _post_project_unlink_team(handler, parsed, actor: str, project_id: str, body: dict[str, Any]) -> None:
+    from agent.membership import Action, Resource, authorize, is_projects_enabled, validate_project_id, validate_team_id
+
+    config = _load_config()
+    if not is_projects_enabled(config):
+        bad(handler, "Projects feature is disabled", status=404)
+        return
+    pid = validate_project_id(project_id)
+    team_slug = validate_team_id(str(body.get("team_id") or ""))
+    store = _store()
+    try:
+        if not authorize(
+            store=store,
+            actor_member_id=actor,
+            action=Action.PROJECT_MANAGE,
+            resource=Resource.for_scope("project", pid),
+        ):
+            bad(handler, "Project admin required", status=403)
+            return
+        project = store.get_project_by_ref(pid)
+        team = store.get_team_by_ref(team_slug)
+        if not project or not team:
+            bad(handler, "Project or team not found", status=404)
+            return
+        store.unlink_project_team(project["id"], team["id"])
+        json_response(handler, {"ok": True, "project_id": pid, "team_id": team_slug})
     finally:
         store.close()

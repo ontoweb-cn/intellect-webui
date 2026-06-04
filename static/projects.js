@@ -359,7 +359,7 @@ async function renderProjectsPaneApprovals(pane) {
 
 async function projectsUseProject(projectId) {
     if (typeof setActiveProject === 'function') {
-        await setActiveProject(projectId, { silent: true });
+        await setActiveProject(projectId, { silent: false });
     }
     if (typeof showToast === 'function') {
         showToast(t('projects_active_set') || 'Active project updated');

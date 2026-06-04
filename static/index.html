@@ -176,6 +176,10 @@
         <div class="user-profile-section-title" data-i18n="profile_section_teams">Teams</div>
         <div class="user-profile-team-list" id="userProfileTeamList"></div>
       </div>
+      <div class="user-profile-section" id="userProfileProjectsSection" hidden>
+        <div class="user-profile-section-title" data-i18n="profile_section_projects">Projects</div>
+        <div class="user-profile-team-list" id="userProfileProjectList"></div>
+      </div>
       <div class="user-profile-actions">
         <button type="button" class="user-profile-action user-profile-action--warn" id="userProfileDisableAuth" hidden data-i18n="disable_auth">Disable auth</button>
         <button type="button" class="user-profile-action user-profile-action--danger" id="userProfileSignOut" hidden data-i18n="sign_out">Sign out</button>
@@ -184,6 +188,7 @@
   </div>
 </header>
 <div class="member-team-banner" id="memberTeamBanner" hidden data-i18n="member_team_banner">Select an active team to continue.</div>
+<div class="member-team-banner" id="memberProjectBanner" hidden data-i18n="member_project_banner">Select an active project to continue.</div>
 <div class="layout">
   <nav class="rail" aria-label="Primary navigation">
     <button class="rail-btn nav-tab active has-tooltip" data-panel="chat" onclick="switchPanel('chat',{fromRailClick:true})" data-tooltip="Chat" data-i18n-title="tab_chat" aria-label="Chat"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></button>

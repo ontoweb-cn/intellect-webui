@@ -59,6 +59,64 @@ def test_create_join_approve_project_flow(members_scope_home, test_server, base_
     assert row.get("status") == "active"
 
 
+def test_active_project_cookie_and_status(members_scope_home, test_server, base_url):
+    owner_cookie, _ = _member_session(base_url, "alice")
+    _request_json(
+        base_url,
+        "POST",
+        "/api/member-projects",
+        {"project_id": "active-cookie", "display_name": "Active Cookie"},
+        headers={"Cookie": owner_cookie},
+    )
+    out, st, headers = _request_json(
+        base_url,
+        "POST",
+        "/api/members/active-project",
+        {"project_id": "active-cookie"},
+        headers={"Cookie": owner_cookie},
+    )
+    assert st == 200, out
+    set_cookie = headers.get("Set-Cookie") or headers.get("set-cookie") or ""
+    assert "intellect_member_project=active-cookie" in set_cookie.replace(" ", "")
+
+    status, st, _ = _request_json(
+        base_url,
+        "GET",
+        "/api/members/status",
+        headers={"Cookie": owner_cookie + "; intellect_member_project=active-cookie"},
+    )
+    assert st == 200, status
+    assert status.get("active_project_id") == "active-cookie"
+
+
+def test_project_soul_roundtrip(members_scope_home, test_server, base_url):
+    owner_cookie, _ = _member_session(base_url, "alice")
+    _request_json(
+        base_url,
+        "POST",
+        "/api/member-projects",
+        {"project_id": "soul-proj", "display_name": "Soul"},
+        headers={"Cookie": owner_cookie},
+    )
+    body = "# Project soul\n"
+    out, st, _ = _request_json(
+        base_url,
+        "POST",
+        "/api/member-projects/soul-proj/soul",
+        {"content": body},
+        headers={"Cookie": owner_cookie},
+    )
+    assert st == 200, out
+    got, st, _ = _request_json(
+        base_url,
+        "GET",
+        "/api/member-projects/soul-proj/soul",
+        headers={"Cookie": owner_cookie},
+    )
+    assert st == 200, got
+    assert got.get("content") == body
+
+
 def test_project_approve_action_exists():
     from agent.membership import Action
 

@@ -3446,6 +3446,8 @@ def _run_agent_streaming(
     model_provider=None,
     goal_related=False,
     member_id=None,
+    member_team_id=None,
+    member_project_id=None,
     session_scope=None,
 ):
     """Run agent in background thread, writing SSE events to STREAMS[stream_id].
@@ -3778,6 +3780,7 @@ def _run_agent_streaming(
         # block other concurrent sessions waiting on _ENV_LOCK (#2024).
         _prewarm_skill_tool_modules()
         _member_env_snapshot: dict[str, Optional[str]] = {}
+        _worker_rt_ctx = None
         # Still set process-level env as fallback for tools that bypass thread-local
         # Acquire lock only for the env mutation, then release before the agent runs.
         # The finally block re-acquires to restore — keeping critical sections short
@@ -3804,19 +3807,38 @@ def _run_agent_streaming(
                 _member_env_snapshot = {
                     "INTELLECT_MEMBER_ID": os.environ.get("INTELLECT_MEMBER_ID"),
                     "INTELLECT_TEAM": os.environ.get("INTELLECT_TEAM"),
+                    "INTELLECT_PROJECT": os.environ.get("INTELLECT_PROJECT"),
                 }
                 if member_id:
                     os.environ["INTELLECT_MEMBER_ID"] = str(member_id)
-                # Also try push_member_runtime_env for cases where the worker
-                # thread runs on the same thread (e.g. synchronous tests).
-                from api.members import get_bound_runtime_context
+                from api.members import (
+                    apply_runtime_context_to_agent,
+                    build_runtime_context,
+                    get_bound_runtime_context,
+                    push_member_runtime_env,
+                )
                 _ctx = get_bound_runtime_context()
+                if not _ctx and member_id:
+                    _ctx = build_runtime_context(
+                        member_id=member_id,
+                        team_id=member_team_id,
+                        project_id=member_project_id,
+                    )
                 if _ctx and _ctx.member_id:
                     os.environ["INTELLECT_MEMBER_ID"] = str(_ctx.member_id)
                     if _ctx.team_id:
                         os.environ["INTELLECT_TEAM"] = str(_ctx.team_id)
+                    else:
+                        os.environ.pop("INTELLECT_TEAM", None)
+                    if _ctx.project_id:
+                        os.environ["INTELLECT_PROJECT"] = str(_ctx.project_id)
+                    else:
+                        os.environ.pop("INTELLECT_PROJECT", None)
+                push_member_runtime_env()
+                _worker_rt_ctx = _ctx
             except Exception:
                 _member_env_snapshot = {}
+                _worker_rt_ctx = None
             if _profile_home:
                 os.environ['INTELLECT_HOME'] = _profile_home
                 # Patch module-level caches to match the active profile.
@@ -4499,6 +4521,11 @@ def _run_agent_streaming(
             # injectionFrequency: "first-turn" actually suppresses after turn 1.
             if ephemeral:
                 agent = _AIAgent(**_agent_kwargs)
+                try:
+                    from api.members import apply_runtime_context_to_agent
+                    apply_runtime_context_to_agent(agent, _worker_rt_ctx)
+                except Exception:
+                    logger.debug("apply_runtime_context_to_agent failed", exc_info=True)
                 logger.debug('[webui] Created ephemeral agent for session %s', session_id)
             else:
                 import hashlib as _hashlib
@@ -4534,6 +4561,8 @@ def _run_agent_streaming(
                     # field the cached agent silently retains the previous
                     # profile's SOUL.md (and any other profile-scoped context).
                     _profile_home or '',
+                    str(getattr(_worker_rt_ctx, "project_id", None) or ""),
+                    str(getattr(_worker_rt_ctx, "team_id", None) or ""),
                 ], sort_keys=True)
                 _agent_sig = _hashlib.sha256(_sig_blob.encode()).hexdigest()[:16]
 
@@ -4620,8 +4649,18 @@ def _run_agent_streaming(
                         agent._interrupted = False
                     if hasattr(agent, '_interrupt_message'):
                         agent._interrupt_message = None
+                    try:
+                        from api.members import apply_runtime_context_to_agent
+                        apply_runtime_context_to_agent(agent, _worker_rt_ctx)
+                    except Exception:
+                        logger.debug("apply_runtime_context_to_agent failed", exc_info=True)
                 else:
                     agent = _AIAgent(**_agent_kwargs)
+                    try:
+                        from api.members import apply_runtime_context_to_agent
+                        apply_runtime_context_to_agent(agent, _worker_rt_ctx)
+                    except Exception:
+                        logger.debug("apply_runtime_context_to_agent failed", exc_info=True)
                     # Register the new agent with the memory lifecycle so
                     # its commit_memory_session() can be found later.
                     try:

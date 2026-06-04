@@ -97,7 +97,7 @@
 | CSRF | 无（Bearer Token 天然防 CSRF） | SameSite=Lax Cookie + CSRF 豁免 |
 | 成员解析 | 从 Bearer token 解析 member_id | 4 步 Cookie/Header 解析链 |
 | 团队解析 | `X-Intellect-Team` header | Header → Cookie → agent library 回退 |
-| **项目解析** | `X-Intellect-Project` header | **不存在** ❌ |
+| **项目解析** | `X-Intellect-Project` header | **WebUI** — cookie/header + `RuntimeContext.project_id` ✅ |
 
 ### 2.2 API 端点对比
 
@@ -143,15 +143,11 @@ Agent 的 `team_memberships` 表只有 `role` 和 `joined_at`，没有 `status` 
 
 **当前状态**: WebUI 通过 agent library 操作 team membership 时，pending 状态可能存储在 webui 自有逻辑中，或通过其他方式标记（如不插入 `joined_at` 表示 pending）。需要验证。
 
-### 3.3 🟡 重要：Project 功能完全缺失
+### 3.3 🟡 重要：Members Project vs Session Project
 
-Agent 已实现完整的 Project 系统（Schema v15+, 23 个 CLI 命令, ProjectDB, RuntimeContext.project_id），但 webui 完全没有对应的：
-- `/api/projects` 端点
-- `X-Intellect-Project` header 处理
-- Project 选择器 UI
-- Project-scoped session 上下文
+Agent 已实现完整的 **members** Project 系统（Schema v15+, CLI, `RuntimeContext.project_id`）。WebUI 现已提供 **`/api/member-projects`**、活跃项目 Cookie/header、Projects 面板与账户菜单切换，并在聊天流中设置 `agent.runtime_context`。
 
-用户无法通过 WebUI 创建、加入、切换项目。
+**不要混淆：** 侧边栏 **`/api/projects`** 仍是 **session 分组**（`projects.json`），与 members `projects/<slug>/` 工作区无关。
 
 ### 3.4 🟡 重要：在线状态未同步
 
@@ -211,10 +207,7 @@ WebUI 不支持以下 agent schema 字段：
 
 | 任务 | 文件 | 说明 |
 |------|------|------|
-| 2.1 添加 `X-Intellect-Project` header | `api/members.py` | 在 `bind_request_member_context()` 中解析 project header |
-| 2.2 添加 Project API 端点 | `api/routes.py` + 新 `api/projects.py` | `GET/POST /api/projects`, join/approve, list |
-| 2.3 添加 Project 选择器 UI | `static/panels.js` | 在用户下拉菜单或侧边栏加 project 切换 |
-| 2.4 会话关联 project_id | `api/streaming.py`, agent session | chat 请求中传递 project context |
+| 2.1–2.4 Members projects parity | `api/members.py`, `static/projects.js`, `api/streaming.py` | **Done (Jun 2026)** — see `docs/plans/projects-webui-parity.md` |
 
 ### Phase 3 — 在线状态与 RBAC
 

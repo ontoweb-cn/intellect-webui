@@ -6,6 +6,8 @@ async function api(path,opts={}){
   if(!headers['Content-Type']&&!headers['content-type'])headers['Content-Type']='application/json';
   const teamId=typeof getWebuiActiveTeamId==='function'?getWebuiActiveTeamId():'';
   if(teamId&&!headers['X-Intellect-Team'])headers['X-Intellect-Team']=teamId;
+  const projectId=typeof getWebuiActiveProjectId==='function'?getWebuiActiveProjectId():'';
+  if(projectId&&!headers['X-Intellect-Project'])headers['X-Intellect-Project']=projectId;
   const fetchOpts={...opts,headers};
   // Retry up to 2 times on network errors (e.g. stale keep-alive after long idle).
   // Server errors (4xx/5xx) are NOT retried — only connection failures.

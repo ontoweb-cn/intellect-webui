@@ -47,6 +47,7 @@ function toggleUserProfileDropdown() {
     if (_userProfileDropdownOpen){
       void refreshUserProfileChrome();
       void refreshUserProfileTeams();
+      void refreshUserProfileProjects();
     }
 }
 
@@ -74,6 +75,71 @@ function updateMemberTeamBanner(status, teamsRes) {
         || (typeof getWebuiActiveTeamId === 'function' ? getWebuiActiveTeamId() : '');
     const need = status.requires_team_selection && !activeId;
     banner.hidden = !need;
+}
+
+function updateMemberProjectBanner(status, projectsRes) {
+    const banner = document.getElementById('memberProjectBanner');
+    if (!banner) return;
+    const projectsEnabled = status && status.projects_enabled;
+    if (!projectsEnabled || !status || !status.enabled) {
+        banner.hidden = true;
+        return;
+    }
+    const activeId = (projectsRes && projectsRes.active_project_id)
+        || (status && status.active_project_id)
+        || (typeof getWebuiActiveProjectId === 'function' ? getWebuiActiveProjectId() : '');
+    const need = status.requires_project_selection && !activeId;
+    banner.hidden = !need;
+}
+
+async function refreshUserProfileProjects() {
+    const section = document.getElementById('userProfileProjectsSection');
+    const list = document.getElementById('userProfileProjectList');
+    if (!section || !list) return;
+
+    const status = typeof fetchMembersStatus === 'function' ? await fetchMembersStatus() : null;
+    if (!status || !status.enabled || !status.projects_enabled || !status.actor_member_id) {
+        section.hidden = true;
+        list.innerHTML = '';
+        updateMemberProjectBanner(status, null);
+        return;
+    }
+
+    try {
+        const projectsRes = await api('/api/members/me/projects');
+        section.hidden = false;
+        updateMemberProjectBanner(status, projectsRes);
+        const projects = projectsRes.projects || [];
+        const activeId = projectsRes.active_project_id
+            || (typeof getWebuiActiveProjectId === 'function' ? getWebuiActiveProjectId() : '');
+        if (!projects.length) {
+            list.innerHTML = '<div class="user-profile-hint">' + esc(t('projects_no_memberships') || 'No project memberships yet.') + '</div>';
+            return;
+        }
+        list.innerHTML = '';
+        for (const pm of projects) {
+            if (pm.status !== 'active' || pm.project_status === 'archived') continue;
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'user-profile-team-item' + (activeId === pm.id ? ' is-active' : '');
+            btn.setAttribute('role', 'menuitem');
+            const name = (pm.display_name || pm.id);
+            btn.innerHTML = '<span class="user-profile-team-name">' + esc(name) + '</span>' +
+                (activeId === pm.id ? '<span class="user-profile-team-check" aria-hidden="true">✓</span>' : '');
+            btn.addEventListener('click', function () {
+                void (async function () {
+                    if (typeof setActiveProject === 'function') await setActiveProject(pm.id);
+                    closeUserProfileDropdown();
+                    await refreshUserProfileProjects();
+                })();
+            });
+            list.appendChild(btn);
+        }
+    } catch (e) {
+        section.hidden = true;
+        list.innerHTML = '';
+        updateMemberProjectBanner(status, null);
+    }
 }
 
 async function refreshUserProfileTeams() {
@@ -238,6 +304,14 @@ async function refreshUserProfileChrome(prefetchedStatus) {
         updateMemberTeamBanner(status, null);
         const section = document.getElementById('userProfileTeamsSection');
         if (section) section.hidden = true;
+    }
+
+    if (status && status.enabled && status.projects_enabled) {
+        await refreshUserProfileProjects();
+    } else {
+        updateMemberProjectBanner(status, null);
+        const projSection = document.getElementById('userProfileProjectsSection');
+        if (projSection) projSection.hidden = true;
     }
 }
 

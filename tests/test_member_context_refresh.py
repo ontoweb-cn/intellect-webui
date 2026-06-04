@@ -6,6 +6,9 @@ REPO = Path(__file__).parent.parent
 MEMBER_AUTH_JS = (REPO / "static" / "member-auth.js").read_text(encoding="utf-8")
 SESSIONS_JS = (REPO / "static" / "sessions.js").read_text(encoding="utf-8")
 TEAMS_JS = (REPO / "static" / "teams.js").read_text(encoding="utf-8")
+PROJECTS_JS = (REPO / "static" / "projects.js").read_text(encoding="utf-8")
+WORKSPACE_JS = (REPO / "static" / "workspace.js").read_text(encoding="utf-8")
+MEMBERS_PY = (REPO / "api" / "members.py").read_text(encoding="utf-8")
 
 
 def _function_body(src: str, signature: str) -> str:
@@ -73,3 +76,20 @@ class TestMemberContextChatRefresh:
         assert "data-team-use" in load_body
         assert "querySelectorAll('button[data-team-use]')" in load_body
         assert "onclick=\"teamsUseTeam(" not in load_body
+
+    def test_set_active_project_triggers_chat_refresh(self):
+        body = _function_body(MEMBER_AUTH_JS, "async function setActiveProject")
+        assert "refreshChatAfterMemberContextChange" in body
+
+    def test_projects_panel_defers_to_set_active_project(self):
+        body = _function_body(PROJECTS_JS, "async function projectsUseProject")
+        assert "setActiveProject(projectId" in body
+
+    def test_api_client_sends_project_header(self):
+        assert "X-Intellect-Project" in WORKSPACE_JS
+        assert "getWebuiActiveProjectId" in WORKSPACE_JS
+
+    def test_bind_request_member_context_resolves_project(self):
+        assert "project_id=pid" in MEMBERS_PY or "project_id=pid," in MEMBERS_PY
+        assert "build_runtime_context" in MEMBERS_PY
+        assert "apply_runtime_context_to_agent" in MEMBERS_PY

@@ -9782,12 +9782,27 @@ def _start_chat_stream_for_session(
     # worker thread.  _tls (threading.local) is NOT inherited by new threads,
     # so we must pass member_id explicitly.
     _worker_member_id = getattr(s, 'member_id', None)
+    _worker_team_id = getattr(s, 'team_id', None)
+    _worker_project_id = None
     if not _worker_member_id:
         try:
             from api.members import get_bound_runtime_context
             _ctx = get_bound_runtime_context()
             if _ctx and _ctx.member_id:
                 _worker_member_id = str(_ctx.member_id)
+                _worker_team_id = _worker_team_id or (str(_ctx.team_id) if _ctx.team_id else None)
+                _worker_project_id = str(_ctx.project_id) if _ctx.project_id else None
+        except Exception:
+            pass
+    else:
+        try:
+            from api.members import get_bound_runtime_context
+            _ctx = get_bound_runtime_context()
+            if _ctx:
+                if not _worker_team_id and _ctx.team_id:
+                    _worker_team_id = str(_ctx.team_id)
+                if _ctx.project_id:
+                    _worker_project_id = str(_ctx.project_id)
         except Exception:
             pass
     diag.stage("worker_thread_start") if diag else None
@@ -9797,7 +9812,7 @@ def _start_chat_stream_for_session(
 
         _worker_scope = capture_worker_session_scope(
             member_id=_worker_member_id,
-            team_id=getattr(s, "team_id", None),
+            team_id=_worker_team_id or getattr(s, "team_id", None),
         )
     except Exception:
         pass
@@ -9808,6 +9823,8 @@ def _start_chat_stream_for_session(
             "model_provider": model_provider,
             "goal_related": goal_related,
             "member_id": _worker_member_id,
+            "member_team_id": _worker_team_id,
+            "member_project_id": _worker_project_id,
             "session_scope": _worker_scope,
         },
         daemon=True,
