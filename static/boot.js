@@ -1517,6 +1517,7 @@ function applyBotName(){
 }
 
 (async()=>{
+  try {
   // Load send key preference
   let _bootSettings={};
   try{
@@ -1843,6 +1844,11 @@ function applyBotName(){
   await renderSessionList();
   // Start real-time gateway session sync if setting is enabled
   if(typeof startGatewaySSE==='function') startGatewaySSE();
+  } finally {
+    if (typeof membersApplyStartupQuery === 'function') {
+      try { await membersApplyStartupQuery(); } catch (_) {}
+    }
+  }
 })().catch(e=>{
   console.error('[intellect] boot failed', e);
   try{S._bootReady=true;}catch(_){}

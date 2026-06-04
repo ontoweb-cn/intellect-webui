@@ -32,6 +32,7 @@ const SHELL_ASSETS = [
   './static/projects.js' + VQ,
   './static/teams.js' + VQ,
   './static/members.js' + VQ,
+  './static/member-oauth-providers.js' + VQ,
   './static/member-auth.js' + VQ,
   './static/commands.js' + VQ,
   './static/icons.js' + VQ,

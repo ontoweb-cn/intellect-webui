@@ -197,6 +197,20 @@ def _list_oauth_providers(handler) -> None:
 
 # ── Provider CRUD ────────────────────────────────────────────────────────────
 
+def _persist_client_secret(raw: str) -> str:
+    """Encrypt client secret for oauth_providers.client_secret_encrypted."""
+    secret = str(raw or "").strip()
+    if not secret:
+        return ""
+    try:
+        from agent.oauth.storage import encrypt_token
+
+        return encrypt_token(secret)
+    except Exception:
+        logger.exception("Failed to encrypt OAuth client secret")
+        return secret
+
+
 def _add_oauth_provider(handler, parsed, body: dict[str, Any]) -> None:
     """POST /api/oauth/providers — add a custom OAuth provider."""
     if not _require_admin(handler, parsed):
@@ -234,7 +248,7 @@ def _add_oauth_provider(handler, parsed, body: dict[str, Any]) -> None:
                userinfo_url, scopes, oidc_discovery_url, is_builtin,
                created_at, updated_at)
                VALUES (?, ?, 'login', ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)""",
-            (provider_id, name, auth_flow, enabled, client_id, client_secret,
+            (provider_id, name, auth_flow, enabled, client_id, _persist_client_secret(client_secret),
              authorize_url, token_url, userinfo_url, scopes, oidc_discovery_url,
              now, now),
         )
@@ -267,7 +281,9 @@ def _update_oauth_provider(handler, parsed, provider_id: str, body: dict[str, An
                 updates[field] = str(body[field] or "").strip()
         # Accept "client_secret" as an alias for "client_secret_encrypted"
         if "client_secret" in body and "client_secret_encrypted" not in updates:
-            updates["client_secret_encrypted"] = str(body["client_secret"] or "").strip()
+            secret_raw = str(body["client_secret"] or "").strip()
+            if secret_raw:
+                updates["client_secret_encrypted"] = _persist_client_secret(secret_raw)
 
         if "scopes" in body:
             updates["scopes"] = json.dumps(body["scopes"])

@@ -116,6 +116,9 @@
     var L = pickI18n(options);
     var mode = options.mode || 'login';
     var onSelect = typeof options.onSelect === 'function' ? options.onSelect : null;
+    var authorizeUrl = typeof options.authorizeUrl === 'function' ? options.authorizeUrl : null;
+    var useNativeNavigate =
+      mode === 'login' || mode === 'register' || (mode === 'link' && authorizeUrl && !onSelect);
 
     if (!list.length) {
       var empty = document.createElement('p');
@@ -144,18 +147,33 @@
       (function (prov) {
         if (!prov || !prov.id) return;
         var label = actionLabel(mode, prov.display_name || prov.id, L);
-        var btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'oauth-provider-btn';
+        var href = useNativeNavigate && authorizeUrl ? authorizeUrl(prov.id, prov) : '';
+        var btn;
+        if (href) {
+          btn = document.createElement('a');
+          btn.href = href;
+          btn.className = 'oauth-provider-btn';
+        } else {
+          btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'oauth-provider-btn';
+          btn.addEventListener('click', function () {
+            if (onSelect) onSelect(prov.id, prov);
+          });
+        }
         btn.setAttribute('data-provider', prov.id);
         btn.setAttribute('title', label);
         btn.setAttribute('aria-label', label);
         var built = buildIconNode(prov);
         btn.style.setProperty('--oauth-brand-bg', built.bg);
         btn.appendChild(built.node);
-        btn.addEventListener('click', function () {
-          if (onSelect) onSelect(prov.id, prov);
-        });
+        if (href && onSelect && mode !== 'link') {
+          btn.addEventListener('click', function (ev) {
+            if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey || ev.button !== 0) return;
+            ev.preventDefault();
+            onSelect(prov.id, prov);
+          });
+        }
         grid.appendChild(btn);
       })(list[i]);
     }

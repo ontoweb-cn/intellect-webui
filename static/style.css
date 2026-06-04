@@ -4372,6 +4372,7 @@ body.member-password-active .layout{pointer-events:none;filter:blur(2px);}
 .members-guest-panel{display:flex;flex-direction:column;gap:12px;}
 .members-redeem-section{margin-bottom:16px;}
 .members-link-providers{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px;}
+.members-oauth-text-link{margin-top:4px;}
 .members-identity-meta{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1;}
 .members-identity-sub{font-size:11px;color:var(--muted);font-family:var(--mono,monospace);word-break:break-all;}
 .kanban-board-switcher-divider{height:1px;background:var(--border);margin:6px 0;}

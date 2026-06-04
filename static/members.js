@@ -34,6 +34,50 @@ function membersLoginUrl() {
   catch (e) { return '/login'; }
 }
 
+function membersOAuthReturnPath(extra) {
+  var q = new URLSearchParams({ panel: 'members', membersSection: 'identities' });
+  if (extra && extra.oauth) q.set('oauth', extra.oauth);
+  if (extra && extra.oauth_error) q.set('oauth_error', extra.oauth_error);
+  return '/?' + q.toString();
+}
+
+function membersOAuthLinkUrl(providerId) {
+  var returnTo = membersOAuthReturnPath();
+  var q = new URLSearchParams({
+    provider: String(providerId || ''),
+    link: '1',
+    return_to: returnTo,
+  });
+  try {
+    return new URL('api/members/oauth/authorize?' + q.toString(), document.baseURI || window.location.href).href;
+  } catch (e2) {
+    return '/api/members/oauth/authorize?' + q.toString();
+  }
+}
+
+function membersOAuthLinkFormAction() {
+  try {
+    return new URL('api/members/me/identities/link', document.baseURI || window.location.href).href;
+  } catch (e) {
+    return '/api/members/me/identities/link';
+  }
+}
+
+async function membersStartOAuthLink(providerId) {
+  if (!providerId) return;
+  var url = membersOAuthLinkUrl(providerId);
+  // Native top-level navigation is the most reliable way to send HttpOnly cookies
+  // to /api/members/oauth/authorize (fetch + redirect:'manual' yields an opaque
+  // redirect for external IdPs and can fail to navigate in some browsers).
+  window.location.assign(url);
+}
+
+function membersApi(path, opts) {
+  opts = opts || {};
+  opts.noAuthRedirect = true;
+  return api(path, opts);
+}
+
 function membersPaneDomId(key) {
   return MEMBERS_PANE_IDS[key] || ('membersPane' + key.charAt(0).toUpperCase() + key.slice(1));
 }
@@ -212,7 +256,13 @@ function _bindPasswordForm() {
 // ── Identities pane ────────────────────────────────────────────────────────
 
 async function renderIdentitiesPane(content) {
-  var s = _membersStatus || {};
+  if (typeof invalidateMembersStatusCache === 'function') invalidateMembersStatusCache();
+  var s = typeof fetchMembersStatus === 'function' ? await fetchMembersStatus() : (_membersStatus || {});
+  _membersStatus = s || _membersStatus;
+  if (!s || !s.actor_member_id) {
+    content.innerHTML = '<div class="members-pane active">' + membersRenderSignInPrompt() + '</div>';
+    return;
+  }
   var html = '<section class="members-section"><h3 class="members-section-title">' + esc(t('members_section_identities') || 'Linked Accounts') + '</h3>';
   html += '<div id="membersLinkProviders"></div>';
   html += '<div id="membersIdentitiesList"></div></section>';
@@ -227,13 +277,15 @@ async function membersLoadLinkProviders(status) {
   if (!status || !status.oauth_enabled) { host.innerHTML = ''; return; }
   var providers = status.oauth_providers || [];
   if (!providers.length) {
-    try { var listed = await api('/api/members/oauth/providers'); providers = listed.providers || []; } catch (e) { providers = []; }
+    try { var listed = await membersApi('/api/members/oauth/providers'); providers = listed.providers || []; } catch (e) { providers = []; }
   }
   var linked = new Set();
   try {
-    var data = await api('/api/members/me/identities');
+    var data = await membersApi('/api/members/me/identities');
     for (var i = 0; i < (data.identities || []).length; i++) {
-      if (data.identities[i].provider_id) linked.add(data.identities[i].provider_id);
+      var row = data.identities[i];
+      var slug = String(row.provider || '').replace(/^oauth:/, '');
+      if (slug) linked.add(slug);
     }
   } catch (e) { /* ignore */ }
   var linkable = providers.filter(function (p) { return p.id && !linked.has(p.id); });
@@ -241,40 +293,56 @@ async function membersLoadLinkProviders(status) {
     host.innerHTML = '<p class="members-hint">' + esc(t('members_all_providers_linked') || 'All configured providers are already linked.') + '</p>';
     return;
   }
+  var returnTo = membersOAuthReturnPath();
   host.innerHTML = '<p class="members-hint" style="margin-bottom:8px">' + esc(t('members_link_provider_hint') || 'Link another sign-in method to this member:') + '</p>'
     + '<div class="members-link-providers" id="membersLinkProvidersGrid"></div>';
   var row = document.getElementById('membersLinkProvidersGrid');
   if (row && typeof renderMemberOAuthProviders === 'function') {
-    renderMemberOAuthProviders(row, linkable, { mode: 'link', t: t, onSelect: function (id) { void membersLinkProvider(id); } });
+    renderMemberOAuthProviders(row, linkable, {
+      mode: 'link',
+      authorizeUrl: membersOAuthLinkUrl,
+      groupLabel: t('members_link_provider_group') || t('oauth_choose_provider') || 'Link a provider',
+    });
     return;
   }
   if (row) {
-    for (var j = 0; j < linkable.length; j++) {
-      var p = linkable[j];
+    var action = membersOAuthLinkFormAction();
+    for (var k = 0; k < linkable.length; k++) {
+      var prov = linkable[k];
+      var form = document.createElement('form');
+      form.method = 'POST';
+      form.action = action;
+      form.className = 'members-oauth-link-form';
+      var hp = document.createElement('input');
+      hp.type = 'hidden';
+      hp.name = 'provider';
+      hp.value = prov.id;
+      form.appendChild(hp);
+      var hr = document.createElement('input');
+      hr.type = 'hidden';
+      hr.name = 'return_to';
+      hr.value = returnTo;
+      form.appendChild(hr);
       var btn = document.createElement('button');
-      btn.type = 'button'; btn.className = 'sm-btn';
-      btn.textContent = (t('members_link_provider') || 'Link') + ' ' + (p.display_name || p.id);
-      btn.onclick = (function (pid) { return function () { void membersLinkProvider(pid); }; })(p.id);
-      row.appendChild(btn);
+      btn.type = 'submit';
+      btn.className = 'sm-btn provider-card-btn-primary members-oauth-text-link';
+      btn.textContent = (t('members_link_provider') || 'Link') + ' ' + (prov.display_name || prov.id);
+      form.appendChild(btn);
+      row.appendChild(form);
     }
   }
 }
 
 async function membersLinkProvider(providerId) {
-  if (!providerId) return;
-  try {
-    var data = await api('/api/members/me/identities/link', { method: 'POST', body: JSON.stringify({ provider: providerId, return_to: '/' }) });
-    if (data.authorize_url) { window.location.href = data.authorize_url; return; }
-    if (typeof showToast === 'function') showToast(t('members_link_failed') || 'Could not start OAuth link', 3000);
-  } catch (e) { if (typeof showToast === 'function') showToast(e.message || String(e), 3000); }
+  return membersStartOAuthLink(providerId);
 }
 
 async function membersLoadIdentities() {
   var host = document.getElementById('membersIdentitiesList');
   if (!host) return;
   try {
-    var data = await api('/api/members/me/identities');
-    var ids = data.identities || [];
+    var data = await membersApi('/api/members/me/identities');
+    var ids = data && data.identities ? data.identities : [];
     if (!ids.length) { host.innerHTML = '<p class="members-hint">' + esc(t('members_no_identities') || 'No linked OAuth identities.') + '</p>'; return; }
     host.innerHTML = '';
     for (var i = 0; i < ids.length; i++) {
@@ -291,7 +359,13 @@ async function membersLoadIdentities() {
       btn.onclick = (function (p, eid) { return function () { void membersUnlinkIdentity(p, eid); }; })(pid, row.external_id);
       div.appendChild(btn); host.appendChild(div);
     }
-  } catch (e) { host.innerHTML = '<p class="members-error">' + esc(e.message) + '</p>'; }
+  } catch (e) {
+    if (e && e.status === 401) {
+      host.innerHTML = '<p class="members-hint">' + esc(t('members_sign_in_or_register') || 'Sign in or create an account to continue.') + '</p>';
+      return;
+    }
+    host.innerHTML = '<p class="members-error">' + esc(e.message) + '</p>';
+  }
 }
 
 async function membersUnlinkIdentity(providerId, externalId) {
@@ -645,4 +719,45 @@ async function membersAction(memberId, action) {
     }
     await loadMembersList();
   } catch (e) { if (typeof showToast === 'function') showToast(e.message || String(e), 3000); }
+}
+
+function membersOAuthErrorMessage(code) {
+  var key = 'members_oauth_err_' + String(code || '').replace(/[^a-z0-9_]/gi, '_').toLowerCase();
+  var msg = t(key);
+  if (msg && msg !== key) return msg;
+  if (code === 'token_exchange_failed') {
+    return t('members_oauth_err_token_exchange') || 'OAuth token exchange failed. Try linking again.';
+  }
+  if (code === 'bind_failed') {
+    return t('members_oauth_err_bind_failed') || 'Could not bind this OAuth account.';
+  }
+  if (code === 'missing_claims') {
+    return t('members_oauth_err_missing_claims') || 'OAuth provider did not return identity details.';
+  }
+  return t('members_oauth_err_generic') || 'OAuth link failed. Try again.';
+}
+
+async function membersApplyStartupQuery() {
+  try {
+    var params = new URLSearchParams(window.location.search);
+    if (params.get('panel') !== 'members') return;
+    var section = params.get('membersSection') || 'identities';
+    var oauth = params.get('oauth');
+    var oauthErr = params.get('oauth_error');
+    if (typeof switchPanel === 'function') await switchPanel('members');
+    if (typeof switchMembersSection === 'function') switchMembersSection(section);
+    if (oauth === 'linked' && typeof showToast === 'function') {
+      showToast(t('members_identity_linked') || 'OAuth account linked.', 4000);
+    }
+    if (oauthErr && typeof showToast === 'function') {
+      showToast(membersOAuthErrorMessage(oauthErr), 5000);
+    }
+    ['panel', 'membersSection', 'oauth', 'oauth_error'].forEach(function (k) { params.delete(k); });
+    var clean = window.location.pathname + (params.toString() ? '?' + params.toString() : '');
+    window.history.replaceState({}, '', clean);
+  } catch (e) { /* ignore */ }
+}
+
+if (typeof window !== 'undefined') {
+  window.membersApplyStartupQuery = membersApplyStartupQuery;
 }

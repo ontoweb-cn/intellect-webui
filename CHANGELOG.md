@@ -32,6 +32,17 @@
 
 ### Fixed
 
+- **Login OAuth provider click** — `/login` and `/register` build authorize URLs from `window.location.origin` with root-absolute `/api/...` paths (fixes broken navigation on some URL shapes). Provider icons are real links with `href` for login/register; authorize failures redirect back to `/login?error=...` instead of a blank JSON response.
+
+- **Members OAuth identity link** — Binding from **Members → Linked Accounts** uses a native **GET** to `/api/members/oauth/authorize?provider=…&link=1` (Gitee icon link; server **302** to IdP). After Gitee callback, success redirects to **Members → Linked Accounts** (`/?panel=members&membersSection=identities&oauth=linked`); link errors land on the same panel with `oauth_error=…` instead of `/login`. `POST /api/members/me/identities/link` remains supported for form/API clients with improved urlencoded body parsing. Loopback **canonical host redirect** sends `localhost` traffic to the `callback_base_url` host (`127.0.0.1` vs `localhost` cookies do not mix). Member login on the wrong loopback host returns `409 oauth_host_mismatch`.
+
+- **Gitee member OAuth (PKCE)** — Login/bind authorize no longer sends `code_challenge` for Gitee when `oauth_providers.pkce` is wrongly `1` in `state.db`; builtin catalog/preset wins (classic client_secret flow). Requires intellect-agent with `effective_login_pkce`. Regression tests in `tests/test_login_oauth_navigation.py`.
+- **Gitee OAuth client secret** — Settings → Auth Services now Fernet-encrypts `client_secret` on save; token exchange resolves Fernet, legacy plaintext, and env (`GITEE_OAUTH_CLIENT_SECRET`). Invalid 64-char hex placeholders surface `missing_client_secret` instead of `token_exchange_failed`. Re-save the Gitee App Secret if bind still fails.
+
+- **Gitee OAuth token exchange** — Fixed a bug where `exchange_code_for_tokens()` used `__import__("urllib.parse").urlencode` (which resolves to the top-level `urllib` module and always failed silently). Gitee/GitHub login and identity binding now reach the IdP token endpoint; callback errors include the provider's `error_description` when exchange fails.
+
+- **Member OAuth identity link (Gitee / redirect_uri)** — Identity binding no longer fails silently when `members.oauth.callback_base_url` is set: WebUI uses that URL for authorize and token exchange (instead of re-canonicalizing loopback callbacks to `localhost`). The redirect URI used at link time is stored in pending OAuth state so the callback reuses the exact value. Register the same URI in your IdP (e.g. `http://127.0.0.1:9119/api/members/oauth/callback`).
+
 - **Member password setup** — OAuth or dev session logins without a member password now show a blocking in-app dialog to set one before using the WebUI. Members panel adds account password change (current + new + confirm). Documented in [`docs/members-oauth-webui.md`](docs/members-oauth-webui.md).
 
 - **Member OAuth provider list** — `/login` and `/register` now list every configured provider, not just the first. Feishu/Lark entries using inline `app_secret` (instead of `client_secret`) are included, and `members.oauth.providers` may be a YAML dict keyed by provider id as well as a list.

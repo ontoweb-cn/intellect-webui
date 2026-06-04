@@ -32,7 +32,10 @@ document.addEventListener('DOMContentLoaded', function () {
   var checkTimers = { member_id: null, display_name: null };
 
   function _api(path) {
-    return new URL(path, document.baseURI || window.location.href).href;
+    var p = String(path || '');
+    if (/^https?:\/\//i.test(p)) return p;
+    if (p.charAt(0) !== '/') p = '/' + p;
+    return new URL(p, window.location.origin).href;
   }
 
   function showErr(msg) {

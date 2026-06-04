@@ -3092,7 +3092,8 @@ button:disabled{opacity:.45;cursor:not-allowed}
 .continue-box p{font-size:13px;margin-bottom:10px}
 .hidden{display:none!important}
 .oauth-provider-grid{display:flex;flex-wrap:wrap;gap:12px;justify-content:center;margin:8px 0 4px}
-.oauth-provider-btn{display:inline-flex;align-items:center;justify-content:center;width:48px;height:48px;padding:0;border-radius:12px;border:1px solid rgba(255,255,255,.12);background:var(--oauth-brand-bg,#3d4663);cursor:pointer;transition:transform .12s,box-shadow .12s,border-color .12s}
+.oauth-provider-btn{display:inline-flex;align-items:center;justify-content:center;width:48px;height:48px;padding:0;border-radius:12px;border:1px solid rgba(255,255,255,.12);background:var(--oauth-brand-bg,#3d4663);cursor:pointer;transition:transform .12s,box-shadow .12s,border-color .12s;text-decoration:none;color:inherit}
+a.oauth-provider-btn{box-sizing:border-box}
 .oauth-provider-btn:hover{transform:translateY(-1px);border-color:rgba(124,185,255,.45);box-shadow:0 4px 14px rgba(0,0,0,.25)}
 .oauth-provider-btn:focus-visible{outline:2px solid rgba(124,185,255,.7);outline-offset:2px}
 .oauth-provider-icon,.oauth-provider-img{display:inline-flex;align-items:center;justify-content:center}
@@ -3191,7 +3192,8 @@ button:disabled{opacity:.45;cursor:not-allowed}
 .hint{font-size:11px;color:#8888aa;margin-bottom:8px;line-height:1.4}
 .hidden{display:none!important}
 .oauth-provider-grid{display:flex;flex-wrap:wrap;gap:12px;justify-content:center;margin:8px 0 4px}
-.oauth-provider-btn{display:inline-flex;align-items:center;justify-content:center;width:48px;height:48px;padding:0;border-radius:12px;border:1px solid rgba(255,255,255,.12);background:var(--oauth-brand-bg,#3d4663);cursor:pointer;transition:transform .12s,box-shadow .12s,border-color .12s}
+.oauth-provider-btn{display:inline-flex;align-items:center;justify-content:center;width:48px;height:48px;padding:0;border-radius:12px;border:1px solid rgba(255,255,255,.12);background:var(--oauth-brand-bg,#3d4663);cursor:pointer;transition:transform .12s,box-shadow .12s,border-color .12s;text-decoration:none;color:inherit}
+a.oauth-provider-btn{box-sizing:border-box}
 .oauth-provider-btn:hover{transform:translateY(-1px);border-color:rgba(124,185,255,.45);box-shadow:0 4px 14px rgba(0,0,0,.25)}
 .oauth-provider-btn:focus-visible{outline:2px solid rgba(124,185,255,.7);outline-offset:2px}
 .oauth-provider-icon,.oauth-provider-img{display:inline-flex;align-items:center;justify-content:center}

@@ -20,11 +20,21 @@ async function api(path,opts={}){
         // re-authenticate. This is especially important for iOS PWA (standalone mode)
         // and for subpath mounts like /intellect/, where /login escapes to the site root.
         if(res.status===401){
-          if(!/\/login(?:\?|$)/.test(window.location.pathname||'')){
-            if(typeof redirectToMemberLogin==='function') redirectToMemberLogin();
-            else window.location.href='login?next='+encodeURIComponent(window.location.pathname+window.location.search);
+          if(!opts.noAuthRedirect){
+            if(!/\/login(?:\?|$)/.test(window.location.pathname||'')){
+              if(typeof redirectToMemberLogin==='function') redirectToMemberLogin();
+              else window.location.href='login?next='+encodeURIComponent(window.location.pathname+window.location.search);
+            }
+            return;
           }
-          return;
+          const text=await res.text();
+          let message=text;
+          try{const j=JSON.parse(text);message=j.error||j.message||text;}catch(e){}
+          const err=new Error(message);
+          err.status=401;
+          err.statusText=res.statusText;
+          err.body=text;
+          throw err;
         }
         const text=await res.text();
         // Parse JSON error body and surface the human-readable message,

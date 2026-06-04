@@ -65,7 +65,7 @@ def _validate_display_name(raw: str) -> str:
     return v
 from urllib.parse import parse_qs, urlparse
 
-from api.helpers import bad, j_with_cookies, login_redirect_location, redirect, read_body
+from api.helpers import MAX_BODY_BYTES, bad, j_with_cookies, login_redirect_location, redirect, read_body
 from api.helpers import j as json_response
 
 logger = logging.getLogger(__name__)
@@ -222,6 +222,87 @@ def _request_client_host(handler) -> str:
 
 
 _OAUTH_CALLBACK_SUFFIX = "/api/members/oauth/callback"
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+def oauth_canonical_origin(config: dict[str, Any]) -> str | None:
+    """Origin from ``callback_base_url`` when it targets loopback (dev OAuth)."""
+    from agent.members_oauth import get_oauth_config, is_oauth_enabled
+
+    if not is_oauth_enabled(config):
+        return None
+    oauth = get_oauth_config(config)
+    override = _normalize_callback_base_url(str(oauth.get("callback_base_url") or ""))
+    if not override:
+        return None
+    from urllib.parse import urlparse
+
+    parsed = urlparse(override)
+    host = (parsed.hostname or "").lower().strip("[]")
+    if host not in _LOOPBACK_HOSTS:
+        return None
+    port = parsed.port
+    if port is None:
+        port = 443 if parsed.scheme == "https" else 80
+    hostport = host if port in (80, 443) else f"{host}:{port}"
+    return f"{parsed.scheme}://{hostport}"
+
+
+def _request_origin(handler) -> str:
+    host = (handler.headers.get("Host") or "").split(",")[0].strip()
+    if not host:
+        return ""
+    scheme = (
+        "https"
+        if handler.headers.get("X-Forwarded-Proto", "").strip().lower() == "https"
+        else "http"
+    )
+    return f"{scheme}://{host}"
+
+
+def oauth_loopback_host_mismatch(config: dict[str, Any], handler) -> str | None:
+    """Return canonical origin when loopback Host differs from OAuth callback_base_url."""
+    canon = oauth_canonical_origin(config)
+    if not canon:
+        return None
+    req = _request_origin(handler)
+    if not req:
+        return None
+    from urllib.parse import urlparse
+
+    req_p = urlparse(req)
+    canon_p = urlparse(canon)
+    req_host = (req_p.hostname or "").lower().strip("[]")
+    canon_host = (canon_p.hostname or "").lower().strip("[]")
+    if req_host not in _LOOPBACK_HOSTS or canon_host not in _LOOPBACK_HOSTS:
+        return None
+    req_port = req_p.port or (443 if req_p.scheme == "https" else 80)
+    canon_port = canon_p.port or (443 if canon_p.scheme == "https" else 80)
+    if req_host == canon_host and req_port == canon_port:
+        return None
+    return canon
+
+
+def maybe_redirect_oauth_canonical_host(handler, parsed) -> bool:
+    """Redirect GET/HEAD to callback_base_url host (localhost vs 127.0.0.1)."""
+    if handler.command not in ("GET", "HEAD"):
+        return False
+    path = parsed.path or ""
+    if path in ("/health", "/api/csp-report", "/api/health/agent"):
+        return False
+    try:
+        config = _load_config()
+        canon = oauth_loopback_host_mismatch(config, handler)
+        if not canon:
+            return False
+        target = canon.rstrip("/") + (path or "/")
+        if parsed.query:
+            target += "?" + parsed.query
+        redirect(handler, target)
+        return True
+    except Exception:
+        logger.debug("OAuth canonical host redirect skipped", exc_info=True)
+        return False
 
 
 def _normalize_callback_base_url(raw: str) -> str:
@@ -354,11 +435,20 @@ def _oauth_exchange_and_claims(
     cfg = _oauth_get_login_provider(config, provider_id, store)
     if not cfg:
         return None, None
+    from agent.members_oauth import get_provider_secret
+    from agent.oauth.provider_resolution import config_to_members_dict
+
+    provider_dict = config_to_members_dict(cfg)
+    if not get_provider_secret(provider_dict):
+        return None, None
+    verifier = code_verifier or None
+    if not cfg.pkce:
+        verifier = None
     tokens = exchange_authorization_code(
         cfg,
         code,
         redirect_uri,
-        code_verifier=code_verifier or None,
+        code_verifier=verifier,
     )
     if not tokens:
         return None, None
@@ -366,15 +456,83 @@ def _oauth_exchange_and_claims(
     return tokens, claims
 
 
+_OAUTH_ERROR_CODES = frozenset({
+    "token_exchange_failed",
+    "missing_claims",
+    "bind_failed",
+    "missing_client_secret",
+    "missing_code",
+    "invalid_state",
+    "unknown_provider",
+    "link_member_not_found",
+    "oauth_denied",
+})
+
+
+def _oauth_error_code(message: str) -> str:
+    """Map provider/debug text to a short stable oauth_error code for the UI."""
+    code = str(message or "").strip()
+    if code in _OAUTH_ERROR_CODES:
+        return code
+    low = code.lower()
+    if "access_denied" in low or "denied" in low:
+        return "oauth_denied"
+    if "missing_client_secret" in low:
+        return "missing_client_secret"
+    if "invalid_state" in low:
+        return "invalid_state"
+    if "missing_claims" in low or "missing claims" in low:
+        return "missing_claims"
+    if "bind_failed" in low:
+        return "bind_failed"
+    return "token_exchange_failed"
+
+
 def _oauth_error_redirect_path(payload: dict[str, Any] | None, *,
                                 message: str = "",
                                 prefer_register: bool = False) -> str:
-    """Build redirect URL for OAuth errors, pointing to login or register page."""
+    """Build redirect URL for OAuth errors."""
     from urllib.parse import urlencode
+
+    message = _oauth_error_code(message)
+
+    link_member_id = str((payload or {}).get("link_member_id") or "").strip()
+    if link_member_id:
+        params: dict[str, str] = {
+            "panel": "members",
+            "membersSection": "identities",
+        }
+        if message:
+            params["oauth_error"] = message
+        return f"/?{urlencode(params)}"
+
     params = {"error": message} if message else {}
     base = "/register" if prefer_register else "/login"
     qs = urlencode(params)
     return f"{base}?{qs}" if qs else base
+
+
+def _oauth_link_return_to(raw: str | None) -> str:
+    """Default post-bind landing path when none was supplied."""
+    path = _sanitize_return_to(raw)
+    if path in ("", "/"):
+        return "/?panel=members&membersSection=identities"
+    return path
+
+
+def _oauth_link_success_return_to(payload: dict[str, Any] | None) -> str:
+    """Landing URL after a successful identity-link OAuth callback."""
+    from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
+
+    raw = _oauth_link_return_to(str((payload or {}).get("return_to") or ""))
+    parsed = urlparse(raw)
+    pairs = dict(parse_qsl(parsed.query, keep_blank_values=True))
+    pairs["panel"] = "members"
+    pairs["membersSection"] = "identities"
+    pairs["oauth"] = "linked"
+    qs = urlencode(pairs)
+    path = parsed.path if parsed.path else "/"
+    return f"{path}?{qs}" if qs else path
 
 
 def _sanitize_return_to(raw: str | None) -> str:
@@ -394,18 +552,23 @@ def _oauth_platform(provider_id: str) -> str:
 
 
 def webui_oauth_callback_uri(config: dict[str, Any], handler, parsed) -> str:
-    """OAuth redirect_uri for WebUI (normalizes callback_base_url misconfiguration)."""
+    """OAuth redirect_uri for WebUI (normalizes callback_base_url misconfiguration).
+
+    When ``members.oauth.callback_base_url`` is set, it wins over loopback Host
+    canonicalization so authorize + token exchange match Gitee/GitHub registration
+    (localhost and 127.0.0.1 are different redirect URIs).
+    """
     from agent.members_oauth import get_oauth_config
 
     from api.auth import is_loopback_client
-
-    if is_loopback_client(handler):
-        return f"{_request_public_base(handler, parsed)}{_OAUTH_CALLBACK_SUFFIX}"
 
     oauth = get_oauth_config(config)
     override = _normalize_callback_base_url(str(oauth.get("callback_base_url") or ""))
     if override:
         return f"{override.rstrip('/')}{_OAUTH_CALLBACK_SUFFIX}"
+
+    if is_loopback_client(handler):
+        return f"{_request_public_base(handler, parsed)}{_OAUTH_CALLBACK_SUFFIX}"
 
     req = _WebUIRequest(handler, parsed)
     host = (handler.headers.get("Host") or "localhost").split(",")[0].strip()
@@ -450,16 +613,20 @@ def _oauth_status_fields(handler, parsed, config: dict[str, Any]) -> dict[str, A
     if oauth_on:
         try:
             from agent.oauth import OAuthEngine  # type: ignore[import-not-found]
+            from agent.oauth.login_flow import provider_login_ready  # type: ignore[import-not-found]
+
             store = _store()
             try:
                 engine = OAuthEngine(config=config, db=store)
                 for p in engine.list_providers(usage="login", enabled_only=True):
-                    providers.append(_provider_to_member_dict(p))
+                    if provider_login_ready(p):
+                        providers.append(_provider_to_member_dict(p))
             finally:
                 store.close()
         except Exception:
             try:
                 from agent.members_oauth import list_enabled_providers
+
                 providers = list_enabled_providers(config)
             except Exception:
                 pass
@@ -474,6 +641,9 @@ def _oauth_status_fields(handler, parsed, config: dict[str, Any]) -> dict[str, A
     }
     if oauth_on:
         fields["oauth_callback_uri"] = webui_oauth_callback_uri(config, handler, parsed)
+        canon = oauth_canonical_origin(config)
+        fields["oauth_canonical_origin"] = canon or ""
+        fields["oauth_host_mismatch"] = bool(oauth_loopback_host_mismatch(config, handler))
     return fields
 
 
@@ -615,6 +785,10 @@ def _password_setup_allowed_path(path: str, method: str) -> bool:
     if path == "/api/members/status" and method == "GET":
         return True
     if path == "/api/members/me/password" and method == "POST":
+        return True
+    if path == "/api/members/me/identities/link" and method in ("GET", "POST"):
+        return True
+    if path.startswith("/api/members/oauth/") and method == "GET":
         return True
     if path == "/api/members/session" and method in ("DELETE",):
         return True
@@ -1694,15 +1868,19 @@ def handle_get(handler, parsed) -> bool:
         # Try unified OAuthEngine first
         try:
             from agent.oauth import OAuthEngine  # type: ignore[import-not-found]
+            from agent.oauth.login_flow import provider_login_ready  # type: ignore[import-not-found]
+
             store = _store()
             try:
                 engine = OAuthEngine(config=config, db=store)
                 for p in engine.list_providers(usage="login", enabled_only=True):
-                    providers.append(_provider_to_member_dict(p))
+                    if provider_login_ready(p):
+                        providers.append(_provider_to_member_dict(p))
             finally:
                 store.close()
         except Exception:
             from agent.members_oauth import list_enabled_providers
+
             providers = list_enabled_providers(config)
         json_response(handler, {"providers": providers})
         return True
@@ -1741,6 +1919,13 @@ def handle_get(handler, parsed) -> bool:
 
     if path == "/api/members/me/identities":
         return _require_actor(handler, parsed, _get_identities)
+
+    if path == "/api/members/me/identities/link":
+        return _require_actor(
+            handler,
+            parsed,
+            lambda h, p, a: _identity_link(h, p, a, {}),
+        )
 
     if path == "/api/members/tokens":
         return _require_actor(handler, parsed, _get_tokens)
@@ -1789,7 +1974,7 @@ def handle_post(handler, parsed) -> bool:
         return bad(handler, "Members feature requires intellect-agent", status=503)
 
     path = parsed.path
-    body = _read_json(handler)
+    body = _read_members_post_body(handler, path)
 
     if path == "/api/members/session":
         return _post_session(handler, parsed, body)
@@ -1814,7 +1999,7 @@ def handle_post(handler, parsed) -> bool:
     if path == "/api/members/tokens":
         return _require_actor(handler, parsed, lambda h, p, a: _post_token(h, p, a, body))
     if path == "/api/members/me/identities/link":
-        return _require_actor(handler, parsed, lambda h, p, a: _post_identity_link(h, p, a, body))
+        return _require_actor(handler, parsed, lambda h, p, a: _identity_link(h, p, a, body))
     if path == "/api/members/me/password":
         return _require_actor(handler, parsed, lambda h, p, a: _post_member_password(h, p, a, body))
     if path == "/api/members/active-team":
@@ -2068,11 +2253,61 @@ def _read_json(handler) -> dict[str, Any]:
         return {}
 
 
+def _parse_urlencoded_form(raw: bytes) -> dict[str, Any]:
+    qs = parse_qs(raw.decode("utf-8", errors="replace"), keep_blank_values=True)
+    return {k: (v[0] if v else "") for k, v in qs.items()}
+
+
+def _read_members_post_body(handler, path: str) -> dict[str, Any]:
+    """JSON body, or form fields for identity-link HTML form posts."""
+    is_link = path == "/api/members/me/identities/link"
+    length = int(handler.headers.get("Content-Length", 0) or 0)
+    if length > MAX_BODY_BYTES:
+        raise ValueError(f"Request body too large ({length} bytes)")
+    if getattr(handler, "_body_drained", False):
+        return {}
+
+    raw = handler.rfile.read(length) if length else b""
+    handler._body_drained = True
+    if not raw:
+        return {}
+
+    ct = (handler.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+    if is_link and ct in ("application/x-www-form-urlencoded", "multipart/form-data"):
+        return _parse_urlencoded_form(raw)
+    if is_link and ct in ("", "text/plain") and b"=" in raw:
+        return _parse_urlencoded_form(raw)
+
+    try:
+        data = json.loads(raw)
+        return data if isinstance(data, dict) else {}
+    except (json.JSONDecodeError, ValueError):
+        if is_link and b"=" in raw:
+            return _parse_urlencoded_form(raw)
+        return {}
+
+
 def _require_actor(handler, parsed, fn) -> bool:
     actor = resolve_member_id(handler, parsed)
     if not actor:
         return bad(handler, "Member login required", status=401)
     fn(handler, parsed, actor)
+    return True
+
+
+def _oauth_authorize_fail_redirect(handler, message: str, *, return_to: str | None = None) -> bool:
+    """Browser navigation to authorize should land on /login with an error, not JSON."""
+    from urllib.parse import urlencode
+
+    loc = "/login"
+    params: dict[str, str] = {}
+    if message:
+        params["error"] = message
+    if return_to:
+        params["next"] = _sanitize_return_to(return_to)
+    if params:
+        loc = f"{loc}?{urlencode(params)}"
+    redirect(handler, loc)
     return True
 
 
@@ -2085,14 +2320,14 @@ def _handle_oauth_authorize(handler, parsed) -> bool:
     from agent.oauth.provider_resolution import normalize_provider_id  # type: ignore[import-not-found]
 
     config = _load_config()
-    if not is_oauth_enabled(config):
-        return bad(handler, "Member OAuth is disabled", status=404)
     req = _WebUIRequest(handler, parsed)
+    return_to = _sanitize_return_to(req.query_params.get("return_to"))
+    if not is_oauth_enabled(config):
+        return _oauth_authorize_fail_redirect(handler, "Member OAuth is disabled", return_to=return_to)
     provider_id = normalize_provider_id(str(req.query_params.get("provider") or "").strip())
     if not provider_id:
-        return bad(handler, "Missing provider query parameter")
+        return _oauth_authorize_fail_redirect(handler, "Missing provider", return_to=return_to)
     invite = str(req.query_params.get("invite") or "").strip() or None
-    return_to = _sanitize_return_to(req.query_params.get("return_to"))
     registration_member_id = (
         str(req.query_params.get("registration_token") or "").strip() or None
     )
@@ -2102,31 +2337,39 @@ def _handle_oauth_authorize(handler, parsed) -> bool:
         try:
             registration_member_id = validate_member_id(registration_member_id)
         except ValueError as exc:
-            return bad(handler, str(exc), status=400)
+            return _oauth_authorize_fail_redirect(handler, str(exc), return_to=return_to)
     link_member_id = None
     if str(req.query_params.get("link") or "").strip().lower() in {"1", "true", "yes"}:
         link_member_id = resolve_member_id(handler, parsed)
         if not link_member_id:
-            return bad(handler, "Login required to link OAuth identity", status=401)
+            return _oauth_authorize_fail_redirect(
+                handler, "Login required to link OAuth identity", return_to=return_to,
+            )
+        return_to = _oauth_link_return_to(return_to)
     store = _store()
     try:
         cfg = _oauth_get_login_provider(config, provider_id, store)
         if not cfg:
-            return bad(handler, f"Unknown OAuth provider: {provider_id}", status=404)
+            return _oauth_authorize_fail_redirect(
+                handler, f"Unknown OAuth provider: {provider_id}", return_to=return_to,
+            )
         if not cfg.enabled:
-            return bad(handler, f"OAuth provider not enabled: {provider_id}", status=404)
+            return _oauth_authorize_fail_redirect(
+                handler, f"OAuth provider not enabled: {provider_id}", return_to=return_to,
+            )
 
         code_verifier, code_challenge = generate_pkce_pair()
         if not cfg.pkce:
             code_verifier, code_challenge = "", None
 
+        redirect_uri = webui_oauth_callback_uri(config, handler, parsed)
         state = create_oauth_state(
             provider_id, code_verifier,
             invite_code=invite, return_to=return_to,
             link_member_id=link_member_id,
             registration_member_id=registration_member_id,
+            redirect_uri=redirect_uri,
         )
-        redirect_uri = webui_oauth_callback_uri(config, handler, parsed)
         url, err = _oauth_build_authorize_url(
             config,
             provider_id,
@@ -2136,14 +2379,18 @@ def _handle_oauth_authorize(handler, parsed) -> bool:
             code_challenge=code_challenge if cfg.pkce else None,
         )
         if err == "incomplete_credentials":
-            return bad(handler, "OAuth provider credentials incomplete", status=400)
+            return _oauth_authorize_fail_redirect(
+                handler, "OAuth provider credentials incomplete", return_to=return_to,
+            )
         if not url:
-            return bad(handler, "Failed to build authorization URL")
+            return _oauth_authorize_fail_redirect(
+                handler, "Failed to build authorization URL", return_to=return_to,
+            )
         redirect(handler, url)
         return True
     except Exception as exc:
         logger.exception("OAuth authorize failed")
-        return bad(handler, str(exc))
+        return _oauth_authorize_fail_redirect(handler, str(exc), return_to=return_to)
     finally:
         store.close()
 
@@ -2184,12 +2431,21 @@ def _handle_oauth_callback(handler, parsed) -> bool:
             return True
         provider_id = str(payload.get("provider_id") or "")
         code_verifier = str(payload.get("code_verifier") or "")
-        redirect_uri = webui_oauth_callback_uri(config, handler, parsed)
+        redirect_uri = str(payload.get("redirect_uri") or "").strip()
+        if not redirect_uri:
+            redirect_uri = webui_oauth_callback_uri(config, handler, parsed)
         store = _store()
         try:
             cfg = _oauth_get_login_provider(config, provider_id, store)
             if not cfg:
                 loc = _oauth_error_redirect_path(payload, message="unknown_provider")
+                redirect(handler, loc)
+                return True
+            from agent.members_oauth import get_provider_secret
+            from agent.oauth.provider_resolution import config_to_members_dict
+
+            if not get_provider_secret(config_to_members_dict(cfg)):
+                loc = _oauth_error_redirect_path(payload, message="missing_client_secret")
                 redirect(handler, loc)
                 return True
             tokens, claims = _oauth_exchange_and_claims(
@@ -2213,15 +2469,27 @@ def _handle_oauth_callback(handler, parsed) -> bool:
             registration_member_id = (
                 str(payload.get("registration_member_id") or "").strip() or None
             )
+            was_link_flow = bool(link_member_id)
             if link_member_id:
+                if not store.get_member(link_member_id):
+                    loc = _oauth_error_redirect_path(payload, message="link_member_not_found")
+                    redirect(handler, loc)
+                    return True
                 external_id = str(claims.get("sub") or "")
-                store.bind_identity(
+                if not external_id:
+                    loc = _oauth_error_redirect_path(payload, message="missing_claims")
+                    redirect(handler, loc)
+                    return True
+                if not store.bind_identity(
                     link_member_id,
                     _oauth_platform(provider_id),
                     external_id,
                     email=str(claims.get("email") or ""),
                     display_name=str(claims.get("name") or ""),
-                )
+                ):
+                    loc = _oauth_error_redirect_path(payload, message="bind_failed")
+                    redirect(handler, loc)
+                    return True
                 member_id = link_member_id
             elif registration_member_id:
                 member_id = store.complete_oauth_registration(
@@ -2237,7 +2505,10 @@ def _handle_oauth_callback(handler, parsed) -> bool:
                     db=store,
                     invite_code=payload.get("invite"),
                 )
-            return_to = _sanitize_return_to(payload.get("return_to"))
+            if was_link_flow:
+                return_to = _oauth_link_success_return_to(payload)
+            else:
+                return_to = _sanitize_return_to(payload.get("return_to"))
             oauth_cfg = get_oauth_config(config)
             ttl = float(oauth_cfg.get("session_ttl_hours") or 168)
             cookies = _session_cookie_lines(
@@ -2266,7 +2537,7 @@ def _handle_oauth_callback(handler, parsed) -> bool:
                 )
             finally:
                 store.close()
-            return_to = _sanitize_return_to(payload.get("return_to"))
+            return_to = _oauth_link_success_return_to(payload)
             oauth_cfg = get_oauth_config(config)
             ttl = float(oauth_cfg.get("session_ttl_hours") or 168)
             cookies = _session_cookie_lines(
@@ -2644,6 +2915,21 @@ def _post_member_login(handler, body: dict[str, Any]) -> bool:
     config = _load_config()
     if not is_members_enabled(config):
         return bad(handler, "Members feature is disabled", status=404)
+    canon = oauth_loopback_host_mismatch(config, handler)
+    if canon:
+        json_response(
+            handler,
+            {
+                "error": (
+                    f"Member login must use {canon} (OAuth callback host). "
+                    "localhost and 127.0.0.1 do not share cookies."
+                ),
+                "error_code": "oauth_host_mismatch",
+                "oauth_canonical_origin": canon,
+            },
+            status=409,
+        )
+        return True
     member_id_raw = str(body.get("member_id") or "").strip()
     password = str(body.get("password") or "")
     if not member_id_raw:
@@ -2791,7 +3077,7 @@ def _get_identities(handler, parsed, actor: str) -> None:
         store.close()
 
 
-def _post_identity_link(handler, parsed, actor: str, body: dict[str, Any]) -> None:
+def _identity_link(handler, parsed, actor: str, body: dict[str, Any]) -> None:
     from agent.members_oauth import (
         create_oauth_state,
         generate_pkce_pair,
@@ -2803,11 +3089,24 @@ def _post_identity_link(handler, parsed, actor: str, body: dict[str, Any]) -> No
     if not is_oauth_enabled(config):
         bad(handler, "Member OAuth is disabled", status=404)
         return
-    provider_id = normalize_provider_id(str(body.get("provider") or "").strip())
+    req = _WebUIRequest(handler, parsed)
+    provider_raw = str(body.get("provider") or req.query_params.get("provider") or "").strip()
+    return_to_raw = body.get("return_to") or req.query_params.get("return_to") or "/"
+    provider_id = normalize_provider_id(provider_raw)
     if not provider_id:
+        accept = (handler.headers.get("Accept") or "").lower()
+        ct = (handler.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        wants_json = "application/json" in accept and ct != "application/x-www-form-urlencoded"
+        if not wants_json:
+            _oauth_authorize_fail_redirect(
+                handler,
+                "Missing provider",
+                return_to=_sanitize_return_to(return_to_raw),
+            )
+            return
         bad(handler, "Missing provider")
         return
-    return_to = _sanitize_return_to(body.get("return_to") or "/")
+    return_to = _oauth_link_return_to(return_to_raw)
     store = _store()
     try:
         cfg = _oauth_get_login_provider(config, provider_id, store)
@@ -2817,11 +3116,12 @@ def _post_identity_link(handler, parsed, actor: str, body: dict[str, Any]) -> No
         code_verifier, code_challenge = generate_pkce_pair()
         if not cfg.pkce:
             code_verifier, code_challenge = "", None
+        redirect_uri = webui_oauth_callback_uri(config, handler, parsed)
         state = create_oauth_state(
             provider_id, code_verifier,
             return_to=return_to, link_member_id=actor,
+            redirect_uri=redirect_uri,
         )
-        redirect_uri = webui_oauth_callback_uri(config, handler, parsed)
         authorize_url, err = _oauth_build_authorize_url(
             config,
             provider_id,
@@ -2832,6 +3132,11 @@ def _post_identity_link(handler, parsed, actor: str, body: dict[str, Any]) -> No
         )
         if not authorize_url:
             bad(handler, "Failed to build authorization URL")
+            return
+        accept = (handler.headers.get("Accept") or "").lower()
+        content_type = (handler.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        if "application/json" not in content_type and "application/json" not in accept:
+            redirect(handler, authorize_url)
             return
         json_response(handler, {"authorize_url": authorize_url})
     except Exception as exc:

@@ -110,7 +110,6 @@ def members_oauth_home(test_server):
         "  teams:\n"
         "    enabled: true\n"
         "  bootstrap:\n    default_admin_login: alice\n"
-        "    - alice\n"
         "  oauth:\n"
         "    enabled: true\n"
         "    providers:\n"
@@ -439,7 +438,6 @@ def test_webui_oauth_callback_uri_strips_duplicate_path(members_oauth_home):
         "  teams:\n"
         "    enabled: true\n"
         "  bootstrap:\n    default_admin_login: alice\n"
-        "    - alice\n"
         "  oauth:\n"
         "    enabled: true\n"
         "    callback_base_url: http://127.0.0.1:9191/api/members/oauth/callback\n"
@@ -458,7 +456,7 @@ def test_webui_oauth_callback_uri_strips_duplicate_path(members_oauth_home):
     )
     parsed = urlparse("/api/members/oauth/authorize?provider=gitee")
     uri = webui_oauth_callback_uri(config, handler, parsed)
-    assert uri == "http://localhost:9191/api/members/oauth/callback"
+    assert uri == "http://127.0.0.1:9191/api/members/oauth/callback"
     assert uri.count("/api/members/oauth/callback") == 1
 
 
@@ -476,7 +474,6 @@ def test_webui_oauth_callback_uri_canonicalizes_127_to_localhost(members_oauth_h
         "  teams:\n"
         "    enabled: true\n"
         "  bootstrap:\n    default_admin_login: alice\n"
-        "    - alice\n"
         "  oauth:\n"
         "    enabled: true\n"
         "    providers:\n"
@@ -511,7 +508,6 @@ def test_webui_oauth_callback_uri_prefers_host_port_on_loopback(members_oauth_ho
         "  teams:\n"
         "    enabled: true\n"
         "  bootstrap:\n    default_admin_login: alice\n"
-        "    - alice\n"
         "  oauth:\n"
         "    enabled: true\n"
         "    callback_base_url: http://127.0.0.1:9191\n"
@@ -530,13 +526,139 @@ def test_webui_oauth_callback_uri_prefers_host_port_on_loopback(members_oauth_ho
     )
     parsed = urlparse("/api/members/oauth/authorize?provider=gitee")
     uri = webui_oauth_callback_uri(config, handler, parsed)
-    assert uri == "http://localhost:9119/api/members/oauth/callback"
+    assert uri == "http://127.0.0.1:9191/api/members/oauth/callback"
+
+
+def test_oauth_link_callback_uses_stored_redirect_uri(tmp_path, monkeypatch):
+    """Token exchange must reuse the redirect_uri from the link step (not recompute)."""
+    _ensure_agent_on_path()
+    monkeypatch.setenv("INTELLECT_HOME", str(tmp_path))
+    monkeypatch.setenv("INTELLECT_CONFIG_PATH", str(tmp_path / "config.yaml"))
+    from agent.membership import run_bootstrap, MembershipStore
+    from agent.members_oauth import create_oauth_state
+    from api.members import _handle_oauth_callback
+    from intellect_cli.config import load_config
+    from urllib.parse import urlparse
+    import api.members as members_api
+
+    (tmp_path / "config.yaml").write_text(
+        "members:\n"
+        "  enabled: true\n"
+        "  teams:\n"
+        "    enabled: true\n"
+        "  bootstrap:\n"
+        "    default_admin_login: alice\n"
+        "  oauth:\n"
+        "    enabled: true\n"
+        "    callback_base_url: http://127.0.0.1:9191\n"
+        "    providers:\n"
+        "      - id: gitee\n"
+        "        client_id: test-client\n"
+        "        client_secret: test-secret\n"
+        "        enabled: true\n",
+        encoding="utf-8",
+    )
+    result = run_bootstrap(load_config())
+    admin_id = result.admin_member_id
+    store = MembershipStore()
+    try:
+        store.set_member_password(admin_id, "password123")
+        from agent.oauth.storage import encrypt_token
+
+        store._conn.execute(
+            "UPDATE oauth_providers SET client_secret_encrypted=? WHERE id='gitee'",
+            (encrypt_token("test-secret"),),
+        )
+        store._conn.commit()
+    finally:
+        store.close()
+
+    link_uri = "http://127.0.0.1:9191/api/members/oauth/callback"
+    state = create_oauth_state(
+        "gitee",
+        "",
+        return_to="/members",
+        link_member_id=admin_id,
+        redirect_uri=link_uri,
+    )
+
+    captured: dict[str, str] = {}
+
+    def _fake_exchange(config, provider_id, *, store, code, redirect_uri, code_verifier):
+        captured["redirect_uri"] = redirect_uri
+        return {"access_token": "tok"}, {"sub": "gitee-user-1", "email": "a@b.c", "name": "alice"}
+
+    members_api._oauth_exchange_and_claims = _fake_exchange
+
+    class Handler:
+        command = "GET"
+        headers = {"Host": "localhost:9119"}
+        client_address = ("127.0.0.1", 50000)
+        response_code = None
+        response_headers: list[tuple[str, str]] = []
+        response_body = b""
+
+        def send_response(self, code, message=None):
+            self.response_code = code
+
+        def send_header(self, key, value):
+            self.response_headers.append((key, value))
+
+        def end_headers(self):
+            pass
+
+        def send_redirect(self, url):
+            self.response_code = 302
+            self.response_headers.append(("Location", url))
+
+    handler = Handler()
+    parsed = urlparse(f"/api/members/oauth/callback?code=abc&state={state}")
+    assert _handle_oauth_callback(handler, parsed) is True
+    assert captured.get("redirect_uri") == link_uri
+
+    loc = dict(handler.response_headers).get("Location", "")
+    assert "panel=members" in loc
+    assert "membersSection=identities" in loc
+    assert "oauth=linked" in loc
+
+    import sqlite3
+
+    db_rows = sqlite3.connect(tmp_path / "state.db").execute(
+        "SELECT member_id, provider, provider_id FROM identities"
+    ).fetchall()
+    assert (admin_id, "oauth:gitee", "gitee-user-1") in db_rows
 
 
 def test_members_status_includes_oauth_callback_uri(members_oauth_home, base_url):
     payload, status, _ = _request_json(base_url, "GET", "/api/members/status")
     assert status == 200
     assert payload.get("oauth_callback_uri", "").endswith("/api/members/oauth/callback")
+
+
+def test_members_oauth_link_authorize_get_redirects_to_idp(members_oauth_home, base_url):
+    """Identity bind uses GET authorize?link=1 (not POST) so browser cookies apply."""
+    import urllib.request
+
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+
+    cookie = _admin_session_cookie(base_url)
+    req = Request(
+        base_url
+        + "/api/members/oauth/authorize?provider=github&link=1&return_to=%2F",
+        method="GET",
+        headers={"Cookie": cookie},
+    )
+    opener = urllib.request.build_opener(_NoRedirect)
+    try:
+        with opener.open(req, timeout=15) as resp:
+            location = resp.headers.get("Location") or resp.url
+    except HTTPError as exc:
+        assert exc.code in (302, 303, 307, 308)
+        location = exc.headers.get("Location") or ""
+    assert "github.com" in location
+    assert "code_challenge" not in location
 
 
 def test_members_identity_link_returns_authorize_url(members_oauth_home, base_url):
@@ -584,7 +706,6 @@ def test_members_status_lists_feishu_oauth_provider(test_server, base_url):
         "  teams:\n"
         "    enabled: true\n"
         "  bootstrap:\n    default_admin_login: alice\n"
-        "    - alice\n"
         "  oauth:\n"
         "    enabled: true\n"
         "    providers:\n"
@@ -613,7 +734,6 @@ def test_members_status_lists_gitee_and_feishu_with_app_secret(test_server, base
         "  teams:\n"
         "    enabled: true\n"
         "  bootstrap:\n    default_admin_login: alice\n"
-        "    - alice\n"
         "  oauth:\n"
         "    enabled: true\n"
         "    providers:\n"
@@ -764,3 +884,167 @@ def test_members_change_password_requires_current(members_enabled_home, base_url
     )
     assert login_status == 200
     assert login_ok.get("member_id") == "pwduser"
+
+
+def test_oauth_canonical_redirect_localhost_host_header(test_server, base_url):
+    """localhost and 127.0.0.1 are different origins — redirect GET to callback host."""
+    from urllib.parse import urlparse
+
+    parsed = urlparse(base_url)
+    port = parsed.port or 80
+    _bootstrap_config(
+        f"members:\n"
+        f"  enabled: true\n"
+        f"  oauth:\n"
+        f"    enabled: true\n"
+        f"    callback_base_url: http://127.0.0.1:{port}\n"
+    )
+    req = Request(
+        base_url + "/login",
+        method="GET",
+        headers={"Host": f"localhost:{port}"},
+    )
+    try:
+        urlopen(req, timeout=15)
+        pytest.fail("expected redirect")
+    except HTTPError as exc:
+        assert exc.code == 302
+        loc = exc.headers.get("Location", "")
+        assert loc.startswith(f"http://127.0.0.1:{port}")
+
+
+def test_members_identity_link_form_post_redirects_to_idp(test_server, base_url):
+    """HTML form POST to identities/link should 302 to the IdP authorize URL."""
+    from urllib.error import HTTPError
+    from urllib.parse import urlparse
+    from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+    port = urlparse(base_url).port or 80
+    _bootstrap_config(
+        f"members:\n"
+        f"  enabled: true\n"
+        f"  teams:\n"
+        f"    enabled: true\n"
+        f"  bootstrap:\n    default_admin_login: alice\n"
+        f"  oauth:\n"
+        f"    enabled: true\n"
+        f"    callback_base_url: http://127.0.0.1:{port}\n"
+        f"    providers:\n"
+        f"      - id: gitee\n"
+        f"        client_id: test-client\n"
+        f"        client_secret: test-secret\n"
+        f"        enabled: true\n"
+    )
+    cookie = _admin_session_cookie(base_url)
+    body = b"provider=gitee&return_to=%2F"
+
+    class NoRedirect(HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+
+    opener = build_opener(NoRedirect)
+    req = Request(
+        base_url + "/api/members/me/identities/link",
+        data=body,
+        method="POST",
+        headers={
+            "Cookie": cookie,
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Accept": "text/html",
+        },
+    )
+    try:
+        opener.open(req, timeout=15)
+        pytest.fail("expected redirect")
+    except HTTPError as exc:
+        assert exc.code == 302
+        loc = exc.headers.get("Location", "")
+        assert "gitee.com/oauth/authorize" in loc
+
+
+def test_members_identity_link_get_redirects_to_idp(test_server, base_url):
+    """GET identities/link?provider=… should 302 to the IdP (browser-friendly bind)."""
+    from urllib.error import HTTPError
+    from urllib.parse import urlparse
+    from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+    port = urlparse(base_url).port or 80
+    _bootstrap_config(
+        f"members:\n"
+        f"  enabled: true\n"
+        f"  teams:\n"
+        f"    enabled: true\n"
+        f"  bootstrap:\n    default_admin_login: alice\n"
+        f"  oauth:\n"
+        f"    enabled: true\n"
+        f"    callback_base_url: http://127.0.0.1:{port}\n"
+        f"    providers:\n"
+        f"      - id: gitee\n"
+        f"        client_id: test-client\n"
+        f"        client_secret: test-secret\n"
+        f"        enabled: true\n"
+    )
+    cookie = _admin_session_cookie(base_url)
+
+    class NoRedirect(HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+
+    opener = build_opener(NoRedirect)
+    req = Request(
+        base_url + "/api/members/me/identities/link?provider=gitee&return_to=%2F",
+        method="GET",
+        headers={"Cookie": cookie, "Accept": "text/html"},
+    )
+    try:
+        opener.open(req, timeout=15)
+        pytest.fail("expected redirect")
+    except HTTPError as exc:
+        assert exc.code == 302
+        loc = exc.headers.get("Location", "")
+        assert "gitee.com/oauth/authorize" in loc
+
+
+def test_members_identity_link_form_post_without_content_type(test_server, base_url):
+    """Form POST without Content-Type should still parse provider=gitee."""
+    from urllib.error import HTTPError
+    from urllib.parse import urlparse
+    from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+    port = urlparse(base_url).port or 80
+    _bootstrap_config(
+        f"members:\n"
+        f"  enabled: true\n"
+        f"  teams:\n"
+        f"    enabled: true\n"
+        f"  bootstrap:\n    default_admin_login: alice\n"
+        f"  oauth:\n"
+        f"    enabled: true\n"
+        f"    callback_base_url: http://127.0.0.1:{port}\n"
+        f"    providers:\n"
+        f"      - id: gitee\n"
+        f"        client_id: test-client\n"
+        f"        client_secret: test-secret\n"
+        f"        enabled: true\n"
+    )
+    cookie = _admin_session_cookie(base_url)
+    body = b"provider=gitee&return_to=%2F"
+
+    class NoRedirect(HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+
+    opener = build_opener(NoRedirect)
+    req = Request(
+        base_url + "/api/members/me/identities/link",
+        data=body,
+        method="POST",
+        headers={"Cookie": cookie, "Accept": "text/html"},
+    )
+    try:
+        opener.open(req, timeout=15)
+        pytest.fail("expected redirect")
+    except HTTPError as exc:
+        assert exc.code == 302
+        loc = exc.headers.get("Location", "")
+        assert "gitee.com/oauth/authorize" in loc

@@ -105,3 +105,55 @@ class TestOAuthCredentialFieldsWebui:
         assert data["corp_id"] == "newcorp"
         assert data["agent_id"] == "1001"
         conn.close()
+
+
+def test_oauth_provider_update_encrypts_client_secret(tmp_path, monkeypatch):
+    import sqlite3
+
+    monkeypatch.setenv("INTELLECT_HOME", str(tmp_path))
+    from api import oauth_providers as mod
+    from agent.oauth.provider_resolution import resolve_client_secret_stored
+
+    db_path = tmp_path / "state.db"
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+    conn.execute(
+        """
+        CREATE TABLE oauth_providers (
+            id TEXT PRIMARY KEY,
+            name TEXT,
+            usage TEXT,
+            auth_flow TEXT,
+            enabled INTEGER,
+            client_id TEXT,
+            client_secret_encrypted TEXT,
+            tenant_config TEXT,
+            is_builtin INTEGER,
+            updated_at REAL
+        )
+        """
+    )
+    conn.execute(
+        "INSERT INTO oauth_providers (id, name, usage, auth_flow, enabled, client_secret_encrypted, is_builtin) "
+        "VALUES ('gitee', 'Gitee', 'login', 'pkce_loopback', 1, '', 1)"
+    )
+    conn.commit()
+
+    class FakeStore:
+        _conn = conn
+
+        def close(self):
+            return None
+
+    monkeypatch.setattr(mod, "_store", lambda: FakeStore())
+    monkeypatch.setattr(mod, "_require_admin", lambda *a, **k: "admin")
+    monkeypatch.setattr(mod, "json_response", lambda h, body: body)
+
+    mod._update_oauth_provider(object(), None, "gitee", {"client_secret": "plain-gitee-secret"})
+    row = conn.execute(
+        "SELECT client_secret_encrypted FROM oauth_providers WHERE id='gitee'"
+    ).fetchone()
+    stored = row["client_secret_encrypted"]
+    assert stored.startswith("gAAAA")
+    assert resolve_client_secret_stored(stored) == "plain-gitee-secret"
+    conn.close()

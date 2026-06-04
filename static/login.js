@@ -35,7 +35,10 @@ document.addEventListener('DOMContentLoaded', function () {
   var localDevAvailable = false;
 
   function _loginApi(path) {
-    return new URL(path, document.baseURI || window.location.href).href;
+    var p = String(path || '');
+    if (/^https?:\/\//i.test(p)) return p;
+    if (p.charAt(0) !== '/') p = '/' + p;
+    return new URL(p, window.location.origin).href;
   }
 
   function showErr(msg) {
@@ -92,38 +95,31 @@ document.addEventListener('DOMContentLoaded', function () {
     if (!oauthHost) return;
     if (typeof renderMemberOAuthProviders !== 'function') {
       oauthHost.innerHTML = '';
+      var list = Array.isArray(providers) ? providers : [];
+      if (!list.length) return;
+      var grid = document.createElement('div');
+      grid.className = 'oauth-provider-grid';
+      for (var i = 0; i < list.length; i++) {
+        var prov = list[i];
+        if (!prov || !prov.id) continue;
+        var a = document.createElement('a');
+        a.className = 'oauth-provider-btn';
+        a.href = _memberOAuthUrl(prov.id);
+        a.setAttribute('aria-label', prov.display_name || prov.id);
+        a.textContent = prov.display_name || prov.id;
+        grid.appendChild(a);
+      }
+      oauthHost.appendChild(grid);
       return;
     }
     renderMemberOAuthProviders(oauthHost, providers, {
       mode: 'login',
       i18n: I18N,
+      authorizeUrl: _memberOAuthUrl,
       onSelect: function (providerId) {
-        window.location.href = _memberOAuthUrl(providerId);
-      },
-      afterRender: function () {
-        var ctx = window.__LOGIN_CONTEXT__ || null;
-        var uri = ctx && ctx.members ? ctx.members.oauth_callback_uri : '';
-        appendOAuthCallbackHint(uri);
+        window.location.assign(_memberOAuthUrl(providerId));
       },
     });
-  }
-
-  function appendOAuthCallbackHint(callbackUri) {
-    if (!oauthHost || !callbackUri) return;
-    var existing = oauthHost.querySelector('.oauth-callback-details');
-    if (existing) existing.remove();
-    var details = document.createElement('details');
-    details.className = 'oauth-callback-details';
-    var summary = document.createElement('summary');
-    summary.textContent = L('oauth_callback_register', 'Register this callback URL in your OAuth app (e.g. Gitee):');
-    details.appendChild(summary);
-    var codeEl = document.createElement('code');
-    codeEl.style.wordBreak = 'break-all';
-    codeEl.style.display = 'block';
-    codeEl.style.marginTop = '6px';
-    codeEl.textContent = callbackUri;
-    details.appendChild(codeEl);
-    oauthHost.appendChild(details);
   }
 
   function syncOAuthTabVisibility(providers) {
@@ -201,8 +197,19 @@ document.addEventListener('DOMContentLoaded', function () {
     if (singleEl) singleEl.classList.add('hidden');
     if (multiEl) multiEl.classList.remove('hidden');
     var members = ctx.members || {};
+    if (members.oauth_host_mismatch && members.oauth_canonical_origin) {
+      try {
+        if (window.location.origin !== members.oauth_canonical_origin) {
+          window.location.replace(members.oauth_canonical_origin + window.location.pathname + window.location.search);
+          return;
+        }
+      } catch (_) {}
+    }
     var providers = members.oauth_providers || [];
     syncOAuthTabVisibility(providers);
+    if (providers.length > 0 && (members.oauth_required || activeTab === 'oauth')) {
+      activeTab = 'oauth';
+    }
     renderOAuth(providers);
 
     // In multi-user mode, hide local dev tab — all members log in via password or OAuth
@@ -302,6 +309,9 @@ document.addEventListener('DOMContentLoaded', function () {
       if (!res.ok) {
         if (data.error_code === 'pending_approval') {
           showErr(L('login_pending_approval', data.error || 'Your account is pending admin approval.'));
+        } else if (data.error_code === 'oauth_host_mismatch' && data.oauth_canonical_origin) {
+          showErr(data.error || L('oauth_host_mismatch_login', 'Use the OAuth callback host to sign in.'));
+          window.location.href = data.oauth_canonical_origin + '/login';
         } else {
           showErr(data.error || invalidPw);
         }

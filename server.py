@@ -307,7 +307,14 @@ class Handler(BaseHTTPRequestHandler):
             set_request_profile(cookie_profile)
         try:
             parsed = urlparse(self.path)
-            from api.members import bind_request_member_context, check_member_access, clear_request_member_context
+            from api.members import (
+                bind_request_member_context,
+                check_member_access,
+                clear_request_member_context,
+                maybe_redirect_oauth_canonical_host,
+            )
+            if maybe_redirect_oauth_canonical_host(self, parsed):
+                return
             bind_request_member_context(self, parsed)
             if not check_auth(self, parsed): return
             if not check_member_access(self, parsed): return
