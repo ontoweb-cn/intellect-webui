@@ -675,6 +675,17 @@ _PROVIDER_ENV_VAR: dict[str, str] = {
     "nvidia": "NVIDIA_API_KEY",
 }
 
+# Maps canonical provider slug → env var name for base_url.
+# When set_provider_key receives a base_url for these providers, it writes to
+# the corresponding env var so that the agent's
+# resolve_api_key_provider_credentials() picks it up at runtime.
+_PROVIDER_BASE_URL_ENV_VAR: dict[str, str] = {
+    "xiaomi": "XIAOMI_BASE_URL",
+    "volcengine": "VOLCENGINE_BASE_URL",
+    "volcengine-coding-plan": "VOLCENGINE_CODING_PLAN_BASE_URL",
+    "volcengine-agent-plan": "VOLCENGINE_AGENT_PLAN_BASE_URL",
+}
+
 # Read-only legacy env-var aliases.  When `_provider_has_key(pid)` looks up its
 # canonical env var name and finds nothing, it also checks any aliases listed
 # here.  Onboarding (api/onboarding.py:apply_onboarding_setup) only writes the
@@ -911,6 +922,37 @@ def _write_env_file(env_path: Path, updates: dict[str, str | None]) -> None:
             pass
 
 
+def _maybe_update_active_model_base_url(provider_id: str, base_url: str) -> None:
+    """When *provider_id* is the active provider, update ``model.base_url`` in config.yaml.
+
+    ``runtime_provider.py:1617`` gives ``model.base_url`` priority over the
+    provider-specific env var, so without this update a user who changes the
+    URL in the WebUI settings will still see the old base_url at inference time.
+    """
+    try:
+        import yaml
+        from api.config import _get_config_path, _save_yaml_config_file, reload_config
+
+        config_path = _get_config_path()
+        if not config_path.exists():
+            return
+        raw = config_path.read_text(encoding="utf-8")
+        cfg = yaml.safe_load(raw)
+        if not isinstance(cfg, dict):
+            return
+        model_cfg = cfg.get("model", {})
+        if not isinstance(model_cfg, dict):
+            return
+        active_provider = str(model_cfg.get("provider") or "").strip().lower()
+        if active_provider != provider_id.strip().lower():
+            return
+        model_cfg["base_url"] = base_url
+        _save_yaml_config_file(config_path, cfg)
+        reload_config()
+    except Exception:
+        logger.exception("Failed to update model.base_url for provider %s", provider_id)
+
+
 def _save_provider_base_url(provider_id: str, base_url: str) -> None:
     """Save provider base_url to config.yaml.
 
@@ -919,7 +961,7 @@ def _save_provider_base_url(provider_id: str, base_url: str) -> None:
     """
     import yaml
 
-    config_path = Path.home() / ".intellect" / "config.yaml"
+    config_path = _get_intellect_home() / "config.yaml"
     config_path.parent.mkdir(parents=True, exist_ok=True)
 
     # Load existing config
@@ -2060,9 +2102,22 @@ def set_provider_key(provider_id: str, api_key: str | None, base_url: str | None
         logger.exception("Failed to write env file for provider %s", provider_id)
         return {"ok": False, "error": f"Failed to save API key: {exc}"}
 
-    # Save base_url to config.yaml for Xiaomi provider
-    if base_url and provider_id == "xiaomi":
+    # Save base_url to the provider-specific env var so the agent's
+    # resolve_api_key_provider_credentials() picks it up at runtime.
+    # Also write to providers.<id>.base_url in config.yaml, AND update
+    # model.base_url if this is the active provider (runtime_provider.py
+    # gives model.base_url priority over the env var).
+    if base_url:
+        base_url_env = _PROVIDER_BASE_URL_ENV_VAR.get(provider_id)
+        if base_url_env:
+            try:
+                _write_env_file(env_path, {base_url_env: base_url})
+            except Exception as exc:
+                logger.exception("Failed to write base_url env var for provider %s", provider_id)
         _save_provider_base_url(provider_id, base_url)
+        # Also update model.base_url when this is the active provider,
+        # since runtime_provider.py:1617 gives cfg_base_url priority.
+        _maybe_update_active_model_base_url(provider_id, base_url)
 
     # Invalidate the model cache so the dropdown refreshes on next request.
     # Using invalidate_models_cache() instead of reload_config() to avoid

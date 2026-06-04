@@ -48,6 +48,8 @@ docs/*
 !docs/ui-ux/**
 !docs/rfcs/
 !docs/rfcs/**
+!docs/plans/
+!docs/plans/**
 
 # Local-only AI assistant context — never committed even under docs/.
 docs/AGENTS.md
