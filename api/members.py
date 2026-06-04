@@ -68,6 +68,7 @@ from api.helpers import j as json_response
 logger = logging.getLogger(__name__)
 
 _TEAM_HEADER = "X-Intellect-Team"
+_PROJECT_HEADER = "X-Intellect-Project"
 _TOKEN_PREFIX = "imt_"
 _COOKIE_PATH = "/"
 
@@ -619,7 +620,7 @@ def _session_cookie_lines(
 
 
 def _clear_session_cookie_lines(handler) -> list[str]:
-    from intellect_cli.members_http import member_cookie_name, team_cookie_name
+    from intellect_cli.members_http import member_cookie_name, project_cookie_name, team_cookie_name
     from agent.member_session import delete_member_session, member_session_cookie_name
     req = _WebUIRequest(handler, urlparse(handler.path))
     sid = req.cookies.get(member_session_cookie_name(), "").strip()
@@ -630,6 +631,7 @@ def _clear_session_cookie_lines(handler) -> list[str]:
         f"{member_cookie_name()}=; Path={_COOKIE_PATH}; HttpOnly; SameSite=Lax; {expired}",
         f"{member_session_cookie_name()}=; Path={_COOKIE_PATH}; HttpOnly; SameSite=Lax; {expired}",
         f"{team_cookie_name()}=; Path={_COOKIE_PATH}; HttpOnly; SameSite=Lax; {expired}",
+        f"{project_cookie_name()}=; Path={_COOKIE_PATH}; HttpOnly; SameSite=Lax; {expired}",
     ]
 
 
@@ -637,6 +639,56 @@ def _team_cookie_line(team_id: str) -> str:
     from intellect_cli.members_http import team_cookie_name
 
     return _morsel(team_cookie_name(), team_id, max_age=60 * 60 * 24 * 365)
+
+
+def resolve_project_id(handler, parsed, *, member_id: Optional[str] = None) -> Optional[str]:
+    from intellect_cli.members_http import project_cookie_name
+    from agent.membership import validate_project_id
+
+    header = handler.headers.get(_PROJECT_HEADER, "").strip()
+    if header:
+        try:
+            pid = validate_project_id(header)
+        except ValueError:
+            return None
+        if member_id and not _member_has_project(member_id, pid):
+            return None
+        return pid
+    req = _WebUIRequest(handler, parsed)
+    cookie = req.cookies.get(project_cookie_name(), "").strip()
+    if cookie:
+        try:
+            pid = validate_project_id(cookie)
+        except ValueError:
+            return None
+        if member_id and not _member_has_project(member_id, pid):
+            return None
+        return pid
+    return None
+
+
+def _member_has_project(member_id: str, project_id: str) -> bool:
+    store = _store()
+    try:
+        m = store.get_project_membership(project_id, member_id)
+        return bool(m and m.get("status") == "active")
+    finally:
+        store.close()
+
+
+def _project_cookie_line(project_id: str) -> str:
+    from intellect_cli.members_http import project_cookie_name
+
+    return _morsel(project_cookie_name(), project_id, max_age=60 * 60 * 24 * 365)
+
+
+def _member_is_project_admin_on_any(store, member_id: str) -> bool:
+    row = store.conn.execute(
+        "SELECT 1 FROM project_memberships "
+        "WHERE member_id=? AND role='project_admin' AND joined_at IS NOT NULL LIMIT 1",
+        (member_id,),
+    ).fetchone()
+    return row is not None
 
 
 def bind_request_member_context(handler, parsed) -> None:
@@ -771,7 +823,11 @@ def member_access_required(handler, parsed) -> bool:
         return False
     if _member_public_path(parsed.path, handler.command):
         return False
-    if parsed.path.startswith("/api/members") or parsed.path.startswith("/api/teams"):
+    if (
+        parsed.path.startswith("/api/members")
+        or parsed.path.startswith("/api/teams")
+        or parsed.path.startswith("/api/member-projects")
+    ):
         return parsed.path not in ("/api/members/status",) and not parsed.path.startswith(
             "/api/members/oauth/"
         )
@@ -848,10 +904,20 @@ def check_member_access(handler, parsed) -> bool:
     return False
 
 
+def _role_authorize(role: str, action) -> bool:
+    from agent.membership import authorize
+
+    if action is None:
+        return False
+    try:
+        return authorize(role, action)
+    except (TypeError, ValueError):
+        return False
+
+
 def _actor_capabilities(store, member_id: str) -> dict[str, bool]:
     from agent.membership import (
         Action,
-        authorize,
         can_create_invites,
         can_manage_registrations,
         can_view_member_audit,
@@ -863,20 +929,35 @@ def _actor_capabilities(store, member_id: str) -> dict[str, bool]:
     reg = can_manage_registrations(store, member_id, config)
     inv = can_create_invites(store, member_id, config)
     is_owner = role == "owner"
+    project_manage = False
+    try:
+        project_manage = (
+            _role_authorize(role, getattr(Action, "PROJECT_MANAGE", None))
+            or _role_authorize(role, getattr(Action, "PROJECT_APPROVE_JOIN", None))
+            or (
+                bool(member_id)
+                and _member_is_project_admin_on_any(store, member_id)
+            )
+        )
+    except Exception:
+        project_manage = False
     return {
         "can_invite": inv,
         "can_approve_registrations": reg,
         "can_view_audit": can_view_member_audit(store, member_id, config),
-        "can_create_team": authorize(role, Action.TEAM_CREATE),
-        "can_archive_team": authorize(role, Action.TEAM_ARCHIVE),
+        "can_create_team": _role_authorize(role, getattr(Action, "TEAM_CREATE", None)),
+        "can_archive_team": _role_authorize(role, getattr(Action, "TEAM_ARCHIVE", None)),
         "can_manage_team_memberships": (
-            authorize(role, Action.TEAM_MEMBER_ADD)
-            or authorize(role, Action.TEAM_MANAGE)
+            _role_authorize(role, getattr(Action, "TEAM_MEMBER_ADD", None))
+            or _role_authorize(role, getattr(Action, "TEAM_MANAGE", None))
         ),
+        "can_create_project": _role_authorize(role, getattr(Action, "PROJECT_CREATE", None)),
+        "can_archive_project": _role_authorize(role, getattr(Action, "PROJECT_ARCHIVE", None)),
+        "can_manage_project_memberships": project_manage,
         "can_manage_tokens": True,
-        "can_grant_admin": authorize(role, Action.ADMIN),
-        "can_grant_owner": authorize(role, Action.ADMIN),
-        "can_delete_members": authorize(role, Action.ADMIN),
+        "can_grant_admin": _role_authorize(role, getattr(Action, "ADMIN", None)),
+        "can_grant_owner": _role_authorize(role, getattr(Action, "ADMIN", None)),
+        "can_delete_members": _role_authorize(role, getattr(Action, "ADMIN", None)),
         "can_lifecycle_manage_owners": is_owner,
     }
 
@@ -1145,6 +1226,31 @@ def _member_set_owner(handler, parsed, actor: str, member_id: str) -> None:
         store.close()
 
 
+def _membership_project_public(row: dict[str, Any], *, actor: str, store) -> dict[str, Any]:
+    from agent.membership import Action, authorize, validate_project_id
+
+    slug = str(row.get("slug") or row.get("project_slug") or "").strip()
+    pid = validate_project_id(slug) if slug else validate_project_id(str(row.get("project_id") or ""))
+    role = str(row.get("role") or "member")
+    status = str(row.get("membership_status") or row.get("status") or "active")
+    actor_row = store.get_member(actor) if actor else None
+    actor_role = str(actor_row.get("role") or "member") if actor_row else "member"
+    is_project_admin = (
+        role == "project_admin"
+        or authorize(actor_role, Action.PROJECT_MANAGE)
+        or authorize(actor_role, Action.PROJECT_APPROVE_JOIN)
+    )
+    display = row.get("project_display_name") or row.get("display_name")
+    return {
+        "id": pid,
+        "display_name": display,
+        "project_status": row.get("project_status"),
+        "role": role,
+        "status": status,
+        "is_project_admin": is_project_admin,
+    }
+
+
 def _membership_team_public(row: dict[str, Any], *, actor: str, store) -> dict[str, Any]:
     from agent.membership import Action, authorize, validate_team_id
 
@@ -1188,6 +1294,7 @@ def get_status(handler, parsed) -> dict[str, Any]:
         "actor_has_avatar": False,
         "actor_avatar_url": None,
         "active_team_id": resolve_team_id(handler, parsed, member_id=actor) if actor else None,
+        "active_project_id": resolve_project_id(handler, parsed, member_id=actor) if actor else None,
         "agent_available": agent_membership_available(),
         "webui_auth_enabled": is_auth_enabled(),
     }
@@ -1247,11 +1354,42 @@ def get_status(handler, parsed) -> dict[str, Any]:
             store.close()
     elif teams:
         payload["requires_team_selection"] = False
+    from agent.membership import is_projects_enabled
+
+    projects = is_projects_enabled(config)
+    if actor and projects:
+        store = _store()
+        try:
+            list_mships = getattr(store, "list_member_project_memberships", None)
+            if callable(list_mships):
+                rows = list_mships(actor)
+                active = [
+                    r for r in rows
+                    if r.get("status") == "active" and not r.get("archived")
+                ]
+                explicit_pid = resolve_project_id(handler, parsed, member_id=actor)
+                payload["requires_project_selection"] = len(active) > 1 and not explicit_pid
+                if payload.get("requires_project_selection"):
+                    payload["active_project_id"] = None
+                elif not explicit_pid and len(active) == 1:
+                    slug = str(active[0].get("slug") or "").strip()
+                    if slug:
+                        payload["active_project_id"] = slug
+        except Exception:
+            payload["requires_project_selection"] = False
+        finally:
+            store.close()
+    else:
+        payload["requires_project_selection"] = False
     return payload
 
 
 def handle_get(handler, parsed) -> bool:
-    if not parsed.path.startswith("/api/members") and not parsed.path.startswith("/api/teams"):
+    if (
+        not parsed.path.startswith("/api/members")
+        and not parsed.path.startswith("/api/teams")
+        and not parsed.path.startswith("/api/member-projects")
+    ):
         return False
     if not agent_membership_available():
         if parsed.path == "/api/members/status":
@@ -1343,6 +1481,19 @@ def handle_get(handler, parsed) -> bool:
     if path == "/api/members/me/teams":
         return _require_actor(handler, parsed, _get_me_teams)
 
+    if path == "/api/members/me/projects":
+        return _require_actor(handler, parsed, _get_me_projects)
+
+    if path.startswith("/api/member-projects/") and path.count("/") >= 3:
+        parts = path.strip("/").split("/")
+        if len(parts) == 3 and parts[0] == "api" and parts[1] == "member-projects":
+            return _require_actor(
+                handler, parsed, lambda h, p, a: _get_project_detail(h, p, a, parts[2])
+            )
+
+    if path == "/api/member-projects":
+        return _require_actor(handler, parsed, _get_projects_list)
+
     if path.startswith("/api/teams/") and path.count("/") >= 3:
         parts = path.strip("/").split("/")
         if len(parts) == 3 and parts[0] == "api" and parts[1] == "teams":
@@ -1357,7 +1508,11 @@ def handle_get(handler, parsed) -> bool:
 
 
 def handle_post(handler, parsed) -> bool:
-    if not parsed.path.startswith("/api/members") and not parsed.path.startswith("/api/teams"):
+    if (
+        not parsed.path.startswith("/api/members")
+        and not parsed.path.startswith("/api/teams")
+        and not parsed.path.startswith("/api/member-projects")
+    ):
         return False
     if not agent_membership_available():
         return bad(handler, "Members feature requires intellect-agent", status=503)
@@ -1393,8 +1548,35 @@ def handle_post(handler, parsed) -> bool:
         return _require_actor(handler, parsed, lambda h, p, a: _post_member_password(h, p, a, body))
     if path == "/api/members/active-team":
         return _require_actor(handler, parsed, lambda h, p, a: _post_active_team(h, p, a, body))
+    if path == "/api/members/active-project":
+        return _require_actor(handler, parsed, lambda h, p, a: _post_active_project(h, p, a, body))
     if path == "/api/teams":
         return _require_actor(handler, parsed, lambda h, p, a: _post_team_create(h, p, a, body))
+    if path == "/api/member-projects":
+        return _require_actor(handler, parsed, lambda h, p, a: _post_project_create(h, p, a, body))
+
+    if path.startswith("/api/member-projects/"):
+        parts = path.strip("/").split("/")
+        if len(parts) == 4 and parts[3] == "join":
+            return _require_actor(
+                handler, parsed, lambda h, p, a: _post_project_join(h, p, a, parts[2])
+            )
+        if len(parts) == 4 and parts[3] == "approve":
+            return _require_actor(
+                handler, parsed, lambda h, p, a: _post_project_approve(h, p, a, parts[2], body)
+            )
+        if len(parts) == 4 and parts[3] == "reject":
+            return _require_actor(
+                handler, parsed, lambda h, p, a: _post_project_reject(h, p, a, parts[2], body)
+            )
+        if len(parts) == 4 and parts[3] == "leave":
+            return _require_actor(
+                handler, parsed, lambda h, p, a: _post_project_leave(h, p, a, parts[2])
+            )
+        if len(parts) == 4 and parts[3] == "archive":
+            return _require_actor(
+                handler, parsed, lambda h, p, a: _post_project_archive(h, p, a, parts[2])
+            )
 
     if path.startswith("/api/teams/"):
         parts = path.strip("/").split("/")
@@ -1548,6 +1730,20 @@ def handle_delete(handler, parsed) -> bool:
         if not actor:
             return bad(handler, "Member login required", status=401)
         expired = f"{team_cookie_name()}=; Path={_COOKIE_PATH}; HttpOnly; SameSite=Lax; Max-Age=0"
+        j_with_cookies(handler, {"ok": True}, cookies=[expired])
+        return True
+
+    if path == "/api/members/active-project":
+        from intellect_cli.members_http import project_cookie_name
+        from agent.membership import is_projects_enabled
+
+        config = _load_config()
+        if not is_projects_enabled(config):
+            return bad(handler, "Projects feature is disabled", status=404)
+        actor = resolve_member_id(handler, parsed)
+        if not actor:
+            return bad(handler, "Member login required", status=401)
+        expired = f"{project_cookie_name()}=; Path={_COOKIE_PATH}; HttpOnly; SameSite=Lax; Max-Age=0"
         j_with_cookies(handler, {"ok": True}, cookies=[expired])
         return True
 
@@ -2763,5 +2959,263 @@ def _post_team_soul_refresh(handler, parsed, actor: str, team_id: str) -> None:
             bad(handler, msg or "SOUL refresh failed", status=500)
             return
         json_response(handler, {"ok": True, "team_id": tid, "message": msg})
+    finally:
+        store.close()
+
+
+def _get_me_projects(handler, parsed, actor: str) -> None:
+    from agent.membership import is_projects_enabled
+
+    config = _load_config()
+    if not is_projects_enabled(config):
+        bad(handler, "Projects feature is disabled", status=404)
+        return
+    store = _store()
+    try:
+        rows = store.list_member_project_memberships(actor)
+        projects = [_membership_project_public(r, actor=actor, store=store) for r in rows]
+        active_project_id = resolve_project_id(handler, parsed, member_id=actor)
+        active_rows = [
+            p for p in projects if p.get("status") == "active" and p.get("project_status") != "archived"
+        ]
+        requires = len(active_rows) > 1 and not active_project_id
+        if requires:
+            active_project_id = None
+        elif not active_project_id and len(active_rows) == 1:
+            active_project_id = str(active_rows[0]["id"])
+        json_response(
+            handler,
+            {
+                "projects": projects,
+                "active_project_id": active_project_id,
+                "requires_project_selection": requires,
+            },
+        )
+    finally:
+        store.close()
+
+
+def _post_active_project(handler, parsed, actor: str, body: dict[str, Any]) -> None:
+    from agent.membership import is_projects_enabled, validate_project_id
+
+    config = _load_config()
+    if not is_projects_enabled(config):
+        bad(handler, "Projects feature is disabled", status=404)
+        return
+    pid = validate_project_id(str(body.get("project_id") or ""))
+    store = _store()
+    try:
+        m = store.get_project_membership(pid, actor)
+        if not m or m.get("status") != "active":
+            bad(handler, f"You are not an active member of project {pid!r}", status=403)
+            return
+    finally:
+        store.close()
+    j_with_cookies(handler, {"ok": True, "project_id": pid}, cookies=[_project_cookie_line(pid)])
+    from api.session_events import publish_session_list_changed
+    publish_session_list_changed("active_project_changed")
+
+
+def _get_projects_list(handler, parsed, actor: str) -> None:
+    from agent.membership import Action, is_projects_enabled
+
+    config = _load_config()
+    if not is_projects_enabled(config):
+        bad(handler, "Projects feature is disabled", status=404)
+        return
+    scope = parse_qs(parsed.query or "").get("scope", [""])[0].strip().lower()
+    store = _store()
+    try:
+        if scope == "all":
+            if not _check_member_auth(store, actor, Action.PROJECT_MANAGE):
+                bad(handler, "Owner or admin required", status=403)
+                return
+            projects = store.list_projects_brief()
+        elif scope in {"", "mine"}:
+            projects = store.list_projects_brief(actor)
+        else:
+            bad(handler, f"Unknown scope {scope!r}")
+            return
+        json_response(handler, {"projects": projects})
+    finally:
+        store.close()
+
+
+def _get_project_detail(handler, parsed, actor: str, project_id: str) -> None:
+    from agent.membership import Action, Resource, authorize, is_projects_enabled, validate_project_id
+    from agent.members_projects_webui import project_row_for_api
+
+    config = _load_config()
+    if not is_projects_enabled(config):
+        bad(handler, "Projects feature is disabled", status=404)
+        return
+    pid = validate_project_id(project_id)
+    store = _store()
+    try:
+        project = store.get_project_by_ref(pid)
+        if not project:
+            bad(handler, "Project not found", status=404)
+            return
+        is_admin = authorize(
+            store=store,
+            actor_member_id=actor,
+            action=Action.PROJECT_APPROVE_JOIN,
+            resource=Resource.for_scope("project", pid),
+        )
+        m = store.get_project_membership(pid, actor)
+        if not is_admin and (not m or m.get("status") != "active"):
+            bad(handler, "Not a member of this project", status=403)
+            return
+        memberships = store.list_project_memberships(pid)
+        pending = [x for x in memberships if x.get("status") == "pending"]
+        if not is_admin:
+            memberships = [x for x in memberships if x.get("member_id") == actor]
+            pending = []
+        json_response(
+            handler,
+            {
+                "project": project_row_for_api(project),
+                "memberships": memberships,
+                "pending": pending,
+                "can_approve": is_admin,
+            },
+        )
+    finally:
+        store.close()
+
+
+def _post_project_create(handler, parsed, actor: str, body: dict[str, Any]) -> None:
+    from agent.membership import Action, is_projects_enabled, validate_project_id
+
+    config = _load_config()
+    if not is_projects_enabled(config):
+        bad(handler, "Projects feature is disabled", status=404)
+        return
+    pid = validate_project_id(str(body.get("project_id") or body.get("slug") or ""))
+    name = (body.get("display_name") or "").strip() or pid
+    store = _store()
+    try:
+        if not _check_member_auth(store, actor, Action.PROJECT_CREATE):
+            bad(handler, "Owner or admin required", status=403)
+            return
+        if store.get_project_by_ref(pid):
+            bad(handler, f"Project {pid!r} already exists")
+            return
+        actor_row = store.get_member(actor)
+        actor_role = str(actor_row.get("role") or "member") if actor_row else "member"
+        team_id = str(body.get("team_id") or "").strip() or None
+        repo_url = str(body.get("repo_url") or "").strip() or None
+        project = store.create_project_for_webui(
+            pid, name, actor, actor_role=actor_role, team_id=team_id, repo_url=repo_url,
+        )
+        if not project:
+            bad(handler, "Could not create project", status=500)
+            return
+        json_response(handler, {"ok": True, "project": project})
+    finally:
+        store.close()
+
+
+def _post_project_join(handler, parsed, actor: str, project_id: str) -> None:
+    from agent.membership import validate_project_id
+
+    pid = validate_project_id(project_id)
+    store = _store()
+    try:
+        store.request_project_join(pid, actor)
+        json_response(handler, {"ok": True, "status": "pending"})
+    except ValueError as exc:
+        bad(handler, str(exc))
+    finally:
+        store.close()
+
+
+def _post_project_approve(handler, parsed, actor: str, project_id: str, body: dict[str, Any]) -> None:
+    from agent.membership import Action, Resource, authorize, validate_project_id
+
+    pid = validate_project_id(project_id)
+    store = _store()
+    target = _resolve_member_target(store, str(body.get("member_id") or ""))
+    if not target:
+        bad(handler, "member_id required", status=400)
+        return
+    try:
+        if not authorize(
+            store=store,
+            actor_member_id=actor,
+            action=Action.PROJECT_APPROVE_JOIN,
+            resource=Resource.for_scope("project", pid),
+        ):
+            bad(handler, "Project admin required", status=403)
+            return
+        store.approve_project_join(pid, target, approved_by=actor)
+        json_response(handler, {"ok": True, "member_id": target, "status": "active"})
+    except ValueError as exc:
+        bad(handler, str(exc))
+    finally:
+        store.close()
+
+
+def _post_project_reject(handler, parsed, actor: str, project_id: str, body: dict[str, Any]) -> None:
+    from agent.membership import Action, Resource, authorize, validate_project_id
+
+    pid = validate_project_id(project_id)
+    store = _store()
+    target = _resolve_member_target(store, str(body.get("member_id") or ""))
+    if not target:
+        bad(handler, "member_id required", status=400)
+        return
+    try:
+        if not authorize(
+            store=store,
+            actor_member_id=actor,
+            action=Action.PROJECT_APPROVE_JOIN,
+            resource=Resource.for_scope("project", pid),
+        ):
+            bad(handler, "Project admin required", status=403)
+            return
+        store.reject_project_join(pid, target, rejected_by=actor)
+        json_response(handler, {"ok": True, "member_id": target, "status": "rejected"})
+    except ValueError as exc:
+        bad(handler, str(exc))
+    finally:
+        store.close()
+
+
+def _post_project_leave(handler, parsed, actor: str, project_id: str) -> None:
+    from agent.membership import validate_project_id
+
+    pid = validate_project_id(project_id)
+    store = _store()
+    try:
+        actor_row = store.get_member(actor)
+        actor_role = str(actor_row.get("role") or "member") if actor_row else "member"
+        store.leave_project(pid, actor, actor_role=actor_role, actor_member_id=actor)
+        json_response(handler, {"ok": True, "project_id": pid})
+    except ValueError as exc:
+        bad(handler, str(exc))
+    finally:
+        store.close()
+
+
+def _post_project_archive(handler, parsed, actor: str, project_id: str) -> None:
+    from agent.membership import Action, is_projects_enabled, validate_project_id
+
+    config = _load_config()
+    if not is_projects_enabled(config):
+        bad(handler, "Projects feature is disabled", status=404)
+        return
+    pid = validate_project_id(project_id)
+    store = _store()
+    try:
+        if not _check_member_auth(store, actor, Action.PROJECT_ARCHIVE):
+            bad(handler, "Owner required", status=403)
+            return
+        actor_row = store.get_member(actor)
+        actor_role = str(actor_row.get("role") or "member") if actor_row else "member"
+        store.archive_project_by_ref(pid, actor_role=actor_role)
+        json_response(handler, {"ok": True, "project_id": pid})
+    except ValueError as exc:
+        bad(handler, str(exc))
     finally:
         store.close()

@@ -4129,7 +4129,11 @@ def handle_get(handler, parsed) -> bool:
         if oauth_p_api.handle_get(handler, parsed):
             return True
 
-    if parsed.path.startswith("/api/members") or parsed.path.startswith("/api/teams"):
+    if (
+        parsed.path.startswith("/api/members")
+        or parsed.path.startswith("/api/teams")
+        or parsed.path.startswith("/api/member-projects")
+    ):
         from api import members as members_api
 
         if members_api.handle_get(handler, parsed):
@@ -5529,7 +5533,11 @@ def handle_post(handler, parsed) -> bool:
     """Handle all POST routes. Returns True if handled, False for 404."""
     diag = RequestDiagnostics.maybe_start("POST", parsed.path, logger=logger)
 
-    if parsed.path.startswith("/api/members") or parsed.path.startswith("/api/teams"):
+    if (
+        parsed.path.startswith("/api/members")
+        or parsed.path.startswith("/api/teams")
+        or parsed.path.startswith("/api/member-projects")
+    ):
         from api import members as members_api
 
         if members_api.handle_post(handler, parsed):

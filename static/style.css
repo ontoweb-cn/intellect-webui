@@ -2877,7 +2877,7 @@ body.resizing .sidebar{transition:none!important;}
    class is set. Adding a new view needs: a #main<Name> sibling with
    class="main-view", inclusion in the hidden-by-default list, and a
    main.main.showing-<name> > #main<Name> { display:flex } rule. */
-.main-view{flex:1;min-height:0;min-width:0;display:flex;flex-direction:column;background:var(--bg);}
+.main-view{flex:1;min-height:0;min-width:0;display:none;flex-direction:column;background:var(--bg);}
 main.main > #mainChat,
 main.main > #mainSettings,
 main.main > #mainSkills,
@@ -2888,12 +2888,20 @@ main.main > #mainWorkspaces,
 main.main > #mainProfiles,
 main.main > #mainInsights,
 main.main > #mainLogs,
-main.main > #mainMembers{display:none;}
-main.main:not(.showing-settings):not(.showing-skills):not(.showing-memory):not(.showing-tasks):not(.showing-kanban):not(.showing-workspaces):not(.showing-profiles):not(.showing-insights):not(.showing-logs):not(.showing-members) > #mainChat{display:flex;}
+main.main > #mainMembers,
+main.main > #mainTeams,
+main.main > #mainProjects{display:none;}
+main.main:not(.showing-settings):not(.showing-skills):not(.showing-memory):not(.showing-tasks):not(.showing-kanban):not(.showing-workspaces):not(.showing-profiles):not(.showing-insights):not(.showing-logs):not(.showing-members):not(.showing-teams):not(.showing-projects) > #mainChat{display:flex;}
 main.main.showing-settings > #mainSettings{display:flex;overflow-y:auto;}
 main.main.showing-members > #mainMembers{display:flex;overflow-y:auto;}
-#mainMembers .members-pane{display:none;width:100%;max-width:720px;margin:0 auto;padding:20px 24px;}
+main.main.showing-teams > #mainTeams{display:flex;overflow-y:auto;}
+main.main.showing-projects > #mainProjects{display:flex;overflow-y:auto;}
+#mainMembers .members-pane{display:none;width:100%;max-width:720px;margin:0 auto;padding:20px 24px;flex:1;min-height:0;overflow-y:auto;}
 #mainMembers .members-pane.active{display:block;}
+#mainTeams .teams-pane{display:none;width:100%;max-width:720px;margin:0 auto;padding:20px 24px;flex:1;min-height:0;overflow-y:auto;}
+#mainTeams .teams-pane.active{display:block;}
+#mainProjects .projects-pane{display:none;width:100%;max-width:720px;margin:0 auto;padding:20px 24px;flex:1;min-height:0;overflow-y:auto;}
+#mainProjects .projects-pane.active{display:block;}
 main.main.showing-skills > #mainSkills{display:flex;}
 main.main.showing-memory > #mainMemory{display:flex;}
 main.main.showing-tasks > #mainTasks{display:flex;}
@@ -2917,6 +2925,7 @@ main.main.showing-logs > #mainLogs{display:flex;}
 .side-menu-item{display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:8px;border:none;background:transparent;color:var(--text);cursor:pointer;text-align:left;font-size:13px;font-weight:500;transition:background .15s,color .15s;width:100%;}
 .side-menu-item:hover{background:var(--surface);}
 .side-menu-item.active{background:var(--accent-bg);color:var(--accent-text);}
+.side-menu-group-title{font-size:10px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.08em;padding:10px 10px 4px;flex-shrink:0;}
 .side-menu-item.active svg{color:var(--accent-text);}
 .side-menu-item svg{flex-shrink:0;width:16px;height:16px;opacity:.9;}
 

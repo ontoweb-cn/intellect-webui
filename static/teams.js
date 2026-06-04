@@ -1,37 +1,195 @@
 /**
- * Teams panel — join, active team, admin approve/create.
+ * Teams panel — side menu + main panes (mirrors members.js layout).
  */
 
+var _teamsCurrentSection = 'mine';
+var _teamsStatus = null;
+var _teamsMe = null;
+
+const TEAMS_SECTIONS = [
+    { key: 'mine', icon: 'users', labelKey: 'teams_section_mine', group: 'mine' },
+    {
+        key: 'manage',
+        icon: 'building-2',
+        labelKey: 'teams_section_manage',
+        group: 'manage',
+        requireAnyCap: ['can_create_team', 'can_archive_team', 'can_manage_team_memberships'],
+    },
+    {
+        key: 'approvals',
+        icon: 'user-check',
+        labelKey: 'teams_section_approvals',
+        group: 'manage',
+        requireCap: 'can_manage_team_memberships',
+    },
+];
+
+const TEAMS_GROUP_LABELS = {
+    mine: 'teams_group_mine',
+    manage: 'teams_group_manage',
+};
+
+function teamsPaneDomId(key) {
+    return 'teamsPane' + key.charAt(0).toUpperCase() + key.slice(1);
+}
+
+function teamsSectionVisible(section, caps) {
+    if (section.requireCap) return !!caps[section.requireCap];
+    if (section.requireAnyCap) {
+        return section.requireAnyCap.some(function (k) { return !!caps[k]; });
+    }
+    return true;
+}
+
+function teamsVisibleSections(caps) {
+    return TEAMS_SECTIONS.filter(function (s) { return teamsSectionVisible(s, caps); });
+}
+
+function teamsEnsureMainPanes() {
+    var main = document.getElementById('mainTeams');
+    if (!main) return;
+    if (main.querySelector('.teams-pane')) return;
+    main.innerHTML =
+        '<div class="teams-pane active" id="teamsPaneMine"></div>'
+        + '<div class="teams-pane" id="teamsPaneManage"></div>'
+        + '<div class="teams-pane" id="teamsPaneApprovals"></div>';
+}
+
+function teamsShowDisabledInMain(message) {
+    var main = document.getElementById('mainTeams');
+    if (!main) return;
+    main.innerHTML = '<div class="teams-pane active"><p class="panel-empty" style="padding:20px">' + esc(message) + '</p></div>';
+}
+
+function teamsResetMainPanes() {
+    var main = document.getElementById('mainTeams');
+    if (!main) return;
+    main.innerHTML =
+        '<div class="teams-pane active" id="teamsPaneMine"></div>'
+        + '<div class="teams-pane" id="teamsPaneManage"></div>'
+        + '<div class="teams-pane" id="teamsPaneApprovals"></div>';
+}
+
 async function loadTeamsPanel() {
-    const root = document.getElementById('teamsPanelRoot');
-    if (!root) return;
-    const status = typeof fetchMembersStatus === 'function' ? await fetchMembersStatus() : null;
+    var menu = document.getElementById('teamsSideMenu');
+    if (!menu) return;
+
+    var status = typeof fetchMembersStatus === 'function' ? await fetchMembersStatus() : null;
+    _teamsStatus = status;
+    _teamsMe = null;
+
     if (!status || !status.enabled) {
-        root.innerHTML = '<p class="panel-empty">' + esc(t('teams_disabled_members') || 'Enable members in config.yaml first.') + '</p>';
+        menu.innerHTML = '';
+        teamsShowDisabledInMain(t('teams_disabled_members') || 'Enable members in config.yaml first.');
         return;
     }
     if (!status.teams_enabled) {
-        root.innerHTML = '<p class="panel-empty">' + esc(t('teams_disabled_teams') || 'Enable members.teams in config.yaml.') + '</p>';
+        menu.innerHTML = '';
+        teamsShowDisabledInMain(t('teams_disabled_teams') || 'Enable members.teams in config.yaml.');
         return;
     }
     if (!status.actor_member_id) {
-        root.innerHTML = '<p class="panel-empty">' + esc(t('teams_sign_in_first') || 'Sign in to manage teams.') + '</p>';
+        menu.innerHTML = '';
+        teamsShowDisabledInMain(t('teams_sign_in_first') || 'Sign in to manage teams.');
         return;
     }
 
-    root.innerHTML = '<div class="members-panel-loading">' + esc(t('loading') || 'Loading…') + '</div>';
+    teamsResetMainPanes();
+    teamsEnsureMainPanes();
 
-    let me;
+    var caps = status.capabilities || {};
+    var visible = teamsVisibleSections(caps);
+    if (!visible.some(function (s) { return s.key === _teamsCurrentSection; })) {
+        _teamsCurrentSection = 'mine';
+    }
+
+    var menuHtml = '';
+    var lastGroup = '';
+
+    for (var gi = 0; gi < TEAMS_SECTIONS.length; gi++) {
+        var section = TEAMS_SECTIONS[gi];
+        if (!teamsSectionVisible(section, caps)) continue;
+
+        if (section.group !== lastGroup) {
+            var groupKey = TEAMS_GROUP_LABELS[section.group];
+            if (groupKey) {
+                menuHtml += '<div class="side-menu-group-title">' + esc(t(groupKey) || section.group) + '</div>';
+            }
+            lastGroup = section.group;
+        }
+
+        menuHtml += '<button type="button" class="side-menu-item'
+            + (_teamsCurrentSection === section.key ? ' active' : '')
+            + '" data-teams-section="' + section.key + '" onclick="switchTeamsSection(\'' + section.key + '\')">'
+            + (typeof li === 'function' ? li(section.icon, 16) : '')
+            + '<span>' + esc(t(section.labelKey) || section.key) + '</span></button>';
+    }
+
+    menu.innerHTML = menuHtml;
+    switchTeamsSection(_teamsCurrentSection);
+}
+
+function switchTeamsSection(name) {
+    _teamsCurrentSection = name;
+
+    teamsEnsureMainPanes();
+
+    var menu = document.getElementById('teamsSideMenu');
+    if (menu) {
+        menu.querySelectorAll('.side-menu-item').forEach(function (el) {
+            el.classList.toggle('active', el.dataset.teamsSection === name);
+        });
+    }
+
+    var panes = document.querySelectorAll('#mainTeams .teams-pane');
+    for (var i = 0; i < panes.length; i++) {
+        panes[i].classList.toggle('active', panes[i].id === teamsPaneDomId(name));
+    }
+
+    var pane = document.getElementById(teamsPaneDomId(name));
+    if (!pane) return;
+    pane.innerHTML = '<div style="padding:12px;color:var(--muted);font-size:12px">' + esc(t('loading') || 'Loading…') + '</div>';
+
+    switch (name) {
+        case 'mine':
+            void renderTeamsPaneMine(pane);
+            break;
+        case 'manage':
+            void renderTeamsPaneManage(pane);
+            break;
+        case 'approvals':
+            void renderTeamsPaneApprovals(pane);
+            break;
+    }
+}
+
+async function teamsFetchMe() {
+    if (_teamsMe) return _teamsMe;
+    _teamsMe = await api('/api/members/me/teams');
+    return _teamsMe;
+}
+
+function teamsInvalidateMe() {
+    _teamsMe = null;
+}
+
+async function renderTeamsPaneMine(pane) {
+    var status = _teamsStatus;
+    if (!status || !status.actor_member_id) {
+        pane.innerHTML = '<p class="panel-empty">' + esc(t('teams_sign_in_first') || 'Sign in to manage teams.') + '</p>';
+        return;
+    }
+
+    var me;
     try {
-        me = await api('/api/members/me/teams');
+        me = await teamsFetchMe();
     } catch (e) {
-        root.innerHTML = '<p class="members-error">' + esc(e.message) + '</p>';
+        pane.innerHTML = '<p class="members-error">' + esc(e.message) + '</p>';
         return;
     }
 
-    const teams = me.teams || [];
-    const caps = status.capabilities || {};
-    let html = '';
+    var teams = me.teams || [];
+    var html = '<p class="members-hint" style="margin-top:0">' + esc(t('teams_panel_desc') || '') + '</p>';
 
     if (me.requires_team_selection && !me.active_team_id && typeof getWebuiActiveTeamId === 'function' && !getWebuiActiveTeamId()) {
         html += '<div class="teams-banner">' + esc(t('teams_multi_banner') || 'Select an active team from the account menu.') + '</div>';
@@ -42,17 +200,18 @@ async function loadTeamsPanel() {
         html += '<p class="members-hint">' + esc(t('teams_no_memberships') || 'No team memberships yet.') + '</p>';
     } else {
         html += '<ul class="teams-action-list">';
-        for (const tm of teams) {
-            const active = (me.active_team_id || (typeof getWebuiActiveTeamId === 'function' ? getWebuiActiveTeamId() : '')) === tm.id;
+        for (var i = 0; i < teams.length; i++) {
+            var tm = teams[i];
+            var active = (me.active_team_id || (typeof getWebuiActiveTeamId === 'function' ? getWebuiActiveTeamId() : '')) === tm.id;
             html += '<li class="teams-action-row">';
             html += '<div><span class="font-mono">' + esc(tm.id) + '</span>';
             if (tm.display_name) html += ' <span class="teams-muted">— ' + esc(tm.display_name) + '</span>';
             html += ' <span class="oauth-badge ' + (tm.status === 'active' ? 'oauth-connected' : 'oauth-disconnected') + '">' + esc(tm.status) + '</span></div>';
             if (tm.status === 'active') {
-                html += '<button type="button" class="sm-btn' + (active ? ' provider-card-btn-primary' : '') + '" data-team-use="' + esc(tm.id) + '">' +
-                    esc(active ? (t('teams_active') || 'Active') : (t('teams_use') || 'Use')) + '</button>';
-                html += ' <button type="button" class="sm-btn" data-team-leave="' + esc(tm.id) + '">' +
-                    esc(t('teams_leave') || 'Leave') + '</button>';
+                html += '<button type="button" class="sm-btn' + (active ? ' provider-card-btn-primary' : '') + '" data-team-use="' + esc(tm.id) + '">'
+                    + esc(active ? (t('teams_active') || 'Active') : (t('teams_use') || 'Use')) + '</button>';
+                html += ' <button type="button" class="sm-btn" data-team-leave="' + esc(tm.id) + '">'
+                    + esc(t('teams_leave') || 'Leave') + '</button>';
             }
             html += '</li>';
         }
@@ -63,6 +222,27 @@ async function loadTeamsPanel() {
     html += '<section class="members-section"><h3 class="members-section-title">' + esc(t('teams_join') || 'Join a team') + '</h3>';
     html += '<div class="members-token-row"><input type="text" id="teamsJoinId" class="input" placeholder="' + esc(t('members_team_id') || 'team id') + '">';
     html += '<button type="button" class="sm-btn" onclick="teamsJoinTeam()">' + esc(t('members_join_team') || 'Request join') + '</button></div></section>';
+
+    pane.innerHTML = html;
+
+    pane.querySelectorAll('button[data-team-use]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+            var teamId = btn.getAttribute('data-team-use');
+            if (teamId) void teamsUseTeam(teamId);
+        });
+    });
+    pane.querySelectorAll('button[data-team-leave]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+            var teamId = btn.getAttribute('data-team-leave');
+            if (teamId) void teamsLeaveTeam(teamId);
+        });
+    });
+}
+
+async function renderTeamsPaneManage(pane) {
+    var status = _teamsStatus;
+    var caps = (status && status.capabilities) || {};
+    var html = '';
 
     if (caps.can_create_team) {
         html += '<section class="members-section"><h3 class="members-section-title">' + esc(t('teams_create') || 'Create team') + '</h3>';
@@ -83,29 +263,18 @@ async function loadTeamsPanel() {
         html += '</div></section>';
     }
 
-    if (caps.can_manage_team_memberships || caps.can_approve_registrations) {
-        html += '<section class="members-section"><h3 class="members-section-title">' + esc(t('teams_admin') || 'Admin') + '</h3>';
-        html += '<div id="teamsAdminPending"></div></section>';
+    if (!html) {
+        html = '<p class="members-hint">' + esc(t('teams_manage_empty') || 'No team management actions available.') + '</p>';
     }
 
-    root.innerHTML = html;
+    pane.innerHTML = html;
+}
 
-    root.querySelectorAll('button[data-team-use]').forEach(function (btn) {
-        btn.addEventListener('click', function () {
-            const teamId = btn.getAttribute('data-team-use');
-            if (teamId) void teamsUseTeam(teamId);
-        });
-    });
-    root.querySelectorAll('button[data-team-leave]').forEach(function (btn) {
-        btn.addEventListener('click', function () {
-            const teamId = btn.getAttribute('data-team-leave');
-            if (teamId) void teamsLeaveTeam(teamId);
-        });
-    });
-
-    if (caps.can_manage_team_memberships || caps.can_approve_registrations) {
-        await teamsLoadAdminPending();
-    }
+async function renderTeamsPaneApprovals(pane) {
+    pane.innerHTML = '<section class="members-section"><h3 class="members-section-title">'
+        + esc(t('teams_section_approvals') || 'Member approvals')
+        + '</h3><div id="teamsAdminPending"></div></section>';
+    await teamsLoadAdminPending();
 }
 
 async function teamsUseTeam(teamId) {
@@ -117,65 +286,77 @@ async function teamsUseTeam(teamId) {
     } else if (typeof toast === 'function') {
         toast(t('teams_active_set') || 'Active team updated');
     }
-    await loadTeamsPanel();
+    teamsInvalidateMe();
+    switchTeamsSection('mine');
 }
 
 async function teamsJoinTeam() {
-    const tid = (document.getElementById('teamsJoinId') || {}).value || '';
+    var tid = (document.getElementById('teamsJoinId') || {}).value || '';
     if (!tid) return;
     await api('/api/teams/' + encodeURIComponent(tid) + '/join', { method: 'POST', body: '{}' });
     toast(t('members_join_requested') || 'Join requested');
-    await loadTeamsPanel();
+    teamsInvalidateMe();
+    switchTeamsSection('mine');
 }
 
 async function teamsCreateTeam() {
-    const tid = (document.getElementById('teamsNewId') || {}).value || '';
-    const name = (document.getElementById('teamsNewName') || {}).value || '';
+    var tid = (document.getElementById('teamsNewId') || {}).value || '';
+    var name = (document.getElementById('teamsNewName') || {}).value || '';
     if (!tid) return;
     await api('/api/teams', {
         method: 'POST',
         body: JSON.stringify({ team_id: tid, display_name: name || undefined }),
     });
     toast(t('teams_created') || 'Team created');
-    await loadTeamsPanel();
+    teamsInvalidateMe();
+    switchTeamsSection('mine');
 }
 
 async function teamsLoadAdminPending() {
-    const host = document.getElementById('teamsAdminPending');
+    var host = document.getElementById('teamsAdminPending');
     if (!host) return;
     try {
-        const { teams } = await api('/api/teams?scope=all');
-        const details = await Promise.all((teams || []).map((t) => api('/api/teams/' + encodeURIComponent(t.id))));
-        const blocks = details.filter((d) => d.can_approve && (d.pending || []).length > 0);
+        var listRes = await api('/api/teams?scope=all');
+        var teams = listRes.teams || [];
+        var details = await Promise.all(teams.map(function (t) {
+            return api('/api/teams/' + encodeURIComponent(t.id));
+        }));
+        var blocks = details.filter(function (d) { return d.can_approve && (d.pending || []).length > 0; });
         if (!blocks.length) {
             host.innerHTML = '<p class="members-hint">' + esc(t('teams_no_pending') || 'No pending join requests.') + '</p>';
             return;
         }
         host.innerHTML = '';
-        for (const block of blocks) {
-            const sec = document.createElement('div');
+        for (var bi = 0; bi < blocks.length; bi++) {
+            var block = blocks[bi];
+            var sec = document.createElement('div');
             sec.className = 'teams-pending-block';
             sec.innerHTML = '<div class="teams-pending-title font-mono">' + esc(block.team.id) + '</div>';
-            const ul = document.createElement('ul');
+            var ul = document.createElement('ul');
             ul.className = 'teams-pending-list';
-            for (const p of block.pending) {
-                const li = document.createElement('li');
-                li.className = 'teams-pending-row';
-                const mid = p.member_id || p.id || '';
-                li.innerHTML = '<span class="font-mono">' + esc(mid) + '</span>';
-                const approve = document.createElement('button');
+            for (var pi = 0; pi < block.pending.length; pi++) {
+                var p = block.pending[pi];
+                var row = document.createElement('li');
+                row.className = 'teams-pending-row';
+                var mid = p.member_id || p.id || '';
+                row.innerHTML = '<span class="font-mono">' + esc(mid) + '</span>';
+                var approve = document.createElement('button');
                 approve.type = 'button';
                 approve.className = 'sm-btn';
                 approve.textContent = t('teams_approve') || 'Approve';
-                approve.onclick = function () { void teamsApprove(block.team.id, mid); };
-                const reject = document.createElement('button');
+                approve.onclick = function (teamId, memberId) {
+                    return function () { void teamsApprove(teamId, memberId); };
+                }(block.team.id, mid);
+                var reject = document.createElement('button');
                 reject.type = 'button';
                 reject.className = 'sm-btn provider-card-btn-danger';
                 reject.textContent = t('teams_reject') || 'Reject';
-                reject.onclick = function () { void teamsReject(block.team.id, mid); };
-                li.appendChild(approve);
-                li.appendChild(reject);
-                ul.appendChild(li);
+                reject.onclick = function (teamId, memberId) {
+                    return function () { void teamsReject(teamId, memberId); };
+                }(block.team.id, mid);
+                row.appendChild(approve);
+                row.appendChild(reject);
+                ul.appendChild(row);
             }
             sec.appendChild(ul);
             host.appendChild(sec);
@@ -191,8 +372,8 @@ async function teamsApprove(teamId, memberId) {
         body: JSON.stringify({ member_id: memberId }),
     });
     toast(t('teams_approved') || 'Approved');
+    teamsInvalidateMe();
     await teamsLoadAdminPending();
-    await loadTeamsPanel();
 }
 
 async function teamsReject(teamId, memberId) {
@@ -212,23 +393,25 @@ async function teamsLeaveTeam(teamId) {
         toast(t('teams_left') || 'Left team');
     }
     if (typeof setActiveTeam === 'function') {
-        const active = typeof getWebuiActiveTeamId === 'function' ? getWebuiActiveTeamId() : '';
+        var active = typeof getWebuiActiveTeamId === 'function' ? getWebuiActiveTeamId() : '';
         if (active === teamId) await setActiveTeam(null, { silent: true });
     }
-    await loadTeamsPanel();
+    teamsInvalidateMe();
+    switchTeamsSection('mine');
 }
 
 async function teamsArchiveTeam() {
-    const tid = (document.getElementById('teamsToolId') || {}).value || '';
+    var tid = (document.getElementById('teamsToolId') || {}).value || '';
     if (!tid) return;
     await api('/api/teams/' + encodeURIComponent(tid) + '/archive', { method: 'POST', body: '{}' });
     toast(t('teams_archived') || 'Team archived');
-    await loadTeamsPanel();
+    teamsInvalidateMe();
+    switchTeamsSection('manage');
 }
 
 async function teamsRefreshSoul() {
-    const tid = (document.getElementById('teamsToolId') || {}).value || '';
+    var tid = (document.getElementById('teamsToolId') || {}).value || '';
     if (!tid) return;
-    const res = await api('/api/teams/' + encodeURIComponent(tid) + '/soul/refresh', { method: 'POST', body: '{}' });
+    var res = await api('/api/teams/' + encodeURIComponent(tid) + '/soul/refresh', { method: 'POST', body: '{}' });
     toast((res && res.message) || (t('teams_soul_refreshed') || 'SOUL refreshed'));
 }

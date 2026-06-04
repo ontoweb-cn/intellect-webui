@@ -12,6 +12,7 @@ import pytest
 
 MEMBERS_CONFIG = (
     "members:\n  enabled: true\n  teams:\n    enabled: true\n"
+    "  projects:\n    enabled: true\n"
     "  bootstrap:\n    default_admin_login: alice\n"
     "  oauth:\n    enabled: false\n"
 )

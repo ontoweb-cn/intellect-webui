@@ -39,7 +39,7 @@ let _logsSeverityFilter = 'all';
 const APP_TITLEBAR_KEYS = {
   chat: 'tab_chat', tasks: 'tab_tasks', skills: 'tab_skills',
   memory: 'tab_memory', workspaces: 'tab_workspaces',
-  profiles: 'tab_profiles', members: 'tab_members', teams: 'tab_teams', todos: 'tab_todos', insights: 'tab_insights', logs: 'tab_logs', settings: 'tab_settings',
+  profiles: 'tab_profiles', members: 'tab_members', teams: 'tab_teams', projects: 'tab_projects', todos: 'tab_todos', insights: 'tab_insights', logs: 'tab_logs', settings: 'tab_settings',
 };
 
 /**
@@ -250,7 +250,7 @@ async function switchPanel(name, opts = {}) {
   // showing-<name> class on <main>; no class means chat (the default).
   const mainEl = document.querySelector('main.main');
   if (mainEl) {
-    ['settings','skills','memory','tasks','kanban','workspaces','profiles','members','teams','insights','logs'].forEach(p => {
+    ['settings','skills','memory','tasks','kanban','workspaces','profiles','members','teams','projects','insights','logs'].forEach(p => {
       mainEl.classList.toggle('showing-' + p, nextPanel === p);
     });
   }
@@ -269,6 +269,18 @@ async function switchPanel(name, opts = {}) {
   }
   if (nextPanel === 'members') await loadMembersPanel();
   if (nextPanel === 'teams') await loadTeamsPanel();
+  if (nextPanel === 'projects') {
+    if (typeof loadProjectsPanel === 'function') {
+      await loadProjectsPanel();
+    } else {
+      var projectsMenu = document.getElementById('projectsSideMenu');
+      if (projectsMenu) {
+        projectsMenu.innerHTML = '<p class="members-error" style="padding:12px">'
+          + (typeof esc === 'function' ? esc('Projects script not loaded — hard-refresh the page (Ctrl+Shift+R).') : 'Projects script not loaded — hard-refresh the page.')
+          + '</p>';
+      }
+    }
+  }
   if (nextPanel === 'todos') loadTodos();
   if (nextPanel === 'insights') await loadInsights();
   if (nextPanel === 'logs') await loadLogs();
@@ -287,6 +299,16 @@ async function switchPanel(name, opts = {}) {
   _resyncChatSidebarAfterPanelSwitch();
   syncAppTitlebar();
   return true;
+}
+
+/** Rail/sidebar Projects tab — defined here so onclick works even if projects.js fails to load. */
+function openProjectsPanel(opts = {}) {
+  const merged = { fromRailClick: true, ...opts };
+  void switchPanel('projects', merged);
+}
+
+if (typeof window !== 'undefined') {
+  window.openProjectsPanel = openProjectsPanel;
 }
 
 // ── Cron panel ──
@@ -5500,11 +5522,15 @@ function _syncMemberTabsVisibility(status){
   // Show/hide Members and Teams sidebar tabs based on multi-user mode
   var membersOn=!!(status&&status.enabled);
   var teamsOn=!!(status&&status.teams_enabled);
+  var projectsOn=!!(status&&status.projects_enabled);
   document.querySelectorAll('[data-panel="members"]').forEach(function(el){
     el.classList.toggle('nav-tab-hidden',!membersOn);
   });
   document.querySelectorAll('[data-panel="teams"]').forEach(function(el){
     el.classList.toggle('nav-tab-hidden',!teamsOn);
+  });
+  document.querySelectorAll('[data-panel="projects"]').forEach(function(el){
+    el.classList.toggle('nav-tab-hidden',!projectsOn);
   });
 }
 
@@ -6893,7 +6919,7 @@ async function _saveProviderKey(providerId){
       // or page reload (#1539). Server-side invalidate_models_cache() is
       // already called by api/providers.py:set_provider_key.
       _refreshModelDropdownsAfterProviderChange();
-      await loadProvidersPanel(); // refresh list
+      await loadProvidersPanel(true); // force refresh after save
     }else{
       showToast(res.error||'Failed to save key');
       els.saveBtn.disabled=false;
@@ -6920,7 +6946,7 @@ async function _removeProviderKey(providerId){
       // Without this, a stale list from before the delete keeps offering
       // the now-removed provider's models until the page is reloaded.
       _refreshModelDropdownsAfterProviderChange();
-      await loadProvidersPanel(); // refresh list
+      await loadProvidersPanel(true); // force refresh after save
     }else{
       showToast(res.error||'Failed to remove key');
       if(els.saveBtn){els.saveBtn.disabled=false;els.saveBtn.textContent=t('providers_save');}

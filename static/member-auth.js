@@ -4,6 +4,7 @@
  */
 
 const WEBUI_ACTIVE_TEAM_KEY = 'intellect_webui_active_team';
+const WEBUI_ACTIVE_PROJECT_KEY = 'intellect_webui_active_project';
 
 let _memberStatusCache = null;
 let _memberStatusCacheTime = 0;
@@ -24,6 +25,17 @@ function setWebuiActiveTeamId(teamId) {
     } catch (e) { /* ignore */ }
 }
 
+function getWebuiActiveProjectId() {
+    try { return localStorage.getItem(WEBUI_ACTIVE_PROJECT_KEY) || ''; } catch (e) { return ''; }
+}
+
+function setWebuiActiveProjectId(projectId) {
+    try {
+        if (projectId) localStorage.setItem(WEBUI_ACTIVE_PROJECT_KEY, projectId);
+        else localStorage.removeItem(WEBUI_ACTIVE_PROJECT_KEY);
+    } catch (e) { /* ignore */ }
+}
+
 async function fetchMembersStatus() {
     // Return cached result within 30s TTL to avoid repeated agent DB calls
     if (_memberStatusCache && (Date.now() - _memberStatusCacheTime) < 30000) {
@@ -31,6 +43,11 @@ async function fetchMembersStatus() {
     }
     try {
         const data = await api('/api/members/status');
+        if (!data || typeof data !== 'object') {
+            _memberStatusCache = null;
+            _memberStatusCacheTime = 0;
+            return null;
+        }
         _memberStatusCache = data;
         _memberStatusCacheTime = Date.now();
         return data;
@@ -181,6 +198,7 @@ async function memberSignOut() {
     if (typeof clearChatUiForSignOut === 'function') clearChatUiForSignOut();
     if (typeof rememberWebuiActorMemberId === 'function') rememberWebuiActorMemberId(null);
     setWebuiActiveTeamId(null);
+    setWebuiActiveProjectId(null);
     invalidateMembersStatusCache();
     hideMemberPasswordOverlay();
     // Use raw fetch() to avoid api()'s built-in 401 → redirectToMemberLogin()
@@ -201,6 +219,26 @@ async function setActiveTeam(teamId, opts) {
     } else {
         await api('/api/members/active-team', { method: 'POST', body: JSON.stringify({ team_id: teamId }) });
         setWebuiActiveTeamId(teamId);
+    }
+    await refreshMemberChrome();
+    const refresh = typeof refreshChatAfterMemberContextChange === 'function'
+        ? refreshChatAfterMemberContextChange
+        : (typeof window !== 'undefined' && typeof window.refreshChatAfterMemberContextChange === 'function'
+            ? window.refreshChatAfterMemberContextChange
+            : null);
+    if (refresh) {
+        await refresh({ showToast: opts.silent !== true });
+    }
+}
+
+async function setActiveProject(projectId, opts) {
+    opts = opts || {};
+    if (!projectId) {
+        await api('/api/members/active-project', { method: 'DELETE' });
+        setWebuiActiveProjectId(null);
+    } else {
+        await api('/api/members/active-project', { method: 'POST', body: JSON.stringify({ project_id: projectId }) });
+        setWebuiActiveProjectId(projectId);
     }
     await refreshMemberChrome();
     const refresh = typeof refreshChatAfterMemberContextChange === 'function'

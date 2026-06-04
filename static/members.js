@@ -6,6 +6,15 @@
 var _membersCurrentSection = 'password';
 var _membersStatus = null;
 
+const MEMBERS_PANE_IDS = {
+  password: 'membersPanePassword',
+  identities: 'membersPaneIdentities',
+  tokens: 'membersPaneTokens',
+  invites: 'membersPaneInvites',
+  membersList: 'membersPaneMembersList',
+  activity: 'membersPaneActivity',
+};
+
 const MEMBERS_SECTIONS = [
   { key: 'password',    icon: 'lock',      labelKey: 'members_section_password',    group: 'personal' },
   { key: 'identities',  icon: 'globe',     labelKey: 'members_section_identities',  group: 'personal' },
@@ -25,6 +34,22 @@ function membersLoginUrl() {
   catch (e) { return '/login'; }
 }
 
+function membersPaneDomId(key) {
+  return MEMBERS_PANE_IDS[key] || ('membersPane' + key.charAt(0).toUpperCase() + key.slice(1));
+}
+
+function membersEnsureMainPanes() {
+  var main = document.getElementById('mainMembers');
+  if (!main || document.getElementById('membersPanePassword')) return;
+  main.innerHTML =
+    '<div class="members-pane active" id="membersPanePassword"></div>'
+    + '<div class="members-pane" id="membersPaneIdentities"></div>'
+    + '<div class="members-pane" id="membersPaneTokens"></div>'
+    + '<div class="members-pane" id="membersPaneInvites"></div>'
+    + '<div class="members-pane" id="membersPaneMembersList"></div>'
+    + '<div class="members-pane" id="membersPaneActivity"></div>';
+}
+
 function membersRenderSignInPrompt() {
   return '<div class="members-guest-panel">'
     + '<p class="panel-empty">' + esc(t('members_sign_in_or_register') || 'Sign in or create an account to continue.') + '</p>'
@@ -40,52 +65,69 @@ async function loadMembersPanel() {
   var menu = document.getElementById('membersSideMenu');
   if (!menu) return;
 
-  var status = typeof fetchMembersStatus === 'function' ? await fetchMembersStatus() : null;
-  _membersStatus = status;
+  try {
+    var status = typeof fetchMembersStatus === 'function' ? await fetchMembersStatus() : null;
+    _membersStatus = status;
 
-  if (!status || !status.enabled) {
-    menu.innerHTML = '';
-    var mainMembers = document.getElementById('mainMembers');
-    if (mainMembers) mainMembers.innerHTML = '<div class="members-pane active"><p class="panel-empty" style="padding:20px">' + esc(t('members_disabled') || 'Members are not enabled for this profile.') + '</p></div>';
-    return;
-  }
-  if (!status.actor_member_id) {
-    menu.innerHTML = '';
-    var mm = document.getElementById('mainMembers');
-    if (mm) mm.innerHTML = '<div class="members-pane active">' + membersRenderSignInPrompt() + '</div>';
-    return;
-  }
-
-  var caps = status.capabilities || {};
-
-  // Build sidebar menu
-  var menuHtml = '';
-  var lastGroup = '';
-  for (var i = 0; i < MEMBERS_SECTIONS.length; i++) {
-    var s = MEMBERS_SECTIONS[i];
-    if (s.requireCap && !caps[s.requireCap]) continue;
-    // Group separator
-    if (s.group !== lastGroup && lastGroup !== '') {
-      menuHtml += '<div class="members-menu-separator" style="height:1px;background:var(--border2);margin:4px 8px"></div>';
+    if (!status || !status.enabled) {
+      menu.innerHTML = '';
+      var mainMembers = document.getElementById('mainMembers');
+      if (mainMembers) mainMembers.innerHTML = '<div class="members-pane active"><p class="panel-empty" style="padding:20px">' + esc(t('members_disabled') || 'Members are not enabled for this profile.') + '</p></div>';
+      return;
     }
-    lastGroup = s.group;
-    menuHtml += '<button type="button" class="side-menu-item' + (_membersCurrentSection === s.key ? ' active' : '') + '" data-members-section="' + s.key + '" onclick="switchMembersSection(\'' + s.key + '\')">'
-      + (typeof li === 'function' ? li(s.icon, 16) : '')
-      + '<span>' + esc(t(s.labelKey) || s.key) + '</span></button>';
+    if (!status.actor_member_id) {
+      menu.innerHTML = '';
+      var mm = document.getElementById('mainMembers');
+      if (mm) mm.innerHTML = '<div class="members-pane active">' + membersRenderSignInPrompt() + '</div>';
+      return;
+    }
+
+    membersEnsureMainPanes();
+
+    var caps = status.capabilities || {};
+
+    // Build sidebar menu
+    var menuHtml = '';
+    var lastGroup = '';
+    for (var i = 0; i < MEMBERS_SECTIONS.length; i++) {
+      var s = MEMBERS_SECTIONS[i];
+      if (s.requireCap && !caps[s.requireCap]) continue;
+      // Group separator
+      if (s.group !== lastGroup && lastGroup !== '') {
+        menuHtml += '<div class="members-menu-separator" style="height:1px;background:var(--border2);margin:4px 8px"></div>';
+      }
+      lastGroup = s.group;
+      menuHtml += '<button type="button" class="side-menu-item' + (_membersCurrentSection === s.key ? ' active' : '') + '" data-members-section="' + s.key + '" onclick="switchMembersSection(\'' + s.key + '\')">'
+        + (typeof li === 'function' ? li(s.icon, 16) : '')
+        + '<span>' + esc(t(s.labelKey) || s.key) + '</span></button>';
+    }
+
+    // Teams shortcut
+    if (status.teams_enabled) {
+      menuHtml += '<div class="members-menu-separator" style="height:1px;background:var(--border2);margin:4px 8px"></div>';
+      menuHtml += '<button type="button" class="side-menu-item" onclick="switchPanel(\'teams\')">'
+        + (typeof li === 'function' ? li('users', 16) : '')
+        + '<span>' + esc(t('teams_open_panel') || 'Teams') + ' →</span></button>';
+    }
+    if (status.projects_enabled) {
+      menuHtml += '<div class="members-menu-separator" style="height:1px;background:var(--border2);margin:4px 8px"></div>';
+      menuHtml += '<button type="button" class="side-menu-item" onclick="openProjectsPanel()">'
+        + (typeof li === 'function' ? li('briefcase', 16) : '')
+        + '<span>' + esc(t('projects_open_panel') || t('tab_projects') || 'Projects') + ' →</span></button>';
+    }
+
+    menu.innerHTML = menuHtml;
+
+    // Render current section
+    switchMembersSection(_membersCurrentSection);
+  } catch (e) {
+    menu.innerHTML = '<p class="members-error" style="padding:12px">' + esc(e.message || String(e)) + '</p>';
+    var mainErr = document.getElementById('mainMembers');
+    if (mainErr) {
+      membersEnsureMainPanes();
+      switchMembersSection(_membersCurrentSection);
+    }
   }
-
-  // Teams shortcut
-  if (status.teams_enabled) {
-    menuHtml += '<div class="members-menu-separator" style="height:1px;background:var(--border2);margin:4px 8px"></div>';
-    menuHtml += '<button type="button" class="side-menu-item" onclick="switchPanel(\'teams\')">'
-      + (typeof li === 'function' ? li('users', 16) : '')
-      + '<span>' + esc(t('teams_open_panel') || 'Teams') + ' →</span></button>';
-  }
-
-  menu.innerHTML = menuHtml;
-
-  // Render current section
-  switchMembersSection(_membersCurrentSection);
 }
 
 // ── Section switching ──────────────────────────────────────────────────────
@@ -99,14 +141,16 @@ function switchMembersSection(name) {
       el.classList.toggle('active', el.dataset.membersSection === name);
     });
   }
+  membersEnsureMainPanes();
+
+  var paneId = membersPaneDomId(name);
   // Toggle active on main-view panes
   var panes = document.querySelectorAll('#mainMembers .members-pane');
   for (var i = 0; i < panes.length; i++) {
-    panes[i].classList.toggle('active', panes[i].id === 'membersPane' + name.charAt(0).toUpperCase() + name.slice(1));
+    panes[i].classList.toggle('active', panes[i].id === paneId);
   }
 
   // Render into the corresponding pane
-  var paneId = 'membersPane' + name.charAt(0).toUpperCase() + name.slice(1);
   var pane = document.getElementById(paneId);
   if (!pane) return;
   pane.innerHTML = '<div style="padding:12px;color:var(--muted);font-size:12px">' + esc(t('loading') || 'Loading…') + '</div>';
