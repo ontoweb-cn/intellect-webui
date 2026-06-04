@@ -11,6 +11,7 @@
 | `crystalline-twirling-quilt.md` | hermes-webui 14 项修复移植 + STATE_DIR 漂移修复 | ✅ 完成 |
 | `validate-id-fix-plan.md` | member_id 迁移：slug → agent hex id | ✅ 完成 |
 | `webui-validate-id-dev-plan.md` | WebUI 端 validate-id 开发计划 | ✅ 完成 |
+| `oauth-follow-up-tasks.md` | OAuth v0.4.1 后 agent/webui 待办与联调清单 | 🔄 进行中 |
 | `fix-code-review-bugs.md` | member_id 迁移 Code Review 7 项修复 | ✅ 完成 |
 | `member-id-code-review-findings.md` | Code Review 发现的 7 项缺陷 | ✅ 完成 |
 | `members-toggle-ui-plan.md` | Settings → 多用户开关 + Bootstrap 对话框 | ✅ 完成 |

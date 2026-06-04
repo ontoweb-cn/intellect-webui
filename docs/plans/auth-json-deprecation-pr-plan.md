@@ -40,4 +40,4 @@
 2. Settings → Providers：OpenAI Codex 与 Settings → Auth Services → Model Auth 状态一致。  
 3. Disconnect OAuth：登录态清除，刷新后模型 picker 无 Codex 凭证。  
 
-完整 10 项清单见 agent 主文档 **§9**。
+完整 10 项清单见 agent 主文档 **§9**；跟进任务见 [oauth-follow-up-tasks.md](oauth-follow-up-tasks.md)。
