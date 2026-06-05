@@ -30,6 +30,7 @@
 | [intellect-agent: `2026-06-02-multi-database-cache-mq-design.md`](../../intellect-agent/docs/plans/2026-06-02-multi-database-cache-mq-design.md) | 存储 / 缓存 / 事件；§16.6 **迁移 runbook**；§10.3 单用户仅 SQLite | ✅ P2/W2/W3 已落地；W4b 基础 ✅ |
 | [`../troubleshooting.md`](../troubleshooting.md) § PostgreSQL | PG 依赖安装、`migrate-sqlite-to-pg`、`doctor --storage` | 📋 运维参考 |
 | [`../session-isolation-rollout.md`](../session-isolation-rollout.md) | 多用户会话隔离上线检查（audit-null、migrate、冒烟） | 📋 运维 |
+| [`storage-backend-isolation.md`](storage-backend-isolation.md) | SQLite/PG 互斥隔离；Phase 1 `MembershipDB` | 🔄 Phase 1 |
 
 **WebUI 工作包（agent §16.5）：** W1 ✅ → W2 ✅ → W3 ✅ → **W4b 基础** ✅（T5 门禁 + Redis `webui.sessions`）→ W4b 完整待做 → W5 读副本 → W6 ✅。
 
