@@ -102,16 +102,15 @@ def resolve_storage_backend_name(profile: str | None = None) -> str:
         return "sqlite"
 
 
-def resolve_state_db_path(profile: str | None = None) -> Path:
-    """Canonical SQLite file path for *profile* (honors ``storage.sqlite.path``).
+def resolve_state_db_path(profile: str | None = None) -> Path | None:
+    """Return the on-disk SQLite ``state.db`` path when backend is sqlite.
 
-    When ``storage.backend`` is ``postgresql``, returns the profile's default
-    ``state.db`` path as a stable label (legacy file may still exist pre-migration).
+    When ``storage.backend`` is ``postgresql``, returns ``None`` — the active store
+    is PostgreSQL; do not use this for existence checks or ``sqlite3.connect``.
     """
-    home = resolve_intellect_home(profile)
     if resolve_storage_backend_name(profile) == "postgresql":
-        return (home / "state.db").resolve()
-
+        return None
+    home = resolve_intellect_home(profile)
     with _scoped_intellect_home(home):
         manager = get_storage_manager_for_profile(profile)
         if manager is not None:
@@ -153,7 +152,45 @@ def state_storage_available(profile: str | None = None) -> bool:
         pg = storage.get("postgresql") if isinstance(storage.get("postgresql"), dict) else {}
         dsn = str(pg.get("dsn") or os.getenv("INTELLECT_PG_DSN") or "").strip()
         return bool(dsn)
-    return resolve_state_db_path(profile).is_file()
+    db_path = resolve_state_db_path(profile)
+    return bool(db_path and db_path.is_file())
+
+
+def table_column_names(db: Any, table: str) -> set[str]:
+    """Return column names for *table* on the active SessionDB connection."""
+    conn = db._conn
+    dialect = getattr(getattr(db, "_storage_backend", None), "dialect", "sqlite")
+    if dialect == "postgresql":
+        cur = conn.execute(
+            "SELECT column_name FROM information_schema.columns "
+            "WHERE table_schema = current_schema() AND table_name = ?",
+            (table,),
+        )
+        names: set[str] = set()
+        for row in cur.fetchall():
+            if hasattr(row, "keys"):
+                names.add(str(row["column_name"]))
+            else:
+                names.add(str(row[0]))
+        return names
+    cur = conn.execute(f'PRAGMA table_info("{table}")')
+    return {str(row[1]) for row in cur.fetchall()}
+
+
+@contextmanager
+def open_session_db(profile: str | None = None) -> Iterator[Any]:
+    """Context manager around :func:`get_session_db` (always closes)."""
+    db = get_session_db(profile)
+    if db is None:
+        yield None
+        return
+    try:
+        yield db
+    finally:
+        try:
+            db.close()
+        except Exception:
+            logger.debug("open_session_db close failed", exc_info=True)
 
 
 def get_session_db(profile: str | None = None):
@@ -178,7 +215,7 @@ def get_session_db(profile: str | None = None):
             if resolve_storage_backend_name(profile) == "postgresql":
                 return SessionDB()
             db_path = resolve_state_db_path(profile)
-            if not db_path.is_file():
+            if db_path is None or not db_path.is_file():
                 return None
             return SessionDB(db_path=db_path)
     except Exception:

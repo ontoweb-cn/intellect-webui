@@ -79,12 +79,23 @@ def storage_status_payload() -> dict[str, Any]:
             backend = get_storage_backend_name(cfg)
         except Exception:
             pass
+    pg_dsn = ""
+    if _INTELLECT_FOUND and backend == "postgresql":
+        try:
+            from agent.storage.postgres_backend import resolve_postgresql_dsn
+            from intellect_cli.config import load_config
+
+            pg_dsn = resolve_postgresql_dsn(load_config()) or ""
+        except Exception:
+            pass
     return {
         "agent_available": agent_storage_available(),
         "pg_deps_available": _pg_deps_available(),
         "storage_backend": backend,
         "sqlite_path": str(sqlite_path),
         "sqlite_exists": sqlite_path.exists(),
+        "pg_dsn_configured": bool(pg_dsn),
+        "fresh_pg_install": backend != "postgresql" or not sqlite_path.exists(),
         "intellect_home": display_intellect_home(),
         "defaults": {
             "storage": "postgresql",
@@ -148,6 +159,35 @@ def handle_post(handler, parsed, body: dict[str, Any] | None) -> bool:
             logger.debug("test-pg failed", exc_info=True)
             return bad(handler, f"PostgreSQL connection failed: {exc}", 400)
 
+    if path == "/api/storage/init-pg-schema":
+        if not _pg_deps_available():
+            return bad(
+                handler,
+                "PostgreSQL extras not installed (pip install 'intellect-agent[db-postgresql]')",
+                503,
+            )
+        dsn = build_dsn_from_body(payload)
+        if not dsn:
+            return bad(handler, "dsn or host/user/database required", 400)
+        apply_config = bool(payload.get("apply_config"))
+        enable_redis = bool(payload.get("enable_redis"))
+        verify_only = bool(payload.get("verify_only"))
+        try:
+            from agent.storage.migrate_sqlite_to_pg import init_postgresql_schema
+            from intellect_cli.config import load_config
+
+            result = init_postgresql_schema(
+                dsn=dsn,
+                config=load_config(),
+                update_config=apply_config,
+                enable_redis=enable_redis,
+                verify_only=verify_only,
+            )
+            return j(handler, result, status=200 if result.get("ok") else 500)
+        except Exception as exc:
+            logger.debug("init-pg-schema failed", exc_info=True)
+            return bad(handler, f"PostgreSQL init failed: {exc}", 500)
+
     if path == "/api/storage/migrate-sqlite-to-pg":
         dry_run = bool(payload.get("dry_run"))
         if not dry_run and not _pg_deps_available():
@@ -202,6 +242,9 @@ def handle_post(handler, parsed, body: dict[str, Any] | None) -> bool:
                     "dsn": report.dsn,
                     "backup_path": str(report.backup_path) if report.backup_path else None,
                     "config_updated": report.config_updated,
+                    "retired_sqlite_path": (
+                        str(report.retired_sqlite_path) if report.retired_sqlite_path else None
+                    ),
                     "checksum": report.checksum_summary(),
                     "tables": tables,
                 },

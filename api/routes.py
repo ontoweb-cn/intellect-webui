@@ -3867,25 +3867,62 @@ def _deep_health_checks(stream_check: dict | None = None) -> tuple[dict, bool]:
 
     t0 = time.time()
     try:
-        db_path = _active_state_db_path()
-        if not db_path.exists():
-            checks["state_db"] = {
-                "status": "missing",
-                "ms": round((time.time() - t0) * 1000, 1),
-            }
+        from api.storage_bridge import (
+            open_session_db,
+            resolve_storage_backend_name,
+            resolve_state_db_path,
+            state_storage_available,
+        )
+
+        backend = resolve_storage_backend_name()
+        if backend == "postgresql":
+            if not state_storage_available():
+                checks["session_store"] = {
+                    "status": "error",
+                    "backend": backend,
+                    "error": "dsn_not_configured",
+                    "ms": round((time.time() - t0) * 1000, 1),
+                }
+            else:
+                with open_session_db() as db:
+                    if db is None:
+                        checks["session_store"] = {
+                            "status": "error",
+                            "backend": backend,
+                            "error": "unavailable",
+                            "ms": round((time.time() - t0) * 1000, 1),
+                        }
+                    else:
+                        db._conn.execute("SELECT 1").fetchone()
+                        checks["session_store"] = {
+                            "status": "ok",
+                            "backend": backend,
+                            "ms": round((time.time() - t0) * 1000, 1),
+                        }
         else:
-            with closing(sqlite3.connect(str(db_path))) as conn:
-                conn.execute("PRAGMA schema_version").fetchone()
-            checks["state_db"] = {
-                "status": "ok",
-                "ms": round((time.time() - t0) * 1000, 1),
-            }
+            db_path = resolve_state_db_path()
+            if db_path is None or not db_path.exists():
+                checks["session_store"] = {
+                    "status": "missing",
+                    "backend": backend,
+                    "ms": round((time.time() - t0) * 1000, 1),
+                }
+            else:
+                with closing(sqlite3.connect(str(db_path))) as conn:
+                    conn.execute("PRAGMA schema_version").fetchone()
+                checks["session_store"] = {
+                    "status": "ok",
+                    "backend": backend,
+                    "ms": round((time.time() - t0) * 1000, 1),
+                }
+        checks["state_db"] = checks.get("session_store", {"status": "missing"})
     except Exception as exc:
-        checks["state_db"] = {
+        checks["session_store"] = {
             "status": "error",
             "error": type(exc).__name__,
             "ms": round((time.time() - t0) * 1000, 1),
         }
+        checks["state_db"] = checks["session_store"]
 
     healthy = all(
         check.get("status") in {"ok", "missing"}
@@ -4870,7 +4907,7 @@ def handle_get(handler, parsed) -> bool:
 
     if parsed.path == "/api/session/recovery/audit":
         from api.session_recovery import audit_session_recovery
-        return j(handler, audit_session_recovery(SESSION_DIR, state_db_path=_active_state_db_path()))
+        return j(handler, audit_session_recovery(SESSION_DIR, state_db_path=None))
 
     if parsed.path == "/api/session/status":
         sid = parse_qs(parsed.query).get("session_id", [""])[0]
@@ -5621,7 +5658,7 @@ def handle_post(handler, parsed) -> bool:
 
     if parsed.path == "/api/session/recovery/repair-safe":
         from api.session_recovery import repair_safe_session_recovery
-        result = repair_safe_session_recovery(SESSION_DIR, state_db_path=_active_state_db_path())
+        result = repair_safe_session_recovery(SESSION_DIR, state_db_path=None)
         return j(handler, result, status=200 if result.get("clean") else 409)
 
     if parsed.path.startswith("/api/kanban/"):

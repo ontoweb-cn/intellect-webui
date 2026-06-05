@@ -116,3 +116,38 @@ def test_migrate_dry_run_via_api():
     data = h.json()
     assert data["dry_run"] is True
     assert "sessions" in data.get("checksum", {})
+
+
+def test_init_pg_schema_verify_only(monkeypatch):
+    from api import storage_api
+
+    calls: list[dict] = []
+
+    def _fake_init(**kwargs):
+        calls.append(kwargs)
+        return {"ok": True, "verify_only": True, "schema_initialized": False}
+
+    monkeypatch.setattr(
+        "agent.storage.migrate_sqlite_to_pg.init_postgresql_schema",
+        _fake_init,
+    )
+
+    body = {"verify_only": True, "dsn": "postgresql://u:p@localhost:5432/test"}
+    h = _FakeHandler(body=body, path="/api/storage/init-pg-schema")
+    parsed = urlparse(h.path)
+    storage_api.handle_post(h, parsed, body)
+    assert h.status == 200
+    data = h.json()
+    assert data["ok"] is True
+    assert calls and calls[0]["verify_only"] is True
+
+
+def test_storage_status_reports_fresh_pg_install():
+    from api import storage_api
+
+    h = _FakeHandler(path="/api/storage/status")
+    parsed = urlparse(h.path)
+    storage_api.handle_get(h, parsed)
+    data = h.json()
+    assert data["sqlite_exists"] is False
+    assert data.get("fresh_pg_install") is True

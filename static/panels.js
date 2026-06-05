@@ -8065,8 +8065,15 @@ async function handleMembersBootstrap(){
       if(errEl) errEl.style.display='none';
       try{
         var payload=_readBootstrapPgPayload();
-        payload.dry_run=true;
-        var res=await api('/api/storage/migrate-sqlite-to-pg',{method:'POST',body:JSON.stringify(payload)});
+        var st=await api('/api/storage/status');
+        var res;
+        if(st.sqlite_exists){
+          payload.dry_run=true;
+          res=await api('/api/storage/migrate-sqlite-to-pg',{method:'POST',body:JSON.stringify(payload)});
+        }else{
+          payload.verify_only=true;
+          res=await api('/api/storage/init-pg-schema',{method:'POST',body:JSON.stringify(payload)});
+        }
         _bsPgDryRunOk=!!res.ok;
         _bsRenderMigrateStatus(res);
         _bsUpdatePgPanelVisibility();
@@ -8113,10 +8120,15 @@ async function handleMembersBootstrap(){
     try{
       if(_bsStorageIsPg()){
         var migPayload=_readBootstrapPgPayload();
-        migPayload.dry_run=false;
         migPayload.apply_config=true;
         migPayload.enable_redis=!!($('bsEnableRedis')&&$('bsEnableRedis').checked);
-        await api('/api/storage/migrate-sqlite-to-pg',{method:'POST',body:JSON.stringify(migPayload)});
+        var st=await api('/api/storage/status');
+        if(st.sqlite_exists){
+          migPayload.dry_run=false;
+          await api('/api/storage/migrate-sqlite-to-pg',{method:'POST',body:JSON.stringify(migPayload)});
+        }else{
+          await api('/api/storage/init-pg-schema',{method:'POST',body:JSON.stringify(migPayload)});
+        }
       }
       var teamsOn=$('bsTeamsToggle')?$('bsTeamsToggle').classList.contains('on'):false;
       var projectsOn=$('bsProjectsToggle')?$('bsProjectsToggle').classList.contains('on'):false;

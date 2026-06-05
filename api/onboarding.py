@@ -685,17 +685,19 @@ def _provider_oauth_authenticated(provider: str, intellect_home: "Path") -> bool
         return False
 
     try:
-        db_path = intellect_home / "state.db"
-        if db_path.exists():
-            from agent.membership import MembershipDB  # type: ignore[import-not-found]
+        from api.storage_bridge import state_storage_available  # type: ignore[import-not-found]
+
+        if state_storage_available():
+            from agent.membership import MembershipStore  # type: ignore[import-not-found]
             from agent.oauth.model_tokens import provider_has_db_token  # type: ignore[import-not-found]
             from agent.oauth.pool_storage import read_pool_entries  # type: ignore[import-not-found]
+            from intellect_cli.config import load_config  # type: ignore[import-not-found]
 
-            db = MembershipDB(db_path=db_path)
+            store = MembershipStore(config=load_config())
             try:
-                if provider_has_db_token(db, provider):
+                if provider_has_db_token(store, provider):
                     return True
-                for entry in read_pool_entries(db, provider):
+                for entry in read_pool_entries(store, provider):
                     if _oauth_payload_has_token(entry):
                         return True
                     if (
@@ -706,7 +708,7 @@ def _provider_oauth_authenticated(provider: str, intellect_home: "Path") -> bool
                     ):
                         return True
             finally:
-                db.close()
+                store.close()
     except Exception:
         pass
 

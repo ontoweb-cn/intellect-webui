@@ -2212,8 +2212,8 @@ def _strip_sidebar_internal_flags(sessions: list[dict]) -> None:
         session.pop('_show_pre_compression_snapshot', None)
 
 
-def _active_state_db_path() -> Path:
-    """Return canonical state storage path for the active profile (SQLite file or PG label)."""
+def _active_state_db_path() -> Path | None:
+    """Return on-disk SQLite path for the active profile, or None when backend is PostgreSQL."""
     try:
         from api.storage_bridge import resolve_state_db_path
 
@@ -3031,7 +3031,7 @@ def _resolve_cli_sessions_context():
         str(intellect_home),
         str(cli_profile or ''),
         str(backend),
-        str(db_path),
+        str(db_path or ""),
         _sqlite_file_stat_cache_key(db_path) if backend == 'sqlite' else None,
         storage_ok,
         scope_token,

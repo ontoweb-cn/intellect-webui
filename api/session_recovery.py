@@ -131,14 +131,36 @@ def recover_session(session_path: Path) -> dict:
     return {**status, "restored": True}
 
 
+def _recovery_uses_session_bridge(state_db_path: Path | None) -> bool:
+    """Production callers pass ``state_db_path=None`` to use :mod:`api.storage_bridge`."""
+    return state_db_path is None
+
+
 def _state_db_has_session(session_id: str, state_db_path: Path | None) -> bool:
-    """Return whether state.db still knows this session.
+    """Return whether the session store still knows this session.
 
     The check is deliberately fail-open: recovery must not be prevented by a
-    locked, absent, or older-schema state DB. When a DB is readable and has no
+    locked, absent, or older-schema DB. When a store is readable and has no
     row, treat the orphan backup as a tombstoned/deleted session and skip it.
     """
-    if state_db_path is None or not state_db_path.exists():
+    if _recovery_uses_session_bridge(state_db_path):
+        try:
+            from api.storage_bridge import open_session_db, state_storage_available
+
+            if not state_storage_available():
+                return True
+            with open_session_db() as db:
+                if db is None:
+                    return True
+                row = db._conn.execute(
+                    "SELECT 1 FROM sessions WHERE id = ? LIMIT 1",
+                    (session_id,),
+                ).fetchone()
+                return row is not None
+        except Exception as exc:
+            logger.debug("session store tombstone check failed for %s: %s", session_id, exc)
+            return True
+    if not state_db_path.exists():
         return True
     try:
         with sqlite3.connect(f"file:{state_db_path}?mode=ro", uri=True) as conn:
@@ -184,69 +206,126 @@ def _orphaned_backup_live_paths(
     return paths
 
 
+def _row_to_dict(row) -> dict:
+    if hasattr(row, "keys"):
+        return dict(row)
+    return {}
+
+
+def _read_missing_sidecar_rows_from_conn(
+    conn,
+    session_dir: Path,
+    *,
+    include_empty: bool = False,
+    session_cols: set[str] | None = None,
+    message_cols: set[str] | None = None,
+) -> list[dict]:
+    if session_cols is None or message_cols is None:
+        # conn may be raw sqlite3 or SessionDB-backed; table_column_names needs db wrapper
+        raise ValueError("session_cols and message_cols required")
+
+    if not {"id", "source"}.issubset(session_cols):
+        return []
+    title_expr = _sql_optional_col("title", session_cols)
+    model_expr = _sql_optional_col("model", session_cols)
+    started_expr = _sql_optional_col("started_at", session_cols, "0")
+    parent_expr = _sql_optional_col("parent_session_id", session_cols)
+    msg_count_expr = _sql_optional_col("message_count", session_cols, "0")
+    workspace_expr = _sql_optional_col("workspace", session_cols)
+    worktree_path_expr = _sql_optional_col("worktree_path", session_cols)
+    worktree_branch_expr = _sql_optional_col("worktree_branch", session_cols)
+    worktree_repo_root_expr = _sql_optional_col("worktree_repo_root", session_cols)
+    worktree_created_at_expr = _sql_optional_col("worktree_created_at", session_cols)
+    rows: list[dict] = []
+    for row in conn.execute(
+        f"""
+        SELECT id, source, {title_expr}, {model_expr}, {started_expr},
+               {parent_expr}, {msg_count_expr}, {workspace_expr},
+               {worktree_path_expr}, {worktree_branch_expr},
+               {worktree_repo_root_expr}, {worktree_created_at_expr}
+        FROM sessions
+        WHERE source = 'webui'
+        ORDER BY COALESCE(started_at, 0) DESC
+        """
+    ).fetchall():
+        data = _row_to_dict(row)
+        sid = str(data.get("id") or "").strip()
+        if not sid or (session_dir / f"{sid}.json").exists():
+            continue
+        message_rows: list[dict] = []
+        if {"session_id", "role", "content"}.issubset(message_cols):
+            order = (
+                "timestamp, id"
+                if "timestamp" in message_cols and "id" in message_cols
+                else "rowid"
+            )
+            ts_expr = "timestamp" if "timestamp" in message_cols else "NULL AS timestamp"
+            for msg in conn.execute(
+                f"SELECT role, content, {ts_expr} FROM messages WHERE session_id = ? ORDER BY {order}",
+                (sid,),
+            ).fetchall():
+                msg_data = _row_to_dict(msg)
+                message = {
+                    "role": msg_data.get("role"),
+                    "content": msg_data.get("content") or "",
+                }
+                if msg_data.get("timestamp") is not None:
+                    message["timestamp"] = msg_data["timestamp"]
+                message_rows.append(message)
+        if not message_rows and not include_empty:
+            continue
+        data["messages"] = message_rows
+        data["_state_db_empty_messages"] = not message_rows
+        rows.append(data)
+    return rows
+
+
 def _read_state_db_missing_sidecar_rows(
     session_dir: Path,
     state_db_path: Path | None,
     *,
     include_empty: bool = False,
 ) -> list[dict]:
-    """Return WebUI-origin state.db rows whose JSON sidecar is missing."""
+    """Return WebUI-origin session-store rows whose JSON sidecar is missing."""
+    if _recovery_uses_session_bridge(state_db_path):
+        try:
+            from api.storage_bridge import open_session_db, state_storage_available, table_column_names
+
+            if not state_storage_available():
+                return []
+            with open_session_db() as db:
+                if db is None:
+                    return []
+                session_cols = table_column_names(db, "sessions")
+                message_cols = table_column_names(db, "messages")
+                return _read_missing_sidecar_rows_from_conn(
+                    db._conn,
+                    session_dir,
+                    include_empty=include_empty,
+                    session_cols=session_cols,
+                    message_cols=message_cols,
+                )
+        except Exception as exc:
+            logger.debug("session store sidecar reconciliation scan failed: %s", exc)
+            return []
     if state_db_path is None or not state_db_path.exists():
         return []
     try:
         with sqlite3.connect(f"file:{state_db_path}?mode=ro", uri=True) as conn:
             conn.row_factory = sqlite3.Row
-            session_cols = {row[1] for row in conn.execute("PRAGMA table_info(sessions)").fetchall()}
-            message_cols = {row[1] for row in conn.execute("PRAGMA table_info(messages)").fetchall()}
-            if not {'id', 'source'}.issubset(session_cols):
-                return []
-            title_expr = _sql_optional_col('title', session_cols)
-            model_expr = _sql_optional_col('model', session_cols)
-            started_expr = _sql_optional_col('started_at', session_cols, '0')
-            parent_expr = _sql_optional_col('parent_session_id', session_cols)
-            msg_count_expr = _sql_optional_col('message_count', session_cols, '0')
-            workspace_expr = _sql_optional_col('workspace', session_cols)
-            worktree_path_expr = _sql_optional_col('worktree_path', session_cols)
-            worktree_branch_expr = _sql_optional_col('worktree_branch', session_cols)
-            worktree_repo_root_expr = _sql_optional_col('worktree_repo_root', session_cols)
-            worktree_created_at_expr = _sql_optional_col('worktree_created_at', session_cols)
-            rows = []
-            for row in conn.execute(
-                f"""
-                SELECT id, source, {title_expr}, {model_expr}, {started_expr},
-                       {parent_expr}, {msg_count_expr}, {workspace_expr},
-                       {worktree_path_expr}, {worktree_branch_expr},
-                       {worktree_repo_root_expr}, {worktree_created_at_expr}
-                FROM sessions
-                WHERE source = 'webui'
-                ORDER BY COALESCE(started_at, 0) DESC
-                """
-            ).fetchall():
-                data = dict(row)
-                sid = str(data.get('id') or '').strip()
-                if not sid or (session_dir / f"{sid}.json").exists():
-                    continue
-                message_rows: list[dict] = []
-                if {'session_id', 'role', 'content'}.issubset(message_cols):
-                    order = "timestamp, id" if 'timestamp' in message_cols and 'id' in message_cols else "rowid"
-                    ts_expr = 'timestamp' if 'timestamp' in message_cols else 'NULL AS timestamp'
-                    for msg in conn.execute(
-                        f"SELECT role, content, {ts_expr} FROM messages WHERE session_id = ? ORDER BY {order}",
-                        (sid,),
-                    ).fetchall():
-                        message = {
-                            'role': msg['role'],
-                            'content': msg['content'] or '',
-                        }
-                        if msg['timestamp'] is not None:
-                            message['timestamp'] = msg['timestamp']
-                        message_rows.append(message)
-                if not message_rows and not include_empty:
-                    continue
-                data['messages'] = message_rows
-                data['_state_db_empty_messages'] = not message_rows
-                rows.append(data)
-            return rows
+            session_cols = {
+                row[1] for row in conn.execute("PRAGMA table_info(sessions)").fetchall()
+            }
+            message_cols = {
+                row[1] for row in conn.execute("PRAGMA table_info(messages)").fetchall()
+            }
+            return _read_missing_sidecar_rows_from_conn(
+                conn,
+                session_dir,
+                include_empty=include_empty,
+                session_cols=session_cols,
+                message_cols=message_cols,
+            )
     except Exception as exc:
         logger.debug("state_db sidecar reconciliation scan failed for %s: %s", state_db_path, exc)
         return []

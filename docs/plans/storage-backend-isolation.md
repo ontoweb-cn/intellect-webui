@@ -13,4 +13,6 @@
 | Storage status | `api/storage_api.py` | Fresh PG init path missing |
 | Bridge label | `api/storage_bridge.py` | `resolve_state_db_path` misleading on PG |
 
-Phase 1 (agent `MembershipDB` + config gates) ✅ — fixes split-brain for `api/members.py`, `api/oauth.py`, and `api/oauth_providers.py` without WebUI code changes.
+Phase 1 (agent `MembershipDB` + config gates) ✅ — fixes split-brain for `api/members.py`, `api/oauth.py`, and `api/oauth_providers.py`.
+
+Phase 2 ✅ — `session_recovery` / deep health / onboarding via `storage_bridge`; `/api/storage/init-pg-schema` for fresh PG bootstrap; migrate retires `state.db` after cutover.
