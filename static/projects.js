@@ -396,10 +396,12 @@ async function projectsLoadAdminPending() {
     var host = document.getElementById('projectsAdminPending');
     if (!host) return;
     try {
-        var listRes = await api('/api/member-projects?scope=all');
-        var projects = listRes.projects || [];
-        var details = await Promise.all(projects.map(function (p) {
-            return api('/api/member-projects/' + encodeURIComponent(p.id));
+        var me = await projectsFetchMe();
+        var adminProjects = (me.projects || []).filter(function (pm) {
+            return pm.is_project_admin || pm.role === 'project_admin';
+        });
+        var details = await Promise.all(adminProjects.map(function (pm) {
+            return api('/api/member-projects/' + encodeURIComponent(pm.id));
         }));
         var blocks = details.filter(function (d) { return d.can_approve && (d.pending || []).length > 0; });
         if (!blocks.length) {

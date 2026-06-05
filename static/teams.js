@@ -206,6 +206,9 @@ async function renderTeamsPaneMine(pane) {
             html += '<li class="teams-action-row">';
             html += '<div><span class="font-mono">' + esc(tm.id) + '</span>';
             if (tm.display_name) html += ' <span class="teams-muted">— ' + esc(tm.display_name) + '</span>';
+            if (tm.role === 'admin') {
+                html += ' <span class="oauth-badge oauth-connected">' + esc(t('teams_role_admin') || 'Team admin') + '</span>';
+            }
             html += ' <span class="oauth-badge ' + (tm.status === 'active' ? 'oauth-connected' : 'oauth-disconnected') + '">' + esc(tm.status) + '</span></div>';
             if (tm.status === 'active') {
                 html += '<button type="button" class="sm-btn' + (active ? ' provider-card-btn-primary' : '') + '" data-team-use="' + esc(tm.id) + '">'
@@ -263,11 +266,100 @@ async function renderTeamsPaneManage(pane) {
         html += '</div></section>';
     }
 
+    if (caps.can_manage_team_memberships) {
+        html += '<section class="members-section"><h3 class="members-section-title">' + esc(t('teams_members_manage') || 'Team members') + '</h3>';
+        html += '<div id="teamsMembersManage"></div></section>';
+    }
+
     if (!html) {
         html = '<p class="members-hint">' + esc(t('teams_manage_empty') || 'No team management actions available.') + '</p>';
     }
 
     pane.innerHTML = html;
+    if (caps.can_manage_team_memberships) {
+        void teamsLoadMembersManage();
+    }
+}
+
+async function teamsLoadMembersManage() {
+    var host = document.getElementById('teamsMembersManage');
+    if (!host) return;
+    try {
+        var me = await teamsFetchMe();
+        var adminTeams = (me.teams || []).filter(function (tm) {
+            return (tm.is_team_admin || tm.role === 'admin') && tm.status === 'active';
+        });
+        if (!adminTeams.length) {
+            host.innerHTML = '<p class="members-hint">' + esc(t('teams_no_admin_teams') || 'You are not a team admin on any team.') + '</p>';
+            return;
+        }
+        var html = '<div class="members-token-row"><select id="teamsMembersTeamSelect" class="input">';
+        for (var i = 0; i < adminTeams.length; i++) {
+            html += '<option value="' + esc(adminTeams[i].id) + '">' + esc(adminTeams[i].id) + '</option>';
+        }
+        html += '</select>';
+        html += '<button type="button" class="sm-btn" onclick="teamsLoadMembersManage()">' + esc(t('refresh') || 'Refresh') + '</button></div>';
+        html += '<div id="teamsMembersRoster" style="margin-top:10px"></div>';
+        host.innerHTML = html;
+        var sel = document.getElementById('teamsMembersTeamSelect');
+        if (sel) {
+            sel.addEventListener('change', function () { void teamsRenderMembersRoster(sel.value); });
+            void teamsRenderMembersRoster(sel.value);
+        }
+    } catch (e) {
+        host.innerHTML = '<p class="members-error">' + esc(e.message) + '</p>';
+    }
+}
+
+async function teamsRenderMembersRoster(teamId) {
+    var host = document.getElementById('teamsMembersRoster');
+    if (!host || !teamId) return;
+    try {
+        var detail = await api('/api/teams/' + encodeURIComponent(teamId));
+        var rows = detail.memberships || [];
+        if (!rows.length) {
+            host.innerHTML = '<p class="members-hint">' + esc(t('teams_no_members') || 'No members.') + '</p>';
+            return;
+        }
+        var html = '<table class="members-table"><thead><tr><th>Member</th><th>Role</th><th></th></tr></thead><tbody>';
+        for (var i = 0; i < rows.length; i++) {
+            var row = rows[i];
+            var mid = row.member_id || row.id || '';
+            var role = row.role || 'member';
+            html += '<tr><td class="font-mono">' + esc(mid) + '</td><td>' + esc(role) + '</td><td>';
+            if (role === 'admin') {
+                html += '<button type="button" class="sm-btn" data-team-demote="' + esc(teamId) + '" data-member="' + esc(mid) + '">'
+                    + esc(t('teams_demote_admin') || 'Remove admin') + '</button>';
+            } else {
+                html += '<button type="button" class="sm-btn" data-team-promote="' + esc(teamId) + '" data-member="' + esc(mid) + '">'
+                    + esc(t('teams_promote_admin') || 'Make admin') + '</button>';
+            }
+            html += '</td></tr>';
+        }
+        html += '</tbody></table>';
+        host.innerHTML = html;
+        host.querySelectorAll('button[data-team-promote]').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+                void teamsSetAdmin(btn.getAttribute('data-team-promote'), btn.getAttribute('data-member'), 'add');
+            });
+        });
+        host.querySelectorAll('button[data-team-demote]').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+                void teamsSetAdmin(btn.getAttribute('data-team-demote'), btn.getAttribute('data-member'), 'remove');
+            });
+        });
+    } catch (e) {
+        host.innerHTML = '<p class="members-error">' + esc(e.message) + '</p>';
+    }
+}
+
+async function teamsSetAdmin(teamId, memberId, action) {
+    await api('/api/teams/' + encodeURIComponent(teamId) + '/admin', {
+        method: 'POST',
+        body: JSON.stringify({ member_id: memberId, action: action }),
+    });
+    toast(t('teams_admin_updated') || 'Team role updated');
+    void teamsRenderMembersRoster(teamId);
 }
 
 async function renderTeamsPaneApprovals(pane) {
@@ -316,10 +408,12 @@ async function teamsLoadAdminPending() {
     var host = document.getElementById('teamsAdminPending');
     if (!host) return;
     try {
-        var listRes = await api('/api/teams?scope=all');
-        var teams = listRes.teams || [];
-        var details = await Promise.all(teams.map(function (t) {
-            return api('/api/teams/' + encodeURIComponent(t.id));
+        var me = await teamsFetchMe();
+        var adminTeams = (me.teams || []).filter(function (tm) {
+            return tm.is_team_admin || tm.role === 'admin';
+        });
+        var details = await Promise.all(adminTeams.map(function (tm) {
+            return api('/api/teams/' + encodeURIComponent(tm.id));
         }));
         var blocks = details.filter(function (d) { return d.can_approve && (d.pending || []).length > 0; });
         if (!blocks.length) {

@@ -1045,6 +1045,15 @@ def _member_is_project_admin_on_any(store, member_id: str) -> bool:
     return row is not None
 
 
+def _member_is_team_admin_on_any(store, member_id: str) -> bool:
+    row = store.conn.execute(
+        "SELECT 1 FROM team_memberships "
+        "WHERE member_id=? AND role='admin' AND joined_at IS NOT NULL LIMIT 1",
+        (member_id,),
+    ).fetchone()
+    return row is not None
+
+
 def _resolve_bound_project_id(
     handler,
     parsed,
@@ -1418,6 +1427,10 @@ def _actor_capabilities(store, member_id: str) -> dict[str, bool]:
         "can_manage_team_memberships": (
             _member_authorize(store, member_id, getattr(Action, "TEAM_MEMBER_ADD", None))
             or _member_authorize(store, member_id, getattr(Action, "TEAM_MANAGE", None))
+            or (
+                bool(member_id)
+                and _member_is_team_admin_on_any(store, member_id)
+            )
         ),
         "can_create_project": _member_authorize(store, member_id, getattr(Action, "PROJECT_CREATE", None)),
         "can_archive_project": _member_authorize(store, member_id, getattr(Action, "PROJECT_ARCHIVE", None)),
@@ -1519,11 +1532,25 @@ def _get_members(handler, parsed, actor: str) -> None:
         for m in members:
             # Get teams
             teams = []
+            projects = []
             try:
                 tms = store.list_member_team_memberships(m["id"])
                 for tm in tms:
                     if tm.get("status") == "active":
-                        teams.append(tm.get("slug") or tm.get("team_id") or "")
+                        teams.append({
+                            "id": tm.get("slug") or tm.get("team_id") or "",
+                            "role": tm.get("role") or "member",
+                        })
+            except Exception:
+                pass
+            try:
+                pms = store.list_member_project_memberships(m["id"])
+                for pm in pms:
+                    if pm.get("status") == "active":
+                        projects.append({
+                            "id": pm.get("slug") or pm.get("project_id") or "",
+                            "role": pm.get("role") or "member",
+                        })
             except Exception:
                 pass
             result.append({
@@ -1537,7 +1564,7 @@ def _get_members(handler, parsed, actor: str) -> None:
                 "last_active_at": m.get("last_active_at"),
                 "last_active_platform": m.get("last_active_platform"),
                 "teams": teams,
-                "projects": [],  # TODO: add project memberships
+                "projects": projects,
             })
         json_response(handler, {"members": result})
     finally:

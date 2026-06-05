@@ -1,7 +1,10 @@
 # intellect-webui ↔ intellect-agent 协议差异分析报告
 
-> 分析日期: 2026-06-01
-> 对比基准: agent Schema v18 + spec v2 ∥ webui `api/members.py` + `api/auth.py`
+> 分析日期: 2026-06-01（**状态更新 2026-06-06**）  
+> 对比基准: agent Schema v18+ ∥ webui `api/members.py` + `api/auth.py`
+
+**2026-06-06 对齐进度：** 联合存储 P1–P4 ✅（PG 迁移、Kanban 统一、`storage_bridge`、Redis 多 worker 桥接、M4 `member_sessions`）。**本文档历史差异分析仍保留作参考**；下列 §1–§6 中部分条目（如 hex `member_id`、侧栏 PG 导入）已在后续 PR 中修复。  
+**仍开放的差距：** 团队/项目管理员 UI、OAuth §9 E2E、`auth.json` 推理真源收薄、侧栏 FTS Option B、在线状态展示完善 — 见 [`README.md`](README.md) 待开发清单。
 
 ---
 

@@ -7637,24 +7637,122 @@ def _handle_session_export(handler, parsed):
     return True
 
 
-def _handle_sessions_search(handler, parsed):
+def _session_search_message_text(message) -> str:
+    """Extract searchable plain text from a WebUI message object."""
+    if not message or not isinstance(message, dict):
+        return ""
+    content = message.get("content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for part in content:
+            if isinstance(part, dict):
+                text = part.get("text") or part.get("content") or ""
+                if text:
+                    parts.append(str(text))
+            elif part:
+                parts.append(str(part))
+        return " ".join(parts)
+    if content is not None:
+        return str(content)
+    return str(message.get("text") or "")
+
+
+def _session_search_preview(body, query: str, *, max_len: int = 92) -> str:
+    """Build a short preview around the first case-insensitive match."""
+    if not body or not query:
+        return ""
+    text = str(body)
+    idx = text.lower().find(str(query).lower())
+    if idx < 0:
+        return ""
+    half = max(10, (max_len - len(query)) // 2)
+    start = max(0, idx - half)
+    end = min(len(text), idx + len(query) + half)
+    snippet = text[start:end]
+    if start > 0:
+        snippet = "..." + snippet
+    if end < len(text):
+        snippet = snippet + "..."
+    return snippet
+
+
+def _handle_sessions_search_fts(handler, parsed, q: str):
+    """Option B — FTS via state.db ``search_messages()`` + JSON hybrid fallback."""
     from api.session_visibility import apply_member_scope_to_session_rows
+    from api.storage_bridge import open_session_db
 
     qs = parse_qs(parsed.query)
-    q = qs.get("q", [""])[0].lower().strip()
-    content_search = qs.get("content", ["1"])[0] == "1"
-    depth = int(qs.get("depth", ["5"])[0])
-    if not q:
-        safe_sessions = []
-        for s in apply_member_scope_to_session_rows(all_sessions()):
-            item = dict(s)
-            if isinstance(item.get("title"), str):
-                item["title"] = _redact_text(item["title"])
-            safe_sessions.append(item)
-        return j(handler, {"sessions": safe_sessions})
+    limit = max(1, min(50, int(qs.get("limit", ["20"])[0] or 20)))
+    offset = max(0, int(qs.get("offset", ["0"])[0] or 0))
+    sort = (qs.get("sort", ["newest"])[0] or "newest").strip() or "newest"
+
+    scoped = {s.get("session_id"): s for s in apply_member_scope_to_session_rows(all_sessions())}
     results = []
-    for s in apply_member_scope_to_session_rows(all_sessions()):
-        title_match = q in (s.get("title") or "").lower()
+    seen: set[str] = set()
+
+    try:
+        with open_session_db() as db:
+            if db is not None and getattr(db, "_fts_enabled", False):
+                hits = db.search_messages(
+                    q,
+                    exclude_sources=["tool"],
+                    limit=limit,
+                    offset=offset,
+                    sort=sort if sort in ("newest", "oldest") else None,
+                )
+                for hit in hits or []:
+                    sid = str(hit.get("session_id") or "")
+                    if not sid or sid in seen or sid not in scoped:
+                        continue
+                    seen.add(sid)
+                    item = dict(scoped[sid])
+                    snippet = str(hit.get("snippet") or "")
+                    if snippet:
+                        item["match_preview"] = _redact_text(snippet.replace(">>>", "").replace("<<<", ""))
+                    item["match_type"] = "fts"
+                    item["match_message_id"] = hit.get("id")
+                    item["matched_role"] = hit.get("role")
+                    if isinstance(item.get("title"), str):
+                        item["title"] = _redact_text(item["title"])
+                    results.append(item)
+    except Exception:
+        pass
+
+    # Hybrid: WebUI-native JSON sessions may lack FTS bodies in state.db.
+    if len(results) < limit:
+        substring = _handle_sessions_search_substring_rows(
+            q,
+            content_search=True,
+            depth=5,
+            scoped_rows=list(scoped.values()),
+        )
+        for item in substring:
+            sid = item.get("session_id")
+            if sid and sid not in seen:
+                seen.add(sid)
+                results.append(item)
+            if len(results) >= limit:
+                break
+
+    return j(handler, {"sessions": results, "query": q, "mode": "fts", "count": len(results)})
+
+
+def _handle_sessions_search_substring_rows(
+    q: str,
+    *,
+    content_search: bool,
+    depth: int,
+    scoped_rows: list,
+):
+    """Option A substring search over pre-scoped session rows."""
+    q_lower = q.lower().strip()
+    if not q_lower:
+        return list(scoped_rows)
+    results = []
+    for s in scoped_rows:
+        title_match = q_lower in (s.get("title") or "").lower()
         if title_match:
             item = dict(s, match_type="title")
             if isinstance(item.get("title"), str):
@@ -7667,9 +7765,9 @@ def _handle_sessions_search(handler, parsed):
                 msgs = sess.messages[:depth] if depth else sess.messages
                 for m in msgs:
                     c = _session_search_message_text(m)
-                    if q in str(c).lower():
+                    if q_lower in str(c).lower():
                         item = dict(s, match_type="content")
-                        preview = _session_search_preview(c, q)
+                        preview = _session_search_preview(c, q_lower)
                         if preview:
                             item["match_preview"] = _redact_text(preview)
                         if isinstance(item.get("title"), str):
@@ -7678,6 +7776,32 @@ def _handle_sessions_search(handler, parsed):
                         break
             except (KeyError, Exception):
                 pass
+    return results
+
+
+def _handle_sessions_search(handler, parsed):
+    from api.session_visibility import apply_member_scope_to_session_rows
+
+    qs = parse_qs(parsed.query)
+    q_raw = qs.get("q", [""])[0].strip()
+    mode = (qs.get("mode", ["substring"])[0] or "substring").strip().lower()
+    if mode == "fts" and q_raw:
+        return _handle_sessions_search_fts(handler, parsed, q_raw)
+    q = q_raw.lower()
+    content_search = qs.get("content", ["1"])[0] == "1"
+    depth = int(qs.get("depth", ["5"])[0])
+    if not q:
+        safe_sessions = []
+        for s in apply_member_scope_to_session_rows(all_sessions()):
+            item = dict(s)
+            if isinstance(item.get("title"), str):
+                item["title"] = _redact_text(item["title"])
+            safe_sessions.append(item)
+        return j(handler, {"sessions": safe_sessions})
+    scoped = apply_member_scope_to_session_rows(all_sessions())
+    results = _handle_sessions_search_substring_rows(
+        q, content_search=content_search, depth=depth, scoped_rows=scoped,
+    )
     return j(handler, {"sessions": results, "query": q, "count": len(results)})
 
 

@@ -2949,11 +2949,11 @@ function filterSessions(){
   _searchDebounceTimer = setTimeout(async () => {
     const requestedQ = q;
     try {
-      const data = await api(`/api/sessions/search?q=${encodeURIComponent(requestedQ)}&content=1&depth=5`);
+      const data = await api(`/api/sessions/search?q=${encodeURIComponent(requestedQ)}&mode=fts&content=1&depth=5&limit=20`);
       const currentQ = ($('sessionSearch').value || '').trim();
       if(currentQ!==requestedQ) return;
       const titleIds = new Set(_allSessions.filter(s => _sessionDisplayTitle(s).toLowerCase().includes(q.toLowerCase())).map(s=>s.session_id));
-      _contentSearchResults = (data.sessions||[]).filter(s => s.match_type === 'content' && !titleIds.has(s.session_id));
+      _contentSearchResults = (data.sessions||[]).filter(s => (s.match_type === 'content' || s.match_type === 'fts') && !titleIds.has(s.session_id));
       renderSessionListFromCache();
     } catch(e) { /* ignore */ }
   }, 350);

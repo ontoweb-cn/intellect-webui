@@ -1,6 +1,6 @@
 # intellect-webui 开发计划索引
 
-> 最后更新: 2026-06-06（P3/W6 已落地；W4b 基础：T5 门禁 + Redis `webui.sessions` 桥接）
+> 最后更新: 2026-06-06（**P4 / W4b 完整**已落地；下一项：**P5 W5** 读副本 + OAuth §9 联调）
 
 ---
 
@@ -27,12 +27,14 @@
 
 | 计划文档 | 内容 | 状态 |
 |----------|------|:---:|
-| [intellect-agent: `2026-06-02-multi-database-cache-mq-design.md`](../../intellect-agent/docs/plans/2026-06-02-multi-database-cache-mq-design.md) | 存储 / 缓存 / 事件；§16.6 **迁移 runbook**；§10.3 单用户仅 SQLite | ✅ P2/W2/W3 已落地；W4b 基础 ✅ |
+| [intellect-agent: `2026-06-02-multi-database-cache-mq-design.md`](../../intellect-agent/docs/plans/2026-06-02-multi-database-cache-mq-design.md) | 存储 / 缓存 / 事件；§16.6 **迁移 runbook**；§10.3 单用户仅 SQLite | ✅ P1–P4 已落地（含 W4b 完整） |
 | [`../troubleshooting.md`](../troubleshooting.md) § PostgreSQL | PG 依赖安装、`migrate-sqlite-to-pg`、`doctor --storage` | 📋 运维参考 |
 | [`../session-isolation-rollout.md`](../session-isolation-rollout.md) | 多用户会话隔离上线检查（audit-null、migrate、冒烟） | 📋 运维 |
-| [`storage-backend-isolation.md`](storage-backend-isolation.md) | SQLite/PG 互斥隔离；Phase 1–2 | ✅ Phase 1–2 |
+| [`storage-backend-isolation.md`](storage-backend-isolation.md) | SQLite/PG 互斥隔离；Phase 1–5 + P4 | ✅ 见 agent canonical |
 
-**WebUI 工作包（agent §16.5）：** W1 ✅ → W2 ✅ → W3 ✅ → **W4b 基础** ✅（T5 门禁 + Redis `webui.sessions`）→ W4b 完整待做 → W5 读副本 → W6 ✅。
+**WebUI 工作包（agent §16.5）：** W1 ✅ → W2 ✅ → W3 ✅ → **W4b** ✅ → **W5** 读副本（待做）→ W6 ✅。
+
+**联合 PR 里程碑：** P1–P4 ✅（`v0.4.2`：`ecec77496` agent / `3e8703f7` webui）。**下一里程碑 P5：** PG 读副本路由（W5）。
 
 **P2 门禁 M1–M3：** ✅ 已拍板 — [brief](../../intellect-agent/docs/plans/2026-06-05-p2-gates-m1-m3-decision-brief.md)（M1=A hex，M2=B joined_at，M3=strict 默认）。  
 **T1–T12 + M4：** ✅ 已拍板 — [remaining-decisions](../../intellect-agent/docs/plans/2026-06-05-joint-pr-remaining-decisions.md)。  
@@ -46,7 +48,7 @@
 |----------|------|:---:|
 | `oauth-db-only-migration-pr-plan.md` | OAuth 只配 DB + 内置目录（企微/钉钉/飞书）+ `intellect setup` 种子 — **WebUI stub** | 📋 待实施 |
 | `sidebar-avatar-slow-fix.md` | Sidebar + Avatar 更新慢修复 + 团队/项目管理员 | 🔄 4 项优化已完成，管理员功能待开发 |
-| `webui-agent-gap-analysis.md` | intellect-webui ↔ agent 协议差异分析 | 🔄 联合存储已落地；W4b 完整 / W5 待做 |
+| `webui-agent-gap-analysis.md` | intellect-webui ↔ agent 协议差异分析 | 🔄 存储/HA 已对齐；团队角色 / OAuth E2E / 侧栏 FTS 仍待做 |
 | `session-member-isolation-plan.md` | 多用户会话隔离加固（A–E + E.6；E.1 暂缓） | ✅ 已落地 |
 
 ## 已完成的功能清单
@@ -110,8 +112,10 @@
 - [x] **侧栏搜索 Option A（联合 PR）：** 保持 `/api/sessions/search` 子串 + 文档化限制 — agent §17.1
 - [ ] **侧栏搜索 Option B（后续单独 PR）：** 侧栏 v2 接 `search_messages()` FTS — agent §17.1
 - [x] **M1=A：** 注册/邀请改为 agent 生成 hex（P2 前）
-- [x] **T5（基础）：** `INTELLECT_WEBUI_WORKERS` 门禁 + Redis session 事件桥接
-- [ ] **T7/M4 等：** 按 agent [remaining-decisions](../../intellect-agent/docs/plans/2026-06-05-joint-pr-remaining-decisions.md) 拍板清单实现（W4b 完整、读副本）
+- [x] **T5：** `INTELLECT_WEBUI_WORKERS` 门禁 + Redis session / approval / clarify / kanban 桥接
+- [x] **M4：** 多 worker 成员认证走 `member_sessions`（DB-first）
+- [x] **T7：** WebUI 读 agent `config.yaml` + env（`load_config`）
+- [ ] **W5 / P5：** PG 读副本路由 — [remaining-decisions](../../intellect-agent/docs/plans/2026-06-05-joint-pr-remaining-decisions.md)
 - [x] **R2/R3（P2）：** Bootstrap **默认推荐 PostgreSQL** + 可选 SQLite；迁移 `migrate-sqlite-to-pg`（含 OAuth）— agent §16.6 **W7**（WebUI）+ **W8**（`intellect doctor --storage`）+ CLI `members bootstrap --storage`
   - 本机已验证：`--dry-run` → `--apply-config` → `doctor --storage` 通过；`state.db.pre-pg-migrate.*` 备份保留
   - PG 依赖须从 **源码 checkout** 安装（见 [`troubleshooting.md`](../troubleshooting.md#postgresql-storage-migration)）；`pip install intellect-agent[db-postgresql]` **无效**（包未上 PyPI）
@@ -134,3 +138,8 @@
 - [ ] `get_status()` 双 `_store()` 连接合并
 - [ ] `reload_config` 线程安全
 - [ ] i18n 其他语言补全
+
+### 联合 PR 之后（非 P0 门禁）
+- [ ] **OAuth §9 联调** — `auth-json-deprecation` + `oauth-db-only` E2E（见 agent `oauth-follow-up-tasks.md`）
+- [ ] **侧栏搜索 Option B** — FTS 侧栏 v2（agent §17.1，P4 稳定后可开 PR）
+- [ ] **Deferred §17** — RAG / Graphiti / Helm（独立 PR，不进联合 train）
