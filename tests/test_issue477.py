@@ -1,7 +1,7 @@
 """Tests for KaTeX font CSP handling.
 
-KaTeX is vendored locally, so the CSP should not need to loosen font-src for a
-third-party CDN.
+KaTeX is vendored locally; font-src still allows cdn.jsdelivr.net for Prism /
+Mermaid assets loaded from jsDelivr.
 """
 import pathlib
 
@@ -15,12 +15,13 @@ def _font_src() -> str:
     return HELPERS_PY.split("font-src", 1)[1].split(";", 1)[0]
 
 
-def test_font_src_keeps_self_and_data_without_cdn_font_exception():
-    """font-src should stay tight now that KaTeX fonts are local."""
+def test_font_src_allows_jsdelivr_for_prism_and_mermaid():
+    """font-src allows jsDelivr while KaTeX remains vendored locally."""
     font_src = _font_src()
     assert "'self'" in font_src
     assert "data:" in font_src
-    assert "https://cdn.jsdelivr.net" not in font_src
+    assert "https://fonts.gstatic.com" in font_src
+    assert "https://cdn.jsdelivr.net" in font_src
 
 
 def test_katex_assets_are_loaded_from_static_vendor_paths():

@@ -23,7 +23,8 @@
 |------|------|
 | **联调 §9** | 与 agent 对照 [auth-json §9](auth-json-deprecation-pr-plan.md)（agent 主文档）— 10 项手工 QA 📋 |
 | **W0 企业 Provider UI** | ✅ 登录 `logo_svg`；Settings `oauth-providers.js` 消费 API `credential_fields` + `tenant_config` PUT |
-| **成员 session 测试** | `tests/test_member_db_session_sync.py` — 单元 5 项 ✅；members 集成套件待修本地 YAML |
+| **成员 session 测试** | ✅ `test_member_db_session_sync.py` — CI shard-0 + `intellect-agent` checkout |
+| **CSP font-src** | ✅ `helpers.py` + `server.py` — `https://cdn.jsdelivr.net` |
 | **注册 OAuth** | ✅ `registration_token` → `create_oauth_state(registration_member_id=…)`；单测 agent + `test_oauth_authorize_passes_registration_token` |
 | **环境** | 修复本地 `~/.intellect/webui-test-*/config.yaml` YAML 错误以免 members 测试 ERROR |
 

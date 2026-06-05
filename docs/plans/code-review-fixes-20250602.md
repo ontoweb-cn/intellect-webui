@@ -105,8 +105,7 @@ Review scope: `api/oauth_providers.py` (new), OAuth handler rewrites in `api/mem
 
 ## Pending Items
 
-### 20. ⚠️ CSP font-src blocks KaTeX fonts from cdn.jsdelivr.net
-- **File**: `server.py` (CSP header)
-- **Impact**: KaTeX math formulas use fallback fonts instead of dedicated math fonts. Visual degradation only, no functional impact.
-- **Fix**: Add `https://cdn.jsdelivr.net` to `font-src` CSP directive.
-- **Status**: Pending.
+### 20. ✅ CSP font-src + cdn.jsdelivr.net
+- **File**: `api/helpers.py`, `server.py` (`font-src`)
+- **Note**: KaTeX is vendored locally (`static/vendor/katex/`); jsDelivr allowance covers Prism/Mermaid font assets.
+- **Status**: Fixed (`test_issue477.py` updated).

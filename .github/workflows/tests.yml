@@ -18,6 +18,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Checkout intellect-agent (sibling for agent-dependent tests)
+        uses: actions/checkout@v4
+        with:
+          repository: ONTOWEB/intellect-agent
+          path: intellect-agent
+          ref: ${{ github.head_ref || github.ref_name }}
+        continue-on-error: true
+
       - name: Set up Python ${{ matrix.python-version }}
         uses: actions/setup-python@v5
         with:
@@ -47,11 +55,24 @@ jobs:
           "
 
       - name: Run tests (shard ${{ matrix.shard }})
+        env:
+          INTELLECT_AGENT_ROOT: ${{ github.workspace }}/intellect-agent
         run: |
           if [ -s shard_tests.txt ]; then
             pytest $(cat shard_tests.txt) -v --timeout=60
           else
             echo "No tests in this shard — skipping."
+          fi
+
+      - name: Run member session DB sync tests (all shards)
+        if: matrix.shard == 0
+        env:
+          INTELLECT_AGENT_ROOT: ${{ github.workspace }}/intellect-agent
+        run: |
+          if [ -d intellect-agent ]; then
+            pytest tests/test_member_db_session_sync.py -v --timeout=60
+          else
+            echo "intellect-agent checkout unavailable — skipping member session sync tests"
           fi
 
   lint:

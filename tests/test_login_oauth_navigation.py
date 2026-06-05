@@ -213,10 +213,21 @@ def test_oauth_authorize_passes_registration_token(tmp_path, monkeypatch):
                 location = call[0][1]
                 break
         assert "gitee.com/oauth/authorize" in location
-        pending_dir = tmp_path / ".oauth-pending"
-        state_files = list(pending_dir.glob("*.json"))
-        assert len(state_files) == 1
-        payload = json.loads(state_files[0].read_text(encoding="utf-8"))
+        payload = None
+        verify_store = MembershipDB(config=config)
+        try:
+            row = verify_store._conn.execute(
+                "SELECT payload FROM oauth_pending_states ORDER BY created_at DESC LIMIT 1"
+            ).fetchone()
+            if row:
+                payload = json.loads(row["payload"] if hasattr(row, "keys") else row[0])
+        finally:
+            verify_store.close()
+        if payload is None:
+            pending_dir = tmp_path / ".oauth-pending"
+            state_files = list(pending_dir.glob("*.json"))
+            assert len(state_files) == 1
+            payload = json.loads(state_files[0].read_text(encoding="utf-8"))
         assert payload.get("registration_member_id") == registration_id
     finally:
         store.close()

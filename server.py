@@ -155,7 +155,7 @@ def _build_csp_report_only_policy() -> str:
         "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
         "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
         "img-src 'self' data: blob:; "
-        "font-src 'self' data: https://fonts.gstatic.com; "
+        "font-src 'self' data: https://fonts.gstatic.com https://cdn.jsdelivr.net; "
         "media-src 'self' data: blob:; "
         f"connect-src {connect_src}; "
         "report-uri /api/csp-report; report-to csp-endpoint"
