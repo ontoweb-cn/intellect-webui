@@ -1,13 +1,48 @@
-"""Shared helpers for reading Intellect Agent sessions from state.db."""
+"""Shared helpers for reading Intellect Agent sessions from the session store."""
 from __future__ import annotations
 
 import logging
 import sqlite3
+import warnings
 from contextlib import closing
 from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger(__name__)
+
+
+def _warn_deprecated_db_path_api(api_name: str) -> None:
+    warnings.warn(
+        f"{api_name}(db_path) is deprecated; use the *_for_profile() helper "
+        "via api.storage_bridge",
+        DeprecationWarning,
+        stacklevel=3,
+    )
+
+
+class _LegacyPathDbHandle:
+    """Closes a read-only legacy SQLite connection opened by :func:`_conn_from_db_path`."""
+
+    __slots__ = ("_conn",)
+
+    def __init__(self, conn: sqlite3.Connection):
+        self._conn = conn
+
+    def close(self) -> None:
+        if self._conn is not None:
+            self._conn.close()
+            self._conn = None
+
+
+def _conn_from_db_path(db_path: Path) -> tuple[_LegacyPathDbHandle, sqlite3.Connection]:
+    """Read-only legacy opener for hand-built SQLite files (tests).
+
+    Prefer :func:`api.storage_bridge.get_session_db` in production — it respects
+    ``storage.backend`` and avoids re-running schema init on minimal fixtures.
+    """
+    conn = sqlite3.connect(f"file:{db_path.resolve()}?mode=ro", uri=True)
+    conn.row_factory = sqlite3.Row
+    return _LegacyPathDbHandle(conn), conn
 
 
 MESSAGING_SOURCES = {
@@ -361,13 +396,14 @@ def read_importable_agent_session_rows(
     need a source-specific diagnostic view can opt out by passing
     ``exclude_sources=None``.
     """
+    _warn_deprecated_db_path_api("read_importable_agent_session_rows")
     db_path = Path(db_path)
     if not db_path.exists():
         return []
 
     log = log or logger
-    with closing(sqlite3.connect(str(db_path))) as conn:
-        conn.row_factory = sqlite3.Row
+    db, conn = _conn_from_db_path(db_path)
+    try:
         cur = conn.cursor()
 
         # Older Intellect Agent versions may not have source tracking. Without a
@@ -486,6 +522,8 @@ def read_importable_agent_session_rows(
         if limit is None:
             return projected
         return projected[:max(0, int(limit))]
+    finally:
+        db.close()
 
 
 def _map_rich_row_to_importable(row: dict) -> dict:
@@ -727,6 +765,7 @@ def read_session_lineage_report(db_path: Path, session_id: str | None, max_hops:
     a future UI/PR can explain which rows are hidden compression/cli-close
     segments and which child-session branches remain distinct.
     """
+    _warn_deprecated_db_path_api("read_session_lineage_report")
     sid = str(session_id or '').strip()
     if not sid:
         return _empty_lineage_report('')
@@ -735,9 +774,11 @@ def read_session_lineage_report(db_path: Path, session_id: str | None, max_hops:
         return _empty_lineage_report(sid)
 
     try:
-        with closing(sqlite3.connect(str(db_path))) as conn:
-            conn.row_factory = sqlite3.Row
+        db, conn = _conn_from_db_path(db_path)
+        try:
             return _read_session_lineage_report_with_conn(conn, sid, max_hops)
+        finally:
+            db.close()
     except Exception:
         return _empty_lineage_report(sid)
 
@@ -793,14 +834,17 @@ def read_session_lineage_metadata(
     if _conn is not None:
         return _read_session_lineage_metadata_with_conn(_conn, wanted)
 
+    _warn_deprecated_db_path_api("read_session_lineage_metadata")
     db_path = Path(db_path)
     if not db_path.exists():
         return {}
 
     try:
-        with closing(sqlite3.connect(str(db_path))) as conn:
-            conn.row_factory = sqlite3.Row
+        db, conn = _conn_from_db_path(db_path)
+        try:
             return _read_session_lineage_metadata_with_conn(conn, wanted)
+        finally:
+            db.close()
     except Exception:
         return {}
 

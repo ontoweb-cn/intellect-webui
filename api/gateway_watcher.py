@@ -11,13 +11,10 @@ requiring any changes to intellect-agent.
 import hashlib
 import json
 import logging
-import os
 import queue
 import threading
 import time
-from pathlib import Path
 
-from api.config import HOME
 from api.agent_sessions import read_importable_agent_session_rows_for_profile
 
 logger = logging.getLogger(__name__)
@@ -32,23 +29,6 @@ def _snapshot_hash(sessions: list) -> str:
         for s in sorted(sessions, key=lambda x: x['session_id'])
     )
     return hashlib.md5(key.encode(), usedforsecurity=False).hexdigest()
-
-
-# ── DB resolution (shared pattern with state_sync.py) ──────────────────────
-
-def _get_state_db_path() -> Path:
-    """Resolve state.db path for the active profile (W1 storage bridge)."""
-    try:
-        from api.storage_bridge import resolve_state_db_path
-
-        return resolve_state_db_path()
-    except Exception:
-        try:
-            from api.profiles import get_active_intellect_home
-            intellect_home = Path(get_active_intellect_home()).expanduser().resolve()
-        except Exception:
-            intellect_home = Path(os.getenv('INTELLECT_HOME', str(HOME / '.intellect'))).expanduser().resolve()
-        return intellect_home / 'state.db'
 
 
 def _gateway_session_from_row(row: dict) -> dict:

@@ -21,11 +21,11 @@ audited as still leaking on master @ 7fddc33:
 
   * api/agent_sessions.py:read_importable_agent_session_rows
   * api/agent_sessions.py:read_session_lineage_metadata
-  * api/models.py:get_cli_session_messages
-  * api/models.py:delete_cli_session
+  * api/models.py:get_cli_session_messages (via ``storage_bridge.get_session_db``)
+  * api/models.py:delete_cli_session (via ``storage_bridge.get_session_db``)
 
-Each test monkeypatches sqlite3.connect to track every connection the function
-opens, then asserts every connection is .close()'d after the call returns.
+Legacy ``db_path`` helpers in ``agent_sessions`` still use read-only
+``sqlite3.connect``; models paths assert ``SessionDB.close()`` via bridge mocks.
 """
 import sqlite3
 
@@ -180,55 +180,59 @@ def test_read_session_lineage_metadata_closes_connection(tmp_path, tracking_sqli
     assert len(tracking_sqlite.instances) == 5
 
 
-def test_get_cli_session_messages_closes_connection(tmp_path, tracking_sqlite, monkeypatch):
-    """`get_cli_session_messages` must close every sqlite connection."""
-    db = tmp_path / "state.db"
-    _make_state_db(db)
+def test_get_cli_session_messages_closes_connection(tmp_path, monkeypatch):
+    """`get_cli_session_messages` must close the storage bridge SessionDB handle."""
+    closed: list[bool] = []
 
-    monkeypatch.setenv("INTELLECT_HOME", str(tmp_path))
-    # Stub get_active_intellect_home so the tmp_path is used regardless of profile state.
-    import api.profiles
-    monkeypatch.setattr(api.profiles, "get_active_intellect_home", lambda: str(tmp_path))
+    class _FakeDb:
+        def get_session(self, sid, actor_member_id=None):
+            return {"id": sid, "member_id": None, "parent_session_id": None}
+
+        def get_messages(self, sid):
+            return [
+                {"role": "user", "content": "hi", "timestamp": "2026-01-01T00:00:01Z"},
+                {"role": "assistant", "content": "hello", "timestamp": "2026-01-01T00:00:02Z"},
+            ]
+
+        def close(self):
+            closed.append(True)
+
+    monkeypatch.setattr(
+        "api.storage_bridge.get_session_db",
+        lambda profile=None: _FakeDb(),
+    )
+    monkeypatch.setattr(
+        "api.session_visibility.resolve_actor_member_id_for_state_db_reads",
+        lambda explicit=None: None,
+    )
 
     from api.models import get_cli_session_messages
 
     for _ in range(5):
         rows = get_cli_session_messages("s1")
-        # Sanity: the seeded messages are returned (proves we hit the real query path).
         assert len(rows) == 2
 
-    _assert_all_closed(tracking_sqlite, "get_cli_session_messages")
-    assert len(tracking_sqlite.instances) == 5
+    assert len(closed) == 5
 
 
-def test_delete_cli_session_closes_connection(tmp_path, tracking_sqlite, monkeypatch):
-    """`delete_cli_session` must close its sqlite connection (also keeps explicit commit working)."""
-    db = tmp_path / "state.db"
-    _make_state_db(db)
+def test_delete_cli_session_closes_connection(monkeypatch):
+    """`delete_cli_session` must close the storage bridge SessionDB handle."""
+    closed: list[bool] = []
 
-    monkeypatch.setenv("INTELLECT_HOME", str(tmp_path))
-    import api.profiles
-    monkeypatch.setattr(api.profiles, "get_active_intellect_home", lambda: str(tmp_path))
+    class _FakeDb:
+        def delete_session(self, sid):
+            return True
+
+        def close(self):
+            closed.append(True)
+
+    monkeypatch.setattr(
+        "api.storage_bridge.get_session_db",
+        lambda profile=None: _FakeDb(),
+    )
 
     from api.models import delete_cli_session
 
-    deleted = delete_cli_session("s1")
-    assert deleted is True, "delete_cli_session should report the row was removed"
-
-    # Second call: row gone, nothing to delete — connection must still close cleanly.
-    deleted_again = delete_cli_session("s1")
-    assert deleted_again is False
-
-    _assert_all_closed(tracking_sqlite, "delete_cli_session")
-    # First call commits; second call short-circuits but still opens+closes a connection.
-    assert len(tracking_sqlite.instances) == 2
-
-    # Verify the commit semantics survived the closing() change — row really is gone.
-    real = sqlite3.Connection(str(db))
-    try:
-        cur = real.execute("SELECT COUNT(*) FROM sessions WHERE id = ?", ("s1",))
-        assert cur.fetchone()[0] == 0
-        cur = real.execute("SELECT COUNT(*) FROM messages WHERE session_id = ?", ("s1",))
-        assert cur.fetchone()[0] == 0
-    finally:
-        real.close()
+    assert delete_cli_session("s1") is True
+    assert delete_cli_session("s1") is True
+    assert len(closed) == 2

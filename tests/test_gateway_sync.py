@@ -59,6 +59,41 @@ def _get_state_db_path():
     return _get_test_state_dir() / 'state.db'
 
 
+def _patch_for_profile_to_test_state_db(monkeypatch, *, target_module=None):
+    """Route ``read_importable_agent_session_rows_for_profile`` to the test DB.
+
+    The isolated test ``state.db`` uses a minimal hand-built schema; ``SessionDB()``
+    full init can clash with an open writer connection in the same test.
+    """
+    from api.agent_sessions import read_importable_agent_session_rows
+
+    def _via_test_db(
+        profile=None,
+        limit=200,
+        log=None,
+        exclude_sources=("cron", "webui"),
+        actor_member_id=None,
+    ):
+        return read_importable_agent_session_rows(
+            _get_state_db_path(),
+            limit=limit,
+            log=log,
+            exclude_sources=exclude_sources,
+        )
+
+    for target in (
+        "api.agent_sessions.read_importable_agent_session_rows_for_profile",
+        "api.models.read_importable_agent_session_rows_for_profile",
+    ):
+        monkeypatch.setattr(target, _via_test_db)
+    if target_module is not None:
+        monkeypatch.setattr(
+            target_module,
+            "read_importable_agent_session_rows_for_profile",
+            _via_test_db,
+        )
+
+
 def _ensure_state_db():
     """Create state.db with sessions and messages tables if it doesn't exist.
     Returns a connection. Does NOT delete existing data (safe for parallel tests).
@@ -332,8 +367,10 @@ def test_gateway_watcher_hides_sessions_without_messages(monkeypatch):
 
         import api.gateway_watcher as gateway_watcher
 
-        monkeypatch.setattr(gateway_watcher, '_get_state_db_path', _get_state_db_path)
-
+        _patch_for_profile_to_test_state_db(
+            monkeypatch,
+            target_module=gateway_watcher,
+        )
         sessions = gateway_watcher._get_agent_sessions_from_db()
         ids = {s.get('session_id') for s in sessions}
         live = next((s for s in sessions if s.get('session_id') == live_sid), None)
@@ -352,8 +389,9 @@ def test_gateway_watcher_hides_sessions_without_messages(monkeypatch):
             pass
 
 
-def test_compression_chain_collapses_to_latest_tip_in_sidebar():
+def test_compression_chain_collapses_to_latest_tip_in_sidebar(monkeypatch):
     """Show one logical agent conversation for a compression continuation chain."""
+    _patch_for_profile_to_test_state_db(monkeypatch)
     conn = _ensure_state_db()
     ids_to_remove = ('chain_root_001', 'chain_empty_mid_001', 'chain_tip_001')
     t0 = time.time() - 600
@@ -387,6 +425,7 @@ def test_compression_chain_collapses_to_latest_tip_in_sidebar():
         )
 
         post('/api/settings', {'show_cli_sessions': True})
+        conn.close()
         data, status = get('/api/sessions')
         assert status == 200
         ids = {s.get('session_id') for s in data.get('sessions', [])}
@@ -419,8 +458,9 @@ def test_compression_chain_collapses_to_latest_tip_in_sidebar():
         assert projected_tip.get('_compression_segment_count') == 3
     finally:
         try:
-            _remove_test_sessions(conn, *ids_to_remove)
-            conn.close()
+            cleanup = _ensure_state_db()
+            _remove_test_sessions(cleanup, *ids_to_remove)
+            cleanup.close()
         except Exception:
             pass
         post('/api/settings', {'show_cli_sessions': False})
@@ -508,7 +548,8 @@ def test_compression_chain_with_all_empty_segments_is_hidden():
         post('/api/settings', {'show_cli_sessions': False})
 
 
-def test_default_title_cli_compression_chain_is_kept_by_lineage():
+def test_default_title_cli_compression_chain_is_kept_by_lineage(monkeypatch):
+    _patch_for_profile_to_test_state_db(monkeypatch)
     """Default-titled CLI compression chains are meaningful even with a short tip."""
     conn = _ensure_state_db()
     ids_to_remove = ('cli_default_compress_root_001', 'cli_default_compress_tip_001')
@@ -535,6 +576,7 @@ def test_default_title_cli_compression_chain_is_kept_by_lineage():
         )
 
         post('/api/settings', {'show_cli_sessions': True})
+        conn.close()
         data, status = get('/api/sessions')
         assert status == 200
         ids = {s.get('session_id') for s in data.get('sessions', [])}
@@ -546,8 +588,9 @@ def test_default_title_cli_compression_chain_is_kept_by_lineage():
         assert tip.get('_lineage_root_id') == 'cli_default_compress_root_001'
     finally:
         try:
-            _remove_test_sessions(conn, *ids_to_remove)
-            conn.close()
+            cleanup = _ensure_state_db()
+            _remove_test_sessions(cleanup, *ids_to_remove)
+            cleanup.close()
         except Exception:
             pass
         post('/api/settings', {'show_cli_sessions': False})
@@ -981,7 +1024,10 @@ def test_gateway_watcher_uses_normalized_source_metadata(monkeypatch):
 
         import api.gateway_watcher as gateway_watcher
 
-        monkeypatch.setattr(gateway_watcher, '_get_state_db_path', _get_state_db_path)
+        _patch_for_profile_to_test_state_db(
+            monkeypatch,
+            target_module=gateway_watcher,
+        )
         sessions = gateway_watcher._get_agent_sessions_from_db()
         gw = next((s for s in sessions if s['session_id'] == 'gw_watcher_source_001'), None)
 

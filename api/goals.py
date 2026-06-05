@@ -50,25 +50,32 @@ def _meta_key(session_id: str) -> str:
 
 
 def _profile_db(profile_home: str | Path):
-    """Return a SessionDB pinned to *profile_home*, without reading INTELLECT_HOME.
+    """Return a SessionDB for *profile_home* via the storage factory.
 
-    The upstream Intellect GoalManager persists through intellect_cli.goals.load_goal(),
-    which resolves SessionDB from process-global INTELLECT_HOME. WebUI sessions are
-    profile-scoped and can run concurrently, so the WebUI bridge uses an explicit
-    state.db path whenever the caller provides the session's profile home.
+    Scopes ``INTELLECT_HOME`` to the profile directory so ``SessionDB()`` respects
+    ``storage.backend`` (SQLite or PostgreSQL) for that profile.
     """
+    import os
+
     home = Path(profile_home).expanduser().resolve()
     key = str(home)
     cached = _DB_CACHE.get(key)
     if cached is not None:
         return cached
+    previous = os.environ.get("INTELLECT_HOME")
+    os.environ["INTELLECT_HOME"] = str(home)
     try:
         from intellect_state import SessionDB  # type: ignore
 
-        db = SessionDB(db_path=home / "state.db")
+        db = SessionDB()
     except Exception as exc:  # pragma: no cover - import/env dependent
         logger.debug("GoalManager profile DB unavailable for %s: %s", home, exc)
         return None
+    finally:
+        if previous is None:
+            os.environ.pop("INTELLECT_HOME", None)
+        else:
+            os.environ["INTELLECT_HOME"] = previous
     _DB_CACHE[key] = db
     return db
 
