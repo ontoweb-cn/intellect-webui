@@ -2097,6 +2097,10 @@ def handle_post(handler, parsed) -> bool:
             return _require_actor(
                 handler, parsed, lambda h, p, a: _post_project_admin(h, p, a, parts[2], body)
             )
+        if len(parts) == 4 and parts[3] == "remove":
+            return _require_actor(
+                handler, parsed, lambda h, p, a: _post_project_remove(h, p, a, parts[2], body)
+            )
         if len(parts) == 4 and parts[3] == "link-team":
             return _require_actor(
                 handler, parsed, lambda h, p, a: _post_project_link_team(h, p, a, parts[2], body)
@@ -2135,6 +2139,10 @@ def handle_post(handler, parsed) -> bool:
         if len(parts) == 4 and parts[3] == "admin":
             return _require_actor(
                 handler, parsed, lambda h, p, a: _post_team_admin(h, p, a, parts[2], body)
+            )
+        if len(parts) == 4 and parts[3] == "remove":
+            return _require_actor(
+                handler, parsed, lambda h, p, a: _post_team_remove(h, p, a, parts[2], body)
             )
         if len(parts) == 5 and parts[3] == "soul" and parts[4] == "refresh":
             return _require_actor(
@@ -3580,6 +3588,43 @@ def _post_team_admin(handler, parsed, actor: str, team_id: str, body: dict[str, 
         store.close()
 
 
+def _post_team_remove(handler, parsed, actor: str, team_id: str, body: dict[str, Any]) -> None:
+    from agent.membership import Action, Resource, authorize, validate_team_id
+
+    tid = validate_team_id(team_id)
+    store = _store()
+    target = _resolve_member_target(store, str(body.get("member_id") or ""))
+    if not target:
+        bad(handler, "member_id required", status=400)
+        return
+    if target == actor:
+        bad(handler, "Cannot remove yourself; use leave", status=400)
+        return
+    try:
+        if not authorize(
+            store=store,
+            actor_member_id=actor,
+            action=Action.TEAM_MEMBER_REMOVE,
+            resource=Resource.for_scope("team", tid),
+        ):
+            bad(handler, "Team admin required", status=403)
+            return
+        internal = store.resolve_team_internal_id(tid)
+        if not internal:
+            bad(handler, f"Team {tid!r} not found", status=404)
+            return
+        actor_row = store.get_member(actor)
+        actor_role = str(actor_row.get("role") or "member") if actor_row else "member"
+        store.remove_team_member(
+            internal, target, actor_role=actor_role, actor_member_id=actor,
+        )
+        json_response(handler, {"ok": True, "member_id": target, "team_id": tid})
+    except ValueError as exc:
+        bad(handler, str(exc))
+    finally:
+        store.close()
+
+
 def _get_team_soul(handler, parsed, actor: str, team_id: str) -> None:
     from agent.membership import is_teams_enabled, validate_team_id
     from intellect_constants import get_intellect_home
@@ -3925,6 +3970,43 @@ def _post_project_admin(handler, parsed, actor: str, project_id: str, body: dict
         )
         role = "project_admin" if promote else "member"
         json_response(handler, {"ok": True, "member_id": target, "role": role})
+    except ValueError as exc:
+        bad(handler, str(exc))
+    finally:
+        store.close()
+
+
+def _post_project_remove(handler, parsed, actor: str, project_id: str, body: dict[str, Any]) -> None:
+    from agent.membership import Action, Resource, authorize, validate_project_id
+
+    pid = validate_project_id(project_id)
+    store = _store()
+    target = _resolve_member_target(store, str(body.get("member_id") or ""))
+    if not target:
+        bad(handler, "member_id required", status=400)
+        return
+    if target == actor:
+        bad(handler, "Cannot remove yourself; use leave", status=400)
+        return
+    try:
+        if not authorize(
+            store=store,
+            actor_member_id=actor,
+            action=Action.PROJECT_MANAGE,
+            resource=Resource.for_scope("project", pid),
+        ):
+            bad(handler, "Project admin required", status=403)
+            return
+        internal = store.resolve_project_internal_id(pid)
+        if not internal:
+            bad(handler, f"Project {pid!r} not found", status=404)
+            return
+        actor_row = store.get_member(actor)
+        actor_role = str(actor_row.get("role") or "member") if actor_row else "member"
+        store.remove_project_member(
+            internal, target, actor_role=actor_role, actor_member_id=actor,
+        )
+        json_response(handler, {"ok": True, "member_id": target, "project_id": pid})
     except ValueError as exc:
         bad(handler, str(exc))
     finally:

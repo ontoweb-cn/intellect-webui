@@ -121,3 +121,57 @@ def test_project_approve_action_exists():
     from agent.membership import Action
 
     assert hasattr(Action, "PROJECT_APPROVE_JOIN")
+
+
+def test_project_admin_remove_member(members_scope_home, test_server, base_url):
+    owner_cookie, alice_id = _member_session(base_url, "alice")
+    bob_cookie, bob_id = _member_session(base_url, "bob")
+    assert alice_id and bob_id
+
+    _request_json(
+        base_url,
+        "POST",
+        "/api/member-projects",
+        {"project_id": "kick-proj", "display_name": "Kick Proj"},
+        headers={"Cookie": owner_cookie},
+    )
+    _request_json(
+        base_url,
+        "POST",
+        "/api/member-projects/kick-proj/join",
+        {},
+        headers={"Cookie": bob_cookie},
+    )
+    _request_json(
+        base_url,
+        "POST",
+        "/api/member-projects/kick-proj/approve",
+        {"member_id": bob_id},
+        headers={"Cookie": owner_cookie},
+    )
+
+    out, st, _ = _request_json(
+        base_url,
+        "POST",
+        "/api/member-projects/kick-proj/remove",
+        {"member_id": bob_id},
+        headers={"Cookie": owner_cookie},
+    )
+    assert st == 200, out
+    assert out.get("ok") is True
+
+    me, st, _ = _request_json(
+        base_url, "GET", "/api/members/me/projects", headers={"Cookie": bob_cookie}
+    )
+    assert st == 200, me
+    row = next((p for p in (me.get("projects") or []) if p.get("id") == "kick-proj"), None)
+    assert row is None or row.get("status") != "active"
+
+    denied, st, _ = _request_json(
+        base_url,
+        "POST",
+        "/api/member-projects/kick-proj/remove",
+        {"member_id": alice_id},
+        headers={"Cookie": bob_cookie},
+    )
+    assert st == 403, denied

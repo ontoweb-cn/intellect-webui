@@ -591,6 +591,18 @@ async function membersLoadAuditList() {
 
 // ── Member list pane ───────────────────────────────────────────────────────
 
+function membersFormatScopeList(items) {
+  if (!items || !items.length) return '';
+  return items.map(function (item) {
+    if (item && typeof item === 'object') {
+      var id = item.id || item.slug || '';
+      var role = item.role || '';
+      return role ? (id + ' (' + role + ')') : id;
+    }
+    return String(item);
+  }).join(', ');
+}
+
 function renderMembersListPane(content) {
   content.innerHTML = '<div class="members-pane-inner"><h3 class="members-section-title">' + esc(t('members_section_list') || 'Member List') + '</h3>'
     + '<div id="membersListTable"><span class="members-hint">' + esc(t('loading') || 'Loading…') + '</span></div></div>';
@@ -611,6 +623,7 @@ async function loadMembersList() {
       + '<th>' + esc(t('member_display_name') || 'Name') + '</th>'
       + '<th>' + esc(t('member_role') || 'Role') + '</th>'
       + '<th>' + esc(t('member_teams') || 'Teams') + '</th>'
+      + '<th>' + esc(t('member_projects') || 'Projects') + '</th>'
       + '<th>' + esc(t('member_status') || 'Status') + '</th>'
       + '<th>' + esc(t('member_actions') || 'Actions') + '</th>'
       + '</tr></thead><tbody>';
@@ -627,11 +640,13 @@ async function loadMembersList() {
       var canLifecycle = !isSelf && canInvite && (!targetIsOwner || canLifecycleOwners);
       var statusLabel = m.enabled ? (esc(t('member_active') || 'Active')) : (esc(t('member_inactive') || 'Inactive'));
       var statusClass = m.enabled ? 'oauth-connected' : 'oauth-disconnected';
-      var teamsStr = (m.teams || []).join(', ') || '—';
+      var teamsStr = membersFormatScopeList(m.teams) || '—';
+      var projectsStr = membersFormatScopeList(m.projects) || '—';
       html += '<tr>'
         + '<td>' + esc(m.display_name || m.login_name || '') + '</td>'
         + '<td><span class="oauth-badge">' + esc(m.role || 'member') + '</span></td>'
         + '<td style="font-size:11px">' + esc(teamsStr) + '</td>'
+        + '<td style="font-size:11px">' + esc(projectsStr) + '</td>'
         + '<td><span class="oauth-badge ' + statusClass + '">' + statusLabel + '</span></td>'
         + '<td><div class="members-actions" data-member-id="' + esc(m.id) + '">'
         + (isSelf ? '<span class="members-hint">' + esc(t('member_self') || 'You') + '</span>'

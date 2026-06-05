@@ -72,3 +72,57 @@ def test_team_approve_join_action_exists():
     from agent.membership import Action
 
     assert hasattr(Action, "TEAM_APPROVE_JOIN")
+
+
+def test_team_admin_remove_member(members_scope_home, test_server, base_url):
+    owner_cookie, alice_id = _member_session(base_url, "alice")
+    bob_cookie, bob_id = _member_session(base_url, "bob")
+    assert alice_id and bob_id
+
+    _request_json(
+        base_url,
+        "POST",
+        "/api/teams",
+        {"team_id": "kick-team", "display_name": "Kick Team"},
+        headers={"Cookie": owner_cookie},
+    )
+    _request_json(
+        base_url,
+        "POST",
+        "/api/teams/kick-team/join",
+        {},
+        headers={"Cookie": bob_cookie},
+    )
+    _request_json(
+        base_url,
+        "POST",
+        "/api/teams/kick-team/approve",
+        {"member_id": bob_id},
+        headers={"Cookie": owner_cookie},
+    )
+
+    out, st, _ = _request_json(
+        base_url,
+        "POST",
+        "/api/teams/kick-team/remove",
+        {"member_id": bob_id},
+        headers={"Cookie": owner_cookie},
+    )
+    assert st == 200, out
+    assert out.get("ok") is True
+
+    me, st, _ = _request_json(
+        base_url, "GET", "/api/members/me/teams", headers={"Cookie": bob_cookie}
+    )
+    assert st == 200, me
+    row = next((t for t in (me.get("teams") or []) if t.get("id") == "kick-team"), None)
+    assert row is None or row.get("status") != "active"
+
+    denied, st, _ = _request_json(
+        base_url,
+        "POST",
+        "/api/teams/kick-team/remove",
+        {"member_id": alice_id},
+        headers={"Cookie": bob_cookie},
+    )
+    assert st == 403, denied

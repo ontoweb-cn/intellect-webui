@@ -291,6 +291,9 @@ async function renderProjectsPaneMine(pane) {
             html += '<li class="teams-action-row">';
             html += '<div><span class="font-mono">' + esc(pm.id) + '</span>';
             if (pm.display_name) html += ' <span class="teams-muted">— ' + esc(pm.display_name) + '</span>';
+            if (pm.role === 'project_admin' || pm.is_project_admin) {
+                html += ' <span class="oauth-badge oauth-connected">' + esc(t('projects_role_admin') || 'Project admin') + '</span>';
+            }
             html += ' <span class="oauth-badge ' + (pm.status === 'active' ? 'oauth-connected' : 'oauth-disconnected') + '">' + esc(pm.status) + '</span></div>';
             if (pm.status === 'active') {
                 html += '<button type="button" class="sm-btn' + (active ? ' provider-card-btn-primary' : '') + '" data-project-use="' + esc(pm.id) + '">'
@@ -343,11 +346,121 @@ async function renderProjectsPaneManage(pane) {
         html += '</div></section>';
     }
 
+    if (caps.can_manage_project_memberships) {
+        html += '<section class="members-section"><h3 class="members-section-title">' + esc(t('projects_members_manage') || 'Project members') + '</h3>';
+        html += '<div id="projectsMembersManage"></div></section>';
+    }
+
     if (!html) {
         html = '<p class="members-hint">' + esc(t('projects_manage_empty') || 'No project management actions available.') + '</p>';
     }
 
     pane.innerHTML = html;
+    if (caps.can_manage_project_memberships) {
+        void projectsLoadMembersManage();
+    }
+}
+
+async function projectsLoadMembersManage() {
+    var host = document.getElementById('projectsMembersManage');
+    if (!host) return;
+    try {
+        var me = await projectsFetchMe();
+        var adminProjects = (me.projects || []).filter(function (pm) {
+            return (pm.is_project_admin || pm.role === 'project_admin') && pm.status === 'active';
+        });
+        if (!adminProjects.length) {
+            host.innerHTML = '<p class="members-hint">' + esc(t('projects_no_admin_projects') || 'You are not a project admin on any project.') + '</p>';
+            return;
+        }
+        var html = '<div class="members-token-row"><select id="projectsMembersProjectSelect" class="input">';
+        for (var i = 0; i < adminProjects.length; i++) {
+            html += '<option value="' + esc(adminProjects[i].id) + '">' + esc(adminProjects[i].id) + '</option>';
+        }
+        html += '</select>';
+        html += '<button type="button" class="sm-btn" onclick="projectsLoadMembersManage()">' + esc(t('refresh') || 'Refresh') + '</button></div>';
+        html += '<div id="projectsMembersRoster" style="margin-top:10px"></div>';
+        host.innerHTML = html;
+        var sel = document.getElementById('projectsMembersProjectSelect');
+        if (sel) {
+            sel.addEventListener('change', function () { void projectsRenderMembersRoster(sel.value); });
+            void projectsRenderMembersRoster(sel.value);
+        }
+    } catch (e) {
+        host.innerHTML = '<p class="members-error">' + esc(e.message) + '</p>';
+    }
+}
+
+async function projectsRenderMembersRoster(projectId) {
+    var host = document.getElementById('projectsMembersRoster');
+    if (!host || !projectId) return;
+    try {
+        var detail = await api('/api/member-projects/' + encodeURIComponent(projectId));
+        var rows = detail.memberships || [];
+        if (!rows.length) {
+            host.innerHTML = '<p class="members-hint">' + esc(t('projects_no_members') || 'No members.') + '</p>';
+            return;
+        }
+        var actorId = (_projectsStatus && _projectsStatus.actor_member_id) || '';
+        var html = '<table class="members-table"><thead><tr><th>Member</th><th>Role</th><th></th></tr></thead><tbody>';
+        for (var i = 0; i < rows.length; i++) {
+            var row = rows[i];
+            var mid = row.member_id || row.id || '';
+            var role = row.role || 'member';
+            var status = row.status || (row.joined_at ? 'active' : 'pending');
+            if (status !== 'active') continue;
+            html += '<tr><td class="font-mono">' + esc(mid) + '</td><td>' + esc(role) + '</td><td>';
+            if (role === 'project_admin') {
+                html += '<button type="button" class="sm-btn" data-project-demote="' + esc(projectId) + '" data-member="' + esc(mid) + '">'
+                    + esc(t('projects_demote_admin') || 'Remove admin') + '</button> ';
+            } else {
+                html += '<button type="button" class="sm-btn" data-project-promote="' + esc(projectId) + '" data-member="' + esc(mid) + '">'
+                    + esc(t('projects_promote_admin') || 'Make admin') + '</button> ';
+            }
+            if (mid && mid !== actorId) {
+                html += '<button type="button" class="sm-btn provider-card-btn-danger" data-project-remove="' + esc(projectId) + '" data-member="' + esc(mid) + '">'
+                    + esc(t('projects_remove_member') || 'Remove') + '</button>';
+            }
+            html += '</td></tr>';
+        }
+        html += '</tbody></table>';
+        host.innerHTML = html;
+        host.querySelectorAll('button[data-project-promote]').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+                void projectsSetAdmin(btn.getAttribute('data-project-promote'), btn.getAttribute('data-member'), 'add');
+            });
+        });
+        host.querySelectorAll('button[data-project-demote]').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+                void projectsSetAdmin(btn.getAttribute('data-project-demote'), btn.getAttribute('data-member'), 'remove');
+            });
+        });
+        host.querySelectorAll('button[data-project-remove]').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+                void projectsRemoveMember(btn.getAttribute('data-project-remove'), btn.getAttribute('data-member'));
+            });
+        });
+    } catch (e) {
+        host.innerHTML = '<p class="members-error">' + esc(e.message) + '</p>';
+    }
+}
+
+async function projectsSetAdmin(projectId, memberId, action) {
+    await api('/api/member-projects/' + encodeURIComponent(projectId) + '/admin', {
+        method: 'POST',
+        body: JSON.stringify({ member_id: memberId, action: action }),
+    });
+    toast(t('projects_admin_updated') || 'Project role updated');
+    void projectsRenderMembersRoster(projectId);
+}
+
+async function projectsRemoveMember(projectId, memberId) {
+    await api('/api/member-projects/' + encodeURIComponent(projectId) + '/remove', {
+        method: 'POST',
+        body: JSON.stringify({ member_id: memberId }),
+    });
+    toast(t('projects_member_removed') || 'Member removed');
+    void projectsRenderMembersRoster(projectId);
 }
 
 async function renderProjectsPaneApprovals(pane) {

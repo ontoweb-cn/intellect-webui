@@ -321,18 +321,25 @@ async function teamsRenderMembersRoster(teamId) {
             host.innerHTML = '<p class="members-hint">' + esc(t('teams_no_members') || 'No members.') + '</p>';
             return;
         }
+        var actorId = (_teamsStatus && _teamsStatus.actor_member_id) || '';
         var html = '<table class="members-table"><thead><tr><th>Member</th><th>Role</th><th></th></tr></thead><tbody>';
         for (var i = 0; i < rows.length; i++) {
             var row = rows[i];
             var mid = row.member_id || row.id || '';
             var role = row.role || 'member';
+            var status = row.status || (row.joined_at ? 'active' : 'pending');
+            if (status !== 'active') continue;
             html += '<tr><td class="font-mono">' + esc(mid) + '</td><td>' + esc(role) + '</td><td>';
             if (role === 'admin') {
                 html += '<button type="button" class="sm-btn" data-team-demote="' + esc(teamId) + '" data-member="' + esc(mid) + '">'
-                    + esc(t('teams_demote_admin') || 'Remove admin') + '</button>';
+                    + esc(t('teams_demote_admin') || 'Remove admin') + '</button> ';
             } else {
                 html += '<button type="button" class="sm-btn" data-team-promote="' + esc(teamId) + '" data-member="' + esc(mid) + '">'
-                    + esc(t('teams_promote_admin') || 'Make admin') + '</button>';
+                    + esc(t('teams_promote_admin') || 'Make admin') + '</button> ';
+            }
+            if (mid && mid !== actorId) {
+                html += '<button type="button" class="sm-btn provider-card-btn-danger" data-team-remove="' + esc(teamId) + '" data-member="' + esc(mid) + '">'
+                    + esc(t('teams_remove_member') || 'Remove') + '</button>';
             }
             html += '</td></tr>';
         }
@@ -348,6 +355,11 @@ async function teamsRenderMembersRoster(teamId) {
                 void teamsSetAdmin(btn.getAttribute('data-team-demote'), btn.getAttribute('data-member'), 'remove');
             });
         });
+        host.querySelectorAll('button[data-team-remove]').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+                void teamsRemoveMember(btn.getAttribute('data-team-remove'), btn.getAttribute('data-member'));
+            });
+        });
     } catch (e) {
         host.innerHTML = '<p class="members-error">' + esc(e.message) + '</p>';
     }
@@ -359,6 +371,15 @@ async function teamsSetAdmin(teamId, memberId, action) {
         body: JSON.stringify({ member_id: memberId, action: action }),
     });
     toast(t('teams_admin_updated') || 'Team role updated');
+    void teamsRenderMembersRoster(teamId);
+}
+
+async function teamsRemoveMember(teamId, memberId) {
+    await api('/api/teams/' + encodeURIComponent(teamId) + '/remove', {
+        method: 'POST',
+        body: JSON.stringify({ member_id: memberId }),
+    });
+    toast(t('teams_member_removed') || 'Member removed');
     void teamsRenderMembersRoster(teamId);
 }
 
