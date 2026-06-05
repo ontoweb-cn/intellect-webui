@@ -123,6 +123,34 @@ def test_touch_db_member_activity_throttles(monkeypatch):
     assert calls == ["alice", "alice"]
 
 
+def test_multi_worker_resolve_browser_session_db_first(monkeypatch):
+    _ensure_agent_on_path()
+    from api import members as mod
+
+    monkeypatch.setattr(mod, "_webui_worker_count", lambda: 2)
+
+    class FakeStore:
+        def resolve_member_id_by_external_id(self, platform, external_id):
+            if platform == "webui" and external_id == "tok-abc":
+                return "member-hex"
+            return None
+
+        def close(self):
+            return None
+
+    monkeypatch.setattr(mod, "_store", lambda: FakeStore())
+
+    assert mod._resolve_browser_session_token("tok-abc") == {
+        "member_id": "member-hex",
+        "session_id": "tok-abc",
+    }
+
+    file_resolve = MagicMock(return_value={"member_id": "from-file"})
+    monkeypatch.setattr("agent.member_session.resolve_member_session", file_resolve)
+    assert mod._resolve_browser_session_token("unknown") is None
+    file_resolve.assert_not_called()
+
+
 def test_member_authorize_uses_scoped_authorize():
     _ensure_agent_on_path()
     from api.members import _member_authorize

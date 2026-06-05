@@ -22,6 +22,39 @@ _MIN_PASSWORD_LENGTH = 8
 _WEBUI_PLATFORM = "webui"
 _ACTIVITY_TOUCH_INTERVAL = 300.0  # seconds between DB presence refreshes
 
+
+def _webui_worker_count() -> int:
+    try:
+        from agent.webui_ha import parse_webui_worker_count
+
+        return parse_webui_worker_count()
+    except Exception:
+        return 1
+
+
+def _resolve_browser_session_token(session_id: str) -> dict | None:
+    """Resolve browser session cookie — DB-first when ``INTELLECT_WEBUI_WORKERS>1`` (M4)."""
+    if not session_id:
+        return None
+    if _webui_worker_count() > 1:
+        store = _store()
+        try:
+            resolve = getattr(store, "resolve_member_id_by_external_id", None)
+            if callable(resolve):
+                member_id = resolve(_WEBUI_PLATFORM, session_id)
+                if member_id:
+                    return {"member_id": member_id, "session_id": session_id}
+        finally:
+            store.close()
+        return None
+    try:
+        from agent.member_session import resolve_member_session
+
+        return resolve_member_session(session_id)
+    except ImportError:
+        return None
+
+
 # ── member_id cache (TTL 60s) ───────────────────────────────────────────────
 _member_id_cache: dict[str, tuple[str, float]] = {}  # raw_cookie → (hex_id, expiry)
 _activity_touch_at: dict[tuple[str, str], float] = {}  # (member_id, session_token) → monotonic
@@ -686,7 +719,7 @@ def resolve_member_id(handler, parsed) -> Optional[str]:
     if not agent_membership_available():
         return None
     try:
-        from agent.member_session import member_session_cookie_name, resolve_member_session
+        from agent.member_session import member_session_cookie_name
         from agent.members_oauth import is_oauth_enabled, oauth_require_for_dashboard
         from intellect_cli.members_http import member_cookie_name
         from agent.membership import validate_member_id
@@ -697,7 +730,7 @@ def resolve_member_id(handler, parsed) -> Optional[str]:
     req = _WebUIRequest(handler, parsed)
     session_id = req.cookies.get(member_session_cookie_name(), "").strip()
     if session_id:
-        data = resolve_member_session(session_id)
+        data = _resolve_browser_session_token(session_id)
         if data:
             try:
                 return validate_member_id(str(data["member_id"]))
@@ -761,13 +794,13 @@ def resolve_member_id(handler, parsed) -> Optional[str]:
 
 def _member_authenticated_via_session_cookie(handler, parsed) -> bool:
     """True when this request carries a valid member browser session cookie."""
-    from agent.member_session import member_session_cookie_name, resolve_member_session
+    from agent.member_session import member_session_cookie_name
 
     req = _WebUIRequest(handler, parsed)
     session_id = req.cookies.get(member_session_cookie_name(), "").strip()
     if not session_id:
         return False
-    data = resolve_member_session(session_id)
+    data = _resolve_browser_session_token(session_id)
     return bool(data and data.get("member_id"))
 
 

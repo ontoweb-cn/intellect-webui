@@ -571,6 +571,24 @@ def main() -> None:
     except Exception as e:
         print(f'[!!] WARNING: Session events bridge failed to start: {e}', flush=True)
 
+    try:
+        from api.kanban_events import start_kanban_events_bridge
+        start_kanban_events_bridge()
+    except Exception as e:
+        print(f'[!!] WARNING: Kanban events bridge failed to start: {e}', flush=True)
+
+    try:
+        from agent.webui_ha import parse_webui_worker_count
+
+        if parse_webui_worker_count() > 1:
+            print(
+                '[ok] Multi-worker mode: member auth uses state.db member_sessions '
+                '(.member-sessions files are not shared across workers)',
+                flush=True,
+            )
+    except Exception:
+        pass
+
     httpd = QuietHTTPServer((HOST, PORT), Handler)
 
     # ── TLS/HTTPS setup (optional) ─────────────────────────────────────────

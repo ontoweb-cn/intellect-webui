@@ -37,6 +37,23 @@ def _kb():
     return kb
 
 
+def _notify_kanban_board(board=None) -> None:
+    """Wake local SSE loops and publish Redis invalidation (P4b / W4b)."""
+    try:
+        from api.kanban_events import publish_kanban_changed, subscribe_kanban_board
+
+        slug = str(board if board is not None else "default")
+        subscribe_kanban_board(slug)
+        publish_kanban_changed(slug)
+    except Exception:
+        pass
+
+
+def _kanban_write_result(result, *, board=None):
+    _notify_kanban_board(board)
+    return result
+
+
 def _resolve_board(parsed):
     """Validate and normalise a ?board=<slug> query param.
 
@@ -245,7 +262,10 @@ def _create_task_payload(body: dict, *, board=None):
         )
         if requested_status:
             _patch_task(conn, task_id, {"status": requested_status}, repo=repo)
-        return {"task": _task_dict(repo.get_task(conn, task_id), repo=repo), "read_only": False}
+        return _kanban_write_result(
+            {"task": _task_dict(repo.get_task(conn, task_id), repo=repo), "read_only": False},
+            board=board,
+        )
 
 
 def _patch_task(conn, task_id: str, body: dict, repo=None):
@@ -344,7 +364,10 @@ def _patch_task_payload(task_id: str, body: dict, *, board=None):
     repo = _repo(board)
     with repo.connection() as conn:
         _patch_task(conn, task_id, body, repo=repo)
-        return {"task": _task_dict(repo.get_task(conn, task_id), repo=repo), "read_only": False}
+        return _kanban_write_result(
+            {"task": _task_dict(repo.get_task(conn, task_id), repo=repo), "read_only": False},
+            board=board,
+        )
 
 
 def _comment_payload(task_id: str, body: dict, *, board=None):
@@ -359,7 +382,10 @@ def _comment_payload(task_id: str, body: dict, *, board=None):
         if not repo.get_task(conn, task_id):
             raise LookupError("task not found")
         comment_id = repo.add_comment(conn, task_id, body.get("author") or "webui", comment_body)
-        return {"ok": True, "comment_id": comment_id, "read_only": False}
+        return _kanban_write_result(
+            {"ok": True, "comment_id": comment_id, "read_only": False},
+            board=board,
+        )
 
 
 def _link_tasks_payload(body: dict, *, unlink: bool = False, board=None):
@@ -375,9 +401,21 @@ def _link_tasks_payload(body: dict, *, unlink: bool = False, board=None):
             raise LookupError("child task not found")
         if unlink:
             changed = repo.unlink_tasks(conn, parent_id, child_id)
-            return {"ok": True, "changed": bool(changed), "parent_id": parent_id, "child_id": child_id, "read_only": False}
+            return _kanban_write_result(
+                {
+                    "ok": True,
+                    "changed": bool(changed),
+                    "parent_id": parent_id,
+                    "child_id": child_id,
+                    "read_only": False,
+                },
+                board=board,
+            )
         repo.link_tasks(conn, parent_id, child_id)
-        return {"ok": True, "parent_id": parent_id, "child_id": child_id, "read_only": False}
+        return _kanban_write_result(
+            {"ok": True, "parent_id": parent_id, "child_id": child_id, "read_only": False},
+            board=board,
+        )
 
 def _links_for(conn, task_id: str, repo=None) -> dict:
     repo = repo or _repo()
@@ -533,7 +571,7 @@ def _bulk_tasks_payload(body: dict, *, board=None):
             except Exception as exc:
                 entry.update(ok=False, error=str(exc))
             results.append(entry)
-    return {"results": results, "read_only": False}
+    return _kanban_write_result({"results": results, "read_only": False}, board=board)
 
 
 def _dispatch_payload(parsed):
@@ -548,11 +586,11 @@ def _dispatch_payload(parsed):
     with repo.connection() as conn:
         result = repo.dispatch_once(conn, dry_run=dry_run, max_spawn=max_spawn)
     if isinstance(result, dict):
-        return result
+        return _kanban_write_result(result, board=board)
     try:
-        return asdict(result)
+        return _kanban_write_result(asdict(result), board=board)
     except TypeError:
-        return {"result": str(result)}
+        return _kanban_write_result({"result": str(result)}, board=board)
 
 
 def _task_action_payload(task_id: str, body: dict, action: str, *, board=None):
@@ -571,7 +609,10 @@ def _task_action_payload(task_id: str, body: dict, action: str, *, board=None):
             raise ValueError(f"invalid action: {action}")
         if not ok:
             raise RuntimeError(f"{action} refused")
-        return {"task": _task_dict(repo.get_task(conn, task_id), repo=repo), "read_only": False}
+        return _kanban_write_result(
+            {"task": _task_dict(repo.get_task(conn, task_id), repo=repo), "read_only": False},
+            board=board,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -670,7 +711,10 @@ def _create_board_payload(body):
         current = repo.get_current_board()
     except Exception:
         current = "default"
-    return {"board": _board_meta_dict(meta), "current": current, "read_only": False}
+    return _kanban_write_result(
+        {"board": _board_meta_dict(meta), "current": current, "read_only": False},
+        board=slug,
+    )
 
 
 def _update_board_payload(slug, body):
@@ -694,7 +738,10 @@ def _update_board_payload(slug, body):
         color=body.get("color"),
         archived=archived if isinstance(archived, bool) else None,
     )
-    return {"board": _board_meta_dict(meta), "read_only": False}
+    return _kanban_write_result(
+        {"board": _board_meta_dict(meta), "read_only": False},
+        board=normed,
+    )
 
 
 def _delete_board_payload(slug, parsed):
@@ -714,11 +761,14 @@ def _delete_board_payload(slug, parsed):
         current = repo.get_current_board()
     except Exception:
         current = "default"
-    return {
-        "result": _board_meta_dict(res) if isinstance(res, dict) else res,
-        "current": current,
-        "read_only": False,
-    }
+    return _kanban_write_result(
+        {
+            "result": _board_meta_dict(res) if isinstance(res, dict) else res,
+            "current": current,
+            "read_only": False,
+        },
+        board=normed,
+    )
 
 
 def _switch_board_payload(slug):
@@ -730,7 +780,7 @@ def _switch_board_payload(slug):
     if not normed or not repo.board_exists(normed):
         raise LookupError(f"board {slug!r} does not exist")
     repo.set_current_board(normed)
-    return {"current": normed, "read_only": False}
+    return _kanban_write_result({"current": normed, "read_only": False}, board=normed)
 
 
 # ---------------------------------------------------------------------------
@@ -831,6 +881,12 @@ def _handle_events_sse_stream(handler, parsed):
     except (BrokenPipeError, ConnectionResetError, ValueError, OSError):
         return True
 
+    from api.kanban_events import subscribe_kanban_board, wake_event
+
+    board_slug = str(board if board is not None else "default")
+    subscribe_kanban_board(board_slug)
+    wake = wake_event(board_slug)
+
     last_heartbeat = time.monotonic()
     try:
         while True:
@@ -860,7 +916,9 @@ def _handle_events_sse_stream(handler, parsed):
                     except (BrokenPipeError, ConnectionResetError, ValueError, OSError):
                         return True
                     last_heartbeat = time.monotonic()
-            time.sleep(_KANBAN_SSE_POLL_SECONDS)
+            wake.wait(timeout=_KANBAN_SSE_POLL_SECONDS)
+            if wake.is_set():
+                wake.clear()
     except Exception:
         # Any other unexpected exception in the SSE loop should not bubble
         # up to the request handler (which would 500 a long-lived stream).
