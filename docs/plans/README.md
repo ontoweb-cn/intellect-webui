@@ -1,6 +1,6 @@
 # intellect-webui 开发计划索引
 
-> 最后更新: 2026-06-06（**P4 / W4b** ✅；**P5 W5** 读副本 + 滞后剔除 ✅；团队/项目管理员 + 踢人 + 企业 OAuth E2E ✅）
+> 最后更新: 2026-06-05（**W4b / W5** ✅；团队/项目管理员 + 踢人 + 企业 OAuth E2E + teams/projects i18n ✅；§9 人工 QA 待签字）
 
 ---
 
@@ -32,9 +32,9 @@
 | [`../session-isolation-rollout.md`](../session-isolation-rollout.md) | 多用户会话隔离上线检查（audit-null、migrate、冒烟） | 📋 运维 |
 | [`storage-backend-isolation.md`](storage-backend-isolation.md) | SQLite/PG 互斥隔离；Phase 1–5 + P4 | ✅ 见 agent canonical |
 
-**WebUI 工作包（agent §16.5）：** W1 ✅ → W2 ✅ → W3 ✅ → **W4b** ✅ → **W5** 读副本（待做）→ W6 ✅。
+**WebUI 工作包（agent §16.5）：** W1 ✅ → W2 ✅ → W3 ✅ → **W4b** ✅ → **W5** 读副本 + 滞后剔除 ✅ → W6 ✅。
 
-**联合 PR 里程碑：** P1–P4 ✅（`v0.4.2`：`ecec77496` agent / `3e8703f7` webui）。**下一里程碑 P5：** PG 读副本路由（W5）。
+**联合 PR 里程碑：** P1–P4 ✅（`v0.4.2`）。WebUI 近期：`78a98c53` 踢人/管理员 · `23b12a16` SOUL/企微钉钉 E2E · `0f76b0a6` CSP/CI · `9afe875d` i18n。**合并 `main` 门禁：** [oauth-qa-signoff.md](../../intellect-agent/docs/plans/oauth-qa-signoff.md)。
 
 **P2 门禁 M1–M3：** ✅ 已拍板 — [brief](../../intellect-agent/docs/plans/2026-06-05-p2-gates-m1-m3-decision-brief.md)（M1=A hex，M2=B joined_at，M3=strict 默认）。  
 **T1–T12 + M4：** ✅ 已拍板 — [remaining-decisions](../../intellect-agent/docs/plans/2026-06-05-joint-pr-remaining-decisions.md)。  
@@ -46,9 +46,10 @@
 
 | 计划文档 | 内容 | 状态 |
 |----------|------|:---:|
-| `oauth-db-only-migration-pr-plan.md` | OAuth 只配 DB + 内置目录（企微/钉钉/飞书）+ `intellect setup` 种子 — **WebUI stub** | 📋 待实施 |
+| `oauth-db-only-migration-pr-plan.md` | OAuth 只配 DB + 内置目录（企微/钉钉/飞书）+ `intellect setup` 种子 | 🔄 Settings DB 面板已落地；文档 stub 待对齐 |
 | `sidebar-avatar-slow-fix.md` | Sidebar + Avatar 更新慢修复 + 团队/项目管理员 | ✅ 管理员 + 踢人 + Projects SOUL/link-team |
-| `webui-agent-gap-analysis.md` | intellect-webui ↔ agent 协议差异分析 | 🔄 存储/HA 已对齐；OAuth 真机 QA / i18n 其他语言仍待做 |
+| `webui-agent-gap-analysis.md` | intellect-webui ↔ agent 协议差异分析 | 🔄 存储/HA 已对齐；§9 真机 QA 待签字；i18n teams/projects ✅、全量 parity 待做 |
+| [oauth-device-code-msal-p3.md](../../intellect-agent/docs/plans/oauth-device-code-msal-p3.md) | P3 可选：设备码流统一、Azure MSAL 原生 | 📋 规划参考 |
 | `session-member-isolation-plan.md` | 多用户会话隔离加固（A–E + E.6；E.1 暂缓） | ✅ 已落地 |
 
 ## 已完成的功能清单
@@ -115,7 +116,7 @@
 - [x] **T5：** `INTELLECT_WEBUI_WORKERS` 门禁 + Redis session / approval / clarify / kanban 桥接
 - [x] **M4：** 多 worker 成员认证走 `member_sessions`（DB-first）
 - [x] **T7：** WebUI 读 agent `config.yaml` + env（`load_config`）
-- [ ] **W5 / P5：** PG 读副本路由 — [remaining-decisions](../../intellect-agent/docs/plans/2026-06-05-joint-pr-remaining-decisions.md)
+- [x] **W5 / P5：** PG 读副本路由 + 滞后剔除（agent `pg_replica_pool`）
 - [x] **R2/R3（P2）：** Bootstrap **默认推荐 PostgreSQL** + 可选 SQLite；迁移 `migrate-sqlite-to-pg`（含 OAuth）— agent §16.6 **W7**（WebUI）+ **W8**（`intellect doctor --storage`）+ CLI `members bootstrap --storage`
   - 本机已验证：`--dry-run` → `--apply-config` → `doctor --storage` 通过；`state.db.pre-pg-migrate.*` 备份保留
   - PG 依赖须从 **源码 checkout** 安装（见 [`troubleshooting.md`](../troubleshooting.md#postgresql-storage-migration)）；`pip install intellect-agent[db-postgresql]` **无效**（包未上 PyPI）
@@ -128,17 +129,19 @@
 - [x] 团队/项目管理员 scoped 审批
 
 ### P1 — 功能完善
-- [ ] 团队面板（Teams panel）完善
-- [ ] 项目面板（Projects panel）新建
+- [x] 团队/项目面板基础管理（管理员、踢人、SOUL、link-team）
+- [ ] 面板体验打磨（空态、批量、移动端）
 - [ ] 密码重置邮件/通知
-- [ ] OAuth 登录流程完善
+- [ ] OAuth 登录流错误提示 / provider 一致性
 
 ### P2 — 性能 / 体验
 - [ ] `get_status()` 双 `_store()` 连接合并
 - [ ] `reload_config` 线程安全
-- [ ] i18n 其他语言补全
+- [x] i18n teams/projects（ja/ko/es/ru/tr/de/it/pt/fr）— `test_teams_projects_locale.py`
+- [ ] i18n 全量 parity（成员审计等 ~53 key / locale）
 
 ### 联合 PR 之后（非 P0 门禁）
-- [ ] **OAuth §9 联调** — `auth-json-deprecation` + `oauth-db-only` E2E（见 agent `oauth-follow-up-tasks.md`）
-- [ ] **侧栏搜索 Option B** — FTS 侧栏 v2（agent §17.1，P4 稳定后可开 PR）
+- [ ] **OAuth §9 人工 QA** — [oauth-qa-signoff.md](../../intellect-agent/docs/plans/oauth-qa-signoff.md)（自动化已覆盖子集）
+- [ ] **Profile 管理恢复** — `profile-management-disabled-restore.md`
+- [ ] **OAuth 设备码 / MSAL** — [oauth-device-code-msal-p3.md](../../intellect-agent/docs/plans/oauth-device-code-msal-p3.md)（P3 可选）
 - [ ] **Deferred §17** — RAG / Graphiti / Helm（独立 PR，不进联合 train）
