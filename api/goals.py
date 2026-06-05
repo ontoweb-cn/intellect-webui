@@ -52,30 +52,27 @@ def _meta_key(session_id: str) -> str:
 def _profile_db(profile_home: str | Path):
     """Return a SessionDB for *profile_home* via the storage factory.
 
-    Scopes ``INTELLECT_HOME`` to the profile directory so ``SessionDB()`` respects
-    ``storage.backend`` (SQLite or PostgreSQL) for that profile.
+    Scopes INTELLECT_HOME to the profile directory without mutating
+    ``os.environ`` so concurrent WebUI workers stay isolated.
     """
-    import os
-
     home = Path(profile_home).expanduser().resolve()
     key = str(home)
     cached = _DB_CACHE.get(key)
     if cached is not None:
         return cached
-    previous = os.environ.get("INTELLECT_HOME")
-    os.environ["INTELLECT_HOME"] = str(home)
     try:
-        from intellect_state import SessionDB  # type: ignore
+        from intellect_constants import reset_intellect_home_override, set_intellect_home_override
 
-        db = SessionDB()
+        token = set_intellect_home_override(home)
+        try:
+            from intellect_state import SessionDB  # type: ignore
+
+            db = SessionDB()
+        finally:
+            reset_intellect_home_override(token)
     except Exception as exc:  # pragma: no cover - import/env dependent
         logger.debug("GoalManager profile DB unavailable for %s: %s", home, exc)
         return None
-    finally:
-        if previous is None:
-            os.environ.pop("INTELLECT_HOME", None)
-        else:
-            os.environ["INTELLECT_HOME"] = previous
     _DB_CACHE[key] = db
     return db
 

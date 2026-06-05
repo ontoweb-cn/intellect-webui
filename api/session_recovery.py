@@ -219,51 +219,110 @@ def _read_missing_sidecar_rows_from_conn(
     include_empty: bool = False,
     session_cols: set[str] | None = None,
     message_cols: set[str] | None = None,
+    dialect: str | None = None,
 ) -> list[dict]:
     if session_cols is None or message_cols is None:
         # conn may be raw sqlite3 or SessionDB-backed; table_column_names needs db wrapper
         raise ValueError("session_cols and message_cols required")
 
+    if dialect is None:
+        try:
+            from api.storage_bridge import infer_connection_dialect
+
+            dialect = infer_connection_dialect(conn)
+        except Exception:
+            dialect = "sqlite"
+
+    try:
+        from api.storage_bridge import (
+            messages_order_by_sql,
+            optional_column_sql,
+            sessions_order_by_started_desc_sql,
+        )
+    except ImportError:
+        messages_order_by_sql = None  # type: ignore[assignment]
+        optional_column_sql = None  # type: ignore[assignment]
+        sessions_order_by_started_desc_sql = None  # type: ignore[assignment]
+
+    if optional_column_sql is not None:
+        title_expr = optional_column_sql("title", session_cols, dialect=dialect)
+        model_expr = optional_column_sql("model", session_cols, dialect=dialect)
+        started_expr = optional_column_sql("started_at", session_cols, "0", dialect=dialect)
+        parent_expr = optional_column_sql("parent_session_id", session_cols, dialect=dialect)
+        msg_count_expr = optional_column_sql("message_count", session_cols, "0", dialect=dialect)
+        workspace_expr = optional_column_sql("workspace", session_cols, dialect=dialect)
+        worktree_path_expr = optional_column_sql("worktree_path", session_cols, dialect=dialect)
+        worktree_branch_expr = optional_column_sql("worktree_branch", session_cols, dialect=dialect)
+        worktree_repo_root_expr = optional_column_sql("worktree_repo_root", session_cols, dialect=dialect)
+        worktree_created_at_expr = optional_column_sql("worktree_created_at", session_cols, dialect=dialect)
+        order_by = sessions_order_by_started_desc_sql(dialect=dialect)
+    else:
+        title_expr = _sql_optional_col("title", session_cols)
+        model_expr = _sql_optional_col("model", session_cols)
+        started_expr = _sql_optional_col("started_at", session_cols, "0")
+        parent_expr = _sql_optional_col("parent_session_id", session_cols)
+        msg_count_expr = _sql_optional_col("message_count", session_cols, "0")
+        workspace_expr = _sql_optional_col("workspace", session_cols)
+        worktree_path_expr = _sql_optional_col("worktree_path", session_cols)
+        worktree_branch_expr = _sql_optional_col("worktree_branch", session_cols)
+        worktree_repo_root_expr = _sql_optional_col("worktree_repo_root", session_cols)
+        worktree_created_at_expr = _sql_optional_col("worktree_created_at", session_cols)
+        order_by = "ORDER BY COALESCE(started_at, 0) DESC"
+
     if not {"id", "source"}.issubset(session_cols):
         return []
-    title_expr = _sql_optional_col("title", session_cols)
-    model_expr = _sql_optional_col("model", session_cols)
-    started_expr = _sql_optional_col("started_at", session_cols, "0")
-    parent_expr = _sql_optional_col("parent_session_id", session_cols)
-    msg_count_expr = _sql_optional_col("message_count", session_cols, "0")
-    workspace_expr = _sql_optional_col("workspace", session_cols)
-    worktree_path_expr = _sql_optional_col("worktree_path", session_cols)
-    worktree_branch_expr = _sql_optional_col("worktree_branch", session_cols)
-    worktree_repo_root_expr = _sql_optional_col("worktree_repo_root", session_cols)
-    worktree_created_at_expr = _sql_optional_col("worktree_created_at", session_cols)
     rows: list[dict] = []
-    for row in conn.execute(
-        f"""
+    execute = getattr(conn, "execute", None)
+    session_rows = (
+        execute(
+            f"""
         SELECT id, source, {title_expr}, {model_expr}, {started_expr},
                {parent_expr}, {msg_count_expr}, {workspace_expr},
                {worktree_path_expr}, {worktree_branch_expr},
                {worktree_repo_root_expr}, {worktree_created_at_expr}
         FROM sessions
         WHERE source = 'webui'
-        ORDER BY COALESCE(started_at, 0) DESC
+        {order_by}
         """
-    ).fetchall():
+        ).fetchall()
+        if execute is not None
+        else conn.execute(
+            f"""
+        SELECT id, source, {title_expr}, {model_expr}, {started_expr},
+               {parent_expr}, {msg_count_expr}, {workspace_expr},
+               {worktree_path_expr}, {worktree_branch_expr},
+               {worktree_repo_root_expr}, {worktree_created_at_expr}
+        FROM sessions
+        WHERE source = 'webui'
+        {order_by}
+        """
+        ).fetchall()
+    )
+    for row in session_rows:
         data = _row_to_dict(row)
         sid = str(data.get("id") or "").strip()
         if not sid or (session_dir / f"{sid}.json").exists():
             continue
         message_rows: list[dict] = []
         if {"session_id", "role", "content"}.issubset(message_cols):
-            order = (
-                "timestamp, id"
-                if "timestamp" in message_cols and "id" in message_cols
-                else "rowid"
-            )
+            if messages_order_by_sql is not None:
+                order = messages_order_by_sql(message_cols, dialect=dialect)
+            else:
+                order = (
+                    "timestamp, id"
+                    if "timestamp" in message_cols and "id" in message_cols
+                    else "rowid"
+                )
             ts_expr = "timestamp" if "timestamp" in message_cols else "NULL AS timestamp"
-            for msg in conn.execute(
-                f"SELECT role, content, {ts_expr} FROM messages WHERE session_id = ? ORDER BY {order}",
-                (sid,),
-            ).fetchall():
+            msg_sql = (
+                f"SELECT role, content, {ts_expr} FROM messages "
+                f"WHERE session_id = ? ORDER BY {order}"
+            )
+            if execute is not None:
+                msg_rows = execute(msg_sql, (sid,)).fetchall()
+            else:
+                msg_rows = conn.execute(msg_sql, (sid,)).fetchall()
+            for msg in msg_rows:
                 msg_data = _row_to_dict(msg)
                 message = {
                     "role": msg_data.get("role"),
@@ -298,15 +357,21 @@ def _read_state_db_missing_sidecar_rows(
                     return []
                 session_cols = table_column_names(db, "sessions")
                 message_cols = table_column_names(db, "messages")
+                dialect = getattr(getattr(db, "_storage_backend", None), "dialect", None)
+                if dialect is None:
+                    from api.storage_bridge import infer_connection_dialect
+
+                    dialect = infer_connection_dialect(db._conn)
                 return _read_missing_sidecar_rows_from_conn(
                     db._conn,
                     session_dir,
                     include_empty=include_empty,
                     session_cols=session_cols,
                     message_cols=message_cols,
+                    dialect=dialect,
                 )
         except Exception as exc:
-            logger.debug("session store sidecar reconciliation scan failed: %s", exc)
+            logger.warning("session store sidecar reconciliation scan failed: %s", exc)
             return []
     if state_db_path is None or not state_db_path.exists():
         return []
@@ -325,6 +390,7 @@ def _read_state_db_missing_sidecar_rows(
                 include_empty=include_empty,
                 session_cols=session_cols,
                 message_cols=message_cols,
+                dialect="sqlite",
             )
     except Exception as exc:
         logger.debug("state_db sidecar reconciliation scan failed for %s: %s", state_db_path, exc)

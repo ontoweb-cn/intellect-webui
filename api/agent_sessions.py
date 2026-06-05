@@ -854,20 +854,28 @@ def read_session_lineage_metadata(
 
 def _conn_execute(conn, sql: str, params: tuple = ()):
     """Run SQL on sqlite3, PG adapter, or test tracking connections."""
+    execute = getattr(conn, "execute", None)
+    if execute is not None:
+        return execute(sql, params)
     cur = conn.cursor()
     cur.execute(sql, params)
     return cur
 
 
 def _session_columns(conn) -> set[str]:
-    rows = _conn_execute(conn, "PRAGMA table_info(sessions)").fetchall()
-    out: set[str] = set()
-    for row in rows:
-        if hasattr(row, "keys"):
-            out.add(row["name"])
-        else:
-            out.add(row[1])
-    return out
+    try:
+        from api.storage_bridge import table_column_names_from_conn
+
+        return table_column_names_from_conn(conn, "sessions")
+    except Exception:
+        rows = _conn_execute(conn, "PRAGMA table_info(sessions)").fetchall()
+        out: set[str] = set()
+        for row in rows:
+            if hasattr(row, "keys"):
+                out.add(row["name"])
+            else:
+                out.add(row[1])
+        return out
 
 
 def _read_session_lineage_metadata_with_conn(conn, wanted: set[str]) -> dict[str, dict]:
@@ -977,10 +985,31 @@ def read_session_lineage_metadata_for_profile(
     session_ids: list[str] | set[str],
 ) -> dict[str, dict]:
     """Profile-aware lineage metadata via :func:`api.storage_bridge.get_session_db`."""
+
+    def _hook_state_db_path() -> Path | None:
+        try:
+            from api import models as _models
+
+            hook_path = _models._active_state_db_path()
+        except Exception:
+            hook_path = None
+        if hook_path is not None and Path(hook_path).is_file():
+            return Path(hook_path)
+        return None
+
+    hook_path = _hook_state_db_path()
+    if hook_path is not None:
+        return read_session_lineage_metadata(hook_path, session_ids)
+
     try:
-        from api.storage_bridge import get_session_db
+        from api.storage_bridge import get_session_db, resolve_state_db_path
     except ImportError:
         return {}
+
+    db_path = resolve_state_db_path(profile)
+    if db_path is not None and Path(db_path).is_file():
+        return read_session_lineage_metadata(Path(db_path), session_ids)
+
     db = get_session_db(profile)
     if db is None:
         return {}

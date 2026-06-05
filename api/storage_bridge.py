@@ -54,15 +54,104 @@ def resolve_intellect_home(profile: str | None = None) -> Path:
 
 @contextmanager
 def _scoped_intellect_home(home: Path) -> Iterator[None]:
-    previous = os.environ.get("INTELLECT_HOME")
-    os.environ["INTELLECT_HOME"] = str(home)
+    """Scope INTELLECT_HOME to *home* without mutating ``os.environ``."""
+    from intellect_constants import reset_intellect_home_override, set_intellect_home_override
+
+    token = set_intellect_home_override(home)
     try:
         yield
     finally:
-        if previous is None:
-            os.environ.pop("INTELLECT_HOME", None)
+        reset_intellect_home_override(token)
+
+
+def infer_connection_dialect(conn) -> str:
+    """Best-effort SQL dialect for SessionDB._conn or sqlite3.Connection."""
+    conn_type = type(conn).__name__
+    if conn_type in ("PGConnectionAdapter", "PGCursorAdapter"):
+        return "postgresql"
+    inner = getattr(conn, "_connection", conn)
+    module = type(inner).__module__
+    if "psycopg2" in module or "pg8000" in module or "asyncpg" in module:
+        return "postgresql"
+    return "sqlite"
+
+
+def _column_name_from_row(row) -> str:
+    if hasattr(row, "keys"):
+        mapping = dict(row) if not isinstance(row, dict) else row
+        if "column_name" in mapping:
+            return str(mapping["column_name"])
+        if "name" in mapping:
+            return str(mapping["name"])
+    if isinstance(row, (list, tuple)) and len(row) > 1:
+        return str(row[1])
+    return str(row[0])
+
+
+def table_column_names_from_conn(conn, table: str) -> set[str]:
+    """Return column names for *table* on *conn* (sqlite3 or SessionDB adapter)."""
+    safe_table = str(table).strip().replace('"', "")
+    dialect = infer_connection_dialect(conn)
+    if dialect == "postgresql":
+        execute = getattr(conn, "execute", None)
+        if execute is None:
+            cur = conn.cursor()
+            cur.execute(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_schema = current_schema() AND table_name = %s",
+                (safe_table.lower(),),
+            )
+            rows = cur.fetchall()
         else:
-            os.environ["INTELLECT_HOME"] = previous
+            rows = execute(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_schema = current_schema() AND table_name = ?",
+                (safe_table.lower(),),
+            ).fetchall()
+        names: set[str] = set()
+        for row in rows:
+            names.add(_column_name_from_row(row))
+        return names
+    execute = getattr(conn, "execute", None)
+    if execute is None:
+        cur = conn.cursor()
+        cur.execute(f'PRAGMA table_info("{safe_table}")')
+        rows = cur.fetchall()
+    else:
+        rows = execute(f'PRAGMA table_info("{safe_table}")').fetchall()
+    return {_column_name_from_row(row) for row in rows}
+
+
+def sessions_order_by_started_desc_sql(*, dialect: str) -> str:
+    if dialect == "postgresql":
+        return "ORDER BY started_at DESC NULLS LAST"
+    return "ORDER BY COALESCE(started_at, 0) DESC"
+
+
+def messages_order_by_sql(message_cols: set[str], *, dialect: str) -> str:
+    if "timestamp" in message_cols and "id" in message_cols:
+        return "timestamp, id"
+    if "id" in message_cols:
+        return "id"
+    if dialect == "sqlite":
+        return "rowid"
+    return "id"
+
+
+def optional_column_sql(
+    name: str,
+    columns: set[str],
+    fallback: str | None = None,
+    *,
+    dialect: str = "sqlite",
+) -> str:
+    if name in columns:
+        return name
+    if fallback is None:
+        return f"NULL AS {name}"
+    if name == "started_at" and dialect == "postgresql" and fallback == "0":
+        return f"NULL::timestamptz AS {name}"
+    return f"{fallback} AS {name}"
 
 
 def get_storage_manager_for_profile(profile: str | None = None) -> Any | None:
@@ -158,23 +247,7 @@ def state_storage_available(profile: str | None = None) -> bool:
 
 def table_column_names(db: Any, table: str) -> set[str]:
     """Return column names for *table* on the active SessionDB connection."""
-    conn = db._conn
-    dialect = getattr(getattr(db, "_storage_backend", None), "dialect", "sqlite")
-    if dialect == "postgresql":
-        cur = conn.execute(
-            "SELECT column_name FROM information_schema.columns "
-            "WHERE table_schema = current_schema() AND table_name = ?",
-            (table,),
-        )
-        names: set[str] = set()
-        for row in cur.fetchall():
-            if hasattr(row, "keys"):
-                names.add(str(row["column_name"]))
-            else:
-                names.add(str(row[0]))
-        return names
-    cur = conn.execute(f'PRAGMA table_info("{table}")')
-    return {str(row[1]) for row in cur.fetchall()}
+    return table_column_names_from_conn(db._conn, table)
 
 
 @contextmanager
