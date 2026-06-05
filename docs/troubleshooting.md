@@ -235,6 +235,32 @@ If PG deps are installed, `doctor --storage` passes, but WebUI sidebar shows no 
 
 ---
 
+## Multi-user session isolation (members.enabled)
+
+**Symptom.** After enabling multi-user mode, member A sees member B's chats in the sidebar, or `GET /api/session?session_id=…` returns another user's transcript.
+
+**Why.** Legacy sessions created before isolation may have `member_id: null` in `sessions/*.json` and NULL in the session store. Under `strict` visibility they should be hidden from ordinary members — but un-migrated NULL rows or missing stamps on new writes can still leak or confuse lists.
+
+**Diagnostics**
+
+```bash
+intellect members sessions audit-null
+intellect doctor
+intellect doctor --storage    # includes isolation when members.enabled
+cd intellect-webui && pytest tests/test_session_member_scope.py -q
+```
+
+**Fix**
+
+1. Assign legacy sessions to the bootstrap owner:  
+   `intellect members sessions migrate-ownership --member-id <hex> [--dry-run]`
+2. Confirm `members.session_isolation.legacy_null_visibility: strict` in `config.yaml`.
+3. Full rollout checklist: [`docs/session-isolation-rollout.md`](session-isolation-rollout.md).
+
+**PostgreSQL:** `audit-null` and `migrate-ownership` use `SessionDB` — no manual `sqlite3 state.db` on PG deployments.
+
+---
+
 ## Other troubleshooting
 
 This document grows over time. If a recurring failure mode isn't covered here yet, add it via PR. The format for each entry: **Symptom → Why → Diagnostic commands → Fix → When to file a bug**.

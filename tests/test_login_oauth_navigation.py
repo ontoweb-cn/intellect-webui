@@ -160,3 +160,63 @@ def test_oauth_authorize_skips_pkce_state_for_gitee(tmp_path, monkeypatch):
         assert "code_challenge" not in location
     finally:
         store.close()
+
+
+def test_oauth_authorize_passes_registration_token(tmp_path, monkeypatch):
+    """registration_token query param is forwarded as registration_member_id in OAuth state."""
+    import json
+
+    agent_root = REPO.parent / "intellect-agent"
+    if not agent_root.is_dir():
+        pytest.skip("intellect-agent not available")
+    import sys
+
+    if str(agent_root) not in sys.path:
+        sys.path.insert(0, str(agent_root))
+    monkeypatch.setenv("INTELLECT_HOME", str(tmp_path))
+    monkeypatch.setenv("INTELLECT_CONFIG_PATH", str(tmp_path / "config.yaml"))
+    (tmp_path / "config.yaml").write_text(
+        "members:\n  enabled: true\n  oauth:\n    enabled: true\n",
+        encoding="utf-8",
+    )
+    from agent.membership import MembershipDB, run_bootstrap
+
+    config = {"members": {"enabled": True, "oauth": {"enabled": True}}}
+    run_bootstrap(config)
+    store = MembershipDB(config=config)
+    registration_id = "abc123def456"
+    try:
+        store._conn.execute(
+            "UPDATE oauth_providers SET pkce=0, enabled=1, client_id='gitee-test' "
+            "WHERE id='gitee'"
+        )
+        store._conn.commit()
+        import api.members as members_api
+
+        monkeypatch.setattr(members_api, "_load_config", lambda: config)
+        monkeypatch.setattr(members_api, "_store", lambda: store)
+        handler = MagicMock()
+        handler.client_address = ("127.0.0.1", 9119)
+        handler.headers = {"Host": "127.0.0.1:9119"}
+        handler.send_response = MagicMock()
+        handler.send_header = MagicMock()
+        handler.end_headers = MagicMock()
+
+        parsed = urlparse(
+            "/api/members/oauth/authorize?provider=gitee"
+            f"&registration_token={registration_id}&return_to=%2F"
+        )
+        assert members_api._handle_oauth_authorize(handler, parsed) is True
+        location = ""
+        for call in handler.send_header.call_args_list:
+            if call[0][0].lower() == "location":
+                location = call[0][1]
+                break
+        assert "gitee.com/oauth/authorize" in location
+        pending_dir = tmp_path / ".oauth-pending"
+        state_files = list(pending_dir.glob("*.json"))
+        assert len(state_files) == 1
+        payload = json.loads(state_files[0].read_text(encoding="utf-8"))
+        assert payload.get("registration_member_id") == registration_id
+    finally:
+        store.close()

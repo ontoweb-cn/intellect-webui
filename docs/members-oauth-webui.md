@@ -317,11 +317,15 @@ When `members.enabled: true`, WebUI and agent share the same visibility rules (`
 
 **Scope helpers (P2):** `members_enabled_without_scope()` centralizes deny-by-default when TLS scope is missing; `check_session_access()` no longer double-resolves scope. `Session.save()` stamps `member_id` (including via `parent_session_id` for btw/background child sessions); only `/api/session/new` calls `ensure_session_owner()` explicitly before any disk write.
 
-**Migration:** assign NULL ownership before enabling strict in production:
+**Migration / rollout:** audit and assign NULL ownership before enabling strict in production:
 
 ```bash
+intellect members sessions audit-null
 intellect members sessions migrate-ownership --member-id <owner-id> [--team-id default] [--dry-run]
+intellect doctor --storage
 ```
+
+Full checklist: [`docs/session-isolation-rollout.md`](session-isolation-rollout.md).
 
 ## Loopback-only sensitive endpoints
 

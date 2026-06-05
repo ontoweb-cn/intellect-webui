@@ -128,13 +128,13 @@
 
 ## 4. 迁移与上线 playbook
 
-1. 先合并 **A + B**（可 feature flag `members.session_isolation.legacy_null_visibility`）。  
-2. 盘点:
-   - `rg '"member_id":\s*null' $INTELLECT_HOME/sessions/*.json`
-   - `sqlite3 state.db "SELECT COUNT(*) FROM sessions WHERE member_id IS NULL;"`  
-3. 运行 **D.3** 或手工归档 `sessions/.archive/pre-members/`。  
-4. 将 config 设为 `strict`，开启 `members.enabled`。  
-5. 跑 §5 测试矩阵。
+**完整清单:** [`docs/session-isolation-rollout.md`](../session-isolation-rollout.md)（含 PG、`doctor --storage`、OAuth 注册冒烟）。
+
+1. 先合并 **A + B**（`members.session_isolation.legacy_null_visibility` 默认 `strict`）。  
+2. 盘点: `intellect members sessions audit-null`（JSON + SQLite/PostgreSQL）；可选 `rg '"member_id":\s*null' $INTELLECT_HOME/sessions/*.json`  
+3. 运行 **D.3** 或手工归档 `sessions/.archive/pre-members/`；`migrate-ownership --member-id <owner-hex>`  
+4. `intellect doctor` / `intellect doctor --storage` — 隔离段应为 0 未归属会话  
+5. 跑 §5 测试矩阵 + `tests/test_session_member_scope.py`
 
 ---
 

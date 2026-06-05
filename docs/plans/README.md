@@ -27,10 +27,11 @@
 
 | 计划文档 | 内容 | 状态 |
 |----------|------|:---:|
-| [intellect-agent: `2026-06-02-multi-database-cache-mq-design.md`](../../intellect-agent/docs/plans/2026-06-02-multi-database-cache-mq-design.md) | 存储 / 缓存 / 事件；§16.6 **迁移 runbook**；§10.3 单用户仅 SQLite | 🔄 P2 已落地，W3 待做 |
+| [intellect-agent: `2026-06-02-multi-database-cache-mq-design.md`](../../intellect-agent/docs/plans/2026-06-02-multi-database-cache-mq-design.md) | 存储 / 缓存 / 事件；§16.6 **迁移 runbook**；§10.3 单用户仅 SQLite | ✅ P2/W2/W3 已落地；W4b 基础 ✅ |
 | [`../troubleshooting.md`](../troubleshooting.md) § PostgreSQL | PG 依赖安装、`migrate-sqlite-to-pg`、`doctor --storage` | 📋 运维参考 |
+| [`../session-isolation-rollout.md`](../session-isolation-rollout.md) | 多用户会话隔离上线检查（audit-null、migrate、冒烟） | 📋 运维 |
 
-**WebUI 工作包（agent §16.5）：** W1 `StorageManager` 工厂 → W2 PG + 成员 schema → W3 Kanban/备份含 `sessions/` → ~~W4b Redis 多 worker~~（**延后**，降低复杂度）→ W5 读副本 → W6 去掉 `agent_sessions` 裸 `sqlite3`。
+**WebUI 工作包（agent §16.5）：** W1 ✅ → W2 ✅ → W3 ✅ → **W4b 基础** ✅（T5 门禁 + Redis `webui.sessions`）→ W4b 完整待做 → W5 读副本 → W6 ✅。
 
 **P2 门禁 M1–M3：** ✅ 已拍板 — [brief](../../intellect-agent/docs/plans/2026-06-05-p2-gates-m1-m3-decision-brief.md)（M1=A hex，M2=B joined_at，M3=strict 默认）。  
 **T1–T12 + M4：** ✅ 已拍板 — [remaining-decisions](../../intellect-agent/docs/plans/2026-06-05-joint-pr-remaining-decisions.md)。  
@@ -44,7 +45,7 @@
 |----------|------|:---:|
 | `oauth-db-only-migration-pr-plan.md` | OAuth 只配 DB + 内置目录（企微/钉钉/飞书）+ `intellect setup` 种子 — **WebUI stub** | 📋 待实施 |
 | `sidebar-avatar-slow-fix.md` | Sidebar + Avatar 更新慢修复 + 团队/项目管理员 | 🔄 4 项优化已完成，管理员功能待开发 |
-| `webui-agent-gap-analysis.md` | intellect-webui ↔ agent 协议差异分析 | ⏳ P2 前置（联合存储） |
+| `webui-agent-gap-analysis.md` | intellect-webui ↔ agent 协议差异分析 | 🔄 联合存储已落地；W4b 完整 / W5 待做 |
 | `session-member-isolation-plan.md` | 多用户会话隔离加固（A–E + E.6；E.1 暂缓） | ✅ 已落地 |
 
 ## 已完成的功能清单
@@ -108,7 +109,8 @@
 - [x] **侧栏搜索 Option A（联合 PR）：** 保持 `/api/sessions/search` 子串 + 文档化限制 — agent §17.1
 - [ ] **侧栏搜索 Option B（后续单独 PR）：** 侧栏 v2 接 `search_messages()` FTS — agent §17.1
 - [x] **M1=A：** 注册/邀请改为 agent 生成 hex（P2 前）
-- [ ] **T5/T7/M4 等：** 按 agent [remaining-decisions](../../intellect-agent/docs/plans/2026-06-05-joint-pr-remaining-decisions.md) 拍板清单实现（P1–P4）
+- [x] **T5（基础）：** `INTELLECT_WEBUI_WORKERS` 门禁 + Redis session 事件桥接
+- [ ] **T7/M4 等：** 按 agent [remaining-decisions](../../intellect-agent/docs/plans/2026-06-05-joint-pr-remaining-decisions.md) 拍板清单实现（W4b 完整、读副本）
 - [x] **R2/R3（P2）：** Bootstrap **默认推荐 PostgreSQL** + 可选 SQLite；迁移 `migrate-sqlite-to-pg`（含 OAuth）— agent §16.6 **W7**（WebUI）+ **W8**（`intellect doctor --storage`）+ CLI `members bootstrap --storage`
   - 本机已验证：`--dry-run` → `--apply-config` → `doctor --storage` 通过；`state.db.pre-pg-migrate.*` 备份保留
   - PG 依赖须从 **源码 checkout** 安装（见 [`troubleshooting.md`](../troubleshooting.md#postgresql-storage-migration)）；`pip install intellect-agent[db-postgresql]` **无效**（包未上 PyPI）
