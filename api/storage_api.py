@@ -65,6 +65,33 @@ def build_dsn_from_body(body: dict[str, Any]) -> str:
     return base
 
 
+def _dual_write_status() -> dict[str, Any]:
+    try:
+        from agent.storage.dual_write import probe_dual_write_risk
+        from intellect_cli.config import load_config
+
+        report = probe_dual_write_risk(get_intellect_home(), load_config())
+        return {
+            "dual_write_risk": report.risk,
+            "dual_write_messages": list(report.messages),
+            "active_sqlite_on_pg": report.active_sqlite_present,
+            "sqlite_recently_modified": report.sqlite_recently_modified,
+            "divergent_tables": {
+                table: {"sqlite": pair[0], "postgresql": pair[1]}
+                for table, pair in sorted(report.divergent_tables.items())
+            },
+        }
+    except Exception:
+        logger.debug("dual_write status probe failed", exc_info=True)
+        return {
+            "dual_write_risk": "unknown",
+            "dual_write_messages": [],
+            "active_sqlite_on_pg": False,
+            "sqlite_recently_modified": False,
+            "divergent_tables": {},
+        }
+
+
 def storage_status_payload() -> dict[str, Any]:
     from api.config import _INTELLECT_FOUND
 
@@ -88,7 +115,7 @@ def storage_status_payload() -> dict[str, Any]:
             pg_dsn = resolve_postgresql_dsn(load_config()) or ""
         except Exception:
             pass
-    return {
+    payload: dict[str, Any] = {
         "agent_available": agent_storage_available(),
         "pg_deps_available": _pg_deps_available(),
         "storage_backend": backend,
@@ -105,6 +132,8 @@ def storage_status_payload() -> dict[str, Any]:
             "user": "intellect",
         },
     }
+    payload.update(_dual_write_status())
+    return payload
 
 
 def handle_get(handler, parsed) -> bool:

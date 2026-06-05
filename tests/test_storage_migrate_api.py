@@ -92,6 +92,8 @@ def test_storage_status_payload():
     data = h.json()
     assert data["agent_available"] is True
     assert data["sqlite_exists"] is True
+    assert data["dual_write_risk"] == "none"
+    assert data["active_sqlite_on_pg"] is False
 
 
 def test_migrate_dry_run_via_api():

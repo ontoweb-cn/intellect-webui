@@ -7952,6 +7952,32 @@ function _bsUpdatePgPanelVisibility(){
   }
 }
 
+function _bsApplyStorageStatus(st){
+  if(!st) return;
+  var dryBtn=$('bsMigrateDryBtn');
+  if(dryBtn){
+    if(st.fresh_pg_install){
+      dryBtn.textContent=t('storage_init_pg_schema')||'Initialize PostgreSQL schema';
+    }else{
+      dryBtn.textContent=t('storage_migrate_dry_run')||'Test & migrate (dry-run)';
+    }
+  }
+  var warnEl=$('bsDualWriteWarn');
+  if(!warnEl) return;
+  var risk=st.dual_write_risk||'none';
+  if(risk==='high'||risk==='medium'||(st.storage_backend==='postgresql'&&st.sqlite_exists)){
+    var lines=st.dual_write_messages&&st.dual_write_messages.length
+      ?st.dual_write_messages
+      :[(t('storage_active_sqlite_on_pg')||'Active state.db on disk while PostgreSQL is configured — run migrate to retire it')];
+    warnEl.textContent=lines.join(' · ');
+    warnEl.style.display='';
+    warnEl.style.color=risk==='high'?'var(--red)':'var(--yellow,#eab308)';
+  }else{
+    warnEl.textContent='';
+    warnEl.style.display='none';
+  }
+}
+
 function _bsRenderMigrateStatus(data){
   var el=$('bsMigrateStatus');
   if(!el) return;
@@ -8001,6 +8027,7 @@ function _buildBootstrapStorageHtml(){
     +'<button type="button" class="btn btn-sm" id="bsTestPgBtn">'+esc(t('storage_test_pg')||'Test connection')+'</button>'
     +'<button type="button" class="btn btn-sm" id="bsMigrateDryBtn" style="background:var(--accent);color:#fff">'+esc(t('storage_migrate_dry_run')||'Test & migrate (dry-run)')+'</button>'
     +'</div>'
+    +'<div id="bsDualWriteWarn" style="font-size:11px;display:none;padding:6px 8px;border-radius:6px;background:rgba(234,179,8,0.12)"></div>'
     +'<div id="bsMigrateStatus" style="font-size:11px;display:none"></div>'
     +'</div>'
     +'<button type="button" class="btn btn-sm" id="bsSqliteLink" style="align-self:flex-start;font-size:11px;background:transparent;border:none;color:var(--muted);text-decoration:underline;padding:0">'+esc(t('storage_continue_sqlite')||'Continue with SQLite only…')+'</button>'
@@ -8103,6 +8130,7 @@ async function handleMembersBootstrap(){
     };
   }
   _bsUpdatePgPanelVisibility();
+  api('/api/storage/status').then(function(st){_bsApplyStorageStatus(st);}).catch(function(){});
   cancelBtn.onclick=function(){_membersBootstrapActive=false;loadMembersSetupCard();};
   runBtn.onclick=async function(){
     runBtn.disabled=true;cancelBtn.disabled=true;
