@@ -3788,12 +3788,24 @@ def _get_project_detail(handler, parsed, actor: str, project_id: str) -> None:
         if not is_admin:
             memberships = [x for x in memberships if x.get("member_id") == actor]
             pending = []
+        linked_teams = []
+        if is_admin or (m and m.get("status") == "active"):
+            try:
+                for row in store.get_project_teams(project["id"]):
+                    linked_teams.append({
+                        "id": row.get("slug") or row.get("id") or "",
+                        "display_name": row.get("display_name") or "",
+                        "role": row.get("role") or "member",
+                    })
+            except Exception:
+                pass
         json_response(
             handler,
             {
                 "project": project_row_for_api(project),
                 "memberships": memberships,
                 "pending": pending,
+                "linked_teams": linked_teams,
                 "can_approve": is_admin,
             },
         )

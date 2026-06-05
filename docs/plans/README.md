@@ -1,6 +1,6 @@
 # intellect-webui 开发计划索引
 
-> 最后更新: 2026-06-06（**P4 / W4b 完整**已落地；下一项：**P5 W5** 读副本 + OAuth §9 联调）
+> 最后更新: 2026-06-06（**P4 / W4b** ✅；**P5 W5** 读副本 + 滞后剔除 ✅；团队/项目管理员 + 踢人 + 企业 OAuth E2E ✅）
 
 ---
 
@@ -11,7 +11,7 @@
 | `crystalline-twirling-quilt.md` | hermes-webui 14 项修复移植 + STATE_DIR 漂移修复 | ✅ 完成 |
 | `validate-id-fix-plan.md` | member_id 迁移：slug → agent hex id | ✅ 完成 |
 | `webui-validate-id-dev-plan.md` | WebUI 端 validate-id 开发计划 | ✅ 完成 |
-| `oauth-follow-up-tasks.md` | OAuth v0.4.1 后 agent/webui 待办与联调清单 | 🔄 进行中 |
+| `oauth-follow-up-tasks.md` | OAuth v0.4.1 后 agent/webui 待办与联调清单 | 🔄 人工 QA 待签字（见 agent `oauth-qa-signoff.md`） |
 | `fix-code-review-bugs.md` | member_id 迁移 Code Review 7 项修复 | ✅ 完成 |
 | `member-id-code-review-findings.md` | Code Review 发现的 7 项缺陷 | ✅ 完成 |
 | `members-toggle-ui-plan.md` | Settings → 多用户开关 + Bootstrap 对话框 | ✅ 完成 |
@@ -47,8 +47,8 @@
 | 计划文档 | 内容 | 状态 |
 |----------|------|:---:|
 | `oauth-db-only-migration-pr-plan.md` | OAuth 只配 DB + 内置目录（企微/钉钉/飞书）+ `intellect setup` 种子 — **WebUI stub** | 📋 待实施 |
-| `sidebar-avatar-slow-fix.md` | Sidebar + Avatar 更新慢修复 + 团队/项目管理员 | 🔄 4 项优化已完成，管理员功能待开发 |
-| `webui-agent-gap-analysis.md` | intellect-webui ↔ agent 协议差异分析 | 🔄 存储/HA 已对齐；团队角色 / OAuth E2E / 侧栏 FTS 仍待做 |
+| `sidebar-avatar-slow-fix.md` | Sidebar + Avatar 更新慢修复 + 团队/项目管理员 | ✅ 管理员 + 踢人 + Projects SOUL/link-team |
+| `webui-agent-gap-analysis.md` | intellect-webui ↔ agent 协议差异分析 | 🔄 存储/HA 已对齐；OAuth 真机 QA / i18n 其他语言仍待做 |
 | `session-member-isolation-plan.md` | 多用户会话隔离加固（A–E + E.6；E.1 暂缓） | ✅ 已落地 |
 
 ## 已完成的功能清单
@@ -107,10 +107,10 @@
 - [x] **T6（W3 子项）：** `intellect db backup` / `backup-inspect` — tarball + manifest（含 `webui/sessions/`、`config.yaml`、PG `state.pg.dump` 或 SQLite `state.db`）
 - [x] **W4b（基础）**：T5 `INTELLECT_WEBUI_WORKERS` 门禁；`events.backend=redis` 时 `webui.sessions` pub/sub 桥接
 - [x] **W4b（完整）**：`webui.kanban.{board}` Redis 桥接；agent `ResponseStore` / idempotency / run status → CacheBackend；M4 `member_sessions` 多 worker DB 登录；gateway `runs.{run_id}` 事件发布
-- [ ] W5：读副本路由
+- [x] W5：读副本路由 + 滞后剔除（agent `pg_replica_pool`）
 - [x] W6：`models.py` 去裸 `sqlite3`；`agent_sessions` 保留诊断路径 + `for_profile` 桥接
 - [x] **侧栏搜索 Option A（联合 PR）：** 保持 `/api/sessions/search` 子串 + 文档化限制 — agent §17.1
-- [ ] **侧栏搜索 Option B（后续单独 PR）：** 侧栏 v2 接 `search_messages()` FTS — agent §17.1
+- [x] **侧栏搜索 Option B：** `mode=fts` + hybrid JSON fallback
 - [x] **M1=A：** 注册/邀请改为 agent 生成 hex（P2 前）
 - [x] **T5：** `INTELLECT_WEBUI_WORKERS` 门禁 + Redis session / approval / clarify / kanban 桥接
 - [x] **M4：** 多 worker 成员认证走 `member_sessions`（DB-first）
@@ -122,11 +122,10 @@
 
 ---
 
-### P0 — 团队/项目管理角色
-- [ ] 成员列表中显示团队角色（team_admin / member）
-- [ ] 设置/取消团队管理员
-- [ ] 团队管理员审批加入
-- [ ] 项目管理员（同上逻辑）
+### P0 — 团队/项目管理角色 ✅
+- [x] 成员列表 teams/projects 显示 `id (role)`
+- [x] 设置/取消团队、项目管理员 + 踢人 API/UI
+- [x] 团队/项目管理员 scoped 审批
 
 ### P1 — 功能完善
 - [ ] 团队面板（Teams panel）完善

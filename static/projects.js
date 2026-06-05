@@ -347,6 +347,17 @@ async function renderProjectsPaneManage(pane) {
     }
 
     if (caps.can_manage_project_memberships) {
+        html += '<section class="members-section"><h3 class="members-section-title">' + esc(t('projects_soul_edit') || 'Project SOUL') + '</h3>';
+        html += '<div class="members-token-row"><input type="text" id="projectsSoulId" class="input" placeholder="' + esc(t('members_project_id') || 'project id') + '">';
+        html += '<button type="button" class="sm-btn" onclick="projectsLoadSoulEditor()">' + esc(t('projects_soul_load') || 'Load') + '</button></div>';
+        html += '<div id="projectsSoulEditor" style="margin-top:10px"></div></section>';
+
+        html += '<section class="members-section"><h3 class="members-section-title">' + esc(t('projects_link_teams') || 'Linked teams') + '</h3>';
+        html += '<div class="members-token-row"><input type="text" id="projectsLinkProjectId" class="input" placeholder="' + esc(t('members_project_id') || 'project id') + '">';
+        html += '<input type="text" id="projectsLinkTeamId" class="input" placeholder="' + esc(t('members_team_id') || 'team id') + '">';
+        html += '<button type="button" class="sm-btn" onclick="projectsLinkTeam()">' + esc(t('projects_link_team') || 'Link') + '</button></div>';
+        html += '<div id="projectsLinkedTeams" style="margin-top:10px"></div></section>';
+
         html += '<section class="members-section"><h3 class="members-section-title">' + esc(t('projects_members_manage') || 'Project members') + '</h3>';
         html += '<div id="projectsMembersManage"></div></section>';
     }
@@ -358,6 +369,13 @@ async function renderProjectsPaneManage(pane) {
     pane.innerHTML = html;
     if (caps.can_manage_project_memberships) {
         void projectsLoadMembersManage();
+        var linkPid = document.getElementById('projectsLinkProjectId');
+        if (linkPid) {
+            linkPid.addEventListener('change', function () {
+                void projectsRenderLinkedTeams(linkPid.value);
+            });
+            if (linkPid.value) void projectsRenderLinkedTeams(linkPid.value);
+        }
     }
 }
 
@@ -461,6 +479,93 @@ async function projectsRemoveMember(projectId, memberId) {
     });
     toast(t('projects_member_removed') || 'Member removed');
     void projectsRenderMembersRoster(projectId);
+}
+
+async function projectsLoadSoulEditor() {
+    var host = document.getElementById('projectsSoulEditor');
+    var pid = (document.getElementById('projectsSoulId') || {}).value || '';
+    if (!host || !pid) return;
+    host.innerHTML = '<p class="members-hint">' + esc(t('loading') || 'Loading…') + '</p>';
+    try {
+        var data = await api('/api/member-projects/' + encodeURIComponent(pid) + '/soul');
+        host.innerHTML = ''
+            + '<textarea id="projectsSoulText" class="input" rows="8" style="width:100%;font-family:var(--mono)">'
+            + esc(data.content || '') + '</textarea>'
+            + '<div style="margin-top:8px"><button type="button" class="sm-btn" onclick="projectsSaveSoul()">'
+            + esc(t('projects_soul_save') || 'Save SOUL') + '</button></div>';
+    } catch (e) {
+        host.innerHTML = '<p class="members-error">' + esc(e.message) + '</p>';
+    }
+}
+
+async function projectsSaveSoul() {
+    var pid = (document.getElementById('projectsSoulId') || {}).value || '';
+    var text = (document.getElementById('projectsSoulText') || {}).value || '';
+    if (!pid) return;
+    await api('/api/member-projects/' + encodeURIComponent(pid) + '/soul', {
+        method: 'POST',
+        body: JSON.stringify({ content: text }),
+    });
+    toast(t('projects_soul_saved') || 'SOUL saved');
+}
+
+async function projectsRenderLinkedTeams(projectId) {
+    var host = document.getElementById('projectsLinkedTeams');
+    if (!host) return;
+    if (!projectId) {
+        host.innerHTML = '';
+        return;
+    }
+    try {
+        var detail = await api('/api/member-projects/' + encodeURIComponent(projectId));
+        var teams = detail.linked_teams || [];
+        if (!teams.length) {
+            host.innerHTML = '<p class="members-hint">' + esc(t('projects_no_linked_teams') || 'No linked teams.') + '</p>';
+            return;
+        }
+        var html = '<ul class="teams-action-list">';
+        for (var i = 0; i < teams.length; i++) {
+            var tm = teams[i];
+            html += '<li class="teams-action-row"><span class="font-mono">' + esc(tm.id) + '</span>';
+            if (tm.display_name) html += ' <span class="teams-muted">— ' + esc(tm.display_name) + '</span>';
+            html += '<button type="button" class="sm-btn provider-card-btn-danger" data-unlink-project="'
+                + esc(projectId) + '" data-unlink-team="' + esc(tm.id) + '">'
+                + esc(t('projects_unlink_team') || 'Unlink') + '</button></li>';
+        }
+        html += '</ul>';
+        host.innerHTML = html;
+        host.querySelectorAll('button[data-unlink-project]').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+                void projectsUnlinkTeam(
+                    btn.getAttribute('data-unlink-project'),
+                    btn.getAttribute('data-unlink-team')
+                );
+            });
+        });
+    } catch (e) {
+        host.innerHTML = '<p class="members-error">' + esc(e.message) + '</p>';
+    }
+}
+
+async function projectsLinkTeam() {
+    var pid = (document.getElementById('projectsLinkProjectId') || {}).value || '';
+    var tid = (document.getElementById('projectsLinkTeamId') || {}).value || '';
+    if (!pid || !tid) return;
+    await api('/api/member-projects/' + encodeURIComponent(pid) + '/link-team', {
+        method: 'POST',
+        body: JSON.stringify({ team_id: tid }),
+    });
+    toast(t('projects_team_linked') || 'Team linked');
+    void projectsRenderLinkedTeams(pid);
+}
+
+async function projectsUnlinkTeam(projectId, teamId) {
+    await api('/api/member-projects/' + encodeURIComponent(projectId) + '/unlink-team', {
+        method: 'POST',
+        body: JSON.stringify({ team_id: teamId }),
+    });
+    toast(t('projects_team_unlinked') || 'Team unlinked');
+    void projectsRenderLinkedTeams(projectId);
 }
 
 async function renderProjectsPaneApprovals(pane) {
