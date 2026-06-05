@@ -39,8 +39,8 @@ def test_gateway_watcher_uses_list_sessions_rich_on_postgresql(monkeypatch):
     assert len(sessions) == 1
     assert sessions[0]["session_id"] == "cli-sess-1"
     assert sessions[0]["source"] == "cli"
-    fake_db.list_sessions_rich.assert_called_once_with(
-        exclude_sources=["cron", "webui"],
-        limit=200,
-    )
+    fake_db.list_sessions_rich.assert_called_once()
+    call_kw = fake_db.list_sessions_rich.call_args.kwargs
+    assert call_kw.get("exclude_sources") == ["cron", "webui"]
+    assert call_kw.get("member_id") is None
     fake_db.close.assert_called_once()

@@ -1,7 +1,7 @@
 # 多用户会话隔离加固计划
 
 > 日期: 2026-06-02（跟进全面代码分析）  
-> 状态: ✅ 阶段 A–E 已落地（E.1 物理分目录仍为可选后续）  
+> 状态: ✅ 阶段 A–E 已落地；2026-06-05 加固 CLI 缓存/SSE/list_dir/import 旁路（E.1 物理分目录仍为可选）  
 > 范围: `intellect-agent` + `intellect-webui`  
 > 背景: v0.4.1 已落地 `session_visibility`、`list_sessions_rich(member_id)`、WebUI `apply_member_scope`（见 agent `2026-06-02-members-webui-hardening-design.md` §17），但生产仍可能出现「不同用户看到同一会话」——本计划补齐遗留策略、写路径与并发/前端缺口。
 
@@ -118,6 +118,7 @@
 | 任务 | 说明 |
 |------|------|
 | E.1（暂缓） | `{HOME}/sessions/by-member/<id>/` 物理分目录 — 元数据隔离已足够；需改索引/迁移时再单独立项 |
+| E.6 ✅ | CLI 侧栏缓存按 `cli_sessions_scope_cache_token` 分成员；`list_sessions_rich(member_id=)`；SSE/list_dir/import 旁路封堵 |
 | [x] E.2 | `session_row_visible` 增加 `team_id` 匹配 |
 | [x] E.3 | `tools/memory_tool._resolve_current_member_id` 优先 `INTELLECT_MEMBER_ID` |
 | [x] E.4 | `session_search` 工具按 member 过滤 |

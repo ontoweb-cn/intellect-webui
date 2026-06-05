@@ -1,6 +1,6 @@
 # intellect-webui 开发计划索引
 
-> 最后更新: 2026-06-05（P2 存储：R3 迁移 + W2/W2+/W7/W8 已落地；W4b 多 worker 延后）
+> 最后更新: 2026-06-06（P3/W6 已落地；W4b 基础：T5 门禁 + Redis `webui.sessions` 桥接）
 
 ---
 
@@ -45,7 +45,7 @@
 | `oauth-db-only-migration-pr-plan.md` | OAuth 只配 DB + 内置目录（企微/钉钉/飞书）+ `intellect setup` 种子 — **WebUI stub** | 📋 待实施 |
 | `sidebar-avatar-slow-fix.md` | Sidebar + Avatar 更新慢修复 + 团队/项目管理员 | 🔄 4 项优化已完成，管理员功能待开发 |
 | `webui-agent-gap-analysis.md` | intellect-webui ↔ agent 协议差异分析 | ⏳ P2 前置（联合存储） |
-| `session-member-isolation-plan.md` | 多用户会话隔离加固（A–E 阶段） | ⏳ P2 前置（联合存储） |
+| `session-member-isolation-plan.md` | 多用户会话隔离加固（A–E + E.6；E.1 暂缓） | ✅ 已落地 |
 
 ## 已完成的功能清单
 
@@ -99,10 +99,12 @@
 - [x] W7：Settings 多用户 Bootstrap — PG 默认 +「测试并迁移」dry-run + SQLite 高级路径（`panels.js` + `/api/storage/*`）
 - [x] W2：PG CI + 成员 schema 对齐 + `state_sync` / gateway watcher 走 PG
 - [x] W2+：CLI 侧栏 / `get_state_db_session_messages` / `delete_cli_session` 经 `storage_bridge`（`read_importable_agent_session_rows_for_profile`）
-- [ ] W3：`kanban_bridge` → `KanbanRepository`（T1 进行中 — `migrate-kanban` + `kanban.storage=unified` 已落地）
+- [x] W3：`kanban_bridge` → `KanbanRepository`（T1 — `migrate-kanban` + `kanban.storage=unified`）
 - [x] **T6（W3 子项）：** `intellect db backup` / `backup-inspect` — tarball + manifest（含 `webui/sessions/`、`config.yaml`、PG `state.pg.dump` 或 SQLite `state.db`）
-- [ ] ~~W4b~~ **延后**：多 worker + Redis（§16.3）；单 worker + PG 先行，N>1 再开
-- [ ] W5–W6：读副本路由；`agent_sessions.py` 去裸 `sqlite3`
+- [x] **W4b（基础）**：T5 `INTELLECT_WEBUI_WORKERS` 门禁；`events.backend=redis` 时 `webui.sessions` pub/sub 桥接
+- [ ] **W4b（完整）**：approval/clarify/kanban Redis 通道；`cache.backend=redis` 实现；M4 `member_sessions`
+- [ ] W5：读副本路由
+- [x] W6：`models.py` 去裸 `sqlite3`；`agent_sessions` 保留诊断路径 + `for_profile` 桥接
 - [x] **侧栏搜索 Option A（联合 PR）：** 保持 `/api/sessions/search` 子串 + 文档化限制 — agent §17.1
 - [ ] **侧栏搜索 Option B（后续单独 PR）：** 侧栏 v2 接 `search_messages()` FTS — agent §17.1
 - [x] **M1=A：** 注册/邀请改为 agent 生成 hex（P2 前）

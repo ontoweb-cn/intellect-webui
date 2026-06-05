@@ -325,6 +325,66 @@ def test_cross_member_session_export_returns_404(members_scope_home, base_url):
     assert "error" in payload
 
 
+def test_null_state_db_cli_session_hidden_when_show_cli_enabled(
+    members_scope_home, base_url,
+):
+    """Test matrix #6: NULL member_id state.db rows do not leak via CLI bridge."""
+    import sqlite3
+    from contextlib import closing
+
+    sid = "cli_null_scope_test"
+    db_path = members_scope_home / "state.db"
+    t0 = time.time()
+    with closing(sqlite3.connect(str(db_path))) as conn:
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO sessions
+            (id, source, title, model, started_at, message_count, member_id)
+            VALUES (?, 'cli', 'hidden cli', 'gpt-test', ?, 1, NULL)
+            """,
+            (sid, t0),
+        )
+        conn.execute(
+            """
+            INSERT INTO messages (session_id, role, content, timestamp)
+            VALUES (?, 'user', 'hi', ?)
+            """,
+            (sid, t0),
+        )
+        conn.commit()
+
+    _, settings_status, _ = _request_json(
+        base_url, "POST", "/api/settings", {"show_cli_sessions": True},
+    )
+    assert settings_status == 200
+
+    bob_cookie, _ = _member_session(base_url, "bob")
+    bob_ids = _session_ids(base_url, bob_cookie)
+    assert sid not in bob_ids
+
+    try:
+        _request_json(
+            base_url, "POST", "/api/settings", {"show_cli_sessions": False},
+        )
+    except Exception:
+        pass
+
+
+def test_cross_member_list_dir_returns_404(members_scope_home, base_url):
+    alice_cookie, _ = _member_session(base_url, "alice")
+    carol_cookie, _ = _member_session(base_url, "carol")
+    alice_sid = _new_named_session(base_url, alice_cookie, "alice-files-guard")
+
+    payload, status, _ = _request_json(
+        base_url,
+        "GET",
+        f"/api/list?session_id={alice_sid}&path=.",
+        headers={"Cookie": carol_cookie},
+    )
+    assert status == 404
+    assert "error" in payload
+
+
 def test_cross_member_chat_start_returns_404(members_scope_home, base_url):
     alice_cookie, _ = _member_session(base_url, "alice")
     carol_cookie, _ = _member_session(base_url, "carol")

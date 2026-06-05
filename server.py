@@ -482,6 +482,20 @@ def main() -> None:
     # Fix sensitive file permissions before doing anything else
     fix_credential_permissions()
 
+    # W4b / T5: multi-worker requires PostgreSQL + Redis cache/events.
+    try:
+        from agent.webui_ha import format_webui_ha_errors, validate_webui_ha_startup
+        from intellect_cli.config import load_config
+
+        ha_errors = validate_webui_ha_startup(load_config())
+        if ha_errors:
+            print(format_webui_ha_errors(ha_errors), flush=True)
+            raise SystemExit(1)
+    except SystemExit:
+        raise
+    except Exception as exc:
+        print(f'[!!] WARNING: WebUI HA config check skipped: {exc}', flush=True)
+
     # ── #1558 startup self-heal ─────────────────────────────────────────
     # If a previous process wrote a session JSON with fewer messages than
     # its .bak (the data-loss shape #1558 produced), restore from the .bak.
@@ -552,6 +566,12 @@ def main() -> None:
     except Exception as e:
         print(f'[!!] WARNING: Gateway watcher failed to start: {e}', flush=True)
 
+    try:
+        from api.session_events import start_session_events_bridge
+        start_session_events_bridge()
+    except Exception as e:
+        print(f'[!!] WARNING: Session events bridge failed to start: {e}', flush=True)
+
     httpd = QuietHTTPServer((HOST, PORT), Handler)
 
     # ── TLS/HTTPS setup (optional) ─────────────────────────────────────────
@@ -583,6 +603,11 @@ def main() -> None:
             stop_watcher()
         except Exception:
             logger.debug("Failed to stop gateway watcher during shutdown")
+        try:
+            from api.session_events import stop_session_events_bridge
+            stop_session_events_bridge()
+        except Exception:
+            logger.debug("Failed to stop session events bridge during shutdown")
         # Drain pending memory-provider lifecycle commits before exit
         try:
             from api.session_lifecycle import drain_all_on_shutdown

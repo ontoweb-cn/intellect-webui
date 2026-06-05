@@ -83,6 +83,50 @@ def resolve_effective_session_scope(scope=None):
     return capture_worker_session_scope()
 
 
+def cli_sessions_scope_cache_token() -> str:
+    """Cache-key suffix so CLI session lists are not shared across members."""
+    scope = resolve_effective_session_scope()
+    if scope is None:
+        return "__no_scope__"
+    if scope.unrestricted:
+        return "__unrestricted__"
+    if scope.deny_all:
+        return "__deny_all__"
+    mid = str(scope.actor_member_id or "")
+    tid = str(scope.active_team_id or "")
+    config, store, close_store = _visibility_config_and_store()
+    try:
+        from agent.session_visibility import actor_sees_all_member_sessions
+
+        sees_all = bool(
+            mid and actor_sees_all_member_sessions(store, mid, config)
+        )
+    except ImportError:
+        sees_all = False
+    finally:
+        if close_store and store is not None:
+            store.close()
+    return f"{mid}:{tid}:{'all' if sees_all else 'own'}"
+
+
+def resolve_actor_member_id_for_state_db_reads(
+    explicit: str | None = None,
+) -> str | None:
+    """Member id for state.db reads when the caller did not pass one explicitly.
+
+    Returns ``None`` when members are disabled or scope is unrestricted.
+    Returns ``""`` when scope is deny-all (caller should return empty).
+    """
+    if explicit:
+        return str(explicit).strip() or None
+    scope = resolve_effective_session_scope()
+    if scope is None or scope.unrestricted:
+        return None
+    if scope.deny_all:
+        return ""
+    return str(scope.actor_member_id or "").strip() or None
+
+
 def resolve_scope_for_handler(handler, parsed):
     """Build SessionListScope from the current WebUI request."""
     try:

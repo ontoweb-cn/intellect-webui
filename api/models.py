@@ -2251,6 +2251,17 @@ def _state_messages_via_session_db(
     except ImportError:
         return []
 
+    try:
+        from api.session_visibility import resolve_actor_member_id_for_state_db_reads
+
+        resolved_member = resolve_actor_member_id_for_state_db_reads(member_id)
+        if resolved_member == "":
+            return []
+        if resolved_member is not None:
+            member_id = resolved_member
+    except ImportError:
+        pass
+
     prof = _resolve_state_db_profile(profile)
     db = get_session_db(prof)
     if db is None:
@@ -3010,6 +3021,12 @@ def _resolve_cli_sessions_context():
         storage_ok = db_path.is_file()
 
     projects_dir = _default_claude_code_projects_dir()
+    try:
+        from api.session_visibility import cli_sessions_scope_cache_token
+
+        scope_token = cli_sessions_scope_cache_token()
+    except ImportError:
+        scope_token = "__no_scope__"
     cache_key = (
         str(intellect_home),
         str(cli_profile or ''),
@@ -3017,6 +3034,7 @@ def _resolve_cli_sessions_context():
         str(db_path),
         _sqlite_file_stat_cache_key(db_path) if backend == 'sqlite' else None,
         storage_ok,
+        scope_token,
         _path_cache_key(projects_dir),
         _path_stat_cache_key(projects_dir),
         _path_stat_cache_key(SESSION_INDEX_FILE),
@@ -3045,11 +3063,21 @@ def _load_cli_sessions_uncached(
             _cron_pid_cache[0] = ensure_cron_project()
         return _cron_pid_cache[0]
 
+    try:
+        from api.session_visibility import resolve_actor_member_id_for_state_db_reads
+
+        actor_member_id = resolve_actor_member_id_for_state_db_reads()
+        if actor_member_id == "":
+            return cli_sessions
+    except ImportError:
+        actor_member_id = None
+
     for row in read_importable_agent_session_rows_for_profile(
         _cli_profile,
         limit=CLI_VISIBLE_SESSION_LIMIT,
         log=logger,
         exclude_sources=None,
+        actor_member_id=actor_member_id,
     ):
         sid = row['id']
         raw_ts = row['last_activity'] or row['started_at']

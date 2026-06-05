@@ -503,6 +503,7 @@ def read_importable_agent_session_rows_for_profile(
     limit: int = 200,
     log=None,
     exclude_sources: tuple[str, ...] | None = ("cron", "webui"),
+    actor_member_id: str | None = None,
 ) -> list[dict]:
     """Like :func:`read_importable_agent_session_rows` but resolves storage per profile."""
     try:
@@ -535,6 +536,7 @@ def read_importable_agent_session_rows_for_profile(
             limit=candidate_limit,
             order_by_last_active=True,
             project_compression_tips=False,
+            member_id=actor_member_id,
         )
         mapped = [_map_rich_row_to_importable(r) for r in rows]
         projected = _project_agent_session_rows(mapped)

@@ -7666,7 +7666,15 @@ def _handle_list_dir(handler, parsed):
                     break
             if not cli_meta:
                 return bad(handler, "Session not found", 404)
+            from api.session_visibility import SessionAccessDenied, enforce_session_access
+
+            try:
+                enforce_session_access(cli_meta, sid)
+            except SessionAccessDenied:
+                return bad(handler, "Session not found", 404)
             workspace = cli_meta.get("workspace", "")
+        except SessionAccessDenied:
+            return bad(handler, "Session not found", 404)
         except Exception:
             return bad(handler, "Session not found", 404)
     try:
@@ -7976,7 +7984,9 @@ def _handle_gateway_sse_stream(handler, parsed):
     try:
         # Send initial snapshot immediately
         from api.models import get_cli_sessions
-        initial = get_cli_sessions()
+        from api.session_visibility import apply_member_scope_to_session_rows
+
+        initial = apply_member_scope_to_session_rows(get_cli_sessions())
         _sse(handler, 'sessions_changed', {'sessions': initial})
 
         while True:
@@ -7988,6 +7998,13 @@ def _handle_gateway_sse_stream(handler, parsed):
                 continue
             if event_data is None:
                 break  # watcher is stopping
+            if isinstance(event_data, dict) and event_data.get('sessions'):
+                event_data = {
+                    **event_data,
+                    'sessions': apply_member_scope_to_session_rows(
+                        event_data.get('sessions') or []
+                    ),
+                }
             _sse(handler, event_data.get('type', 'sessions_changed'), event_data)
     except _CLIENT_DISCONNECT_ERRORS:
         pass
@@ -12984,6 +13001,28 @@ def _handle_session_import_cli(handler, body):
         return bad(handler, str(e))
 
     sid = str(body["session_id"])
+
+    try:
+        from api.session_visibility import resolve_actor_member_id_for_state_db_reads
+        from api.storage_bridge import get_session_db
+
+        actor = resolve_actor_member_id_for_state_db_reads()
+        if actor == "":
+            return bad(handler, "Session not found in CLI store", 404)
+        db = get_session_db(None)
+        if db is None:
+            return bad(handler, "Session not found in CLI store", 404)
+        try:
+            row = db.get_session(sid, actor_member_id=actor or None)
+        finally:
+            try:
+                db.close()
+            except Exception:
+                pass
+        if row is None:
+            return bad(handler, "Session not found in CLI store", 404)
+    except Exception:
+        return bad(handler, "Session not found in CLI store", 404)
 
     # Check if already imported — refresh messages from CLI store if new ones arrived
     existing = Session.load(sid)

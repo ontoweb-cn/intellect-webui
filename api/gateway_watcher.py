@@ -63,6 +63,8 @@ def _gateway_session_from_row(row: dict) -> dict:
         'raw_source': row.get('raw_source'),
         'session_source': row.get('session_source'),
         'source_label': row.get('source_label'),
+        'member_id': row.get('member_id'),
+        'team_id': row.get('team_id'),
     }
 
 
