@@ -11,9 +11,11 @@
 #   intellect-agent     — gateway API on port 8642 (CLI, Telegram, cron, tools)
 #   intellect-dashboard — monitoring dashboard on port 9009
 #   intellect-webui     — browser chat interface on port 8787
+#   falkordb            — temporal knowledge graph for the Graphiti memory plugin
+#                         (port 6380; only used when memory.provider=graphiti)
 #
-# All three share the same intellect-home volume so config, sessions,
-# skills, and memory are consistent across all surfaces.
+# All three intellect services share the same intellect-home volume so config,
+# sessions, skills, and memory are consistent across all surfaces.
 #
 # WHEN NOT TO USE THIS:
 #   - You hit "Permission denied" trying to share an existing ~/.intellect directory
@@ -40,6 +42,8 @@ services:
     command: gateway run
     ports:
       - "127.0.0.1:8642:8642"
+    depends_on:
+      - falkordb
     volumes:
       # Persist config, state, sessions, skills, memory across restarts
       - intellect-home:/home/intellect/.intellect
@@ -51,6 +55,14 @@ services:
       # Defaults to 1000 to match WANTED_UID/WANTED_GID in the webui service.
       - INTELLECT_UID=${UID:-1000}
       - INTELLECT_GID=${GID:-1000}
+      # Graphiti memory plugin — point at the falkordb service.  These
+      # are read by plugins/memory/graphiti/config.py only when
+      # memory.provider=graphiti in config.yaml; they're harmless when
+      # the plugin is inactive.  Override GRAPHITI_FALKORDB_PASSWORD via
+      # a .env file if your FalkorDB has auth enabled.
+      - GRAPHITI_FALKORDB_HOST=falkordb
+      - GRAPHITI_FALKORDB_PORT=6379
+      # - GRAPHITI_FALKORDB_PASSWORD=
       # Bind-mount permission handling for the agent — narrow set of overrides.
       # NOTE: The agent's INTELLECT_HOME_MODE applies to the INTELLECT_HOME *directory*
       # mode (default 0700) — NOT to credential files like the WebUI's variant.
@@ -66,6 +78,41 @@ services:
         limits:
           memory: 4G
           cpus: "2.0"
+    networks:
+      - intellect-net
+
+  falkordb:
+    # FalkorDB = Redis with the graph module loaded.  Used by the
+    # Graphiti memory plugin in intellect-agent.  Listens on 6379 inside
+    # the docker network; mapped to host port 6380 so it does NOT collide
+    # with a developer's local Redis on 6379.
+    #
+    # Multi-tenant isolation is per-graph (graph name = `member_{id}` /
+    # `team_{id}` / `project_{id}`); one falkordb instance hosts all of
+    # them safely.  See plugins/memory/graphiti/client.py.
+    #
+    # WHY NOT SHARE WITH AN APPLICATION REDIS:
+    #   FalkorDB IS a Redis instance with the graph module loaded.
+    #   Co-locating cache traffic and graph traffic puts both at risk
+    #   (LRU evicting graph data, deep traversals stalling the event
+    #   loop, joint backup coupling, etc.).  Keep graphiti on its own
+    #   Redis even when the rest of the stack moves to a shared one.
+    #   See docs/plans/graphiti-memory-plugin-gap-analysis.md §8.4.
+    image: falkordb/falkordb:latest
+    container_name: intellect-falkordb
+    ports:
+      # Map host 6380 → container 6379.  Skip publishing if you only need
+      # in-network access (the intellect-agent container reaches it as
+      # `falkordb:6379` regardless).
+      - "127.0.0.1:6380:6379"
+    volumes:
+      - falkordb-data:/data
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+          cpus: "1.0"
     networks:
       - intellect-net
 
@@ -166,3 +213,7 @@ volumes:
   #   The full procedure (and why) is documented in docs/docker.md.
   intellect-home:
   intellect-agent-src:
+  # FalkorDB graph data.  Survives `docker compose down`; remove
+  # explicitly with `docker volume rm <project>_falkordb-data` if you
+  # ever need to start fresh.
+  falkordb-data:
