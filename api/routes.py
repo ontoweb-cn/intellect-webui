@@ -28,7 +28,7 @@ from api.agent_sessions import (
     MESSAGING_SOURCES,
     is_cli_session_row,
     is_cli_session_row_visible,
-    read_session_lineage_report,
+    read_session_lineage_report_for_profile,
 )
 from api.compression_anchor import visible_messages_for_anchor
 from api.session_events import (
@@ -3228,8 +3228,6 @@ a.oauth-provider-btn{box-sizing:border-box}
     </div>
     <form id="register-form" autocomplete="off">
       <div id="register-local-hint" class="hint hidden">{{REGISTER_LOCAL_HINT}}</div>
-      <input type="text" id="register-member-id" placeholder="{{REGISTER_MEMBER_ID}}" autocomplete="username">
-      <div class="field-hint" id="register-member-id-hint"></div>
       <input type="text" id="register-display-name" placeholder="{{REGISTER_DISPLAY_NAME}}" autocomplete="nickname">
       <div class="field-hint" id="register-display-name-hint"></div>
       <input type="password" id="register-password" placeholder="{{REGISTER_PASSWORD}}" autocomplete="new-password">
@@ -4131,6 +4129,12 @@ def handle_get(handler, parsed) -> bool:
         if oauth_p_api.handle_get(handler, parsed):
             return True
 
+    if parsed.path.startswith("/api/storage/"):
+        from api import storage_api
+
+        if storage_api.handle_get(handler, parsed):
+            return True
+
     if (
         parsed.path.startswith("/api/members")
         or parsed.path.startswith("/api/teams")
@@ -4858,7 +4862,8 @@ def handle_get(handler, parsed) -> bool:
         sid = parse_qs(parsed.query).get("session_id", [""])[0]
         if not sid:
             return bad(handler, "session_id required", 400)
-        report = read_session_lineage_report(_active_state_db_path(), sid)
+        profile = parse_qs(parsed.query).get("profile", [None])[0] or None
+        report = read_session_lineage_report_for_profile(profile, sid)
         if not report.get("found"):
             return bad(handler, "Session not found", 404)
         return j(handler, report)
@@ -5605,6 +5610,14 @@ def handle_post(handler, parsed) -> bool:
         if diag:
             diag.finish()
         raise
+
+    if parsed.path.startswith("/api/storage/"):
+        from api import storage_api
+
+        if storage_api.handle_post(handler, parsed, body):
+            if diag:
+                diag.finish()
+            return True
 
     if parsed.path == "/api/session/recovery/repair-safe":
         from api.session_recovery import repair_safe_session_recovery
@@ -12245,22 +12258,10 @@ def _persist_handoff_summary_to_state_db(sid: str, message: dict) -> bool:
     This keeps summary cards available after hard-refresh for imported gateway
     sessions that are not in local session JSON yet.
     """
-    import os
+    from api.storage_bridge import get_session_db
 
-    try:
-        import sqlite3
-    except ImportError:
-        return False
-
-    try:
-        from api.profiles import get_active_intellect_home
-
-        intellect_home = Path(get_active_intellect_home()).expanduser().resolve()
-    except Exception:
-        intellect_home = Path(os.getenv("INTELLECT_HOME", str(Path.home() / ".intellect"))).expanduser().resolve()
-
-    db_path = intellect_home / "state.db"
-    if not db_path.exists():
+    db = get_session_db()
+    if db is None:
         return False
 
     ts = message.get("timestamp", time.time())
@@ -12269,40 +12270,45 @@ def _persist_handoff_summary_to_state_db(sid: str, message: dict) -> bool:
         content = json.dumps(content, ensure_ascii=False)
 
     marker_payload = _extract_handoff_summary_payload(message)
-    try:
-        with closing(sqlite3.connect(str(db_path))) as conn:
+    already_present = [False]
+
+    def _write(conn):
+        if marker_payload is not None:
             try:
-                if marker_payload is not None:
-                    cur = conn.execute(
-                        "SELECT content FROM messages WHERE session_id = ? AND role = 'tool' "
-                        "ORDER BY rowid DESC LIMIT 1",
-                        (sid,),
-                    )
-                    row = cur.fetchone()
-                    if row is not None and _is_matching_handoff_summary_content(row[0], marker_payload):
-                        return True
+                cur = conn.execute(
+                    "SELECT content FROM messages WHERE session_id = ? AND role = 'tool' "
+                    "ORDER BY rowid DESC LIMIT 1",
+                    (sid,),
+                )
+                row = cur.fetchone()
+                if row is not None and _is_matching_handoff_summary_content(row[0], marker_payload):
+                    already_present[0] = True
+                    return
             except Exception:
-                # If tail-read fails, continue with a best-effort write.
                 logger.debug("Unable to read tail handoff marker from state.db for %s", sid)
 
-            conn.execute(
-                "INSERT INTO messages (session_id, role, content, timestamp) "
-                "VALUES (?, 'tool', ?, ?)",
-                (sid, content, ts),
-            )
-            # Keep session row message_count/last-activity aligned with displayed
-            # transcript length. session rows are optional in some test DBs, so
-            # this update is best-effort.
-            conn.execute(
-                "UPDATE sessions SET message_count = COALESCE(message_count, 0) + 1 "
-                "WHERE id = ?",
-                (sid,),
-            )
-            conn.commit()
-        return True
+        conn.execute(
+            "INSERT INTO messages (session_id, role, content, timestamp) "
+            "VALUES (?, 'tool', ?, ?)",
+            (sid, content, ts),
+        )
+        conn.execute(
+            "UPDATE sessions SET message_count = COALESCE(message_count, 0) + 1 "
+            "WHERE id = ?",
+            (sid,),
+        )
+
+    try:
+        db._execute_write(_write)
+        return not already_present[0]
     except Exception as e:
         logger.warning("Failed to persist handoff summary marker in state.db for %s: %s", sid, e)
         return False
+    finally:
+        try:
+            db.close()
+        except Exception:
+            pass
 
 
 def _persist_handoff_summary(sid: str, summary: str, channel: str | None, rounds: int | None, fallback: bool = False) -> dict:

@@ -24,7 +24,14 @@ BOARD_COLUMNS = ["triage", "todo", "ready", "running", "blocked", "done"]
 _TASK_PREFIX = "/api/kanban/tasks/"
 
 
+def _repo(board=None):
+    from agent.storage.kanban_repository import KanbanRepository
+
+    return KanbanRepository(board=board)
+
+
 def _kb():
+    """Legacy import surface — prefer :func:`_repo`."""
     from intellect_cli import kanban_db as kb
 
     return kb
@@ -58,29 +65,26 @@ def _normalise_board_or_raise(raw):
     """Shared normalisation + existence check for board slugs."""
     if raw is None or (isinstance(raw, str) and raw.strip() == ""):
         return None
-    kb = _kb()
+    repo = _repo()
     try:
-        normed = kb._normalize_board_slug(raw)
+        normed = repo.normalize_board_slug(raw)
     except (ValueError, AttributeError) as exc:
         raise ValueError(f"invalid board slug: {raw!r}") from exc
     if not normed:
         return None
-    # Allow the default board even if it has not been materialised yet
-    # (kb.init_db will create it lazily). For non-default boards, require
-    # the directory exists or _conn would fail with a confusing OperationalError.
-    try:
-        default_slug = getattr(kb, "DEFAULT_BOARD", "default")
-    except Exception:
-        default_slug = "default"
-    if normed != default_slug and not kb.board_exists(normed):
+    default_slug = repo.default_board
+    if normed != default_slug and not repo.board_exists(normed):
         raise LookupError(f"board {normed!r} does not exist")
     return normed
 
 
+from contextlib import contextmanager
+
+
+@contextmanager
 def _conn(board=None):
-    kb = _kb()
-    kb.init_db(board=board)
-    return kb.connect(board=board)
+    with _repo(board).connection() as conn:
+        yield conn
 
 
 def _obj_dict(value):
@@ -93,26 +97,18 @@ def _obj_dict(value):
     return dict(getattr(value, "__dict__", {}))
 
 
-def _task_dict(task):
+def _task_dict(task, repo=None):
     data = _obj_dict(task)
     if not data:
         return data
     try:
-        age = _kb().task_age(task)
+        age = (repo or _repo()).task_age(task)
     except Exception:
         age = None
     data["age_seconds"] = age
     data["age"] = age
     data.setdefault("progress", None)
     return data
-
-
-def _latest_event_id(conn) -> int:
-    try:
-        row = conn.execute("SELECT COALESCE(MAX(id), 0) AS latest FROM task_events").fetchone()
-        return int(row["latest"] or 0)
-    except Exception:
-        return 0
 
 
 def _bool_query(parsed, name: str, default: bool = False) -> bool:
@@ -142,31 +138,8 @@ def _int_query(parsed, name: str, default=None, *, minimum=None, maximum=None):
     return value
 
 
-def _task_link_counts(conn, tasks):
-    counts = {task.id: {"parents": 0, "children": 0} for task in tasks}
-    try:
-        rows = conn.execute("SELECT parent_id, child_id FROM task_links").fetchall()
-    except Exception:
-        return counts
-    for row in rows:
-        counts.setdefault(row["parent_id"], {"parents": 0, "children": 0})["children"] += 1
-        counts.setdefault(row["child_id"], {"parents": 0, "children": 0})["parents"] += 1
-    return counts
-
-
-def _comment_counts(conn):
-    try:
-        rows = conn.execute(
-            "SELECT task_id, COUNT(*) AS n FROM task_comments GROUP BY task_id"
-        ).fetchall()
-    except Exception:
-        return {}
-    return {row["task_id"]: int(row["n"] or 0) for row in rows}
-
-
 def _board_payload(parsed):
     board = _resolve_board(parsed)
-    kb = _kb()
     tenant = _str_query(parsed, "tenant")
     assignee = _str_query(parsed, "assignee")
     include_archived = _bool_query(parsed, "include_archived", False)
@@ -182,19 +155,20 @@ def _board_payload(parsed):
             profile = "default"
         assignee = profile
 
-    with _conn(board=board) as conn:
-        latest_event_id = _latest_event_id(conn)
+    repo = _repo(board)
+    with repo.connection() as conn:
+        latest_event_id = repo.latest_event_id(conn)
         if since is not None and since >= latest_event_id:
             return {"changed": False, "latest_event_id": latest_event_id, "read_only": False}
 
-        tasks = kb.list_tasks(
+        tasks = repo.list_tasks(
             conn,
             tenant=tenant,
             assignee=assignee,
             include_archived=include_archived,
         )
-        link_counts = _task_link_counts(conn, tasks)
-        comment_counts = _comment_counts(conn)
+        link_counts = repo.link_counts(conn, tasks)
+        comment_counts = repo.comment_counts(conn)
 
         def row(task):
             data = _task_dict(task)
@@ -237,70 +211,9 @@ def _validate_status(status: str) -> str:
     return value
 
 
-def _set_status_direct(conn, task_id: str, new_status: str) -> bool:
-    """Direct status write for drag-drop moves not covered by structured verbs.
-
-    Used for ``todo <-> ready`` and ``running -> ready`` transitions. The
-    structured verbs (``complete_task``, ``block_task``, ``unblock_task``,
-    ``archive_task``, ``claim_task``) own their own state changes; this helper
-    handles the remainder while preserving the dispatcher's contract:
-
-    - When transitioning OFF ``running`` to anything other than the terminal
-      verbs, claim_lock / claim_expires / worker_pid are nulled so the
-      dispatcher doesn't see a phantom-running task. The active run (if any)
-      is closed with ``outcome='reclaimed'`` so attempt history isn't
-      orphaned.
-    - When transitioning INTO ``running``, claim fields are preserved (this
-      function is NOT used for entering 'running' — that goes through
-      ``kb.claim_task()`` and the bridge rejects raw 'running' status writes
-      with HTTP 400).
-
-    Mirrors the agent dashboard plugin's ``_set_status_direct``
-    (plugins/kanban/dashboard/plugin_api.py) so first-party clients see
-    identical behaviour from either surface.
-    """
-    kb = _kb()
-    with kb.write_txn(conn):
-        prev = conn.execute(
-            "SELECT status, current_run_id FROM tasks WHERE id = ?",
-            (task_id,),
-        ).fetchone()
-        if prev is None:
-            return False
-        was_running = prev["status"] == "running"
-        cur = conn.execute(
-            "UPDATE tasks SET status = ?, "
-            "  claim_lock = CASE WHEN ? = 'running' THEN claim_lock ELSE NULL END, "
-            "  claim_expires = CASE WHEN ? = 'running' THEN claim_expires ELSE NULL END, "
-            "  worker_pid = CASE WHEN ? = 'running' THEN worker_pid ELSE NULL END "
-            "WHERE id = ?",
-            (new_status, new_status, new_status, new_status, task_id),
-        )
-        if cur.rowcount != 1:
-            return False
-        run_id = None
-        if was_running and new_status != "running" and prev["current_run_id"]:
-            try:
-                run_id = kb._end_run(
-                    conn, task_id,
-                    outcome="reclaimed", status="reclaimed",
-                    summary=f"status changed to {new_status} (webui/direct)",
-                )
-            except Exception:
-                # _end_run is best-effort here; the status flip itself is
-                # what matters for sidebar rendering.
-                run_id = None
-        conn.execute(
-            "INSERT INTO task_events (task_id, run_id, kind, payload, created_at) "
-            "VALUES (?, ?, 'status', ?, ?)",
-            (task_id, run_id, json.dumps({"status": new_status, "source": "webui"}), int(time.time())),
-        )
-    if new_status in ("done", "ready") and hasattr(kb, "recompute_ready"):
-        try:
-            kb.recompute_ready(conn)
-        except Exception:
-            pass
-    return True
+def _set_status_direct(conn, task_id: str, new_status: str, repo=None) -> bool:
+    """Delegate to :meth:`KanbanRepository.transition_status_direct`."""
+    return (repo or _repo()).transition_status_direct(conn, task_id, new_status)
 
 
 def _create_task_payload(body: dict, *, board=None):
@@ -311,10 +224,10 @@ def _create_task_payload(body: dict, *, board=None):
         priority = int(body.get("priority") or 0)
     except (TypeError, ValueError):
         raise ValueError("priority must be an integer")
-    kb = _kb()
+    repo = _repo(board)
     requested_status = body.get("status")
-    with _conn(board=board) as conn:
-        task_id = kb.create_task(
+    with repo.connection() as conn:
+        task_id = repo.create_task(
             conn,
             title=title,
             body=body.get("body") or None,
@@ -331,13 +244,13 @@ def _create_task_payload(body: dict, *, board=None):
             skills=body.get("skills") or None,
         )
         if requested_status:
-            _patch_task(conn, task_id, {"status": requested_status})
-        return {"task": _task_dict(kb.get_task(conn, task_id)), "read_only": False}
+            _patch_task(conn, task_id, {"status": requested_status}, repo=repo)
+        return {"task": _task_dict(repo.get_task(conn, task_id), repo=repo), "read_only": False}
 
 
-def _patch_task(conn, task_id: str, body: dict):
-    kb = _kb()
-    task = kb.get_task(conn, task_id)
+def _patch_task(conn, task_id: str, body: dict, repo=None):
+    repo = repo or _repo()
+    task = repo.get_task(conn, task_id)
     if not task:
         raise LookupError("task not found")
 
@@ -366,24 +279,24 @@ def _patch_task(conn, task_id: str, body: dict):
     if updates:
         assignments = ", ".join(f"{field} = ?" for field in updates)
         conn.execute(f"UPDATE tasks SET {assignments} WHERE id = ?", [*updates.values(), task_id])
-        if hasattr(kb, "_append_event"):
-            kb._append_event(conn, task_id, "updated", {"fields": list(updates), "source": "webui"})
+        if hasattr(_kb(), "_append_event"):
+            _kb()._append_event(conn, task_id, "updated", {"fields": list(updates), "source": "webui"})
 
     if "assignee" in body:
-        if not kb.assign_task(conn, task_id, body.get("assignee") or None):
+        if not repo.assign_task(conn, task_id, body.get("assignee") or None):
             raise LookupError("task not found")
 
     if "status" not in body or body.get("status") in (None, ""):
         return
     status = _validate_status(body.get("status"))
     if status == "done":
-        if not kb.complete_task(conn, task_id, result=body.get("result"), summary=body.get("summary")):
+        if not repo.complete_task(conn, task_id, result=body.get("result"), summary=body.get("summary")):
             raise LookupError("task not found")
     elif status == "blocked":
-        if not kb.block_task(conn, task_id, reason=body.get("block_reason") or body.get("reason")):
+        if not repo.block_task(conn, task_id, reason=body.get("block_reason") or body.get("reason")):
             raise LookupError("task not found")
     elif status == "archived":
-        if not kb.archive_task(conn, task_id):
+        if not repo.archive_task(conn, task_id):
             raise LookupError("task not found")
     elif status == "running":
         # The 'running' state is owned by the kanban dispatcher / claim
@@ -403,21 +316,21 @@ def _patch_task(conn, task_id: str, body: dict):
         # drag-drop or click move (e.g. todo → ready, running → ready when
         # the user yanks a stuck worker back to the queue) and we use the
         # claim-aware direct status write.
-        current = kb.get_task(conn, task_id)
+        current = repo.get_task(conn, task_id)
         if not current:
             raise LookupError("task not found")
         if current.status == "blocked":
-            if not kb.unblock_task(conn, task_id):
+            if not repo.unblock_task(conn, task_id):
                 raise LookupError("task not found")
         else:
-            if not _set_status_direct(conn, task_id, "ready"):
+            if not _set_status_direct(conn, task_id, "ready", repo=repo):
                 raise LookupError("task not found")
     elif status in ("triage", "todo"):
         # Direct status write for drag-drop moves between non-running,
         # non-terminal columns. Uses the claim-aware helper that nulls out
         # claim_lock / claim_expires / worker_pid when leaving 'running'
         # and ends any active run with outcome='reclaimed'.
-        if not _set_status_direct(conn, task_id, status):
+        if not _set_status_direct(conn, task_id, status, repo=repo):
             raise LookupError("task not found")
     else:
         # _validate_status guarantees we never reach here, but be defensive.
@@ -428,10 +341,10 @@ def _patch_task_payload(task_id: str, body: dict, *, board=None):
     task_id = str(task_id or "").strip()
     if not task_id:
         raise ValueError("task_id is required")
-    kb = _kb()
-    with _conn(board=board) as conn:
-        _patch_task(conn, task_id, body)
-        return {"task": _task_dict(kb.get_task(conn, task_id)), "read_only": False}
+    repo = _repo(board)
+    with repo.connection() as conn:
+        _patch_task(conn, task_id, body, repo=repo)
+        return {"task": _task_dict(repo.get_task(conn, task_id), repo=repo), "read_only": False}
 
 
 def _comment_payload(task_id: str, body: dict, *, board=None):
@@ -441,11 +354,11 @@ def _comment_payload(task_id: str, body: dict, *, board=None):
         raise ValueError("task_id is required")
     if not comment_body:
         raise ValueError("body is required")
-    kb = _kb()
-    with _conn(board=board) as conn:
-        if not kb.get_task(conn, task_id):
+    repo = _repo(board)
+    with repo.connection() as conn:
+        if not repo.get_task(conn, task_id):
             raise LookupError("task not found")
-        comment_id = kb.add_comment(conn, task_id, body.get("author") or "webui", comment_body)
+        comment_id = repo.add_comment(conn, task_id, body.get("author") or "webui", comment_body)
         return {"ok": True, "comment_id": comment_id, "read_only": False}
 
 
@@ -454,38 +367,38 @@ def _link_tasks_payload(body: dict, *, unlink: bool = False, board=None):
     child_id = str(body.get("child_id") or "").strip()
     if not parent_id or not child_id:
         raise ValueError("parent_id and child_id are required")
-    kb = _kb()
-    with _conn(board=board) as conn:
-        if not kb.get_task(conn, parent_id):
+    repo = _repo(board)
+    with repo.connection() as conn:
+        if not repo.get_task(conn, parent_id):
             raise LookupError("parent task not found")
-        if not kb.get_task(conn, child_id):
+        if not repo.get_task(conn, child_id):
             raise LookupError("child task not found")
         if unlink:
-            changed = kb.unlink_tasks(conn, parent_id, child_id)
+            changed = repo.unlink_tasks(conn, parent_id, child_id)
             return {"ok": True, "changed": bool(changed), "parent_id": parent_id, "child_id": child_id, "read_only": False}
-        kb.link_tasks(conn, parent_id, child_id)
+        repo.link_tasks(conn, parent_id, child_id)
         return {"ok": True, "parent_id": parent_id, "child_id": child_id, "read_only": False}
 
-def _links_for(conn, task_id: str) -> dict:
-    kb = _kb()
+def _links_for(conn, task_id: str, repo=None) -> dict:
+    repo = repo or _repo()
     return {
-        "parents": kb.parent_ids(conn, task_id),
-        "children": kb.child_ids(conn, task_id),
+        "parents": repo.parent_ids(conn, task_id),
+        "children": repo.child_ids(conn, task_id),
     }
 
 
 def _task_detail_payload(task_id: str, *, board=None):
-    kb = _kb()
-    with _conn(board=board) as conn:
-        task = kb.get_task(conn, task_id)
+    repo = _repo(board)
+    with repo.connection() as conn:
+        task = repo.get_task(conn, task_id)
         if not task:
             return None
         return {
-            "task": _task_dict(task),
-            "comments": [_obj_dict(c) for c in kb.list_comments(conn, task_id)],
-            "events": [_obj_dict(e) for e in kb.list_events(conn, task_id)],
-            "links": _links_for(conn, task_id),
-            "runs": [_obj_dict(r) for r in kb.list_runs(conn, task_id)],
+            "task": _task_dict(task, repo=repo),
+            "comments": [_obj_dict(c) for c in repo.list_comments(conn, task_id)],
+            "events": [_obj_dict(e) for e in repo.list_events(conn, task_id)],
+            "links": _links_for(conn, task_id, repo=repo),
+            "runs": [_obj_dict(r) for r in repo.list_runs(conn, task_id)],
             "read_only": False,
         }
 
@@ -494,40 +407,21 @@ def _events_payload(parsed):
     board = _resolve_board(parsed)
     since = _int_query(parsed, "since", 0, minimum=0)
     limit = _int_query(parsed, "limit", 200, minimum=1, maximum=200)
-    with _conn(board=board) as conn:
-        rows = conn.execute(
-            "SELECT id, task_id, run_id, kind, payload, created_at "
-            "FROM task_events WHERE id > ? ORDER BY id ASC LIMIT ?",
-            (since, limit),
-        ).fetchall()
-        events = []
-        cursor = since
-        for row in rows:
-            try:
-                payload = json.loads(row["payload"]) if row["payload"] else None
-            except Exception:
-                payload = None
-            events.append({
-                "id": row["id"],
-                "task_id": row["task_id"],
-                "run_id": row["run_id"],
-                "kind": row["kind"],
-                "payload": payload,
-                "created_at": row["created_at"],
-            })
-            cursor = int(row["id"])
-        latest = _latest_event_id(conn)
+    repo = _repo(board)
+    with repo.connection() as conn:
+        cursor, events = repo.list_events_since(conn, since, limit=limit)
+        latest = repo.latest_event_id(conn)
         if not events:
             cursor = latest if since >= latest else since
         return {"events": events, "cursor": cursor, "latest_event_id": cursor, "read_only": False}
 
 
 def _config_payload(*, board=None):
-    kb = _kb()
+    repo = _repo(board)
     try:
-        with _conn(board=board) as conn:
+        with repo.connection() as conn:
             try:
-                assignees = list(kb.known_assignees(conn))
+                assignees = list(repo.known_assignees(conn))
             except Exception:
                 assignees = []
     except Exception:
@@ -551,28 +445,29 @@ def _config_payload(*, board=None):
 
 
 def _stats_payload(*, board=None):
-    kb = _kb()
-    with _conn(board=board) as conn:
-        if hasattr(kb, "board_stats"):
-            return kb.board_stats(conn)
-        rows = conn.execute(
-            "SELECT status, assignee, COUNT(*) AS n FROM tasks WHERE status != 'archived' GROUP BY status, assignee"
-        ).fetchall()
-        by_status = {}
-        by_assignee = {}
-        for row in rows:
-            n = int(row["n"] or 0)
-            by_status[row["status"]] = by_status.get(row["status"], 0) + n
-            assignee = row["assignee"] or "unassigned"
-            by_assignee[assignee] = by_assignee.get(assignee, 0) + n
-        return {"by_status": by_status, "by_assignee": by_assignee}
+    repo = _repo(board)
+    with repo.connection() as conn:
+        try:
+            return repo.board_stats(conn)
+        except Exception:
+            rows = conn.execute(
+                "SELECT status, assignee, COUNT(*) AS n FROM tasks WHERE status != 'archived' GROUP BY status, assignee"
+            ).fetchall()
+            by_status = {}
+            by_assignee = {}
+            for row in rows:
+                n = int(row["n"] or 0)
+                by_status[row["status"]] = by_status.get(row["status"], 0) + n
+                assignee = row["assignee"] or "unassigned"
+                by_assignee[assignee] = by_assignee.get(assignee, 0) + n
+            return {"by_status": by_status, "by_assignee": by_assignee}
 
 
 def _assignees_payload(*, board=None):
-    kb = _kb()
-    with _conn(board=board) as conn:
+    repo = _repo(board)
+    with repo.connection() as conn:
         try:
-            assignees = list(kb.known_assignees(conn))
+            assignees = list(repo.known_assignees(conn))
         except Exception:
             rows = conn.execute(
                 "SELECT DISTINCT assignee FROM tasks WHERE assignee IS NOT NULL AND assignee != '' ORDER BY assignee"
@@ -583,15 +478,13 @@ def _assignees_payload(*, board=None):
 
 def _task_log_payload(parsed, task_id: str):
     board = _resolve_board(parsed)
-    kb = _kb()
+    repo = _repo(board)
     tail = _int_query(parsed, "tail", None, minimum=1, maximum=2_000_000)
-    with _conn(board=board) as conn:
-        if not kb.get_task(conn, task_id):
+    with repo.connection() as conn:
+        if not repo.get_task(conn, task_id):
             return None
-    if not hasattr(kb, "read_worker_log"):
-        return {"task_id": task_id, "path": "", "exists": False, "size_bytes": 0, "content": "", "truncated": False}
-    content = kb.read_worker_log(task_id, tail_bytes=tail)
-    log_path = kb.worker_log_path(task_id) if hasattr(kb, "worker_log_path") else None
+    content = repo.read_worker_log(task_id, tail_bytes=tail)
+    log_path = repo.worker_log_path(task_id)
     try:
         size = log_path.stat().st_size if log_path and log_path.exists() else 0
     except OSError:
@@ -611,22 +504,22 @@ def _bulk_tasks_payload(body: dict, *, board=None):
     if not ids:
         raise ValueError("ids is required")
     results = []
-    kb = _kb()
-    with _conn(board=board) as conn:
+    repo = _repo(board)
+    with repo.connection() as conn:
         for task_id in ids:
             entry = {"id": task_id, "ok": True}
             try:
-                if not kb.get_task(conn, task_id):
+                if not repo.get_task(conn, task_id):
                     entry.update(ok=False, error="not found")
                     results.append(entry)
                     continue
                 if body.get("archive"):
-                    if not kb.archive_task(conn, task_id):
+                    if not repo.archive_task(conn, task_id):
                         entry.update(ok=False, error="archive refused")
                 elif body.get("status") is not None:
-                    _patch_task(conn, task_id, {"status": body.get("status")})
+                    _patch_task(conn, task_id, {"status": body.get("status")}, repo=repo)
                 if body.get("assignee") is not None:
-                    if not kb.assign_task(conn, task_id, body.get("assignee") or None):
+                    if not repo.assign_task(conn, task_id, body.get("assignee") or None):
                         entry.update(ok=False, error="assign refused")
                 if body.get("priority") is not None:
                     try:
@@ -635,8 +528,8 @@ def _bulk_tasks_payload(body: dict, *, board=None):
                         entry.update(ok=False, error="priority must be an integer")
                     else:
                         conn.execute("UPDATE tasks SET priority = ? WHERE id = ?", (priority, task_id))
-                        if hasattr(kb, "_append_event"):
-                            kb._append_event(conn, task_id, "reprioritized", {"priority": priority, "source": "webui"})
+                        if hasattr(_kb(), "_append_event"):
+                            _kb()._append_event(conn, task_id, "reprioritized", {"priority": priority, "source": "webui"})
             except Exception as exc:
                 entry.update(ok=False, error=str(exc))
             results.append(entry)
@@ -645,13 +538,15 @@ def _bulk_tasks_payload(body: dict, *, board=None):
 
 def _dispatch_payload(parsed):
     board = _resolve_board(parsed)
-    kb = _kb()
+    repo = _repo(board)
     dry_run = _bool_query(parsed, "dry_run", False)
     max_spawn = _int_query(parsed, "max", 8, minimum=1, maximum=100)
-    if not hasattr(kb, "dispatch_once"):
+    try:
+        _kb().dispatch_once
+    except AttributeError:
         raise ValueError("dispatcher is unavailable")
-    with _conn(board=board) as conn:
-        result = kb.dispatch_once(conn, dry_run=dry_run, max_spawn=max_spawn)
+    with repo.connection() as conn:
+        result = repo.dispatch_once(conn, dry_run=dry_run, max_spawn=max_spawn)
     if isinstance(result, dict):
         return result
     try:
@@ -661,26 +556,22 @@ def _dispatch_payload(parsed):
 
 
 def _task_action_payload(task_id: str, body: dict, action: str, *, board=None):
-    kb = _kb()
+    repo = _repo(board)
     task_id = str(task_id or "").strip()
     if not task_id:
         raise ValueError("task_id is required")
-    with _conn(board=board) as conn:
-        if not kb.get_task(conn, task_id):
+    with repo.connection() as conn:
+        if not repo.get_task(conn, task_id):
             raise LookupError("task not found")
         if action == "block":
-            ok = kb.block_task(conn, task_id, reason=body.get("reason") or body.get("block_reason"))
+            ok = repo.block_task(conn, task_id, reason=body.get("reason") or body.get("block_reason"))
         elif action == "unblock":
-            if hasattr(kb, "unblock_task"):
-                ok = kb.unblock_task(conn, task_id)
-            else:
-                _patch_task(conn, task_id, {"status": "ready"})
-                ok = True
+            ok = repo.unblock_task(conn, task_id)
         else:
             raise ValueError(f"invalid action: {action}")
         if not ok:
             raise RuntimeError(f"{action} refused")
-        return {"task": _task_dict(kb.get_task(conn, task_id)), "read_only": False}
+        return {"task": _task_dict(repo.get_task(conn, task_id), repo=repo), "read_only": False}
 
 
 # ---------------------------------------------------------------------------
@@ -705,31 +596,14 @@ def _board_meta_dict(meta):
 
 
 def _board_counts_for_slug(slug):
-    """Per-status task counts for a board, used to populate the board
-    switcher with a live "12 tasks" badge. Mirrors the agent dashboard's
-    ``_board_counts`` helper. Returns an empty dict for boards whose
-    sqlite file has not been materialized yet (freshly-created boards
-    with no tasks)."""
-    kb = _kb()
-    if not kb.board_exists(slug):
+    repo = _repo(slug)
+    if not repo.board_exists(slug):
         return {}
     try:
-        conn = kb.connect(board=slug)
+        with repo.connection() as conn:
+            return repo.status_counts(conn)
     except Exception:
         return {}
-    try:
-        rows = conn.execute(
-            "SELECT status, COUNT(*) AS n FROM tasks "
-            "WHERE status != 'archived' GROUP BY status"
-        ).fetchall()
-        return {row["status"]: int(row["n"] or 0) for row in rows}
-    except Exception:
-        return {}
-    finally:
-        try:
-            conn.close()
-        except Exception:
-            pass
 
 
 def _list_boards_payload(parsed):
@@ -738,22 +612,22 @@ def _list_boards_payload(parsed):
     Each entry includes per-status counts and an ``is_current`` flag so the
     UI can render the switcher in a single round-trip.
     """
-    kb = _kb()
+    repo = _repo()
     include_archived = _bool_query(parsed, "include_archived", False)
-    boards = kb.list_boards(include_archived=include_archived)
+    boards = repo.list_boards(include_archived=include_archived)
     try:
-        current = kb.get_current_board()
+        current = repo.get_current_board()
     except Exception:
         current = "default"
     visible_slugs = {(_board_meta_dict(meta).get("slug")) for meta in boards}
-    default_slug = getattr(kb, "DEFAULT_BOARD", "default")
+    default_slug = repo.default_board
     if current not in visible_slugs:
         # The on-disk active-board pointer can outlive an archived/deleted board
         # when another CLI/WebUI process removes it. Surface a valid current
         # board instead of letting the frontend pin every subsequent request to
         # a ghost slug and fail with an opaque 404.
         try:
-            kb.clear_current_board()
+            repo.clear_current_board()
         except Exception:
             pass
         current = default_slug
@@ -771,20 +645,14 @@ def _list_boards_payload(parsed):
 
 
 def _create_board_payload(body):
-    """POST /api/kanban/boards — create a new board.
-
-    Body fields: ``slug`` (required), ``name``, ``description``, ``icon``,
-    ``color``, ``switch`` (bool — set as active after creation, default false).
-    Idempotent on slug — repeating returns the existing board metadata.
-    """
-    kb = _kb()
+    repo = _repo()
     if not isinstance(body, dict):
         raise ValueError("body must be a JSON object")
     slug = str(body.get("slug") or "").strip()
     if not slug:
         raise ValueError("slug is required")
     try:
-        meta = kb.create_board(
+        meta = repo.create_board(
             slug,
             name=body.get("name") or None,
             description=body.get("description") or None,
@@ -795,37 +663,30 @@ def _create_board_payload(body):
         raise ValueError(str(exc)) from exc
     if body.get("switch"):
         try:
-            kb.set_current_board(meta["slug"])
+            repo.set_current_board(meta["slug"])
         except (ValueError, AttributeError) as exc:
             raise ValueError(str(exc)) from exc
     try:
-        current = kb.get_current_board()
+        current = repo.get_current_board()
     except Exception:
         current = "default"
     return {"board": _board_meta_dict(meta), "current": current, "read_only": False}
 
 
 def _update_board_payload(slug, body):
-    """PATCH /api/kanban/boards/<slug> — update a board's display metadata.
-
-    The slug itself is immutable (changing it would mean moving the on-disk
-    directory and re-pointing every saved active-board cookie). Only
-    ``name``, ``description``, ``icon``, ``color``, and ``archived`` are
-    mutable here; the slug travels in the URL path.
-    """
-    kb = _kb()
+    repo = _repo()
     if not isinstance(body, dict):
         raise ValueError("body must be a JSON object")
     try:
-        normed = kb._normalize_board_slug(slug)
+        normed = repo.normalize_board_slug(slug)
     except (ValueError, AttributeError) as exc:
         raise ValueError(f"invalid board slug: {slug!r}") from exc
-    if not normed or not kb.board_exists(normed):
+    if not normed or not repo.board_exists(normed):
         raise LookupError(f"board {slug!r} does not exist")
     archived = body.get("archived")
     if isinstance(archived, str):
         archived = archived.strip().lower() in {"1", "true", "yes", "on"}
-    meta = kb.write_board_metadata(
+    meta = repo.write_board_metadata(
         normed,
         name=body.get("name"),
         description=body.get("description"),
@@ -837,36 +698,22 @@ def _update_board_payload(slug, body):
 
 
 def _delete_board_payload(slug, parsed):
-    """DELETE /api/kanban/boards/<slug> — archive (default) or hard-delete.
-
-    ``?delete=1`` is required to actually remove on-disk artefacts; without
-    it the board is just marked archived in its metadata and remains
-    enumerable via ``?include_archived=1`` on /boards.
-    """
-    kb = _kb()
+    repo = _repo()
     hard_delete = _bool_query(parsed, "delete", False)
     try:
-        normed = kb._normalize_board_slug(slug)
+        normed = repo.normalize_board_slug(slug)
     except (ValueError, AttributeError) as exc:
         raise ValueError(f"invalid board slug: {slug!r}") from exc
-    if not normed or not kb.board_exists(normed):
+    if not normed or not repo.board_exists(normed):
         raise LookupError(f"board {slug!r} does not exist")
-    # Refuse to delete the default board — that would leave the system
-    # without a fallback active board on next CLI / dashboard call.
-    try:
-        default_slug = getattr(kb, "DEFAULT_BOARD", "default")
-    except Exception:
-        default_slug = "default"
+    default_slug = repo.default_board
     if normed == default_slug:
         raise ValueError("cannot remove the default board")
-    res = kb.remove_board(normed, archive=not hard_delete)
+    res = repo.remove_board(normed, archive=not hard_delete)
     try:
-        current = kb.get_current_board()
+        current = repo.get_current_board()
     except Exception:
         current = "default"
-    # If we just removed the active board, the library auto-falls-back to
-    # default on the next get_current_board() — surface that explicitly so
-    # the UI can re-fetch /board on the new active slug.
     return {
         "result": _board_meta_dict(res) if isinstance(res, dict) else res,
         "current": current,
@@ -875,22 +722,14 @@ def _delete_board_payload(slug, parsed):
 
 
 def _switch_board_payload(slug):
-    """POST /api/kanban/boards/<slug>/switch — set this board as active.
-
-    The active-board pointer is stored on disk under ``<root>/kanban/current``
-    and is shared by the CLI, gateway, dashboard, and WebUI — switching
-    here switches everywhere. The UI also keeps a localStorage hint so
-    that opening a fresh tab doesn't always have to round-trip to discover
-    the active slug, but the on-disk pointer is the source of truth.
-    """
-    kb = _kb()
+    repo = _repo()
     try:
-        normed = kb._normalize_board_slug(slug)
+        normed = repo.normalize_board_slug(slug)
     except (ValueError, AttributeError) as exc:
         raise ValueError(f"invalid board slug: {slug!r}") from exc
-    if not normed or not kb.board_exists(normed):
+    if not normed or not repo.board_exists(normed):
         raise LookupError(f"board {slug!r} does not exist")
-    kb.set_current_board(normed)
+    repo.set_current_board(normed)
     return {"current": normed, "read_only": False}
 
 
@@ -917,60 +756,16 @@ _KANBAN_SSE_BATCH_LIMIT = 200
 
 
 def _kanban_sse_fetch_new(board, cursor):
-    """Read events with id > cursor from the given board's task_events
-    table. Returns ``(new_cursor, events_list)``. Best-effort — returns
-    the input cursor and an empty list on any DB error so the SSE loop
-    self-heals on transient sqlite contention rather than dropping the
-    client."""
-    kb = _kb()
-    # Guard against a board that's been archived/removed mid-stream:
-    # kb.connect(board=<slug>) auto-materialises the directory + DB on
-    # first call, which would silently un-archive a board that was just
-    # removed. Skip the fetch when the board no longer exists.
+    repo = _repo(board)
     if board is not None:
-        try:
-            default_slug = getattr(kb, "DEFAULT_BOARD", "default")
-        except Exception:
-            default_slug = "default"
-        if board != default_slug and not kb.board_exists(board):
+        default_slug = repo.default_board
+        if board != default_slug and not repo.board_exists(board):
             return cursor, []
     try:
-        conn = kb.connect(board=board)
+        with repo.connection() as conn:
+            return repo.list_events_since(conn, int(cursor), limit=_KANBAN_SSE_BATCH_LIMIT)
     except Exception:
         return cursor, []
-    try:
-        rows = conn.execute(
-            "SELECT id, task_id, run_id, kind, payload, created_at "
-            "FROM task_events WHERE id > ? ORDER BY id ASC LIMIT ?",
-            (int(cursor), _KANBAN_SSE_BATCH_LIMIT),
-        ).fetchall()
-    except Exception:
-        return cursor, []
-    finally:
-        try:
-            conn.close()
-        except Exception:
-            pass
-    out = []
-    new_cursor = cursor
-    for r in rows:
-        payload = None
-        try:
-            raw = r["payload"]
-            if raw:
-                payload = json.loads(raw)
-        except Exception:
-            payload = None
-        out.append({
-            "id": int(r["id"]),
-            "task_id": r["task_id"],
-            "run_id": r["run_id"],
-            "kind": r["kind"],
-            "payload": payload,
-            "created_at": int(r["created_at"]) if r["created_at"] is not None else None,
-        })
-        new_cursor = int(r["id"])
-    return new_cursor, out
 
 
 def _handle_events_sse_stream(handler, parsed):

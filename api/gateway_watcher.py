@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 
 from api.config import HOME
-from api.agent_sessions import read_importable_agent_session_rows
+from api.agent_sessions import read_importable_agent_session_rows_for_profile
 
 logger = logging.getLogger(__name__)
 
@@ -37,40 +37,47 @@ def _snapshot_hash(sessions: list) -> str:
 # ── DB resolution (shared pattern with state_sync.py) ──────────────────────
 
 def _get_state_db_path() -> Path:
-    """Resolve state.db path for the active profile."""
+    """Resolve state.db path for the active profile (W1 storage bridge)."""
     try:
-        from api.profiles import get_active_intellect_home
-        intellect_home = Path(get_active_intellect_home()).expanduser().resolve()
+        from api.storage_bridge import resolve_state_db_path
+
+        return resolve_state_db_path()
     except Exception:
-        intellect_home = Path(os.getenv('INTELLECT_HOME', str(HOME / '.intellect'))).expanduser().resolve()
-    return intellect_home / 'state.db'
+        try:
+            from api.profiles import get_active_intellect_home
+            intellect_home = Path(get_active_intellect_home()).expanduser().resolve()
+        except Exception:
+            intellect_home = Path(os.getenv('INTELLECT_HOME', str(HOME / '.intellect'))).expanduser().resolve()
+        return intellect_home / 'state.db'
+
+
+def _gateway_session_from_row(row: dict) -> dict:
+    return {
+        'session_id': row['id'],
+        'title': row.get('title') or 'Agent Session',
+        'model': row.get('model') or None,
+        'message_count': row.get('message_count') or row.get('actual_message_count') or 0,
+        'created_at': row.get('started_at'),
+        'updated_at': row.get('last_activity') or row.get('started_at'),
+        'source': row.get('source') or 'cli',
+        'raw_source': row.get('raw_source'),
+        'session_source': row.get('session_source'),
+        'source_label': row.get('source_label'),
+    }
 
 
 def _get_agent_sessions_from_db() -> list:
-    """Read all non-webui sessions from state.db.
-    Returns list of session dicts, or empty list on any error.
-    """
-    db_path = _get_state_db_path()
-    if not db_path.exists():
-        return []
-
+    """Read importable agent sessions from the active storage backend (W6)."""
     try:
-        sessions = []
-        for row in read_importable_agent_session_rows(db_path, limit=200, log=logger):
-            sessions.append({
-                'session_id': row['id'],
-                'title': row['title'] or 'Agent Session',
-                'model': row['model'] or None,
-                'message_count': row['message_count'] or row['actual_message_count'] or 0,
-                'created_at': row['started_at'],
-                'updated_at': row['last_activity'] or row['started_at'],
-                'source': row['source'] or 'cli',
-                'raw_source': row.get('raw_source'),
-                'session_source': row.get('session_source'),
-                'source_label': row.get('source_label'),
-            })
-        return sessions
+        rows = read_importable_agent_session_rows_for_profile(
+            None,
+            limit=200,
+            log=logger,
+            exclude_sources=("cron", "webui"),
+        )
+        return [_gateway_session_from_row(row) for row in rows]
     except Exception:
+        logger.debug("gateway watcher session list failed", exc_info=True)
         return []
 
 

@@ -1,8 +1,11 @@
 """Shared helpers for reading Intellect Agent sessions from state.db."""
+from __future__ import annotations
+
 import logging
 import sqlite3
 from contextlib import closing
 from pathlib import Path
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -485,6 +488,70 @@ def read_importable_agent_session_rows(
         return projected[:max(0, int(limit))]
 
 
+def _map_rich_row_to_importable(row: dict) -> dict:
+    """Normalize :meth:`SessionDB.list_sessions_rich` rows for WebUI projection."""
+    mapped = dict(row)
+    mapped["last_activity"] = row.get("last_active") or row.get("started_at")
+    msg_count = row.get("message_count") or 0
+    mapped["actual_message_count"] = msg_count
+    mapped["actual_user_message_count"] = row.get("actual_user_message_count")
+    return mapped
+
+
+def read_importable_agent_session_rows_for_profile(
+    profile: str | None = None,
+    limit: int = 200,
+    log=None,
+    exclude_sources: tuple[str, ...] | None = ("cron", "webui"),
+) -> list[dict]:
+    """Like :func:`read_importable_agent_session_rows` but resolves storage per profile."""
+    try:
+        from api.storage_bridge import (
+            get_session_db,
+            resolve_storage_backend_name,
+            resolve_state_db_path,
+        )
+    except ImportError:
+        return []
+
+    db = get_session_db(profile)
+    if db is None:
+        return []
+
+    log = log or logger
+    try:
+        exclude = list(exclude_sources) if exclude_sources else None
+        if limit is not None:
+            result_limit = max(0, int(limit))
+            if result_limit == 0:
+                return []
+            candidate_limit = max(result_limit * 8, result_limit)
+        else:
+            result_limit = None
+            candidate_limit = 2000
+
+        rows = db.list_sessions_rich(
+            exclude_sources=exclude,
+            limit=candidate_limit,
+            order_by_last_active=True,
+            project_compression_tips=False,
+        )
+        mapped = [_map_rich_row_to_importable(r) for r in rows]
+        projected = _project_agent_session_rows(mapped)
+        projected = [_with_normalized_source(row) for row in projected]
+        projected = [row for row in projected if is_cli_session_row_visible(row)]
+        if result_limit is None:
+            return projected
+        return projected[:result_limit]
+    except Exception:
+        log.debug("PG importable session listing failed", exc_info=True)
+        return []
+    finally:
+        try:
+            db.close()
+        except Exception:
+            pass
+
 
 def _lineage_report_row(row: dict, role: str) -> dict:
     updated_at = row.get('ended_at') if row.get('ended_at') is not None else row.get('started_at')
@@ -516,114 +583,117 @@ def _empty_lineage_report(session_id: str, *, found: bool = False) -> dict:
     }
 
 
-def read_session_lineage_report(db_path: Path, session_id: str | None, max_hops: int = 20) -> dict:
-    """Return a bounded, read-only lifecycle report for a session lineage.
+def _lineage_report_row_dict(row) -> dict | None:
+    if row is None:
+        return None
+    if hasattr(row, "keys"):
+        return dict(row)
+    return {
+        "id": row[0],
+        "source": row[1] if len(row) > 1 else None,
+        "session_source": row[2] if len(row) > 2 else None,
+        "title": row[3] if len(row) > 3 else None,
+        "started_at": row[4] if len(row) > 4 else None,
+        "parent_session_id": row[5] if len(row) > 5 else None,
+        "ended_at": row[6] if len(row) > 6 else None,
+        "end_reason": row[7] if len(row) > 7 else None,
+    }
 
-    This helper intentionally reports only facts that can be derived from
-    ``state.db.sessions`` without mutating WebUI JSON, archiving rows, or
-    deleting historical segments. It mirrors the sidebar continuation rules so
-    a future UI/PR can explain which rows are hidden compression/cli-close
-    segments and which child-session branches remain distinct.
-    """
+
+def _read_session_lineage_report_with_conn(
+    conn,
+    session_id: str | None,
+    max_hops: int = 20,
+) -> dict:
     sid = str(session_id or '').strip()
     if not sid:
         return _empty_lineage_report('')
-    db_path = Path(db_path)
-    if not db_path.exists():
-        return _empty_lineage_report(sid)
 
     try:
-        with closing(sqlite3.connect(str(db_path))) as conn:
-            conn.row_factory = sqlite3.Row
-            cur = conn.cursor()
-            cur.execute("PRAGMA table_info(sessions)")
-            session_cols = {row[1] for row in cur.fetchall()}
-            required = {'id', 'parent_session_id', 'end_reason'}
-            if not required.issubset(session_cols):
-                return _empty_lineage_report(sid)
+        session_cols = _session_columns(conn)
+        required = {'id', 'parent_session_id', 'end_reason'}
+        if not required.issubset(session_cols):
+            return _empty_lineage_report(sid)
 
-            source_expr = _optional_col('source', session_cols)
-            session_source_expr = _optional_col('session_source', session_cols)
-            title_expr = _optional_col('title', session_cols)
-            started_expr = _optional_col('started_at', session_cols, '0')
-            ended_expr = _optional_col('ended_at', session_cols)
-            end_reason_expr = _optional_col('end_reason', session_cols)
-            parent_expr = _optional_col('parent_session_id', session_cols)
+        source_expr = _optional_col('source', session_cols)
+        session_source_expr = _optional_col('session_source', session_cols)
+        title_expr = _optional_col('title', session_cols)
+        started_expr = _optional_col('started_at', session_cols, '0')
+        ended_expr = _optional_col('ended_at', session_cols)
+        end_reason_expr = _optional_col('end_reason', session_cols)
+        parent_expr = _optional_col('parent_session_id', session_cols)
 
-            def fetch_one(row_id: str | None) -> dict | None:
-                if not row_id:
-                    return None
-                cur.execute(
-                    f"""
-                    SELECT s.id,
-                           {source_expr},
-                           {session_source_expr},
-                           {title_expr},
-                           {started_expr},
-                           {parent_expr},
-                           {ended_expr},
-                           {end_reason_expr}
-                    FROM sessions s
-                    WHERE s.id = ?
-                    """,
-                    (row_id,),
-                )
-                row = cur.fetchone()
-                return dict(row) if row else None
+        def fetch_one(row_id: str | None) -> dict | None:
+            if not row_id:
+                return None
+            cur = _conn_execute(
+                conn,
+                f"""
+                SELECT s.id,
+                       {source_expr},
+                       {session_source_expr},
+                       {title_expr},
+                       {started_expr},
+                       {parent_expr},
+                       {ended_expr},
+                       {end_reason_expr}
+                FROM sessions s
+                WHERE s.id = ?
+                """,
+                (row_id,),
+            )
+            return _lineage_report_row_dict(cur.fetchone())
 
-            target = fetch_one(sid)
-            if not target:
-                return _empty_lineage_report(sid)
+        target = fetch_one(sid)
+        if not target:
+            return _empty_lineage_report(sid)
 
-            segments = [target]
-            current = target
-            seen = {sid}
-            manual_review = False
-            for _hop in range(max(0, int(max_hops))):
-                parent_id = current.get('parent_session_id')
-                parent = fetch_one(parent_id)
-                if not parent or parent_id in seen:
-                    manual_review = bool(parent_id and parent_id in seen)
-                    break
-                if not _is_continuation_session(parent, current):
-                    break
-                segments.append(parent)
-                seen.add(parent_id)
-                current = parent
-            else:
-                manual_review = True
+        segments = [target]
+        current = target
+        seen = {sid}
+        manual_review = False
+        for _hop in range(max(0, int(max_hops))):
+            parent_id = current.get('parent_session_id')
+            parent = fetch_one(parent_id)
+            if not parent or parent_id in seen:
+                manual_review = bool(parent_id and parent_id in seen)
+                break
+            if not _is_continuation_session(parent, current):
+                break
+            segments.append(parent)
+            seen.add(parent_id)
+            current = parent
+        else:
+            manual_review = True
 
-            segment_ids = {row['id'] for row in segments}
-            child_rows: list[dict] = []
-            for parent in segments:
-                cur.execute(
-                    f"""
-                    SELECT s.id,
-                           {source_expr},
-                           {session_source_expr},
-                           {title_expr},
-                           {started_expr},
-                           {parent_expr},
-                           {ended_expr},
-                           {end_reason_expr}
-                    FROM sessions s
-                    WHERE s.parent_session_id = ?
-                    ORDER BY s.started_at DESC
-                    """,
-                    (parent['id'],),
-                )
-                for child_row in cur.fetchall():
-                    child = dict(child_row)
-                    if child['id'] in segment_ids:
-                        continue
-                    if _is_continuation_session(parent, child):
-                        # A continuation outside the selected path means the
-                        # lineage is branched or the caller selected an older
-                        # segment. Report manual review rather than proposing
-                        # destructive cleanup candidates.
-                        manual_review = True
-                        continue
-                    child_rows.append(child)
+        segment_ids = {row['id'] for row in segments}
+        child_rows: list[dict] = []
+        for parent in segments:
+            cur = _conn_execute(
+                conn,
+                f"""
+                SELECT s.id,
+                       {source_expr},
+                       {session_source_expr},
+                       {title_expr},
+                       {started_expr},
+                       {parent_expr},
+                       {ended_expr},
+                       {end_reason_expr}
+                FROM sessions s
+                WHERE s.parent_session_id = ?
+                ORDER BY s.started_at DESC
+                """,
+                (parent['id'],),
+            )
+            for child_row in cur.fetchall():
+                child = _lineage_report_row_dict(child_row)
+                if not child or child['id'] in segment_ids:
+                    continue
+                if _is_continuation_session(parent, child):
+                    manual_review = True
+                    continue
+                child_rows.append(child)
     except Exception:
         return _empty_lineage_report(sid)
 
@@ -646,7 +716,64 @@ def read_session_lineage_report(db_path: Path, session_id: str | None, max_hops:
     }
 
 
-def read_session_lineage_metadata(db_path: Path, session_ids: list[str] | set[str]) -> dict[str, dict]:
+def read_session_lineage_report(db_path: Path, session_id: str | None, max_hops: int = 20) -> dict:
+    """Return a bounded, read-only lifecycle report for a session lineage.
+
+    This helper intentionally reports only facts that can be derived from
+    ``state.db.sessions`` without mutating WebUI JSON, archiving rows, or
+    deleting historical segments. It mirrors the sidebar continuation rules so
+    a future UI/PR can explain which rows are hidden compression/cli-close
+    segments and which child-session branches remain distinct.
+    """
+    sid = str(session_id or '').strip()
+    if not sid:
+        return _empty_lineage_report('')
+    db_path = Path(db_path)
+    if not db_path.exists():
+        return _empty_lineage_report(sid)
+
+    try:
+        with closing(sqlite3.connect(str(db_path))) as conn:
+            conn.row_factory = sqlite3.Row
+            return _read_session_lineage_report_with_conn(conn, sid, max_hops)
+    except Exception:
+        return _empty_lineage_report(sid)
+
+
+def read_session_lineage_report_for_profile(
+    profile: str | None,
+    session_id: str | None,
+    max_hops: int = 20,
+) -> dict:
+    """Profile-aware lineage report via :func:`api.storage_bridge.get_session_db`."""
+    sid = str(session_id or '').strip()
+    try:
+        from api.storage_bridge import get_session_db
+    except ImportError:
+        return _empty_lineage_report(sid)
+    db = get_session_db(profile)
+    if db is None:
+        return _empty_lineage_report(sid)
+    try:
+        conn = getattr(db, "_conn", None)
+        if conn is None:
+            return _empty_lineage_report(sid)
+        return _read_session_lineage_report_with_conn(conn, sid, max_hops)
+    except Exception:
+        return _empty_lineage_report(sid)
+    finally:
+        try:
+            db.close()
+        except Exception:
+            pass
+
+
+def read_session_lineage_metadata(
+    db_path: Path | Any,
+    session_ids: list[str] | set[str],
+    *,
+    _conn=None,
+) -> dict[str, dict]:
     """Return compression-lineage metadata for known WebUI sidebar sessions.
 
     WebUI sessions are persisted as JSON files, but Intellect Agent also mirrors
@@ -658,65 +785,88 @@ def read_session_lineage_metadata(db_path: Path, session_ids: list[str] | set[st
     Missing DBs, old schemas, or incomplete rows degrade to an empty mapping.
     """
     wanted = {str(sid) for sid in (session_ids or []) if sid}
+    if not wanted:
+        return {}
+
+    if _conn is not None:
+        return _read_session_lineage_metadata_with_conn(_conn, wanted)
+
     db_path = Path(db_path)
-    if not wanted or not db_path.exists():
+    if not db_path.exists():
         return {}
 
     try:
         with closing(sqlite3.connect(str(db_path))) as conn:
             conn.row_factory = sqlite3.Row
-            cur = conn.cursor()
-            cur.execute("PRAGMA table_info(sessions)")
-            session_cols = {row[1] for row in cur.fetchall()}
-            if 'parent_session_id' not in session_cols or 'end_reason' not in session_cols:
-                return {}
-            session_source_expr = _optional_col('session_source', session_cols)
-            # Scoped fetch via PRIMARY KEY + idx_sessions_parent rather than a
-            # full table scan. The sessions table grows unbounded over time
-            # (1000+ rows is normal, 10000+ for power users), and this function
-            # runs on every sidebar refresh — a full SELECT was ~50x slower
-            # than the indexed lookup at 1000 rows and scales linearly.
-            #
-            # Fetch the wanted ids first, then chase parent_session_id chains
-            # in batches until no new ids appear. Each batch hits PRIMARY KEY
-            # so it's effectively O(N) lookups.
-            #
-            # IN-clause is chunked to 500 to stay under SQLITE_MAX_VARIABLE_NUMBER
-            # on older sqlite (Python 3.9 ships sqlite 3.31 which defaults to 999;
-            # newer Python ships sqlite 3.32+ at 32766). On a power user with
-            # 2000+ sessions in the sidebar, an unchunked first hop would raise
-            # `OperationalError: too many SQL variables`, get swallowed by the
-            # except below, and silently disable lineage collapse forever.
-            # (Opus pre-release review of v0.50.251, SHOULD-FIX 2.)
-            IN_CHUNK = 500
-            rows: dict[str, dict] = {}
-            to_fetch = set(wanted)
-            # Cap walk depth to bound worst-case query count. Real lineage
-            # chains seen in production are <10 segments; anything longer is
-            # almost certainly pathological data and not worth chasing.
-            for _hop in range(20):
-                if not to_fetch:
-                    break
-                fetch_list = list(to_fetch)
-                to_fetch = set()
-                for i in range(0, len(fetch_list), IN_CHUNK):
-                    chunk = fetch_list[i:i + IN_CHUNK]
-                    placeholders = ','.join('?' * len(chunk))
-                    cur.execute(
-                        f"""
-                        SELECT s.id, s.source, {session_source_expr}, s.title, s.started_at, s.parent_session_id, s.ended_at, s.end_reason
-                        FROM sessions s
-                        WHERE s.id IN ({placeholders})
-                        """,
-                        chunk,
-                    )
-                    for row in cur.fetchall():
-                        rows[row['id']] = dict(row)
-                # Queue up parents we haven't fetched yet.
-                for sid in fetch_list:
-                    parent_id = rows.get(sid, {}).get('parent_session_id')
-                    if parent_id and parent_id not in rows and parent_id not in to_fetch:
-                        to_fetch.add(parent_id)
+            return _read_session_lineage_metadata_with_conn(conn, wanted)
+    except Exception:
+        return {}
+
+
+def _conn_execute(conn, sql: str, params: tuple = ()):
+    """Run SQL on sqlite3, PG adapter, or test tracking connections."""
+    cur = conn.cursor()
+    cur.execute(sql, params)
+    return cur
+
+
+def _session_columns(conn) -> set[str]:
+    rows = _conn_execute(conn, "PRAGMA table_info(sessions)").fetchall()
+    out: set[str] = set()
+    for row in rows:
+        if hasattr(row, "keys"):
+            out.add(row["name"])
+        else:
+            out.add(row[1])
+    return out
+
+
+def _read_session_lineage_metadata_with_conn(conn, wanted: set[str]) -> dict[str, dict]:
+    rows: dict[str, dict] = {}
+    try:
+        session_cols = _session_columns(conn)
+        if 'parent_session_id' not in session_cols or 'end_reason' not in session_cols:
+            return {}
+        session_source_expr = _optional_col('session_source', session_cols)
+        # Scoped fetch via PRIMARY KEY + idx_sessions_parent rather than a
+        # full table scan. IN-clause is chunked to 500 for SQLITE_MAX_VARIABLE_NUMBER.
+        IN_CHUNK = 500
+        to_fetch = set(wanted)
+        for _hop in range(20):
+            if not to_fetch:
+                break
+            fetch_list = list(to_fetch)
+            to_fetch = set()
+            for i in range(0, len(fetch_list), IN_CHUNK):
+                chunk = fetch_list[i:i + IN_CHUNK]
+                placeholders = ','.join('?' * len(chunk))
+                result = _conn_execute(
+                    conn,
+                    f"""
+                    SELECT s.id, s.source, {session_source_expr}, s.title, s.started_at, s.parent_session_id, s.ended_at, s.end_reason
+                    FROM sessions s
+                    WHERE s.id IN ({placeholders})
+                    """,
+                    tuple(chunk),
+                )
+                for row in result.fetchall():
+                    if hasattr(row, "keys"):
+                        item = dict(row)
+                    else:
+                        item = {
+                            "id": row[0],
+                            "source": row[1],
+                            "title": row[3] if len(row) > 3 else None,
+                            "started_at": row[4] if len(row) > 4 else None,
+                            "parent_session_id": row[5] if len(row) > 5 else None,
+                            "ended_at": row[6] if len(row) > 6 else None,
+                            "end_reason": row[7] if len(row) > 7 else None,
+                        }
+                    rows[item["id"]] = item
+            for sid in fetch_list:
+                parent_id = rows.get(sid, {}).get('parent_session_id')
+                if parent_id and parent_id not in rows and parent_id not in to_fetch:
+                    to_fetch.add(parent_id)
     except Exception:
         return {}
 
@@ -771,3 +921,29 @@ def read_session_lineage_metadata(db_path: Path, session_ids: list[str] | set[st
             entry['_compression_segment_count'] = segment_count
 
     return metadata
+
+
+def read_session_lineage_metadata_for_profile(
+    profile: str | None,
+    session_ids: list[str] | set[str],
+) -> dict[str, dict]:
+    """Profile-aware lineage metadata via :func:`api.storage_bridge.get_session_db`."""
+    try:
+        from api.storage_bridge import get_session_db
+    except ImportError:
+        return {}
+    db = get_session_db(profile)
+    if db is None:
+        return {}
+    try:
+        conn = getattr(db, "_conn", None)
+        if conn is None:
+            return {}
+        return read_session_lineage_metadata(Path("."), session_ids, _conn=conn)
+    except Exception:
+        return {}
+    finally:
+        try:
+            db.close()
+        except Exception:
+            pass

@@ -14,8 +14,6 @@ Session object already accumulates totals across turns. This avoids
 any double-counting risk.
 """
 import logging
-import os
-from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
@@ -24,37 +22,12 @@ def _get_state_db(profile: str = None):
     """Get a SessionDB instance for the active or named profile's state.db.
 
     When *profile* is set, resolves that profile's home directly (fixes #2762
-    TLS mismatch in streaming worker threads).
+    TLS mismatch in streaming worker threads). Uses :mod:`api.storage_bridge`
+    (W1) so the path matches agent ``storage.*`` config.
     """
-    try:
-        from intellect_state import SessionDB
-    except ImportError:
-        return None
+    from api.storage_bridge import get_session_db
 
-    try:
-        if profile:
-            from api.profiles import _resolve_profile_home_for_name
-
-            intellect_home = Path(
-                _resolve_profile_home_for_name(profile)
-            ).expanduser().resolve()
-        else:
-            from api.profiles import get_active_intellect_home
-
-            intellect_home = Path(get_active_intellect_home()).expanduser().resolve()
-    except Exception:
-        logger.debug("Failed to resolve intellect home, using default")
-        intellect_home = Path(os.getenv('INTELLECT_HOME', str(Path.home() / '.intellect')))
-
-    db_path = intellect_home / 'state.db'
-    if not db_path.exists():
-        return None
-
-    try:
-        return SessionDB(db_path)
-    except Exception:
-        logger.debug("Failed to open state.db")
-        return None
+    return get_session_db(profile=profile)
 
 
 def sync_session_start(

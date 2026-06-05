@@ -162,12 +162,86 @@ sessions, memories, profiles, cron, logs, checkpoints, backups
 
 ---
 
+## PostgreSQL storage migration
+
+**Symptom.** `intellect db migrate-sqlite-to-pg` fails with `ImportError` / missing `sqlalchemy`, or `pip install 'intellect-agent[db-postgresql]'` returns `No matching distribution found`.
+
+**Why.** PostgreSQL support is an optional extra defined in the **intellect-agent source tree** (`pyproject.toml` → `[project.optional-dependencies] db-postgresql`). **`intellect-agent` is not published to PyPI** in this release train, so pip cannot resolve the package name from the internet.
+
+### Install PG dependencies
+
+From your intellect-agent checkout (use the **same Python/venv** that runs `intellect`):
+
+```bash
+cd /path/to/intellect-agent
+uv pip install -e ".[db-postgresql]"
+```
+
+If editable install is slow or fails on dependency resolution, install the four packages directly:
+
+```bash
+uv pip install \
+  'sqlalchemy[asyncio]>=2.0.43,<3' \
+  'psycopg2-binary>=2.9.11,<3' \
+  'asyncpg>=0.31.0,<0.32' \
+  'alembic>=1.16.4,<2'
+```
+
+Verify:
+
+```bash
+python -c "import sqlalchemy, psycopg2; print('ok')"
+```
+
+### Migrate SQLite → PostgreSQL
+
+1. Set DSN in `~/.intellect/config.yaml` under `storage.postgresql.dsn` or in `~/.intellect/.env` as `INTELLECT_PG_DSN`.
+2. Dry-run: `intellect db migrate-sqlite-to-pg --dry-run`
+3. Apply: `intellect db migrate-sqlite-to-pg --apply-config`
+4. Check: `intellect doctor --storage`
+5. Restart WebUI; open the sidebar and confirm agent/CLI sessions list and message load.
+
+The apply step keeps a backup at `~/.intellect/state.db.pre-pg-migrate.<timestamp>` and sets `storage.backend: postgresql`. The old `state.db` file may remain on disk until you delete it manually.
+
+### Rollback
+
+1. Restore `storage.backend: sqlite` in `config.yaml`.
+2. Replace `state.db` from the `.pre-pg-migrate.*` backup if needed.
+3. Restart WebUI and gateway.
+
+### Kanban unified storage (T1)
+
+When `kanban.storage` is `unified`, kanban tables live in the same database as sessions (`state.db` or PostgreSQL). Migrate from legacy `~/.intellect/kanban.db`:
+
+```bash
+intellect db migrate-kanban --dry-run
+intellect db migrate-kanban --apply-config
+```
+
+**Limits (2026-06-05):** default board only; extra boards under `kanban/boards/<slug>/` must stay on `kanban.storage: legacy` until multi-board unified support ships. After `--apply-config`, `kanban.storage: unified` is written to `config.yaml`.
+
+### Profile backup (T6)
+
+```bash
+intellect db backup
+intellect db backup-inspect ~/.intellect/backups/intellect-backup-<timestamp>.tar.gz
+```
+
+Creates a gzip tarball under `~/.intellect/backups/` with `manifest.json`, `config.yaml`, WebUI `webui/sessions/*.json`, and either `state.pg.dump` (when `pg_dump` is available) or `postgresql.note.txt` plus manual dump instructions.
+
+### When to file a bug
+
+If PG deps are installed, `doctor --storage` passes, but WebUI sidebar shows no agent sessions while `intellect` CLI sessions exist in PG — capture `intellect doctor --storage` output, `storage.backend` from config, and WebUI server logs.
+
+---
+
 ## Other troubleshooting
 
 This document grows over time. If a recurring failure mode isn't covered here yet, add it via PR. The format for each entry: **Symptom → Why → Diagnostic commands → Fix → When to file a bug**.
 
 Related references:
 
+- [`docs/plans/README.md`](plans/README.md) — cross-repo storage milestones (W1–W6, R2/R3).
 - [`docs/supervisor.md`](supervisor.md) — process-supervisor setup (launchd, systemd, supervisord, runit/s6) including the bootstrap supervisor-foreground flag.
 - [`docs/docker.md`](docker.md) — Docker compose setup, common failure modes, bind-mount migration.
 - [`docs/wsl-autostart.md`](wsl-autostart.md) — WSL2 auto-start at login on Windows.

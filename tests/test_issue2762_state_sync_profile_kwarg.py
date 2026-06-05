@@ -40,15 +40,18 @@ if str(_REPO_ROOT) not in sys.path:
 @pytest.fixture()
 def two_profile_homes(tmp_path, monkeypatch):
     """Stand up two minimal profile homes with state.db initialized via
-    ``hermes_state.SessionDB`` itself (so the schema matches what the
+    ``intellect_state.SessionDB`` itself (so the schema matches what the
     production code expects — `sync_session_usage` does a raw-SQL
     UPDATE of `message_count`, which hand-rolled schemas could miss).
     Per Copilot review on PR #2827.
     """
     # Skip the fixture cleanly if the production package isn't importable
     # in this env — same gate the tests below use.
-    pytest.importorskip("hermes_state")
-    from hermes_state import SessionDB
+    try:
+        from intellect_state import SessionDB
+    except ImportError:
+        pytest.importorskip("hermes_state")
+        from hermes_state import SessionDB
 
     hiyuki_home = tmp_path / 'hiyuki'
     maiko_home = tmp_path / 'maiko'
@@ -171,9 +174,12 @@ def test_get_state_db_honors_explicit_profile_kwarg(two_profile_homes):
     # Some installs ship without the hermes_state package; the function
     # returns None gracefully and there's nothing to assert.
     try:
-        import hermes_state  # noqa: F401
+        import intellect_state  # noqa: F401
     except ImportError:
-        pytest.skip("hermes_state package not available in this test env")
+        try:
+            import hermes_state  # noqa: F401
+        except ImportError:
+            pytest.skip("intellect_state package not available in this test env")
 
     db = _get_state_db(profile='maiko')
     if db is None:
@@ -198,9 +204,12 @@ def test_sync_session_usage_writes_only_to_named_profile(two_profile_homes):
     the streaming worker thread post-#2762. The write must land in maiko's
     state.db only, regardless of what the global active profile is."""
     try:
-        import hermes_state  # noqa: F401
+        import intellect_state  # noqa: F401
     except ImportError:
-        pytest.skip("hermes_state package not available in this test env")
+        try:
+            import hermes_state  # noqa: F401
+        except ImportError:
+            pytest.skip("intellect_state package not available in this test env")
 
     from api.state_sync import sync_session_usage
 
@@ -229,9 +238,12 @@ def test_sync_session_usage_without_profile_kwarg_uses_active(two_profile_homes)
     pre-#2762 call shape), the function falls back to the active profile
     (here: hiyuki). Existing callers should not regress."""
     try:
-        import hermes_state  # noqa: F401
+        import intellect_state  # noqa: F401
     except ImportError:
-        pytest.skip("hermes_state package not available in this test env")
+        try:
+            import hermes_state  # noqa: F401
+        except ImportError:
+            pytest.skip("intellect_state package not available in this test env")
 
     from api.state_sync import sync_session_usage
 
@@ -357,9 +369,12 @@ def test_unknown_explicit_profile_returns_none_not_falls_back(two_profile_homes)
     here exercises the failure path.
     """
     try:
-        import hermes_state  # noqa: F401
+        import intellect_state  # noqa: F401
     except ImportError:
-        pytest.skip("hermes_state package not available in this test env")
+        try:
+            import hermes_state  # noqa: F401
+        except ImportError:
+            pytest.skip("intellect_state package not available in this test env")
 
     from api.state_sync import sync_session_usage
 
@@ -418,9 +433,12 @@ def test_invalid_profile_name_refused_not_falls_back(two_profile_homes, bad_name
     is itself a bug at the caller, not "I want the default."
     """
     try:
-        import hermes_state  # noqa: F401
+        import intellect_state  # noqa: F401
     except ImportError:
-        pytest.skip("hermes_state package not available in this test env")
+        try:
+            import hermes_state  # noqa: F401
+        except ImportError:
+            pytest.skip("intellect_state package not available in this test env")
 
     from api.state_sync import sync_session_usage
 

@@ -236,7 +236,12 @@ def test_lineage_report_endpoint_is_read_only_and_uses_active_state_db(tmp_path)
 
         handler = SimpleNamespace()
         parsed = urlparse("/api/session/lineage/report?session_id=lineage_report_tip")
-        with patch.object(routes, "_active_state_db_path", return_value=tmp_path / "state.db"), patch.object(routes, "j", side_effect=fake_j):
+        def _session_db(_profile=None):
+            from intellect_state import SessionDB
+
+            return SessionDB(db_path=tmp_path / "state.db")
+
+        with patch("api.storage_bridge.get_session_db", side_effect=_session_db), patch.object(routes, "j", side_effect=fake_j):
             routes.handle_get(handler, parsed)
 
         assert captured["status"] == 200
@@ -259,7 +264,12 @@ def test_lineage_report_endpoint_returns_404_for_unknown_session(tmp_path):
 
     handler = SimpleNamespace()
     parsed = urlparse("/api/session/lineage/report?session_id=missing_lineage_report_session")
-    with patch.object(routes, "_active_state_db_path", return_value=tmp_path / "state.db"), patch.object(routes, "bad", side_effect=fake_bad):
+    def _session_db(_profile=None):
+        from intellect_state import SessionDB
+
+        return SessionDB(db_path=tmp_path / "state.db")
+
+    with patch("api.storage_bridge.get_session_db", side_effect=_session_db), patch.object(routes, "bad", side_effect=fake_bad):
         routes.handle_get(handler, parsed)
 
     assert captured == {"status": 404, "message": "Session not found"}

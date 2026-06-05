@@ -23,8 +23,8 @@ from api.workspace import get_last_workspace
 from api.usage import prompt_cache_hit_percent
 from api.agent_sessions import (
     _is_continuation_session,
-    read_importable_agent_session_rows,
-    read_session_lineage_metadata,
+    read_importable_agent_session_rows_for_profile,
+    read_session_lineage_metadata_for_profile,
 )
 
 logger = logging.getLogger(__name__)
@@ -2213,13 +2213,122 @@ def _strip_sidebar_internal_flags(sessions: list[dict]) -> None:
 
 
 def _active_state_db_path() -> Path:
-    """Return state.db for the active Intellect profile, degrading to INTELLECT_HOME."""
+    """Return canonical state storage path for the active profile (SQLite file or PG label)."""
     try:
-        from api.profiles import get_active_intellect_home
-        intellect_home = Path(get_active_intellect_home()).expanduser().resolve()
+        from api.storage_bridge import resolve_state_db_path
+
+        return resolve_state_db_path()
     except Exception:
-        intellect_home = Path(os.getenv('INTELLECT_HOME', str(HOME / '.intellect'))).expanduser().resolve()
-    return intellect_home / 'state.db'
+        try:
+            from api.profiles import get_active_intellect_home
+            intellect_home = Path(get_active_intellect_home()).expanduser().resolve()
+        except Exception:
+            intellect_home = Path(os.getenv('INTELLECT_HOME', str(HOME / '.intellect'))).expanduser().resolve()
+        return intellect_home / 'state.db'
+
+
+def _resolve_state_db_profile(profile) -> str | None:
+    if isinstance(profile, str) and profile:
+        return profile
+    try:
+        from api.profiles import get_active_profile_name
+
+        return get_active_profile_name()
+    except Exception:
+        return None
+
+
+def _state_messages_via_session_db(
+    sid,
+    *,
+    profile=None,
+    member_id: str | None = None,
+    stitch_continuations: bool = False,
+) -> list:
+    """Load messages through :func:`api.storage_bridge.get_session_db` (SQLite or PG)."""
+    try:
+        from api.storage_bridge import get_session_db
+    except ImportError:
+        return []
+
+    prof = _resolve_state_db_profile(profile)
+    db = get_session_db(prof)
+    if db is None:
+        return []
+
+    try:
+        session = db.get_session(str(sid), actor_member_id=member_id)
+        if session is None:
+            return []
+        if member_id:
+            owner = str(session.get("member_id") or "").strip() or None
+            if owner is not None and owner != member_id:
+                return []
+
+        session_chain = [str(sid)]
+        if stitch_continuations:
+            rows_by_id = {str(sid): session}
+            current_id = str(sid)
+            seen = {current_id}
+            for _ in range(20):
+                current = rows_by_id.get(current_id)
+                parent_id = current.get("parent_session_id") if current else None
+                if not parent_id or parent_id in seen:
+                    break
+                parent = db.get_session(parent_id)
+                if not parent:
+                    break
+                parent_dict = dict(parent)
+                rows_by_id[parent_id] = parent_dict
+                if not _is_continuation_session(parent_dict, current):
+                    break
+                session_chain.insert(0, parent_id)
+                current_id = parent_id
+                seen.add(current_id)
+
+        optional = {
+            "tool_call_id",
+            "tool_calls",
+            "tool_name",
+            "reasoning",
+            "reasoning_details",
+            "codex_reasoning_items",
+            "reasoning_content",
+            "codex_message_items",
+        }
+        json_cols = {
+            "tool_calls",
+            "reasoning_details",
+            "codex_reasoning_items",
+            "codex_message_items",
+        }
+        msgs = []
+        for chain_sid in session_chain:
+            for row in db.get_messages(chain_sid):
+                msg = {
+                    "role": row.get("role"),
+                    "content": row.get("content"),
+                    "timestamp": row.get("timestamp"),
+                }
+                for col in optional:
+                    value = row.get(col)
+                    if value in (None, ""):
+                        continue
+                    if col in json_cols:
+                        value = _json_loads_if_string(value)
+                    msg[col] = value
+                if msg.get("role") == "tool" and msg.get("tool_name") and not msg.get("name"):
+                    msg["name"] = msg["tool_name"]
+                msgs.append(msg)
+        return msgs
+    except Exception:
+        logger.debug("PG state.db message read failed", exc_info=True)
+        return []
+    finally:
+        try:
+            db.close()
+        except Exception:
+            pass
 
 
 def _sidebar_title_is_generic_webui(title: str | None) -> bool:
@@ -2233,8 +2342,8 @@ def _sidebar_title_is_generic_webui(title: str | None) -> bool:
 def _enrich_sidebar_lineage_metadata(sessions: list[dict]) -> None:
     """Attach state.db compression lineage metadata used by sidebar collapse."""
     try:
-        metadata = read_session_lineage_metadata(
-            _active_state_db_path(),
+        metadata = read_session_lineage_metadata_for_profile(
+            _resolve_state_db_profile(None),
             {str(s.get('session_id')) for s in sessions if s.get('session_id')},
         )
     except Exception:
@@ -2885,28 +2994,46 @@ def _resolve_cli_sessions_context():
     except Exception:
         cli_profile = None
 
-    db_path = intellect_home / 'state.db'
+    try:
+        from api.storage_bridge import (
+            resolve_state_db_path,
+            resolve_storage_backend_name,
+            state_storage_available,
+        )
+
+        db_path = resolve_state_db_path(cli_profile)
+        backend = resolve_storage_backend_name(cli_profile)
+        storage_ok = state_storage_available(cli_profile)
+    except Exception:
+        db_path = intellect_home / 'state.db'
+        backend = 'sqlite'
+        storage_ok = db_path.is_file()
+
     projects_dir = _default_claude_code_projects_dir()
     cache_key = (
         str(intellect_home),
         str(cli_profile or ''),
+        str(backend),
         str(db_path),
-        _sqlite_file_stat_cache_key(db_path),
+        _sqlite_file_stat_cache_key(db_path) if backend == 'sqlite' else None,
+        storage_ok,
         _path_cache_key(projects_dir),
         _path_stat_cache_key(projects_dir),
         _path_stat_cache_key(SESSION_INDEX_FILE),
     )
-    return intellect_home, db_path, cli_profile, cache_key
+    return intellect_home, db_path, cli_profile, cache_key, storage_ok
 
 
-def _load_cli_sessions_uncached(intellect_home: Path, db_path: Path, _cli_profile) -> list:
+def _load_cli_sessions_uncached(
+    intellect_home: Path, db_path: Path, _cli_profile, *, storage_ok: bool = True,
+) -> list:
     cli_sessions = []
     try:
         cli_sessions.extend(get_claude_code_sessions())
     except Exception:
         logger.debug("Claude Code session scan failed", exc_info=True)
 
-    if not db_path.exists():
+    if not storage_ok:
         return cli_sessions
 
     # Memoize the cron project ID for this scan so we don't pay a lock-acquire +
@@ -2918,8 +3045,8 @@ def _load_cli_sessions_uncached(intellect_home: Path, db_path: Path, _cli_profil
             _cron_pid_cache[0] = ensure_cron_project()
         return _cron_pid_cache[0]
 
-    for row in read_importable_agent_session_rows(
-        db_path,
+    for row in read_importable_agent_session_rows_for_profile(
+        _cli_profile,
         limit=CLI_VISIBLE_SESSION_LIMIT,
         log=logger,
         exclude_sources=None,
@@ -3007,7 +3134,7 @@ def get_cli_sessions() -> list:
     Returns empty list if the SQLite DB is missing or any error occurs -- the
     bridge is purely additive and never crashes the WebUI.
     """
-    intellect_home, db_path, cli_profile, cache_key = _resolve_cli_sessions_context()
+    intellect_home, db_path, cli_profile, cache_key, storage_ok = _resolve_cli_sessions_context()
     ttl = _cli_sessions_cache_ttl_seconds()
     now = time.monotonic()
 
@@ -3020,10 +3147,12 @@ def get_cli_sessions() -> list:
                     return _copy_cli_sessions(cached_sessions)
                 _CLI_SESSIONS_CACHE.pop(cache_key, None)
             try:
-                sessions = _load_cli_sessions_uncached(intellect_home, db_path, cli_profile)
+                sessions = _load_cli_sessions_uncached(
+                    intellect_home, db_path, cli_profile, storage_ok=storage_ok,
+                )
             except Exception as _cli_err:
                 logger.warning(
-                    "get_cli_sessions() failed — check state.db schema or path (%s): %s",
+                    "get_cli_sessions() failed — check state storage (%s): %s",
                     db_path, _cli_err,
                 )
                 return []
@@ -3034,10 +3163,12 @@ def get_cli_sessions() -> list:
             return _copy_cli_sessions(sessions)
 
     try:
-        return _load_cli_sessions_uncached(intellect_home, db_path, cli_profile)
+        return _load_cli_sessions_uncached(
+            intellect_home, db_path, cli_profile, storage_ok=storage_ok,
+        )
     except Exception as _cli_err:
         logger.warning(
-            "get_cli_sessions() failed — check state.db schema or path (%s): %s",
+            "get_cli_sessions() failed — check state storage (%s): %s",
             db_path, _cli_err,
         )
         return []
@@ -3072,172 +3203,49 @@ def get_state_db_session_messages(
     validated before reading messages — returns an empty list if the session
     belongs to a different member.
     """
-    try:
-        import sqlite3
-    except ImportError:
-        return []
-
-    if isinstance(profile, str) and profile:
-        db_path = _get_profile_home(profile) / 'state.db'
-        if not db_path.exists():
-            db_path = _active_state_db_path()
-    else:
-        db_path = _active_state_db_path()
-    if not db_path.exists():
-        return []
-
-    try:
-        with closing(sqlite3.connect(str(db_path))) as conn:
-            conn.row_factory = sqlite3.Row
-            cur = conn.cursor()
-
-            # ── member isolation ──────────────────────────────────────────
-            if member_id:
-                cur.execute(
-                    "SELECT member_id FROM sessions WHERE id = ?", (str(sid),),
-                )
-                owner_row = cur.fetchone()
-                if owner_row:
-                    owner = str(owner_row["member_id"] or "").strip() or None
-                    if owner is not None and owner != member_id:
-                        return []
-            cur.execute("PRAGMA table_info(messages)")
-            available = {str(row['name']) for row in cur.fetchall()}
-            required = {'role', 'content', 'timestamp'}
-            if not required.issubset(available):
-                return []
-            optional = [
-                'tool_call_id',
-                'tool_calls',
-                'tool_name',
-                'reasoning',
-                'reasoning_details',
-                'codex_reasoning_items',
-                'reasoning_content',
-                'codex_message_items',
-            ]
-            id_col = ['id'] if 'id' in available else []
-            selected = id_col + ['role', 'content', 'timestamp'] + [c for c in optional if c in available]
-
-            session_chain = [str(sid)]
-            if stitch_continuations:
-                cur.execute("PRAGMA table_info(sessions)")
-                session_cols = {str(row['name']) for row in cur.fetchall()}
-                if {'parent_session_id', 'end_reason', 'started_at', 'source'}.issubset(session_cols):
-                    cur.execute(
-                        """
-                        SELECT id, source, started_at, parent_session_id, ended_at, end_reason
-                        FROM sessions
-                        WHERE id = ?
-                        """,
-                        (sid,),
-                    )
-                    rows_by_id = {}
-                    row = cur.fetchone()
-                    if row:
-                        rows_by_id[str(row['id'])] = dict(row)
-                        current_id = str(row['id'])
-                        seen = {current_id}
-                        for _ in range(20):
-                            current = rows_by_id.get(current_id)
-                            parent_id = current.get('parent_session_id') if current else None
-                            if not parent_id or parent_id in seen:
-                                break
-                            cur.execute(
-                                """
-                                SELECT id, source, started_at, parent_session_id, ended_at, end_reason
-                                FROM sessions
-                                WHERE id = ?
-                                """,
-                                (parent_id,),
-                            )
-                            parent_row = cur.fetchone()
-                            if not parent_row:
-                                break
-                            parent_dict = dict(parent_row)
-                            rows_by_id[str(parent_row['id'])] = parent_dict
-                            if not _is_continuation_session(parent_dict, current):
-                                break
-                            session_chain.insert(0, str(parent_row['id']))
-                            current_id = str(parent_row['id'])
-                            seen.add(current_id)
-
-            placeholders = ', '.join('?' for _ in session_chain)
-            cur.execute(f"""
-                SELECT {', '.join(selected)}, session_id
-                FROM messages
-                WHERE session_id IN ({placeholders})
-                ORDER BY timestamp ASC, id ASC
-            """, session_chain)
-            msgs = []
-            for row in cur.fetchall():
-                msg = {
-                    'role': row['role'],
-                    'content': row['content'],
-                    'timestamp': row['timestamp'],
-                }
-                for col in optional:
-                    if col not in row.keys():
-                        continue
-                    value = row[col]
-                    if value in (None, ''):
-                        continue
-                    if col in {'tool_calls', 'reasoning_details', 'codex_reasoning_items', 'codex_message_items'}:
-                        value = _json_loads_if_string(value)
-                    msg[col] = value
-                if msg.get('role') == 'tool' and msg.get('tool_name') and not msg.get('name'):
-                    msg['name'] = msg['tool_name']
-                msgs.append(msg)
-    except Exception:
-        return []
-    return msgs
+    return _state_messages_via_session_db(
+        sid,
+        profile=profile,
+        member_id=member_id,
+        stitch_continuations=stitch_continuations,
+    )
 
 
 def get_state_db_session_summary(sid, *, profile=None) -> dict:
     """Return a cheap message count/timestamp summary for one state.db session."""
+    empty = {"message_count": 0, "last_message_at": 0.0}
+    if not sid:
+        return empty
+
     try:
-        import sqlite3
+        from api.storage_bridge import get_session_db
     except ImportError:
-        return {"message_count": 0, "last_message_at": 0.0}
+        return empty
 
-    if isinstance(profile, str) and profile:
-        db_path = _get_profile_home(profile) / 'state.db'
-        if not db_path.exists():
-            db_path = _active_state_db_path()
-    else:
-        db_path = _active_state_db_path()
-    if not sid or not db_path.exists():
-        return {"message_count": 0, "last_message_at": 0.0}
-
+    prof = _resolve_state_db_profile(profile)
+    db = get_session_db(prof)
+    if db is None:
+        return empty
     try:
-        with closing(sqlite3.connect(str(db_path))) as conn:
-            conn.row_factory = sqlite3.Row
-            cur = conn.cursor()
-            cur.execute("PRAGMA table_info(messages)")
-            available = {str(row['name']) for row in cur.fetchall()}
-            if 'session_id' not in available:
-                return {"message_count": 0, "last_message_at": 0.0}
-            if 'timestamp' in available:
-                cur.execute(
-                    "SELECT COUNT(*) AS message_count, MAX(timestamp) AS last_message_at "
-                    "FROM messages WHERE session_id = ?",
-                    (str(sid),),
-                )
-                row = cur.fetchone()
-                if not row:
-                    return {"message_count": 0, "last_message_at": 0.0}
-                return {
-                    "message_count": max(0, int(row["message_count"] or 0)),
-                    "last_message_at": float(row["last_message_at"] or 0) if row["last_message_at"] is not None else 0.0,
-                }
-            cur.execute("SELECT COUNT(*) AS message_count FROM messages WHERE session_id = ?", (str(sid),))
-            row = cur.fetchone()
-            return {
-                "message_count": max(0, int(row["message_count"] or 0)) if row else 0,
-                "last_message_at": 0.0,
-            }
+        rows = db.get_messages(str(sid))
+        if not rows:
+            return empty
+        last_ts = 0.0
+        for row in rows:
+            ts = row.get("timestamp")
+            if ts is not None:
+                try:
+                    last_ts = max(last_ts, float(ts))
+                except (TypeError, ValueError):
+                    pass
+        return {"message_count": len(rows), "last_message_at": last_ts}
     except Exception:
-        return {"message_count": 0, "last_message_at": 0.0}
+        return empty
+    finally:
+        try:
+            db.close()
+        except Exception:
+            pass
 
 
 def _normalized_message_timestamp_for_key(value):
@@ -3585,36 +3593,34 @@ def count_conversation_rounds(sid: str, since: float | None = None) -> int:
     int
         Number of complete conversation rounds.
     """
-    import os, sqlite3, datetime
+    import datetime
 
     try:
-        from api.profiles import get_active_intellect_home
-        intellect_home = Path(get_active_intellect_home()).expanduser().resolve()
-    except Exception:
-        intellect_home = Path(os.getenv('INTELLECT_HOME', str(HOME / '.intellect'))).expanduser().resolve()
-    db_path = intellect_home / 'state.db'
-    if not db_path.exists():
+        from api.profiles import get_active_profile_name
+        from api.storage_bridge import get_session_db
+    except ImportError:
         return 0
 
+    db = get_session_db(get_active_profile_name())
+    if db is None:
+        return 0
     try:
-        with closing(sqlite3.connect(str(db_path))) as conn:
-            conn.row_factory = sqlite3.Row
-            cur = conn.cursor()
-            cur.execute(
-                "SELECT role, timestamp FROM messages WHERE session_id = ? ORDER BY timestamp ASC",
-                (sid,),
-            )
-            rows = cur.fetchall()
+        rows = db.get_messages(str(sid))
     except Exception:
         return 0
+    finally:
+        try:
+            db.close()
+        except Exception:
+            pass
 
     rounds = 0
     seen_user = False          # have we seen a user msg in the current round?
     seen_agent_after_user = False  # have we seen an agent reply after that user msg?
 
     for row in rows:
-        role = (row['role'] or '').strip().lower()
-        ts_raw = row['timestamp']
+        role = (row.get('role') or '').strip().lower()
+        ts_raw = row.get('timestamp')
 
         # Parse timestamp and apply the ``since`` filter.
         if since is not None and ts_raw is not None:
@@ -3658,27 +3664,20 @@ def delete_cli_session(sid) -> bool:
     """Delete a CLI session from state.db (messages + session row).
     Returns True if deleted, False if not found or error.
     """
-    import os
     try:
-        import sqlite3
-    except ImportError:
-        return False
+        from api.storage_bridge import get_session_db
+        from api.profiles import get_active_profile_name
 
-    try:
-        from api.profiles import get_active_intellect_home
-        intellect_home = Path(get_active_intellect_home()).expanduser().resolve()
+        db = get_session_db(get_active_profile_name())
+        if db is None:
+            return False
+        try:
+            return bool(db.delete_session(str(sid)))
+        finally:
+            try:
+                db.close()
+            except Exception:
+                pass
     except Exception:
-        intellect_home = Path(os.getenv('INTELLECT_HOME', str(HOME / '.intellect'))).expanduser().resolve()
-    db_path = intellect_home / 'state.db'
-    if not db_path.exists():
-        return False
-
-    try:
-        with closing(sqlite3.connect(str(db_path))) as conn:
-            cur = conn.cursor()
-            cur.execute("DELETE FROM messages WHERE session_id = ?", (sid,))
-            cur.execute("DELETE FROM sessions WHERE id = ?", (sid,))
-            conn.commit()
-            return cur.rowcount > 0
-    except Exception:
+        logger.debug("delete_cli_session failed", exc_info=True)
         return False

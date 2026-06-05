@@ -2332,10 +2332,10 @@ def _handle_oauth_authorize(handler, parsed) -> bool:
         str(req.query_params.get("registration_token") or "").strip() or None
     )
     if registration_member_id:
-        from agent.membership import validate_member_id
+        from agent.membership import validate_hex_member_id
 
         try:
-            registration_member_id = validate_member_id(registration_member_id)
+            registration_member_id = validate_hex_member_id(registration_member_id)
         except ValueError as exc:
             return _oauth_authorize_fail_redirect(handler, str(exc), return_to=return_to)
     link_member_id = None
@@ -2609,16 +2609,11 @@ def _parse_registration_fields(
     *,
     require_code: bool = False,
 ) -> tuple[dict[str, Any] | None, str | None]:
-    from agent.membership import validate_member_id
-
-    member_id = str(body.get("member_id") or "").strip()
+    if str(body.get("member_id") or "").strip():
+        return None, "member_id is assigned automatically; omit it from the request"
     display_name = str(body.get("display_name") or "").strip()
     password = str(body.get("password") or "")
     password_confirm = str(body.get("password_confirm") or password)
-    try:
-        mid = validate_member_id(member_id)
-    except ValueError as exc:
-        return None, str(exc)
     try:
         dn = _validate_display_name(display_name)
     except ValueError as exc:
@@ -2630,7 +2625,7 @@ def _parse_registration_fields(
     code = str(body.get("code") or "").strip()
     if require_code and not code:
         return None, "Missing invite code"
-    payload = {"member_id": mid, "display_name": dn, "password": password}
+    payload = {"display_name": dn, "password": password}
     if require_code:
         payload["code"] = code
     return payload, None
@@ -2643,20 +2638,10 @@ def _get_register_check(handler, parsed) -> bool:
     if not is_members_enabled(config):
         return bad(handler, "Members feature is disabled", status=404)
     qs = parse_qs(parsed.query or "", keep_blank_values=True)
-    member_id = (qs.get("member_id") or [""])[0].strip()
     display_name = (qs.get("display_name") or [""])[0].strip()
     store = _store()
     try:
-        out: dict[str, Any] = {}
-        if member_id:
-            try:
-                from agent.membership import validate_member_id
-
-                mid = validate_member_id(member_id)
-                out["member_id_available"] = not store.member_id_taken(mid)
-            except ValueError as exc:
-                out["member_id_available"] = False
-                out["member_id_error"] = str(exc)
+        out: dict[str, Any] = {"member_id_auto_assigned": True}
         if display_name:
             try:
                 dn = _validate_display_name(display_name)
@@ -2683,7 +2668,6 @@ def _post_register_pending(handler, body: dict[str, Any]) -> bool:
     try:
         pw_hash, pw_salt = hash_password(fields["password"])
         token = store.create_registration_pending(
-            member_id=fields["member_id"],
             display_name=fields["display_name"],
             password_hash=pw_hash,
         )
@@ -2708,7 +2692,6 @@ def _post_register(handler, body: dict[str, Any]) -> bool:
     try:
         mid = store.register_from_invite(
             fields["code"],
-            member_id=fields["member_id"],
             display_name=fields["display_name"],
             password=fields["password"],
         )
@@ -2745,7 +2728,6 @@ def _post_register_local(handler, body: dict[str, Any]) -> bool:
     try:
         pw_hash, pw_salt = hash_password(fields["password"])
         mid = store.register_local_pending(
-            member_id=fields["member_id"],
             display_name=fields["display_name"],
             password_hash=pw_hash,
             password_salt=pw_salt,
@@ -3054,9 +3036,16 @@ def _post_invite(handler, parsed, actor: str, body: dict[str, Any]) -> None:
         if not can_create_invites(store, actor, config):
             bad(handler, "Owner or admin required", status=403)
             return
+        reserved = body.get("member_id")
+        if reserved is not None and str(reserved).strip():
+            from agent.membership import validate_hex_member_id
+
+            reserved = validate_hex_member_id(str(reserved).strip())
+        else:
+            reserved = None
         code = store.create_invite(
             actor,
-            reserved_member_id=body.get("member_id"),
+            reserved_member_id=reserved,
             ttl_hours=float(body.get("ttl_hours") or 168),
         )
         json_response(

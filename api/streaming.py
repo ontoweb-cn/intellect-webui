@@ -4276,12 +4276,13 @@ def _run_agent_streaming(
             if _AIAgent is None:
                 raise ImportError(_aiagent_import_error_detail())
 
-            # Initialize SessionDB so session_search works in WebUI sessions
+            # Initialize SessionDB so session_search works in WebUI sessions (W1 bridge)
             _session_db = None
             try:
-                from intellect_state import SessionDB
-                _state_db_path = (Path(_profile_home) / "state.db") if _profile_home else None
-                _session_db = SessionDB(db_path=_state_db_path)
+                from api.storage_bridge import get_session_db
+
+                _profile_name = getattr(s, "profile", None) or None
+                _session_db = get_session_db(profile=_profile_name)
             except Exception as _db_err:
                 print(f"[webui] WARNING: SessionDB init failed — session_search will be unavailable: {_db_err}", flush=True)
             resolved_model, resolved_provider, resolved_base_url = resolve_model_provider(

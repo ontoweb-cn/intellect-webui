@@ -1,6 +1,6 @@
 # intellect-webui 开发计划索引
 
-> 最后更新: 2026-06-03（Profile 管理临时屏蔽恢复手册已录入）
+> 最后更新: 2026-06-05（P2 存储：R3 迁移 + W2/W2+/W7/W8 已落地；W4b 多 worker 延后）
 
 ---
 
@@ -23,14 +23,29 @@
 |----------|------|:---:|
 | `profile-management-disabled-restore.md` | Profile 管理屏蔽 — **WebUI 索引**；完整文件/函数清单见 intellect-agent 同主题文档 | 📋 参考 |
 
+## 跨仓库（intellect-agent + intellect-webui）
+
+| 计划文档 | 内容 | 状态 |
+|----------|------|:---:|
+| [intellect-agent: `2026-06-02-multi-database-cache-mq-design.md`](../../intellect-agent/docs/plans/2026-06-02-multi-database-cache-mq-design.md) | 存储 / 缓存 / 事件；§16.6 **迁移 runbook**；§10.3 单用户仅 SQLite | 🔄 P2 已落地，W3 待做 |
+| [`../troubleshooting.md`](../troubleshooting.md) § PostgreSQL | PG 依赖安装、`migrate-sqlite-to-pg`、`doctor --storage` | 📋 运维参考 |
+
+**WebUI 工作包（agent §16.5）：** W1 `StorageManager` 工厂 → W2 PG + 成员 schema → W3 Kanban/备份含 `sessions/` → ~~W4b Redis 多 worker~~（**延后**，降低复杂度）→ W5 读副本 → W6 去掉 `agent_sessions` 裸 `sqlite3`。
+
+**P2 门禁 M1–M3：** ✅ 已拍板 — [brief](../../intellect-agent/docs/plans/2026-06-05-p2-gates-m1-m3-decision-brief.md)（M1=A hex，M2=B joined_at，M3=strict 默认）。  
+**T1–T12 + M4：** ✅ 已拍板 — [remaining-decisions](../../intellect-agent/docs/plans/2026-06-05-joint-pr-remaining-decisions.md)。  
+**对齐：** `webui-agent-gap-analysis.md`、`session-member-isolation-plan.md`。
+
+---
+
 ## 进行中 / 待开发
 
 | 计划文档 | 内容 | 状态 |
 |----------|------|:---:|
 | `oauth-db-only-migration-pr-plan.md` | OAuth 只配 DB + 内置目录（企微/钉钉/飞书）+ `intellect setup` 种子 — **WebUI stub** | 📋 待实施 |
 | `sidebar-avatar-slow-fix.md` | Sidebar + Avatar 更新慢修复 + 团队/项目管理员 | 🔄 4 项优化已完成，管理员功能待开发 |
-| `webui-agent-gap-analysis.md` | intellect-webui ↔ agent 协议差异分析 | ⏳ 待推进 |
-| `session-member-isolation-plan.md` | 多用户会话隔离加固（A–E 阶段） | ⏳ 待实施 |
+| `webui-agent-gap-analysis.md` | intellect-webui ↔ agent 协议差异分析 | ⏳ P2 前置（联合存储） |
+| `session-member-isolation-plan.md` | 多用户会话隔离加固（A–E 阶段） | ⏳ P2 前置（联合存储） |
 
 ## 已完成的功能清单
 
@@ -77,6 +92,24 @@
 ### P0 — 多用户会话隔离 ✅（详见 `session-member-isolation-plan.md`）
 
 > 阶段 A–E 已落地（E.1 物理分目录暂缓）。配置：`members.session_isolation.*`；CLI 迁移：`intellect members sessions migrate-ownership`。
+
+### P0 — 存储 / 缓存 / 事件（联合 agent，见上方跨仓库表）
+
+- [x] W1：`get_storage_manager(profile)` — `api/storage_bridge.py`；`state_sync` / `streaming` / `gateway_watcher` / handoff 已接线
+- [x] W7：Settings 多用户 Bootstrap — PG 默认 +「测试并迁移」dry-run + SQLite 高级路径（`panels.js` + `/api/storage/*`）
+- [x] W2：PG CI + 成员 schema 对齐 + `state_sync` / gateway watcher 走 PG
+- [x] W2+：CLI 侧栏 / `get_state_db_session_messages` / `delete_cli_session` 经 `storage_bridge`（`read_importable_agent_session_rows_for_profile`）
+- [ ] W3：`kanban_bridge` → `KanbanRepository`（T1 进行中 — `migrate-kanban` + `kanban.storage=unified` 已落地）
+- [x] **T6（W3 子项）：** `intellect db backup` / `backup-inspect` — tarball + manifest（含 `webui/sessions/`、`config.yaml`、PG `state.pg.dump` 或 SQLite `state.db`）
+- [ ] ~~W4b~~ **延后**：多 worker + Redis（§16.3）；单 worker + PG 先行，N>1 再开
+- [ ] W5–W6：读副本路由；`agent_sessions.py` 去裸 `sqlite3`
+- [x] **侧栏搜索 Option A（联合 PR）：** 保持 `/api/sessions/search` 子串 + 文档化限制 — agent §17.1
+- [ ] **侧栏搜索 Option B（后续单独 PR）：** 侧栏 v2 接 `search_messages()` FTS — agent §17.1
+- [x] **M1=A：** 注册/邀请改为 agent 生成 hex（P2 前）
+- [ ] **T5/T7/M4 等：** 按 agent [remaining-decisions](../../intellect-agent/docs/plans/2026-06-05-joint-pr-remaining-decisions.md) 拍板清单实现（P1–P4）
+- [x] **R2/R3（P2）：** Bootstrap **默认推荐 PostgreSQL** + 可选 SQLite；迁移 `migrate-sqlite-to-pg`（含 OAuth）— agent §16.6 **W7**（WebUI）+ **W8**（`intellect doctor --storage`）+ CLI `members bootstrap --storage`
+  - 本机已验证：`--dry-run` → `--apply-config` → `doctor --storage` 通过；`state.db.pre-pg-migrate.*` 备份保留
+  - PG 依赖须从 **源码 checkout** 安装（见 [`troubleshooting.md`](../troubleshooting.md#postgresql-storage-migration)）；`pip install intellect-agent[db-postgresql]` **无效**（包未上 PyPI）
 
 ---
 

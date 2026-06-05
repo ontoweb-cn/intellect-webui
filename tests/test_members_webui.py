@@ -14,6 +14,22 @@ import pytest
 
 AGENT_ROOT = Path(os.environ.get("INTELLECT_AGENT_ROOT", Path.home() / "workspace" / "intellect-agent"))
 
+def _fresh_hex_id() -> str:
+    _ensure_agent_on_path()
+    from agent.membership import MembershipDB
+
+    return MembershipDB._new_id()
+
+
+def _owner_member_id(store) -> str:
+    row = store.get_member_by_login("alice")
+    if row and row.get("id"):
+        return str(row["id"])
+    for m in store.list_members(enabled_only=False):
+        if str(m.get("role") or "") == "owner" and m.get("id"):
+            return str(m["id"])
+    raise AssertionError("bootstrap owner member missing")
+
 
 def _ensure_agent_on_path() -> None:
     if not AGENT_ROOT.is_dir():
@@ -21,6 +37,14 @@ def _ensure_agent_on_path() -> None:
     agent_src = str(AGENT_ROOT)
     if agent_src not in sys.path:
         sys.path.insert(0, agent_src)
+
+
+def _members_store():
+    _ensure_agent_on_path()
+    from agent.membership import MembershipStore
+    from intellect_cli.config import load_config
+
+    return MembershipStore(config=load_config())
 
 
 def _bootstrap_config(yaml_text: str) -> None:
@@ -49,7 +73,7 @@ def _admin_session_cookie(base_url: str, *, password: str = "password123") -> st
     _ensure_agent_on_path()
     from agent.membership import MembershipStore
 
-    store = MembershipStore()
+    store = _members_store()
     try:
         if not store.member_has_password("alice"):
             store.set_member_password("alice", password)
@@ -96,7 +120,11 @@ def members_enabled_home(test_server):
         "  oauth:\n    enabled: false\n"
     )
     yield TEST_STATE_DIR
-    _bootstrap_config("members:\n  enabled: false\n")
+    from tests.conftest import TEST_STATE_DIR
+
+    (TEST_STATE_DIR / "config.yaml").write_text(
+        "members:\n  enabled: false\n", encoding="utf-8"
+    )
 
 
 @pytest.fixture
@@ -188,9 +216,11 @@ def test_members_register_invite_sets_session(members_enabled_home, base_url):
     _ensure_agent_on_path()
     from agent.membership import MembershipStore
 
-    store = MembershipStore()
+    reserved = _fresh_hex_id()
+    store = _members_store()
     try:
-        code = store.create_invite("alice", reserved_member_id="bob")
+        code = store.create_invite(_owner_member_id(store), reserved_member_id=reserved)
+        assert code
     finally:
         store.close()
 
@@ -200,55 +230,76 @@ def test_members_register_invite_sets_session(members_enabled_home, base_url):
         "/api/members/register",
         {
             "code": code,
-            "member_id": "bob",
             "display_name": "Bob",
             "password": "password123",
             "password_confirm": "password123",
         },
     )
-    assert status == 200
-    assert payload.get("member_id") == "bob"
+    assert status == 200, payload.get("error")
+    assert payload.get("member_id") == reserved
     cookie = _cookie_header(headers)
-    assert "intellect_dashboard_member=bob" in cookie
+    assert f"intellect_member={reserved}" in cookie
     assert "intellect_member_session=" in cookie
 
     authed, authed_status, _ = _request_json(
         base_url, "GET", "/api/members/status", headers={"Cookie": cookie}
     )
     assert authed_status == 200
-    assert authed.get("actor_member_id") == "bob"
+    assert authed.get("actor_member_id") == reserved
 
 
 def test_members_register_check_availability(members_enabled_home, base_url):
     _ensure_agent_on_path()
+    import uuid
+
     from agent.membership import MembershipStore
 
-    store = MembershipStore()
+    label = f"Taken-{uuid.uuid4().hex[:6]}"
+    store = _members_store()
     try:
-        store.create_member("taken", display_name="Taken Name", status="active")
+        mid = store.create_member(label, login_name=f"taken-{uuid.uuid4().hex[:6]}")
+        assert mid
     finally:
         store.close()
+
+    from urllib.parse import quote
 
     payload, status, _ = _request_json(
         base_url,
         "GET",
-        "/api/members/register/check?member_id=taken&display_name=Taken%20Name",
+        f"/api/members/register/check?display_name={quote(label)}",
     )
     assert status == 200
-    assert payload.get("member_id_available") is False
+    assert payload.get("member_id_auto_assigned") is True
     assert payload.get("display_name_available") is False
+
+
+def test_members_register_rejects_client_member_id(members_enabled_home, base_url):
+    payload, status, _ = _request_json(
+        base_url,
+        "POST",
+        "/api/members/register/local",
+        {
+            "member_id": "customslug",
+            "display_name": "Custom",
+            "password": "password123",
+            "password_confirm": "password123",
+        },
+    )
+    assert status == 400
+    assert "assigned automatically" in (payload.get("error") or "").lower()
 
 
 def test_members_login_with_password(members_enabled_home, base_url):
     _ensure_agent_on_path()
     from agent.membership import MembershipStore
 
-    store = MembershipStore()
+    login_hex = _fresh_hex_id()
+    store = _members_store()
     try:
-        code = store.create_invite("alice", reserved_member_id="dave")
+        code = store.create_invite(_owner_member_id(store), reserved_member_id=login_hex)
         store.register_from_invite(
             code,
-            member_id="dave",
             display_name="Dave",
             password="password123",
         )
@@ -259,10 +310,10 @@ def test_members_login_with_password(members_enabled_home, base_url):
         base_url,
         "POST",
         "/api/members/login",
-        {"member_id": "dave", "password": "password123"},
+        {"member_id": login_hex, "password": "password123"},
     )
     assert status == 200
-    assert payload.get("member_id") == "dave"
+    assert payload.get("member_id") == login_hex
     cookie = _cookie_header(headers)
     ctx, ctx_status, _ = _request_json(
         base_url, "GET", "/api/auth/login-context", headers={"Cookie": cookie}
@@ -286,13 +337,14 @@ def test_members_register_local_pending_approval(members_enabled_home, base_url)
         "POST",
         "/api/members/register/local",
         {
-            "member_id": "frank",
             "display_name": "Frank",
             "password": "password123",
             "password_confirm": "password123",
         },
     )
     assert status == 200
+    frank_id = payload.get("member_id")
+    assert frank_id and len(frank_id) == 12
     assert payload.get("pending_approval") is True
     assert payload.get("status") == "invited"
 
@@ -300,24 +352,25 @@ def test_members_register_local_pending_approval(members_enabled_home, base_url)
         base_url,
         "POST",
         "/api/members/login",
-        {"member_id": "frank", "password": "password123"},
+        {"member_id": frank_id, "password": "password123"},
     )
     assert login_status == 403
     assert login_payload.get("error_code") == "pending_approval"
 
 
 def test_members_approve_local_registration(members_enabled_home, base_url):
-    _request_json(
+    reg_payload, _, _ = _request_json(
         base_url,
         "POST",
         "/api/members/register/local",
         {
-            "member_id": "grace",
             "display_name": "Grace",
             "password": "password123",
             "password_confirm": "password123",
         },
     )
+    grace_id = reg_payload.get("member_id")
+    assert grace_id and len(grace_id) == 12
     admin_cookie = _admin_session_cookie(base_url)
 
     pending, pending_status, _ = _request_json(
@@ -327,12 +380,11 @@ def test_members_approve_local_registration(members_enabled_home, base_url):
         headers={"Cookie": admin_cookie},
     )
     assert pending_status == 200
-    assert any(row.get("id") == "grace" for row in pending.get("registrations") or [])
+    assert any(row.get("id") == grace_id for row in pending.get("registrations") or [])
 
     approved, approve_status, _ = _request_json(
         base_url,
-        "POST",
-        "/api/members/registrations/grace/approve",
+        f"/api/members/registrations/{grace_id}/approve",
         headers={"Cookie": admin_cookie},
     )
     assert approve_status == 200
@@ -342,10 +394,10 @@ def test_members_approve_local_registration(members_enabled_home, base_url):
         base_url,
         "POST",
         "/api/members/login",
-        {"member_id": "grace", "password": "password123"},
+        {"member_id": grace_id, "password": "password123"},
     )
     assert login_status == 200
-    assert login_payload.get("member_id") == "grace"
+    assert login_payload.get("member_id") == grace_id
     assert "intellect_member_session=" in _cookie_header(login_headers)
 
 
@@ -385,23 +437,23 @@ def test_admin_cannot_deactivate_owner(members_enabled_home, base_url):
 
 
 def test_members_reject_local_registration(members_enabled_home, base_url):
-    _request_json(
+    reg_payload, _, _ = _request_json(
         base_url,
         "POST",
         "/api/members/register/local",
         {
-            "member_id": "helen",
             "display_name": "Helen",
             "password": "password123",
             "password_confirm": "password123",
         },
     )
+    helen_id = reg_payload.get("member_id")
+    assert helen_id
     admin_cookie = _admin_session_cookie(base_url)
 
     rejected, reject_status, _ = _request_json(
         base_url,
-        "POST",
-        "/api/members/registrations/helen/reject",
+        f"/api/members/registrations/{helen_id}/reject",
         headers={"Cookie": admin_cookie},
     )
     assert reject_status == 200
@@ -560,7 +612,7 @@ def test_oauth_link_callback_uses_stored_redirect_uri(tmp_path, monkeypatch):
     )
     result = run_bootstrap(load_config())
     admin_id = result.admin_member_id
-    store = MembershipStore()
+    store = _members_store()
     try:
         store.set_member_password(admin_id, "password123")
         from agent.oauth.storage import encrypt_token
@@ -665,9 +717,9 @@ def test_members_identity_link_returns_authorize_url(members_oauth_home, base_ur
     _ensure_agent_on_path()
     from agent.membership import MembershipStore
 
-    store = MembershipStore()
+    store = _members_store()
     try:
-        code = store.create_invite("alice", reserved_member_id="carol")
+        code = store.create_invite(_owner_member_id(store), reserved_member_id="c0a1b2c3d4e5")
     finally:
         store.close()
 
@@ -677,7 +729,6 @@ def test_members_identity_link_returns_authorize_url(members_oauth_home, base_ur
         "/api/members/register",
         {
             "code": code,
-            "member_id": "carol",
             "display_name": "Carol",
             "password": "password123",
             "password_confirm": "password123",
@@ -758,7 +809,7 @@ def test_members_password_change_required_after_session_login(members_enabled_ho
     _ensure_agent_on_path()
     from agent.membership import MembershipStore
 
-    store = MembershipStore()
+    store = _members_store()
     try:
         store.create_member("oauth_only", display_name="OAuth Only", status="active")
     finally:
@@ -829,12 +880,12 @@ def test_members_change_password_requires_current(members_enabled_home, base_url
     _ensure_agent_on_path()
     from agent.membership import MembershipStore
 
-    store = MembershipStore()
+    pwd_mid = "f1e2d3c4b5a6"
+    store = _members_store()
     try:
-        code = store.create_invite("alice", reserved_member_id="pwduser")
+        code = store.create_invite(_owner_member_id(store), reserved_member_id=pwd_mid)
         store.register_from_invite(
             code,
-            member_id="pwduser",
             display_name="Pwd User",
             password="password123",
         )
@@ -845,7 +896,7 @@ def test_members_change_password_requires_current(members_enabled_home, base_url
         base_url,
         "POST",
         "/api/members/login",
-        {"member_id": "pwduser", "password": "password123"},
+        {"member_id": pwd_mid, "password": "password123"},
     )
     assert status == 200
     cookie = _cookie_header(headers)

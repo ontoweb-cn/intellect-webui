@@ -7919,11 +7919,100 @@ async function handleConfigToggleClick(el,id){
   }
 }
 
+var _bsPgDryRunOk=false;
+var _bsStorageChoice='postgresql';
+
+function _bsStorageIsPg(){
+  var r=document.querySelector('input[name="bsStorageBackend"]:checked');
+  return r&&r.value==='postgresql';
+}
+
+function _readBootstrapPgPayload(){
+  var dsnEl=$('bsPgDsn');
+  var dsn=dsnEl?dsnEl.value.trim():'';
+  if(dsn) return {dsn:dsn};
+  return {
+    host:($('bsPgHost')?$('bsPgHost').value.trim():'')||'localhost',
+    port:parseInt(($('bsPgPort')?$('bsPgPort').value:'5432'),10)||5432,
+    database:($('bsPgDatabase')?$('bsPgDatabase').value.trim():'')||'intellect',
+    user:($('bsPgUser')?$('bsPgUser').value.trim():'')||'intellect',
+    password:($('bsPgPassword')?$('bsPgPassword').value:'')||'',
+  };
+}
+
+function _bsUpdatePgPanelVisibility(){
+  var pg=_bsStorageIsPg();
+  var panel=$('bsPgPanel');
+  if(panel) panel.style.display=pg?'':'none';
+  var runBtn=$('bsRunBtn');
+  if(runBtn){
+    var ok=(!pg)||_bsPgDryRunOk;
+    runBtn.disabled=!ok;
+    runBtn.title=ok?'':(t('storage_migrate_dry_run_required')||'Run Test & migrate (dry-run) first');
+  }
+}
+
+function _bsRenderMigrateStatus(data){
+  var el=$('bsMigrateStatus');
+  if(!el) return;
+  if(!data){el.style.display='none';el.textContent='';return;}
+  var lines=[];
+  if(data.ok) lines.push(t('storage_migrate_dry_run_ok')||'Dry-run OK — ready to create admin');
+  else lines.push(t('storage_migrate_failed')||'Migration check failed');
+  if(data.checksum){
+    var names=Object.keys(data.checksum);
+    var total=0;
+    names.forEach(function(n){total+=(data.checksum[n].source||0);});
+    lines.push((t('storage_migrate_rows')||'Rows to copy')+': ~'+total);
+  }
+  el.textContent=lines.join(' · ');
+  el.style.display='';
+  el.style.color=data.ok?'var(--green,#22c55e)':'var(--red)';
+}
+
+function _buildBootstrapStorageHtml(){
+  var pgRec=esc(t('storage_pg_recommended')||'PostgreSQL (recommended)');
+  var pgDesc=esc(t('storage_pg_desc')||'Multi-user, OAuth, and multi-worker WebUI');
+  var sqliteLbl=esc(t('storage_sqlite_only')||'SQLite only (single process)');
+  var sqliteDesc=esc(t('storage_sqlite_desc')||'No extra services; not for multiple WebUI workers');
+  return '<div id="bsStorageSection" style="display:flex;flex-direction:column;gap:8px;padding:10px;border:1px dashed var(--border2);border-radius:6px">'
+    +'<div style="font-weight:600;font-size:12px">'+esc(t('storage_bootstrap_title')||'Storage')+'</div>'
+    +'<label style="display:flex;gap:8px;align-items:flex-start;font-size:12px;cursor:pointer">'
+    +'<input type="radio" name="bsStorageBackend" value="postgresql" checked style="margin-top:3px">'
+    +'<span><strong>'+pgRec+'</strong><br><span style="color:var(--muted)">'+pgDesc+'</span></span></label>'
+    +'<label style="display:flex;gap:8px;align-items:flex-start;font-size:12px;cursor:pointer">'
+    +'<input type="radio" name="bsStorageBackend" value="sqlite" style="margin-top:3px">'
+    +'<span><strong>'+sqliteLbl+'</strong><br><span style="color:var(--muted)">'+sqliteDesc+'</span></span></label>'
+    +'<div id="bsPgPanel" style="display:flex;flex-direction:column;gap:6px">'
+    +'<input id="bsPgDsn" type="text" placeholder="'+esc(t('storage_pg_dsn_placeholder')||'postgresql://user:pass@host:5432/intellect')+'" autocomplete="off" style="padding:6px;border:1px solid var(--border2);border-radius:6px;background:var(--sidebar);color:var(--text);font-size:12px">'
+    +'<div style="font-size:11px;color:var(--muted)">'+esc(t('storage_pg_or_fields')||'Or host / port / database / user / password')+'</div>'
+    +'<div style="display:grid;grid-template-columns:1fr 80px;gap:6px">'
+    +'<input id="bsPgHost" type="text" placeholder="localhost" style="padding:6px;border:1px solid var(--border2);border-radius:6px;background:var(--sidebar);color:var(--text);font-size:12px">'
+    +'<input id="bsPgPort" type="number" placeholder="5432" value="5432" style="padding:6px;border:1px solid var(--border2);border-radius:6px;background:var(--sidebar);color:var(--text);font-size:12px">'
+    +'</div>'
+    +'<input id="bsPgDatabase" type="text" placeholder="intellect" value="intellect" style="padding:6px;border:1px solid var(--border2);border-radius:6px;background:var(--sidebar);color:var(--text);font-size:12px">'
+    +'<div style="display:grid;grid-template-columns:1fr 1fr;gap:6px">'
+    +'<input id="bsPgUser" type="text" placeholder="intellect" value="intellect" style="padding:6px;border:1px solid var(--border2);border-radius:6px;background:var(--sidebar);color:var(--text);font-size:12px">'
+    +'<input id="bsPgPassword" type="password" placeholder="'+esc(t('storage_pg_password')||'Password')+'" autocomplete="new-password" style="padding:6px;border:1px solid var(--border2);border-radius:6px;background:var(--sidebar);color:var(--text);font-size:12px">'
+    +'</div>'
+    +'<label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer">'
+    +'<input type="checkbox" id="bsEnableRedis"> '+esc(t('storage_enable_redis')||'Enable Redis (cache + events, for multi-worker)')+'</label>'
+    +'<div style="display:flex;flex-wrap:wrap;gap:6px">'
+    +'<button type="button" class="btn btn-sm" id="bsTestPgBtn">'+esc(t('storage_test_pg')||'Test connection')+'</button>'
+    +'<button type="button" class="btn btn-sm" id="bsMigrateDryBtn" style="background:var(--accent);color:#fff">'+esc(t('storage_migrate_dry_run')||'Test & migrate (dry-run)')+'</button>'
+    +'</div>'
+    +'<div id="bsMigrateStatus" style="font-size:11px;display:none"></div>'
+    +'</div>'
+    +'<button type="button" class="btn btn-sm" id="bsSqliteLink" style="align-self:flex-start;font-size:11px;background:transparent;border:none;color:var(--muted);text-decoration:underline;padding:0">'+esc(t('storage_continue_sqlite')||'Continue with SQLite only…')+'</button>'
+    +'</div>';
+}
+
 async function handleMembersBootstrap(){
   var card=$('membersSetupCard');
   if(!card) return;
   _membersBootstrapActive=true;
-  // Replace card with inline form
+  _bsPgDryRunOk=false;
+  _bsStorageChoice='postgresql';
   var idPH=esc(t('members_bootstrap_id_placeholder')||'Member ID (e.g. admin)');
   var pwPH=esc(t('members_bootstrap_pw_placeholder')||'Password');
   var pw2PH=esc(t('members_bootstrap_pw_confirm_placeholder')||'Confirm password');
@@ -7931,6 +8020,7 @@ async function handleMembersBootstrap(){
   var cancelLabel=esc(t('cancel')||'Cancel');
   card.innerHTML='<div style="display:flex;flex-direction:column;gap:10px;padding:12px;border:1px solid var(--border2);border-radius:8px;background:var(--code-bg)">'
     +'<div style="font-weight:600;font-size:13px">'+esc(t('members_bootstrap_dialog_title')||'Create Admin Account')+'</div>'
+    +_buildBootstrapStorageHtml()
     +'<div style="display:flex;gap:16px">'
     +'<label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer">'
     +'<span class="config-toggle" id="bsTeamsToggle" role="switch" aria-checked="false" onclick="event.stopPropagation();var el=document.getElementById(\'bsTeamsToggle\');var on=!el.classList.contains(\'on\');el.classList.toggle(\'on\',on);el.setAttribute(\'aria-checked\',String(on))"></span>'
@@ -7945,12 +8035,68 @@ async function handleMembersBootstrap(){
     +'<div id="bsError" style="color:var(--red);font-size:12px;display:none"></div>'
     +'<div style="display:flex;gap:8px;justify-content:flex-end">'
     +'<button class="btn btn-sm" id="bsCancelBtn">'+cancelLabel+'</button>'
-    +'<button class="btn btn-sm" id="bsRunBtn" style="background:var(--accent);color:#fff">'+runLabel+'</button>'
+    +'<button class="btn btn-sm" id="bsRunBtn" style="background:var(--accent);color:#fff" disabled>'+runLabel+'</button>'
     +'</div></div>';
   var runBtn=$('bsRunBtn'),cancelBtn=$('bsCancelBtn'),errEl=$('bsError');
-  // Cancel
+  document.querySelectorAll('input[name="bsStorageBackend"]').forEach(function(r){
+    r.onchange=function(){_bsPgDryRunOk=false;_bsRenderMigrateStatus(null);_bsUpdatePgPanelVisibility();};
+  });
+  var testBtn=$('bsTestPgBtn');
+  var dryBtn=$('bsMigrateDryBtn');
+  var sqliteLink=$('bsSqliteLink');
+  if(testBtn){
+    testBtn.onclick=async function(){
+      if(!_bsStorageIsPg()) return;
+      testBtn.disabled=true;
+      if(errEl) errEl.style.display='none';
+      try{
+        var res=await api('/api/storage/test-pg',{method:'POST',body:JSON.stringify(_readBootstrapPgPayload())});
+        showToast(res.message||'PostgreSQL OK',2500);
+      }catch(e){
+        if(errEl){errEl.textContent=e.message||'Connection failed';errEl.style.display='';}
+      }
+      testBtn.disabled=false;
+    };
+  }
+  if(dryBtn){
+    dryBtn.onclick=async function(){
+      if(!_bsStorageIsPg()) return;
+      dryBtn.disabled=true;
+      if(errEl) errEl.style.display='none';
+      try{
+        var payload=_readBootstrapPgPayload();
+        payload.dry_run=true;
+        var res=await api('/api/storage/migrate-sqlite-to-pg',{method:'POST',body:JSON.stringify(payload)});
+        _bsPgDryRunOk=!!res.ok;
+        _bsRenderMigrateStatus(res);
+        _bsUpdatePgPanelVisibility();
+      }catch(e){
+        _bsPgDryRunOk=false;
+        _bsRenderMigrateStatus({ok:false});
+        if(errEl){errEl.textContent=e.message||'Dry-run failed';errEl.style.display='';}
+        _bsUpdatePgPanelVisibility();
+      }
+      dryBtn.disabled=false;
+    };
+  }
+  if(sqliteLink){
+    sqliteLink.onclick=async function(){
+      var ok=await showConfirmDialog({
+        title:t('storage_sqlite_confirm_title')||'Use SQLite only?',
+        message:t('storage_sqlite_confirm_msg')||'SQLite cannot run multiple WebUI workers or HA. OAuth and state stay in state.db. Continue?',
+        confirmLabel:t('storage_sqlite_confirm_btn')||'Use SQLite',
+        focusCancel:true
+      });
+      if(!ok) return;
+      var sqliteRadio=document.querySelector('input[name="bsStorageBackend"][value="sqlite"]');
+      if(sqliteRadio) sqliteRadio.checked=true;
+      _bsPgDryRunOk=true;
+      _bsRenderMigrateStatus(null);
+      _bsUpdatePgPanelVisibility();
+    };
+  }
+  _bsUpdatePgPanelVisibility();
   cancelBtn.onclick=function(){_membersBootstrapActive=false;loadMembersSetupCard();};
-  // Run
   runBtn.onclick=async function(){
     runBtn.disabled=true;cancelBtn.disabled=true;
     var mid=$('bsMemberId')?$('bsMemberId').value.trim():'';
@@ -7959,12 +8105,23 @@ async function handleMembersBootstrap(){
     if(!mid){if(errEl){errEl.textContent=t('members_bootstrap_id_required')||'Member ID is required';errEl.style.display='';}runBtn.disabled=false;cancelBtn.disabled=false;return;}
     if(!pw||pw.length<8){if(errEl){errEl.textContent=t('members_bootstrap_pw_short')||'Password must be at least 8 characters';errEl.style.display='';}runBtn.disabled=false;cancelBtn.disabled=false;return;}
     if(pw!==pw2){if(errEl){errEl.textContent=t('members_bootstrap_pw_mismatch')||'Passwords do not match';errEl.style.display='';}runBtn.disabled=false;cancelBtn.disabled=false;return;}
+    if(_bsStorageIsPg()&&!_bsPgDryRunOk){
+      if(errEl){errEl.textContent=t('storage_migrate_dry_run_required')||'Complete Test & migrate (dry-run) first';errEl.style.display='';}
+      runBtn.disabled=false;cancelBtn.disabled=false;
+      return;
+    }
     try{
+      if(_bsStorageIsPg()){
+        var migPayload=_readBootstrapPgPayload();
+        migPayload.dry_run=false;
+        migPayload.apply_config=true;
+        migPayload.enable_redis=!!($('bsEnableRedis')&&$('bsEnableRedis').checked);
+        await api('/api/storage/migrate-sqlite-to-pg',{method:'POST',body:JSON.stringify(migPayload)});
+      }
       var teamsOn=$('bsTeamsToggle')?$('bsTeamsToggle').classList.contains('on'):false;
       var projectsOn=$('bsProjectsToggle')?$('bsProjectsToggle').classList.contains('on'):false;
       var res=await api('/api/members/bootstrap',{method:'POST',body:JSON.stringify({admin_login:mid,password:pw,teams_enabled:teamsOn,projects_enabled:projectsOn})});
       showToast((t('members_bootstrap_ok')||'Admin account created')+' — '+esc(res.display_name||res.member_id||'ok'),3000);
-      // Bootstrap cleared all sessions — redirect to login page
       setTimeout(function(){window.location.href='login';},1500);
     }catch(e){
       if(errEl){errEl.textContent='Bootstrap failed: '+(e.message||'unknown error');errEl.style.display='';}

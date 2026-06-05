@@ -14,12 +14,10 @@ document.addEventListener('DOMContentLoaded', function () {
   var oauthHost = document.getElementById('register-oauth-host');
   var inviteFields = document.getElementById('register-invite-fields');
   var localHint = document.getElementById('register-local-hint');
-  var memberIdInput = document.getElementById('register-member-id');
   var displayNameInput = document.getElementById('register-display-name');
   var passwordInput = document.getElementById('register-password');
   var passwordConfirmInput = document.getElementById('register-password-confirm');
   var inviteInput = document.getElementById('register-invite-code');
-  var memberIdHint = document.getElementById('register-member-id-hint');
   var displayNameHint = document.getElementById('register-display-name-hint');
   var tabLocal = document.getElementById('register-tab-local');
   var tabOAuth = document.getElementById('register-tab-oauth');
@@ -29,7 +27,7 @@ document.addEventListener('DOMContentLoaded', function () {
   var activeTab = 'local';
   var localRegistrationEnabled = true;
   var registrationToken = null;
-  var checkTimers = { member_id: null, display_name: null };
+  var checkTimers = { display_name: null };
 
   function _api(path) {
     var p = String(path || '');
@@ -70,7 +68,6 @@ document.addEventListener('DOMContentLoaded', function () {
 
   function collectFields() {
     return {
-      member_id: memberIdInput ? memberIdInput.value.trim() : '',
       display_name: displayNameInput ? displayNameInput.value.trim() : '',
       password: passwordInput ? passwordInput.value : '',
       password_confirm: passwordConfirmInput ? passwordConfirmInput.value : '',
@@ -79,7 +76,7 @@ document.addEventListener('DOMContentLoaded', function () {
   }
 
   function validateLocalFields(fields) {
-    if (!fields.member_id || !fields.display_name || !fields.password || !fields.password_confirm) {
+    if (!fields.display_name || !fields.password || !fields.password_confirm) {
       return L('register_fill_required', 'Complete all required fields');
     }
     if (fields.password !== fields.password_confirm) {
@@ -102,15 +99,6 @@ document.addEventListener('DOMContentLoaded', function () {
       var data = {};
       try { data = await res.json(); } catch (_) {}
       if (!res.ok) return;
-      if (field === 'member_id') {
-        if (data.member_id_available === false) {
-          setFieldHint(memberIdHint, L('register_member_id_taken', 'Member id is already taken'), true);
-        } else if (data.member_id_error) {
-          setFieldHint(memberIdHint, data.member_id_error, true);
-        } else {
-          setFieldHint(memberIdHint, '', false);
-        }
-      }
       if (field === 'display_name') {
         if (data.display_name_available === false) {
           setFieldHint(displayNameHint, L('register_display_name_taken', 'Display name is already taken'), true);
@@ -189,7 +177,7 @@ document.addEventListener('DOMContentLoaded', function () {
       i18n: I18N,
       hintMessage: L(
         'register_oauth_hint',
-        'Fill in member id, display name, and password, then pick a provider icon.'
+        'Fill in display name and password, then pick a provider icon.'
       ),
       onSelect: function (providerId) {
         void startOAuthRegistration(providerId);
@@ -353,7 +341,7 @@ document.addEventListener('DOMContentLoaded', function () {
     }
     showErr(L(
       'register_oauth_pick_provider',
-      'Complete the form, then choose a provider icon.'
+      'Enter display name and password, then choose a provider icon.'
     ));
   }
 
@@ -361,12 +349,6 @@ document.addEventListener('DOMContentLoaded', function () {
   if (tabOAuth) tabOAuth.addEventListener('click', function () { setTab('oauth'); });
   if (tabInvite) tabInvite.addEventListener('click', function () { setTab('invite'); });
   if (form) form.addEventListener('submit', function (e) { void onSubmit(e); });
-  if (memberIdInput) {
-    memberIdInput.addEventListener('input', function () {
-      registrationToken = null;
-      scheduleCheck('member_id', memberIdInput.value.trim());
-    });
-  }
   if (displayNameInput) {
     displayNameInput.addEventListener('input', function () {
       registrationToken = null;
