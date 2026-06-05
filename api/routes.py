@@ -2707,7 +2707,13 @@ def _approval_sse_unsubscribe(session_id: str, q: queue.Queue) -> None:
                 _approval_sse_subscribers.pop(session_id, None)
 
 
-def _approval_sse_notify_locked(session_id: str, head: dict | None, total: int) -> None:
+def _approval_sse_notify_locked(
+    session_id: str,
+    head: dict | None,
+    total: int,
+    *,
+    publish_redis: bool = True,
+) -> None:
     """Push an approval event to all SSE subscribers for a session.
 
     CALLER MUST HOLD `_lock`. Snapshots the subscriber list under the held
@@ -2731,6 +2737,13 @@ def _approval_sse_notify_locked(session_id: str, head: dict | None, total: int) 
             q.put_nowait(payload)
         except queue.Full:
             pass  # drop if subscriber is slow (bounded queue prevents memory leak)
+    if publish_redis:
+        try:
+            from api.approval_events import publish_approval_changed
+
+            publish_approval_changed(session_id, head, total)
+        except Exception:
+            logger.debug("Approval Redis publish failed", exc_info=True)
 
 
 def _approval_sse_notify(session_id: str, head: dict | None, total: int) -> None:
@@ -8773,6 +8786,22 @@ def _handle_approval_sse_stream(handler, parsed):
             initial_pending = dict(q_list)
             initial_count = 1
 
+    try:
+        from api.approval_events import subscribe_approval_channel
+
+        def _remote_approval(msg: dict) -> None:
+            with _lock:
+                _approval_sse_notify_locked(
+                    sid,
+                    msg.get("head"),
+                    int(msg.get("total") or 0),
+                    publish_redis=False,
+                )
+
+        subscribe_approval_channel(sid, _remote_approval)
+    except Exception:
+        logger.debug("Approval Redis subscribe failed for %s", sid, exc_info=True)
+
     handler.send_response(200)
     handler.send_header('Content-Type', 'text/event-stream; charset=utf-8')
     handler.send_header('Cache-Control', 'no-cache')
@@ -8873,6 +8902,22 @@ def _handle_clarify_sse_stream(handler, parsed):
             if _legacy:
                 initial_pending = dict(_legacy)
                 initial_count = 1
+
+    try:
+        from api.approval_events import subscribe_clarify_channel
+        from api.clarify import _clarify_sse_notify
+
+        def _remote_clarify(msg: dict) -> None:
+            _clarify_sse_notify(
+                sid,
+                msg.get("head"),
+                int(msg.get("total") or 0),
+                publish_redis=False,
+            )
+
+        subscribe_clarify_channel(sid, _remote_clarify)
+    except Exception:
+        logger.debug("Clarify Redis subscribe failed for %s", sid, exc_info=True)
 
     handler.send_response(200)
     handler.send_header('Content-Type', 'text/event-stream; charset=utf-8')

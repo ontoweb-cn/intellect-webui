@@ -76,7 +76,13 @@ def _with_timeout_metadata(data: dict) -> dict:
     return item
 
 
-def _clarify_sse_notify(session_id: str, head: dict | None, total: int) -> None:
+def _clarify_sse_notify(
+    session_id: str,
+    head: dict | None,
+    total: int,
+    *,
+    publish_redis: bool = True,
+) -> None:
     """Push a clarify event to all SSE subscribers for a session."""
     payload = {"pending": dict(head) if head else None, "pending_count": total}
     for q in _clarify_sse_subscribers.get(session_id, ()):
@@ -84,6 +90,13 @@ def _clarify_sse_notify(session_id: str, head: dict | None, total: int) -> None:
             q.put_nowait(payload)
         except queue.Full:
             pass  # drop if subscriber is slow
+    if publish_redis:
+        try:
+            from api.approval_events import publish_clarify_changed
+
+            publish_clarify_changed(session_id, head, total)
+        except Exception:
+            logger.debug("Clarify Redis publish failed", exc_info=True)
 
 
 def sse_subscribe(session_id: str) -> queue.Queue:

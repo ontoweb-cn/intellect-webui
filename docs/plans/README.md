@@ -104,7 +104,8 @@
 - [x] W3：`kanban_bridge` → `KanbanRepository`（T1 — `migrate-kanban` + `kanban.storage=unified`）
 - [x] **T6（W3 子项）：** `intellect db backup` / `backup-inspect` — tarball + manifest（含 `webui/sessions/`、`config.yaml`、PG `state.pg.dump` 或 SQLite `state.db`）
 - [x] **W4b（基础）**：T5 `INTELLECT_WEBUI_WORKERS` 门禁；`events.backend=redis` 时 `webui.sessions` pub/sub 桥接
-- [ ] **W4b（完整）**：approval/clarify/kanban Redis 通道；`cache.backend=redis` 实现；M4 `member_sessions`
+- [x] **W4b（部分）**：`webui.approval.*` / `webui.clarify.*` Redis 桥接；agent `RedisCache` + 启动回退 memory
+- [ ] **W4b（完整）**：kanban Redis 通道；`ResponseStore` → CacheBackend；M4 `member_sessions` 多 worker 登录
 - [ ] W5：读副本路由
 - [x] W6：`models.py` 去裸 `sqlite3`；`agent_sessions` 保留诊断路径 + `for_profile` 桥接
 - [x] **侧栏搜索 Option A（联合 PR）：** 保持 `/api/sessions/search` 子串 + 文档化限制 — agent §17.1

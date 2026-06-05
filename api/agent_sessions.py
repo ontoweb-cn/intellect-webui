@@ -569,11 +569,14 @@ def read_importable_agent_session_rows_for_profile(
             result_limit = None
             candidate_limit = 2000
 
+        # Include compression continuations so Python projection can collapse
+        # chains the same way as the legacy sqlite3 sidebar query.
         rows = db.list_sessions_rich(
             exclude_sources=exclude,
             limit=candidate_limit,
             order_by_last_active=True,
             project_compression_tips=False,
+            include_children=True,
             member_id=actor_member_id,
         )
         mapped = [_map_rich_row_to_importable(r) for r in rows]
