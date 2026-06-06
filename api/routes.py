@@ -3403,8 +3403,56 @@ _LLM_WIKI_FORBIDDEN_ROOTS = frozenset(
 
 
 def _llm_wiki_resolve_path() -> tuple[Path, str, bool]:
+    """Legacy wrapper — calls scoped resolver with no tenant context."""
+    path, source, _scope, _scope_id, configured = _llm_wiki_resolve_scoped_path()
+    return path, source, configured
+
+
+def _llm_wiki_resolve_scoped_path(
+    member_id: str | None = None,
+    team_id: str | None = None,
+    project_id: str | None = None,
+) -> tuple[Path, str, str, str | None, bool]:
+    """Resolve the LLM Wiki path with tenant scoping.
+
+    Resolution order:
+      1. WIKI_PATH env var                     — explicit global override (backward compat)
+      2. Project-scoped: projects/{slug}/wiki/  — when project_id is set and dir exists
+      3. Team-scoped:    teams/{slug}/wiki/     — when team_id is set and dir exists
+      4. Member-scoped:  members/{id}/wiki/     — when member_id is set and dir exists
+      5. .env / config.yaml / ~/wiki            — existing fallback
+
+    Returns:
+      (wiki_path, source, scope, scope_id, configured)
+      scope is one of: "project", "team", "member", "global"
+    """
     intellect_home = _llm_wiki_active_intellect_home()
-    raw = os.getenv("WIKI_PATH") or _llm_wiki_env_file_path(intellect_home)
+
+    # 1. Explicit WIKI_PATH override (highest priority, backward compat)
+    env_override = os.getenv("WIKI_PATH")
+    if env_override:
+        return Path(os.path.expandvars(env_override)).expanduser(), "WIKI_PATH", "global", None, True
+
+    # 2. Project-scoped wiki
+    if project_id and _llm_wiki_safe_slug(project_id):
+        project_wiki = intellect_home / "projects" / project_id / "wiki"
+        if project_wiki.exists() and project_wiki.is_dir():
+            return project_wiki, "project", "project", project_id, True
+
+    # 3. Team-scoped wiki
+    if team_id and _llm_wiki_safe_slug(team_id):
+        team_wiki = intellect_home / "teams" / team_id / "wiki"
+        if team_wiki.exists() and team_wiki.is_dir():
+            return team_wiki, "team", "team", team_id, True
+
+    # 4. Member-scoped wiki
+    if member_id and _llm_wiki_safe_slug(member_id):
+        member_wiki = intellect_home / "members" / member_id / "wiki"
+        if member_wiki.exists() and member_wiki.is_dir():
+            return member_wiki, "member", "member", member_id, True
+
+    # 5. Global fallback (existing behavior)
+    raw = _llm_wiki_env_file_path(intellect_home)
     source = "WIKI_PATH" if raw else "default"
     configured = bool(raw)
     if not raw:
@@ -3414,7 +3462,18 @@ def _llm_wiki_resolve_path() -> tuple[Path, str, bool]:
             configured = True
     if not raw:
         raw = "~/wiki"
-    return Path(os.path.expandvars(raw)).expanduser(), source, configured
+    return Path(os.path.expandvars(raw)).expanduser(), source, "global", None, configured
+
+
+def _llm_wiki_safe_slug(value: str) -> bool:
+    """Basic safety check: reject slugs containing path traversal or suspicious chars."""
+    if not value or not value.strip():
+        return False
+    forbidden = {"..", "/", "\\", "\0"}
+    for ch in forbidden:
+        if ch in value:
+            return False
+    return len(value) <= 128
 
 
 def _llm_wiki_safe_iso(ts: float | None) -> str | None:
@@ -3478,10 +3537,16 @@ def _llm_wiki_page_files(wiki_path: Path) -> list[Path]:
     return pages
 
 
-def _build_llm_wiki_status() -> dict:
+def _build_llm_wiki_status(
+    member_id: str | None = None,
+    team_id: str | None = None,
+    project_id: str | None = None,
+) -> dict:
     """Return private-safe LLM Wiki status metadata without reading page bodies."""
     try:
-        wiki_path, path_source, path_configured = _llm_wiki_resolve_path()
+        wiki_path, path_source, scope, scope_id, path_configured = _llm_wiki_resolve_scoped_path(
+            member_id=member_id, team_id=team_id, project_id=project_id
+        )
         base = {
             "available": False,
             "enabled": False,
@@ -3493,6 +3558,8 @@ def _build_llm_wiki_status() -> dict:
             "last_writer": None,
             "path_configured": path_configured,
             "path_source": path_source,
+            "scope": scope,
+            "scope_id": scope_id,
             "toggle_available": False,
             "toggle_reason": "Intellect Agent exposes WIKI_PATH/wiki.path for location, but no stable on/off config flag is currently available.",
             "docs_url": _LLM_WIKI_DOCS_URL,
@@ -3539,13 +3606,459 @@ def _build_llm_wiki_status() -> dict:
             "toggle_available": False,
             "toggle_reason": "Unable to inspect LLM Wiki status safely.",
             "docs_url": _LLM_WIKI_DOCS_URL,
+            "scope": "unknown",
+            "scope_id": None,
             "error": type(exc).__name__,
         }
 
 
 def _handle_llm_wiki_status(handler, parsed) -> bool:
-    j(handler, _build_llm_wiki_status())
+    """Return LLM Wiki status with tenant-scoped path resolution.
+
+    Resolves member_id, team_id, project_id from the request context
+    (cookies, headers, or query params) and passes them to the scoped
+    resolver so the status reflects the wiki belonging to the active tenant.
+    """
+    member_id = None
+    team_id = None
+    project_id = None
+
+    # Try to resolve tenant context from the request
+    try:
+        from api.members import resolve_member_id, resolve_team_id, resolve_project_id
+        member_id = resolve_member_id(handler, parsed)
+        if member_id:
+            team_id = resolve_team_id(handler, parsed, member_id=member_id)
+            project_id = resolve_project_id(handler, parsed, member_id=member_id)
+    except Exception:
+        pass
+
+    # Also accept explicit overrides via query params (for admin/debug use)
+    qs = parse_qs(parsed.query)
+    if qs.get("member_id"):
+        member_id = qs["member_id"][0].strip() or None
+    if qs.get("team_id"):
+        team_id = qs["team_id"][0].strip() or None
+    if qs.get("project_id"):
+        project_id = qs["project_id"][0].strip() or None
+
+    j(handler, _build_llm_wiki_status(
+        member_id=member_id,
+        team_id=team_id,
+        project_id=project_id,
+    ))
     return True
+
+
+# ── Vault config ──────────────────────────────────────────────────────────
+
+_VAULT_DEFAULTS = {
+    "routing": "context",             # "context" | "explicit"
+    "build_trigger": "auto",          # "auto" | "manual" | "scheduled"
+    "build_schedule": "0 * * * *",    # cron (only when build_trigger=scheduled)
+    "build_throttle_seconds": 600,    # min interval between builds (10 min)
+    "build_timeout_seconds": 300,     # max build duration (5 min)
+}
+
+
+def _vault_config() -> dict:
+    """Return vault configuration with defaults merged."""
+    cfg = {}
+    try:
+        from api.config import get_config as _get_cfg
+        agent_cfg = _get_cfg()
+        if isinstance(agent_cfg, dict):
+            cfg = agent_cfg.get("vault", {}) or {}
+    except Exception:
+        pass
+    merged = dict(_VAULT_DEFAULTS)
+    for k, v in cfg.items():
+        if k in merged and v is not None:
+            merged[k] = v
+    return merged
+
+
+def _vault_dir_for_scope(scope: str, scope_id: str | None) -> Path | None:
+    """Resolve vault output directory for a given scope."""
+    if not scope_id or scope == "global":
+        return None
+    try:
+        from api.profiles import get_active_intellect_home
+        home = Path(get_active_intellect_home())
+    except Exception:
+        home = Path(os.getenv("INTELLECT_HOME", str(Path.home() / ".intellect")))
+    scope_dirs = {"project": "projects", "team": "teams", "member": "members"}
+    dir_key = scope_dirs.get(scope)
+    if not dir_key:
+        return None
+    return home / "vaults" / dir_key / scope_id
+
+
+# ── Vault build management ────────────────────────────────────────────────
+
+_VAULT_BUILD_JOBS: dict[str, dict] = {}
+_VAULT_BUILD_LOCK = threading.Lock()
+_VAULT_BUILD_LAST_RUN: dict[str, float] = {}  # scope:scope_id → last build timestamp
+
+
+def _vault_build_job_key(scope: str, scope_id: str | None) -> str:
+    return f"{scope}:{scope_id or 'global'}"
+
+
+def _handle_vault_build(handler, body) -> bool:
+    """Trigger a Quartz vault build for the specified scope."""
+    scope = body.get("scope", "") if body else ""
+    scope_id = body.get("scope_id") if body else None
+
+    # Auto-detect scope from request context if not specified
+    if not scope:
+        try:
+            from api.members import resolve_member_id, resolve_team_id, resolve_project_id
+            from urllib.parse import urlsplit
+            parsed_url = urlsplit(handler.path)
+            member_id = resolve_member_id(handler, parsed_url)
+            if member_id:
+                project_id = resolve_project_id(handler, parsed_url, member_id=member_id)
+                if project_id:
+                    scope = "project"
+                    scope_id = project_id
+                else:
+                    team_id = resolve_team_id(handler, parsed_url, member_id=member_id)
+                    if team_id:
+                        scope = "team"
+                        scope_id = team_id
+                    else:
+                        scope = "member"
+                        scope_id = member_id
+        except Exception:
+            pass
+
+    if not scope:
+        scope = "global"
+        scope_id = None
+
+    job_key = _vault_build_job_key(scope, scope_id)
+
+    # Throttle check
+    vcfg = _vault_config()
+    throttle = int(vcfg.get("build_throttle_seconds", 600))
+    with _VAULT_BUILD_LOCK:
+        last = _VAULT_BUILD_LAST_RUN.get(job_key, 0)
+        if time.time() - last < throttle:
+            remaining = int(throttle - (time.time() - last))
+            return j(handler, {
+                "ok": False,
+                "error": f"Build throttled. Next build available in {remaining}s.",
+                "job_id": None,
+                "status": "throttled",
+            })
+
+    # Check if already building
+    with _VAULT_BUILD_LOCK:
+        for existing_job in _VAULT_BUILD_JOBS.values():
+            if existing_job.get("job_key") == job_key and existing_job.get("status") == "running":
+                return j(handler, {
+                    "ok": False,
+                    "error": "A build is already in progress for this vault.",
+                    "job_id": existing_job.get("job_id"),
+                    "status": "running",
+                })
+
+    # Resolve wiki path and vault output path
+    wiki_path, _source, _s, _sid, _cfg = _llm_wiki_resolve_scoped_path()
+    vault_output = _vault_dir_for_scope(scope, scope_id)
+
+    if vault_output is None:
+        # Global vault: serve from static/vault/
+        vault_output = Path(__file__).parent.parent / "static" / "vault"
+
+    # Create build job
+    job_id = f"build_{uuid.uuid4().hex[:12]}"
+    job = {
+        "job_id": job_id,
+        "job_key": job_key,
+        "status": "queued",
+        "scope": scope,
+        "scope_id": scope_id,
+        "wiki_path": str(wiki_path),
+        "vault_output": str(vault_output),
+        "started_at": None,
+        "finished_at": None,
+        "error": None,
+    }
+    with _VAULT_BUILD_LOCK:
+        _VAULT_BUILD_JOBS[job_id] = job
+
+    # Launch build in background thread
+    def _run_build():
+        job["status"] = "running"
+        job["started_at"] = time.time()
+        with _VAULT_BUILD_LOCK:
+            _VAULT_BUILD_LAST_RUN[job_key] = time.time()
+        try:
+            script = Path(__file__).parent.parent / "quartz" / "build.sh"
+            if not script.exists():
+                job["status"] = "failed"
+                job["error"] = f"Build script not found: {script}"
+                job["finished_at"] = time.time()
+                return
+
+            title = f"LLM Wiki"
+            if scope_id:
+                title = f"{scope.title()} Wiki — {scope_id}"
+            base_path = "/vault"
+            if scope == "project":
+                base_path = f"/vault/p/{scope_id}"
+            elif scope == "team":
+                base_path = f"/vault/t/{scope_id}"
+            elif scope == "member":
+                base_path = f"/vault/m/{scope_id}"
+
+            timeout = int(vcfg.get("build_timeout_seconds", 300))
+            result = subprocess.run(
+                ["bash", str(script), str(wiki_path), str(vault_output), title, base_path],
+                capture_output=True, text=True, timeout=timeout,
+            )
+            if result.returncode == 0:
+                job["status"] = "done"
+            else:
+                job["status"] = "failed"
+                job["error"] = result.stderr[:500] if result.stderr else f"Exit code: {result.returncode}"
+        except subprocess.TimeoutExpired:
+            job["status"] = "failed"
+            job["error"] = f"Build timed out after {timeout}s"
+        except Exception as e:
+            job["status"] = "failed"
+            job["error"] = str(e)[:500]
+        job["finished_at"] = time.time()
+
+    t = threading.Thread(target=_run_build, daemon=True)
+    t.start()
+
+    return j(handler, {"ok": True, "job_id": job_id, "status": "queued"})
+
+
+def _handle_vault_build_status(handler, parsed) -> bool:
+    """Query build job status."""
+    from urllib.parse import parse_qs
+    qs = parse_qs(parsed.query)
+    job_id = qs.get("job_id", [None])[0]
+
+    if job_id:
+        with _VAULT_BUILD_LOCK:
+            job = _VAULT_BUILD_JOBS.get(job_id)
+        if not job:
+            return j(handler, {"error": "Job not found"}, status=404)
+        return j(handler, {
+            "job_id": job["job_id"],
+            "status": job["status"],
+            "scope": job.get("scope"),
+            "scope_id": job.get("scope_id"),
+            "started_at": _llm_wiki_safe_iso(job.get("started_at")),
+            "finished_at": _llm_wiki_safe_iso(job.get("finished_at")),
+            "error": job.get("error"),
+        })
+
+    # No job_id — return latest build status per scope
+    scope = qs.get("scope", ["global"])[0]
+    scope_id = qs.get("scope_id", [None])[0]
+    job_key = _vault_build_job_key(scope, scope_id)
+    with _VAULT_BUILD_LOCK:
+        last_ts = _VAULT_BUILD_LAST_RUN.get(job_key, 0)
+        # Find most recent job for this key
+        recent = None
+        for j in _VAULT_BUILD_JOBS.values():
+            if j.get("job_key") == job_key:
+                if recent is None or j.get("started_at", 0) > recent.get("started_at", 0):
+                    recent = j
+    return j(handler, {
+        "last_built_at": _llm_wiki_safe_iso(last_ts) if last_ts else None,
+        "current_job": {
+            "job_id": recent["job_id"],
+            "status": recent["status"],
+            "started_at": _llm_wiki_safe_iso(recent.get("started_at")),
+        } if recent else None,
+    })
+
+
+# ── Vault serving ─────────────────────────────────────────────────────────
+
+def _handle_vault_serve(handler, parsed) -> bool:
+    """Serve Quartz vault static files with tenant-aware routing.
+
+    Routing modes (configured via vault.routing in config.yaml):
+      "context" (default) — /vault/ auto-selects vault based on user context
+      "explicit"           — /vault/ only serves global vault
+    """
+    vcfg = _vault_config()
+    routing = vcfg.get("routing", "context")
+    path = parsed.path
+
+    # Parse vault path: /vault[/{type}/{id}][/path...]
+    #   /vault/              → global or context-redirect
+    #   /vault/p/{slug}/...  → project vault
+    #   /vault/t/{slug}/...  → team vault
+    #   /vault/m/{id}/...    → member vault
+    #   /vault/g/...         → explicit global vault
+
+    rest = path[6:] if path.startswith("/vault") else ""  # strip "/vault"
+    if rest.startswith("/"):
+        rest = rest[1:]
+
+    vault_type = "global"
+    vault_id = None
+    file_path = ""
+
+    if rest.startswith("p/") and len(rest) > 2:
+        vault_type = "project"
+        parts = rest[2:].split("/", 1)
+        vault_id = parts[0]
+        file_path = parts[1] if len(parts) > 1 else ""
+    elif rest.startswith("t/") and len(rest) > 2:
+        vault_type = "team"
+        parts = rest[2:].split("/", 1)
+        vault_id = parts[0]
+        file_path = parts[1] if len(parts) > 1 else ""
+    elif rest.startswith("m/") and len(rest) > 2:
+        vault_type = "member"
+        parts = rest[2:].split("/", 1)
+        vault_id = parts[0]
+        file_path = parts[1] if len(parts) > 1 else ""
+    elif rest.startswith("g/") and len(rest) > 2:
+        vault_type = "global"
+        file_path = rest[2:]
+    elif rest == "" or rest == "g":
+        # /vault/ or /vault/g — context redirect or global
+        if routing == "context":
+            try:
+                from api.members import resolve_member_id, resolve_team_id, resolve_project_id
+                from urllib.parse import urlsplit
+                parsed_url = urlsplit(handler.path)
+                member_id = resolve_member_id(handler, parsed_url)
+                if member_id:
+                    project_id = resolve_project_id(handler, parsed_url, member_id=member_id)
+                    if project_id:
+                        from api.helpers import redirect
+                        redirect(handler, f"/vault/p/{project_id}/")
+                        return True
+                    team_id = resolve_team_id(handler, parsed_url, member_id=member_id)
+                    if team_id:
+                        from api.helpers import redirect
+                        redirect(handler, f"/vault/t/{team_id}/")
+                        return True
+            except Exception:
+                pass
+        # Fall through to global vault
+        vault_type = "global"
+        file_path = "index.html" if not rest else rest
+    else:
+        # Unknown path under /vault/
+        return j(handler, {"error": "Not found"}, status=404)
+
+    # Resolve vault directory on disk
+    if vault_type == "global":
+        # Try static/vault/ first (backward compat), then vaults/global/
+        static_vault = Path(__file__).parent.parent / "static" / "vault"
+        if static_vault.exists():
+            vault_dir = static_vault
+        else:
+            try:
+                from api.profiles import get_active_intellect_home
+                vault_dir = Path(get_active_intellect_home()) / "vaults" / "global"
+            except Exception:
+                vault_dir = Path(os.getenv("INTELLECT_HOME", str(Path.home() / ".intellect"))) / "vaults" / "global"
+    else:
+        vault_dir = _vault_dir_for_scope(vault_type, vault_id)
+        if vault_dir is None or not vault_dir.exists():
+            # Fall back to global vault
+            static_vault = Path(__file__).parent.parent / "static" / "vault"
+            if static_vault.exists():
+                vault_dir = static_vault
+                vault_type = "global"
+                vault_id = None
+            else:
+                return j(handler, {"error": "Vault not found"}, status=404)
+
+    # Access control for non-global vaults
+    if vault_type != "global":
+        try:
+            from api.members import resolve_member_id
+            from urllib.parse import urlsplit
+            actor = resolve_member_id(handler, urlsplit(handler.path))
+            if actor and not _vault_access_check(actor, vault_type, vault_id):
+                return j(handler, {"error": "Forbidden"}, status=403)
+        except Exception:
+            pass
+
+    # Default to index.html for directory requests
+    if not file_path:
+        file_path = "index.html"
+
+    # Resolve and serve the file
+    target = (vault_dir / file_path).resolve()
+    try:
+        # Path traversal guard
+        target.relative_to(vault_dir.resolve())
+    except ValueError:
+        return j(handler, {"error": "Forbidden"}, status=403)
+
+    if not target.exists() or not target.is_file():
+        # 404 fallback: serve vault's 404.html if available
+        fallback = vault_dir / "404.html"
+        if fallback.exists() and fallback.is_file():
+            target = fallback
+        else:
+            return j(handler, {"error": "Not found"}, status=404)
+
+    # Determine content type
+    ct_map = {
+        ".html": "text/html; charset=utf-8",
+        ".css": "text/css; charset=utf-8",
+        ".js": "application/javascript; charset=utf-8",
+        ".json": "application/json; charset=utf-8",
+        ".png": "image/png",
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".svg": "image/svg+xml",
+        ".ico": "image/x-icon",
+        ".xml": "application/xml; charset=utf-8",
+        ".txt": "text/plain; charset=utf-8",
+        ".woff2": "font/woff2",
+        ".woff": "font/woff",
+    }
+    suffix = target.suffix.lower()
+    content_type = ct_map.get(suffix, "application/octet-stream")
+
+    # Cache: static assets long, HTML short
+    is_html = suffix == ".html"
+    cache_control = "no-cache" if is_html else "public, max-age=86400"
+
+    data = target.read_bytes()
+    handler.send_response(200)
+    handler.send_header("Content-Type", content_type)
+    handler.send_header("Content-Length", str(len(data)))
+    handler.send_header("Cache-Control", cache_control)
+    handler.end_headers()
+    handler.wfile.write(data)
+    return True
+
+
+def _vault_access_check(member_id: str, vault_type: str, vault_id: str) -> bool:
+    """Check if a member has access to a scoped vault."""
+    if vault_type == "global":
+        return True
+    if vault_type == "member":
+        return member_id == vault_id
+    try:
+        from api.members import MembershipStore
+        store = MembershipStore()
+        if vault_type == "team":
+            return store.is_team_member(vault_id, member_id)
+        if vault_type == "project":
+            return store.is_project_member(vault_id, member_id)
+    except Exception:
+        pass
+    return False
 
 
 def _handle_insights(handler, parsed) -> bool:
@@ -4478,6 +4991,13 @@ def handle_get(handler, parsed) -> bool:
         return True
     if parsed.path == "/api/wiki/status":
         return _handle_llm_wiki_status(handler, parsed)
+    if parsed.path == "/api/wiki/build/status":
+        return _handle_vault_build_status(handler, parsed)
+
+    # ── Vault static serving ──
+    if parsed.path == "/vault" or parsed.path.startswith("/vault/"):
+        return _handle_vault_serve(handler, parsed)
+
     if parsed.path == "/api/logs":
         return _handle_logs(handler, parsed)
 
@@ -5563,6 +6083,15 @@ def handle_get(handler, parsed) -> bool:
             logger.exception("rollback/diff failed")
             return bad(handler, str(e), status=500)
 
+    # ── Memory Provider API (GET) ──
+    if parsed.path == "/api/memory/providers":
+        return _handle_memory_providers_list(handler)
+
+    if parsed.path.startswith("/api/memory/providers/"):
+        provider_name = parsed.path[len("/api/memory/providers/"):]
+        if provider_name and "/" not in provider_name:
+            return _handle_memory_provider_get(handler, provider_name)
+
     return False  # 404
 
 
@@ -6605,6 +7134,10 @@ def handle_post(handler, parsed) -> bool:
     if parsed.path == "/api/memory/write":
         return _handle_memory_write(handler, body)
 
+    # ── Vault Build (POST) ──
+    if parsed.path == "/api/wiki/build":
+        return _handle_vault_build(handler, body)
+
     # ── Profile API (POST) ──
     if parsed.path == "/api/profile/switch":
         # TEMPORARY: profile switching disabled (profiles.management_enabled).
@@ -7429,6 +7962,15 @@ def handle_post(handler, parsed) -> bool:
         except Exception as e:
             logger.exception("rollback/restore failed")
             return bad(handler, str(e), status=500)
+
+    # ── Memory Provider API (POST) ──
+    if parsed.path == "/api/memory/providers":
+        return _handle_memory_provider_set_active(handler, body)
+
+    if parsed.path.startswith("/api/memory/providers/"):
+        provider_name = parsed.path[len("/api/memory/providers/"):]
+        if provider_name and "/" not in provider_name:
+            return _handle_memory_provider_save(handler, body, provider_name)
 
     return False  # 404
 
@@ -9630,6 +10172,210 @@ def _handle_memory_read(handler):
             "external_notes_enabled": _external_notes_sources_enabled(),
         },
     )
+
+
+# ── Memory Provider API helpers ────────────────────────────────────────────
+
+
+def _handle_memory_providers_list(handler):
+    """List available memory providers and current active provider."""
+    try:
+        from intellect_cli.config import load_config
+        from plugins.memory import discover_memory_providers
+    except ImportError:
+        return j(handler, {
+            "providers": [],
+            "active_provider": None,
+            "configured": False,
+            "error": "intellect-agent not found",
+        })
+
+    try:
+        config = load_config()
+    except Exception:
+        config = {}
+
+    mem_config = config.get("memory", {}) if config else {}
+    active_provider = mem_config.get("provider", "") or None
+
+    try:
+        discovered = discover_memory_providers()
+    except Exception:
+        discovered = []
+
+    providers = []
+    for name, desc, available in discovered:
+        providers.append({
+            "name": name,
+            "description": desc,
+            "is_available": available,
+            "is_active": name == active_provider,
+        })
+
+    return j(handler, {
+        "providers": providers,
+        "active_provider": active_provider,
+        "configured": bool(active_provider),
+    })
+
+
+def _handle_memory_provider_get(handler, provider_name):
+    """Get a specific memory provider's config schema and current values."""
+    try:
+        from plugins.memory import load_memory_provider
+        from intellect_cli.config import load_config, get_env_value
+        from api.profiles import get_active_intellect_home
+    except ImportError:
+        return j(handler, {"error": "intellect-agent not found"}, status=503)
+
+    provider = load_memory_provider(provider_name)
+    if not provider:
+        return j(handler, {"error": f"Provider '{provider_name}' not found"}, status=404)
+
+    try:
+        schema = provider.get_config_schema()
+    except Exception as e:
+        logger.exception("Failed to get config schema for %s", provider_name)
+        return j(handler, {"error": str(e)}, status=500)
+
+    # Read current config values
+    try:
+        config = load_config()
+    except Exception:
+        config = {}
+
+    try:
+        from api.profiles import get_active_intellect_home
+        intellect_home = get_active_intellect_home()
+    except Exception:
+        from pathlib import Path
+        intellect_home = Path.home() / ".intellect"
+
+    values = {}
+    env_values = {}
+
+    mem_config = config.get("memory", {}) if config else {}
+    provider_config = mem_config.get(provider_name, {})
+    if not isinstance(provider_config, dict):
+        provider_config = {}
+
+    for field in schema:
+        key = field.get("key", "")
+        if not key:
+            continue
+        env_var = field.get("env_var") or key
+        secret = field.get("secret", False)
+
+        if secret:
+            try:
+                env_val = get_env_value(env_var)
+            except Exception:
+                env_val = None
+            env_values[env_var] = "(set)" if env_val else None
+        else:
+            if key in provider_config:
+                values[key] = provider_config[key]
+            elif field.get("default") is not None:
+                values[key] = field.get("default")
+
+    return j(handler, {
+        "name": provider_name,
+        "schema": schema,
+        "values": values,
+        "env_values": env_values,
+    })
+
+
+def _handle_memory_provider_set_active(handler, body):
+    """Set or clear the active memory provider without changing its config."""
+    try:
+        from intellect_cli.config import load_config, save_config
+    except ImportError:
+        return j(handler, {"error": "intellect-agent not found"}, status=503)
+
+    provider = body.get("provider", "") if body else ""
+
+    try:
+        config = load_config()
+    except Exception:
+        config = {}
+
+    if config is None:
+        config = {}
+
+    if "memory" not in config:
+        config["memory"] = {}
+
+    if provider:
+        config["memory"]["provider"] = provider
+    else:
+        config["memory"].pop("provider", None)
+
+    try:
+        save_config(config)
+    except Exception as e:
+        logger.exception("Failed to save memory provider config")
+        return j(handler, {"error": str(e)}, status=500)
+
+    return j(handler, {"ok": True, "provider": provider or None})
+
+
+def _handle_memory_provider_save(handler, body, provider_name):
+    """Save memory provider configuration (non-secret fields) and secrets."""
+    try:
+        from plugins.memory import load_memory_provider
+        from intellect_cli.config import load_config, save_config, save_env_value
+    except ImportError:
+        return j(handler, {"error": "intellect-agent not found"}, status=503)
+
+    if not body:
+        return j(handler, {"error": "request body is required"}, status=400)
+
+    provider = load_memory_provider(provider_name)
+    if not provider:
+        return j(handler, {"error": f"Provider '{provider_name}' not found"}, status=404)
+
+    fields = body.get("fields", {}) or {}
+    secrets = body.get("secrets", {}) or {}
+
+    try:
+        from api.profiles import get_active_intellect_home
+        intellect_home = get_active_intellect_home()
+    except Exception:
+        from pathlib import Path
+        intellect_home = Path.home() / ".intellect"
+
+    # Save non-secret config via provider's save_config method
+    try:
+        if hasattr(provider, 'save_config') and fields:
+            provider.save_config(fields, intellect_home)
+    except Exception as e:
+        logger.exception("Failed to save provider config via save_config")
+        return j(handler, {"error": f"Failed to save config: {e}"}, status=500)
+
+    # Write secrets to .env
+    try:
+        for env_var, value in secrets.items():
+            if value:  # Only save non-empty secrets
+                save_env_value(env_var, str(value))
+    except Exception as e:
+        logger.exception("Failed to save env values")
+        return j(handler, {"error": f"Failed to save secrets: {e}"}, status=500)
+
+    # Update config.yaml with provider name
+    try:
+        config = load_config()
+        if config is None:
+            config = {}
+        if "memory" not in config:
+            config["memory"] = {}
+        config["memory"]["provider"] = provider_name
+        save_config(config)
+    except Exception as e:
+        logger.exception("Failed to update config.yaml")
+        return j(handler, {"error": f"Failed to update config: {e}"}, status=500)
+
+    return j(handler, {"ok": True, "provider": provider_name})
 
 
 # ── POST route helpers ────────────────────────────────────────────────────────

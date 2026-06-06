@@ -51,6 +51,7 @@
 | `webui-agent-gap-analysis.md` | intellect-webui ↔ agent 协议差异分析 | 🔄 存储/HA 已对齐；§9 真机 QA 待签字；i18n teams/projects ✅、全量 parity 待做 |
 | [oauth-device-code-msal-p3.md](../../intellect-agent/docs/plans/oauth-device-code-msal-p3.md) | P3 可选：设备码流统一、Azure MSAL 原生 | 📋 规划参考 |
 | `session-member-isolation-plan.md` | 多用户会话隔离加固（A–E + E.6；E.1 暂缓） | ✅ 已落地 |
+| `groovy-jingling-perlis.md` | Obsidian LLM WIKI 多租户隔离 & Quartz-Vault 分站生成 | 🔄 Phase 1 ✅ / Phase 2 ✅ / Phase 3 待实施 |
 
 ## 已完成的功能清单
 
@@ -139,6 +140,20 @@
 - [ ] `reload_config` 线程安全
 - [x] i18n teams/projects（ja/ko/es/ru/tr/de/it/pt/fr）— `test_teams_projects_locale.py`
 - [ ] i18n 全量 parity（成员审计等 ~53 key / locale）
+
+### LLM WIKI & Quartz Vault（多租户隔离）
+- [x] **Phase 1** — WIKI 路径按 project → team → member → global 层级隔离
+- [x] **Phase 1** — `_llm_wiki_resolve_scoped_path()` 租户感知路径解析
+- [x] **Phase 1** — Insights 面板显示 WIKI 归属范围（scope + scope_id）
+- [x] **Phase 1** — llm-wiki SKILL.md 更新路径指令；runtime_context WIKI_PATH 注入
+- [x] **Phase 2** — Quartz 构建工具链（`quartz/build.sh` + `quartz.config.ts`）
+- [x] **Phase 2** — Vault 服务端点：`/vault/` context 重定向 + `/vault/{p,t,m,g}/*` 显式路由
+- [x] **Phase 2** — `POST /api/wiki/build` 构建触发 API（节流 + 并发控制）
+- [x] **Phase 2** — `plugins/vault-builder/` agent 插件：`on_session_end` 自动构建
+- [x] **Phase 2** — Insights 面板 "Rebuild Vault" 按钮 + 构建状态显示
+- [x] **Phase 2** — `config.yaml` 新增 `vault` 配置段（routing / build_trigger / throttle 等）
+- [ ] **Phase 3** — 现有 `static/vault/` 迁移到 vaults/global/ + 文档更新
+- [ ] **Phase 3** — Quartz 定时构建调度器（`scheduled` 模式）
 
 ### 联合 PR 之后（非 P0 门禁）
 - [ ] **OAuth §9 人工 QA** — [oauth-qa-signoff.md](../../intellect-agent/docs/plans/oauth-qa-signoff.md)（自动化已覆盖子集）

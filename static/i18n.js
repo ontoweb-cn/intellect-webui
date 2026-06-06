@@ -1661,6 +1661,24 @@ const LOCALES = {
   checkpoint_diff_title: 'Changes in checkpoint',
   checkpoint_diff_no_changes: 'No differences found between this checkpoint and the current workspace.',
   checkpoint_diff_files_changed: (n) => `${n} file${n === 1 ? '' : 's'} changed`,
+  // Memory Provider (System settings)
+  memory_provider_title: 'Memory Provider',
+  memory_provider_desc: 'Select and configure an external memory backend for the agent.',
+  memory_provider_select: 'Select provider',
+  memory_provider_builtin: 'Built-in only (MEMORY.md + USER.md)',
+  memory_provider_active: 'Active',
+  memory_provider_inactive: 'Not configured',
+  memory_provider_not_available: 'not available',
+  memory_provider_save: 'Save Configuration',
+  memory_provider_saved: 'Memory provider configuration saved. Restart agent to apply.',
+  memory_provider_save_failed: 'Failed to save configuration.',
+  memory_provider_unavailable: 'Memory provider API unavailable (intellect-agent required).',
+  memory_provider_load_failed: 'Failed to load provider config.',
+  memory_provider_no_config: 'This provider has no configurable options.',
+  memory_provider_secret_set: '(set)',
+  memory_provider_secret_change: 'Change',
+  memory_provider_secret_hide: 'Hide',
+  memory_provider_restart_hint: 'Provider changes require an agent restart to take effect.',
  },
 
  it: {
@@ -9982,6 +10000,24 @@ const LOCALES = {
   voice_mode_toggle: '语音模式',
   voice_mode_toggle_active: '退出语音模式',
   subagent_children: '子代理会话',
+  // Memory Provider (System settings)
+  memory_provider_title: '记忆体提供者',
+  memory_provider_desc: '选择并配置代理的外部记忆体后端。',
+  memory_provider_select: '选择提供者',
+  memory_provider_builtin: '仅内建 (MEMORY.md + USER.md)',
+  memory_provider_active: '使用中',
+  memory_provider_inactive: '未配置',
+  memory_provider_not_available: '不可用',
+  memory_provider_save: '保存配置',
+  memory_provider_saved: '记忆体提供者配置已保存。需重启代理以应用变更。',
+  memory_provider_save_failed: '配置保存失败。',
+  memory_provider_unavailable: '记忆体提供者 API 不可用 (需 intellect-agent)。',
+  memory_provider_load_failed: '加载提供者配置失败。',
+  memory_provider_no_config: '此提供者没有可配置的选项。',
+  memory_provider_secret_set: '(已配置)',
+  memory_provider_secret_change: '更改',
+  memory_provider_secret_hide: '隐藏',
+  memory_provider_restart_hint: '提供者变更需要重启代理才能生效。',
  },
 
  // Traditional Chinese (zh-Hant)
@@ -11376,6 +11412,24 @@ const LOCALES = {
   voice_mode_toggle: 'Voice mode', // TODO: translate
   voice_mode_toggle_active: 'Exit voice mode', // TODO: translate
   subagent_children: 'Subagent sessions', // TODO: translate
+  // Memory Provider (System settings)
+  memory_provider_title: '記憶體提供者',
+  memory_provider_desc: '選擇並設定代理的外部記憶體後端。',
+  memory_provider_select: '選擇提供者',
+  memory_provider_builtin: '僅內建 (MEMORY.md + USER.md)',
+  memory_provider_active: '使用中',
+  memory_provider_inactive: '未設定',
+  memory_provider_not_available: '不可用',
+  memory_provider_save: '儲存設定',
+  memory_provider_saved: '記憶體提供者設定已儲存。需重啟代理以套用變更。',
+  memory_provider_save_failed: '設定儲存失敗。',
+  memory_provider_unavailable: '記憶體提供者 API 不可用 (需 intellect-agent)。',
+  memory_provider_load_failed: '載入提供者設定失敗。',
+  memory_provider_no_config: '此提供者沒有可設定的選項。',
+  memory_provider_secret_set: '(已設定)',
+  memory_provider_secret_change: '更改',
+  memory_provider_secret_hide: '隱藏',
+  memory_provider_restart_hint: '提供者變更需要重啟代理才能生效。',
  },
 
  pt: {

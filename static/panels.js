@@ -3069,11 +3069,12 @@ async function loadInsights(animate) {
   }
   const period = ($('insightsPeriod') || {}).value || '30';
   try {
-    const [data, wikiStatus] = await Promise.all([
+    const [data, wikiStatus, buildStatus] = await Promise.all([
       api(`/api/insights?days=${period}`),
       api('/api/wiki/status').catch(err => ({status:'error', error: err.message || String(err)})),
+      api('/api/wiki/build/status').catch(() => ({})),
     ]);
-    _renderInsights(data, box, wikiStatus);
+    _renderInsights(data, box, wikiStatus, buildStatus);
     if (typeof _syncSystemHealthMonitorVisibility === 'function') _syncSystemHealthMonitorVisibility();
     if (typeof pollSystemHealth === 'function') void pollSystemHealth();
   } catch(e) {
@@ -3120,7 +3121,7 @@ function _renderSystemHealthPanel() {
     </section>`;
 }
 
-function _renderLlmWikiStatus(d) {
+function _renderLlmWikiStatus(d, buildStatus) {
   const status = d || {status:'error'};
   const isReady = status.available && status.status === 'ready';
   const isEmpty = status.available && status.status === 'empty';
@@ -3141,17 +3142,55 @@ function _renderLlmWikiStatus(d) {
       : isError
         ? `Unable to inspect LLM Wiki status${status.error ? ': ' + status.error : ''}.`
         : 'No LLM Wiki directory was found. Set WIKI_PATH or skills.config.wiki.path to enable status visibility.';
+
+  // Scope badge
+  const scope = status.scope || 'global';
+  const scopeLabels = {
+    project: 'Project: ' + (status.scope_id || ''),
+    team: 'Team: ' + (status.scope_id || ''),
+    member: 'Personal',
+    global: 'Global',
+    unknown: 'Unknown'
+  };
+  const scopeLabel = scopeLabels[scope] || 'Global';
+
+  // Vault link
+  var vaultHref = '/vault/';
+  if (scope === 'project' && status.scope_id) vaultHref = '/vault/p/' + encodeURIComponent(status.scope_id) + '/';
+  else if (scope === 'team' && status.scope_id) vaultHref = '/vault/t/' + encodeURIComponent(status.scope_id) + '/';
+  else if (scope === 'member' && status.scope_id) vaultHref = '/vault/m/' + encodeURIComponent(status.scope_id) + '/';
+
+  // Build status
+  var buildInfo = '';
+  var bs = buildStatus || {};
+  if (bs.current_job && bs.current_job.status === 'running') {
+    buildInfo = '<span style="color:var(--accent);font-size:11px">⏳ Building vault...</span>';
+  } else if (bs.last_built_at) {
+    var lastBuilt = _formatLlmWikiTimestamp(bs.last_built_at);
+    buildInfo = '<span style="color:var(--muted);font-size:11px">Vault built: ' + esc(lastBuilt) + '</span>';
+  } else {
+    buildInfo = '<span style="color:var(--muted);font-size:11px">Vault not built yet</span>';
+  }
+
+  // Build button
+  var buildBtn = '';
+  if (isReady || isEmpty) {
+    var btnDisabled = (bs.current_job && bs.current_job.status === 'running') ? ' disabled' : '';
+    buildBtn = '<button class="btn-tiny" onclick="triggerVaultBuild(\'' + esc(scope) + '\',\'' + esc(status.scope_id || '') + '\')" style="font-size:10px;padding:2px 8px"' + btnDisabled + '>\u{1F504} Rebuild Vault</button>';
+  }
+
   return `
     <div class="insights-card wiki-status-card" id="llmWikiStatusCard">
       <div class="wiki-status-head">
         <div>
           <div class="insights-card-title">LLM Wiki</div>
-          <div class="wiki-status-sub">Knowledge-base observability</div>
+          <div class="wiki-status-sub">Knowledge-base observability ${scope !== 'global' ? '· <span style="color:var(--accent)">' + esc(scopeLabel) + '</span>' : ''}</div>
         </div>
         <span class="wiki-status-badge ${badgeClass}">${esc(badgeText)}</span>
       </div>
       <div class="wiki-status-note">${esc(statusNote)}</div>
       <div class="wiki-status-grid">
+        <div><span>Scope</span><strong style="color:var(--${scope === 'project' ? 'accent' : scope === 'team' ? 'accent' : scope === 'member' ? 'green' : 'muted'})">${esc(scopeLabel)}</strong></div>
         <div><span>Enabled</span><strong>${status.enabled ? 'Yes' : 'No'}</strong></div>
         <div><span>Entries</span><strong>${Number(status.entry_count || 0).toLocaleString()}</strong></div>
         <div><span>Pages</span><strong>${Number(status.page_count || 0).toLocaleString()}</strong></div>
@@ -3160,8 +3199,12 @@ function _renderLlmWikiStatus(d) {
         <div><span>Last writer</span><strong>${esc(status.last_writer || 'Not available')}</strong></div>
       </div>
       <div class="wiki-status-footer">
-        <span>${esc(toggleNote)}</span>
-        <a href="${esc(docsUrl)}" target="_blank" rel="noopener noreferrer">Docs</a>
+        <span>${buildInfo}</span>
+        <span style="display:flex;align-items:center;gap:8px">
+          ${buildBtn}
+          <a href="${esc(vaultHref)}" target="_blank" rel="noopener noreferrer" style="font-size:11px">Browse Vault →</a>
+          <a href="${esc(docsUrl)}" target="_blank" rel="noopener noreferrer" style="font-size:11px">Docs</a>
+        </span>
       </div>
     </div>`;
 }
@@ -3180,6 +3223,29 @@ function _renderLlmWikiStatus(d) {
  *   - date: first date in bucket (used for date label slicing)
  *   - input_tokens, output_tokens, sessions, cost: summed across bucket
  */
+async function triggerVaultBuild(scope, scopeId) {
+  try {
+    var body = {scope: scope || 'global'};
+    if (scopeId) body.scope_id = scopeId;
+    var r = await api('/api/wiki/build', {method:'POST', body:JSON.stringify(body)});
+    if (r && r.ok) {
+      showToast('Vault build queued. Refresh to check status.');
+      // Re-fetch build status after a short delay
+      setTimeout(async function(){
+        try {
+          var bs = await api('/api/wiki/build/status?scope=' + encodeURIComponent(scope) + '&scope_id=' + encodeURIComponent(scopeId || ''));
+          // Trigger insights refresh to update the card
+          if (typeof refreshInsights === 'function') refreshInsights();
+        } catch(e) {}
+      }, 2000);
+    } else {
+      showToast((r && r.error) || 'Failed to trigger vault build.', 'error');
+    }
+  } catch(e) {
+    showToast('Build request failed: ' + (e.message || 'network error'), 'error');
+  }
+}
+
 function _bucketDailyTokensForChart(rows) {
   if (!Array.isArray(rows) || rows.length === 0) return [];
   const len = rows.length;
@@ -3226,7 +3292,7 @@ function _bucketDailyTokensForChart(rows) {
   return result;
 }
 
-function _renderInsights(d, box, wikiStatus) {
+function _renderInsights(d, box, wikiStatus, buildStatus) {
   const fmtNum = n => Number(n || 0).toLocaleString();
   const fmtCost = c => {
     const value = Number(c || 0);
@@ -3329,7 +3395,7 @@ function _renderInsights(d, box, wikiStatus) {
 
   box.innerHTML = `
     ${_renderSystemHealthPanel()}
-    ${_renderLlmWikiStatus(wikiStatus)}
+    ${_renderLlmWikiStatus(wikiStatus, buildStatus)}
     <div class="insights-grid">
       ${overviewCards.map(c => `<div class="insights-stat"><div class="insights-stat-icon">${c.icon}</div><div class="insights-stat-info"><div class="insights-stat-value">${c.value}</div><div class="insights-stat-label">${esc(c.label)}</div></div></div>`).join('')}
     </div>
@@ -7737,6 +7803,278 @@ function loadMcpTools(){
     filterMcpTools();
   }).catch(()=>{list.innerHTML=`<div class="mcp-tool-error-state" style="color:#ef4444;font-size:12px;padding:6px 0">${esc(t('mcp_tools_load_failed'))}</div>`});
 }
+// ── Memory Provider (System tab) ─────────────────────────────────────────
+var _memoryProviderCache=null;
+
+async function loadMemoryProviders(){
+  const card=$('memoryProviderCard');
+  if(!card) return;
+  try{
+    const data=await api('/api/memory/providers');
+    _memoryProviderCache=data;
+    renderMemoryProviderCard(card,data);
+  }catch(e){
+    card.innerHTML='<div style="color:var(--muted);font-size:12px">'+esc(t('memory_provider_unavailable')||'Memory provider API unavailable (intellect-agent required).')+'</div>';
+  }
+}
+
+function renderMemoryProviderCard(card,data){
+  if(!data||data.error){
+    card.innerHTML='<div style="color:var(--muted);font-size:12px">'+esc(data&&data.error||t('memory_provider_unavailable')||'Memory provider API unavailable.')+'</div>';
+    return;
+  }
+  var providers=data.providers||[];
+  var active=data.active_provider||null;
+
+  var html='';
+
+  // Active provider badge
+  if(active){
+    var activeInfo=null;
+    for(var i=0;i<providers.length;i++){if(providers[i].name===active){activeInfo=providers[i];break;}}
+    html+='<div style="display:flex;align-items:center;gap:8px;margin-bottom:10px">'+
+      '<span style="font-weight:600;font-size:13px">'+esc(t('memory_provider_active')||'Active')+':</span>'+
+      '<span class="badge" style="background:var(--accent);color:#fff;padding:2px 8px;border-radius:10px;font-size:11px">'+esc(active)+'</span>'+
+      (activeInfo&&!activeInfo.is_available?'<span style="color:#ef4444;font-size:11px">('+esc(t('memory_provider_not_available')||'not available')+')</span>':'')+
+    '</div>';
+  }else{
+    html+='<div style="margin-bottom:10px"><span style="font-weight:600;font-size:13px">'+esc(t('memory_provider_active')||'Active')+':</span> <span style="color:var(--muted);font-size:12px">'+esc(t('memory_provider_builtin')||'Built-in only (MEMORY.md + USER.md)')+'</span></div>';
+  }
+
+  // Provider selector
+  html+='<div style="margin-bottom:10px">'+
+    '<label style="font-size:11px;color:var(--muted);display:block;margin-bottom:4px">'+esc(t('memory_provider_select')||'Select provider')+'</label>'+
+    '<select id="memoryProviderSelect" onchange="onMemoryProviderChange(this.value)" style="width:100%;padding:6px;border:1px solid var(--border);border-radius:4px;background:var(--input-bg,var(--bg));color:var(--text);font-size:13px">'+
+      '<option value="">'+esc(t('memory_provider_builtin')||'Built-in only (MEMORY.md + USER.md)')+'</option>';
+
+  for(var i=0;i<providers.length;i++){
+    var p=providers[i];
+    var sel=p.name===active?' selected':'';
+    var label=p.name+(p.description?' — '+p.description:'')+(p.is_available?'':' ['+(t('memory_provider_inactive')||'Not configured')+']');
+    html+='<option value="'+esc(p.name)+'"'+sel+'>'+esc(label)+'</option>';
+  }
+  html+='</select></div>';
+
+  // Config form container
+  html+='<div id="memoryProviderConfigForm"></div>';
+
+  // Restart hint
+  html+='<div class="mcp-restart-hint" style="margin-top:8px">'+esc(t('memory_provider_restart_hint')||'Provider changes require an agent restart to take effect.')+'</div>';
+
+  card.innerHTML=html;
+
+  // Auto-load config form if a provider is active
+  if(active){
+    loadMemoryProviderConfig(active);
+  }
+}
+
+async function onMemoryProviderChange(name){
+  if(!name){
+    // Switch to built-in only
+    try{
+      var r=await api('/api/memory/providers',{method:'POST',body:JSON.stringify({provider:''})});
+      if(r&&r.ok){
+        showToast(t('memory_provider_saved')||'Switched to built-in memory.');
+        loadMemoryProviders();
+      }
+    }catch(e){
+      showToast(t('memory_provider_save_failed')||'Failed to switch provider.','error');
+    }
+    return;
+  }
+  // Load config form for selected provider
+  loadMemoryProviderConfig(name);
+}
+
+async function loadMemoryProviderConfig(name){
+  var container=$('memoryProviderConfigForm');
+  if(!container) return;
+  container.innerHTML='<div style="color:var(--muted);font-size:12px;padding:8px 0">'+esc(t('loading'))+'</div>';
+  try{
+    var data=await api('/api/memory/providers/'+encodeURIComponent(name));
+    renderProviderConfigForm(container,data);
+  }catch(e){
+    container.innerHTML='<div style="color:#ef4444;font-size:12px">'+esc(t('memory_provider_load_failed')||'Failed to load provider config.')+'</div>';
+  }
+}
+
+function renderProviderConfigForm(container,providerData){
+  if(!providerData||providerData.error){
+    container.innerHTML='<div style="color:#ef4444;font-size:12px">'+esc(providerData&&providerData.error||'Failed to load config')+'</div>';
+    return;
+  }
+  var schema=providerData.schema||[];
+  var values=providerData.values||{};
+  var envValues=providerData.env_values||{};
+  var name=providerData.name||'';
+
+  if(!schema.length){
+    container.innerHTML='<div style="color:var(--muted);font-size:12px;padding:8px 0">'+esc(t('memory_provider_no_config')||'This provider has no configurable options.')+'</div>';
+    return;
+  }
+
+  var html='<div class="memory-config-form" style="margin-top:8px">';
+
+  // Top-level fields (no 'when' condition)
+  for(var i=0;i<schema.length;i++){
+    var field=schema[i];
+    if(field.when) continue;
+    html+=_renderMemoryField(field,values,envValues,name);
+  }
+
+  // Conditional fields grouped by their 'when' condition
+  var condGroups={};
+  for(var i=0;i<schema.length;i++){
+    var field=schema[i];
+    if(!field.when) continue;
+    var condKey=JSON.stringify(field.when);
+    if(!condGroups[condKey]) condGroups[condKey]={when:field.when,fields:[]};
+    condGroups[condKey].fields.push(field);
+  }
+
+  for(var ck in condGroups){
+    var group=condGroups[ck];
+    var watchField=Object.keys(group.when)[0];
+    var watchValue=group.when[watchField];
+    var currentVal=values[watchField]||'';
+    var show=currentVal===watchValue;
+    html+='<div class="memory-field-conditional" data-watch-field="'+esc(watchField)+'" data-watch-value="'+esc(watchValue)+'" style="'+(show?'':'display:none')+'">';
+    for(var j=0;j<group.fields.length;j++){
+      html+=_renderMemoryField(group.fields[j],values,envValues,name);
+    }
+    html+='</div>';
+  }
+
+  html+='<button class="btn-tiny" onclick="saveMemoryProviderConfig(\''+esc(name)+'\')" style="margin-top:10px;padding:6px 16px;font-weight:600">'+esc(t('memory_provider_save')||'Save Configuration')+'</button>';
+  html+='</div>';
+
+  container.innerHTML=html;
+
+  // Wire up conditional field visibility
+  var selects=container.querySelectorAll('select[data-memory-key]');
+  for(var i=0;i<selects.length;i++){
+    selects[i].addEventListener('change',function(){
+      _updateMemoryConditionalFields(container);
+    });
+  }
+}
+
+function _renderMemoryField(field,values,envValues,providerName){
+  var key=field.key||'';
+  var desc=field.description||'';
+  var required=field.required||false;
+  var secret=field.secret||false;
+  var choices=field.choices||null;
+  var defVal=field.default!==undefined?field.default:'';
+  var url=field.url||'';
+  var envVar=field.env_var||key;
+
+  var currentVal=secret?(envValues[envVar]||''):(values[key]!==undefined?values[key]:defVal);
+  var fieldId='mem-field-'+providerName+'-'+key;
+
+  var html='<div class="memory-field-row" style="margin-bottom:10px">';
+  html+='<label for="'+esc(fieldId)+'" style="display:block;font-size:12px;font-weight:500;margin-bottom:3px">'+esc(key)+(required?' <span style="color:#ef4444">*</span>':'')+'</label>';
+
+  if(secret){
+    var isSet=currentVal==='(set)';
+    if(isSet){
+      html+='<div style="display:flex;align-items:center;gap:6px">'+
+        '<span style="color:var(--muted);font-size:12px">'+esc(t('memory_provider_secret_set')||'(set)')+'</span>'+
+        '<button type="button" class="btn-tiny memory-secret-toggle" onclick="toggleMemorySecret(\''+esc(fieldId)+'\')" style="font-size:10px">'+esc(t('memory_provider_secret_change')||'Change')+'</button>'+
+      '</div>';
+      html+='<input type="password" id="'+esc(fieldId)+'" data-memory-key="'+esc(key)+'" data-memory-secret="true" data-memory-env-var="'+esc(envVar)+'" placeholder="'+esc(defVal)+'" style="display:none;width:100%;padding:5px;border:1px solid var(--border);border-radius:3px;background:var(--input-bg,var(--bg));color:var(--text);font-size:12px;margin-top:4px">';
+    }else{
+      html+='<input type="password" id="'+esc(fieldId)+'" data-memory-key="'+esc(key)+'" data-memory-secret="true" data-memory-env-var="'+esc(envVar)+'" placeholder="'+esc(defVal)+'" style="width:100%;padding:5px;border:1px solid var(--border);border-radius:3px;background:var(--input-bg,var(--bg));color:var(--text);font-size:12px">';
+    }
+  }else if(choices&&choices.length){
+    html+='<select id="'+esc(fieldId)+'" data-memory-key="'+esc(key)+'" style="width:100%;padding:5px;border:1px solid var(--border);border-radius:3px;background:var(--input-bg,var(--bg));color:var(--text);font-size:12px">';
+    for(var i=0;i<choices.length;i++){
+      var c=String(choices[i]);
+      var sel=c===String(currentVal)?' selected':'';
+      html+='<option value="'+esc(c)+'"'+sel+'>'+esc(c)+'</option>';
+    }
+    html+='</select>';
+  }else{
+    html+='<input type="text" id="'+esc(fieldId)+'" data-memory-key="'+esc(key)+'" value="'+esc(String(currentVal))+'" placeholder="'+esc(defVal)+'" style="width:100%;padding:5px;border:1px solid var(--border);border-radius:3px;background:var(--input-bg,var(--bg));color:var(--text);font-size:12px">';
+  }
+
+  if(desc) html+='<div style="font-size:10px;color:var(--muted);margin-top:2px">'+esc(desc)+'</div>';
+  if(url) html+='<div style="font-size:10px;margin-top:1px"><a href="'+esc(url)+'" target="_blank" rel="noopener" style="color:var(--accent)">'+esc(url)+'</a></div>';
+  html+='</div>';
+  return html;
+}
+
+function toggleMemorySecret(fieldId){
+  var input=$(fieldId);
+  if(!input) return;
+  var row=input.closest('.memory-field-row');
+  var toggleBtn=row?row.querySelector('.memory-secret-toggle'):null;
+  var setSpan=row?row.querySelector('span'):null;
+  if(input.style.display==='none'){
+    input.style.display='';
+    if(setSpan) setSpan.style.display='none';
+    if(toggleBtn) toggleBtn.textContent=t('memory_provider_secret_hide')||'Hide';
+  }else{
+    input.style.display='none';
+    if(setSpan) setSpan.style.display='';
+    if(toggleBtn) toggleBtn.textContent=t('memory_provider_secret_change')||'Change';
+  }
+}
+
+function _updateMemoryConditionalFields(container){
+  var condDivs=container.querySelectorAll('.memory-field-conditional');
+  for(var i=0;i<condDivs.length;i++){
+    var div=condDivs[i];
+    var watchField=div.getAttribute('data-watch-field');
+    var watchValue=div.getAttribute('data-watch-value');
+    var select=container.querySelector('select[data-memory-key="'+watchField+'"]');
+    var currentVal=select?select.value:'';
+    div.style.display=currentVal===watchValue?'':'none';
+  }
+}
+
+async function saveMemoryProviderConfig(providerName){
+  var form=$('memoryProviderConfigForm');
+  if(!form||!providerName) return;
+
+  var fields={};
+  var secrets={};
+
+  // Collect text/select fields
+  var inputs=form.querySelectorAll('input[data-memory-key]:not([data-memory-secret]), select[data-memory-key]');
+  for(var i=0;i<inputs.length;i++){
+    var inp=inputs[i];
+    var key=inp.getAttribute('data-memory-key');
+    if(key) fields[key]=inp.value;
+  }
+
+  // Collect secret fields (only if changed)
+  var secretInputs=form.querySelectorAll('input[data-memory-secret]');
+  for(var i=0;i<secretInputs.length;i++){
+    var inp=secretInputs[i];
+    if(inp.style.display==='none') continue;
+    var key=inp.getAttribute('data-memory-env-var')||inp.getAttribute('data-memory-key');
+    var val=inp.value;
+    if(key&&val) secrets[key]=val;
+  }
+
+  try{
+    var r=await api('/api/memory/providers/'+encodeURIComponent(providerName),{
+      method:'POST',
+      body:JSON.stringify({fields:fields,secrets:secrets})
+    });
+    if(r&&r.ok){
+      showToast(t('memory_provider_saved')||'Memory provider configuration saved. Restart agent to apply.');
+      loadMemoryProviders();
+    }else{
+      showToast((r&&r.error)||t('memory_provider_save_failed')||'Failed to save configuration.','error');
+    }
+  }catch(e){
+    showToast(t('memory_provider_save_failed')||'Failed to save configuration.','error');
+  }
+}
+
 function loadGatewayStatus(){
   const card=$('gatewayStatusCard');
   if(!card) return;
@@ -7767,7 +8105,7 @@ function loadGatewayStatus(){
 const _origSwitchSettings=switchSettingsSection;
 switchSettingsSection=function(name){
   _origSwitchSettings(name);
-  if(name==='system'){loadMcpServers();loadMcpTools();loadGatewayStatus();loadMembersSetupCard();}
+  if(name==='system'){loadMcpServers();loadMcpTools();loadGatewayStatus();loadMembersSetupCard();loadMemoryProviders();}
 };
 
 var _membersBootstrapActive=false;

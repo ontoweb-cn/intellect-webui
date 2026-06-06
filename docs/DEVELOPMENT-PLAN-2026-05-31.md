@@ -124,7 +124,9 @@
 |------|------|---------|
 | `api/passkeys.py` | WebAuthn 密钥认证 | ✅ 未修改 |
 | `api/providers.py` | Volcano Engine provider（含 URL 输入） | ✅ 未修改 |
-| `static/vault/` | vault 静态资源目录 | ✅ 未修改 |
+| `static/vault/` | vault 静态资源目录（全局默认；Phase 2 新增 `/vault/` 租户路由） | ✅ 未修改 |
+| `quartz/` | Quartz 构建工具链（Phase 2 新增） | 🆕 |
+| `plugins/vault-builder/` | agent 端 vault 自动构建插件（Phase 2 新增） | 🆕 |
 
 ---
 
