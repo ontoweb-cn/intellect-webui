@@ -174,23 +174,43 @@ def _board_payload(parsed):
 
     repo = _repo(board)
     with repo.connection() as conn:
-        latest_event_id = repo.latest_event_id(conn)
+        try:
+            latest_event_id = repo.latest_event_id(conn)
+        except Exception:
+            latest_event_id = 0
         if since is not None and since >= latest_event_id:
             return {"changed": False, "latest_event_id": latest_event_id, "read_only": False}
 
-        tasks = repo.list_tasks(
-            conn,
-            tenant=tenant,
-            assignee=assignee,
-            include_archived=include_archived,
-        )
-        link_counts = repo.link_counts(conn, tasks)
-        comment_counts = repo.comment_counts(conn)
+        try:
+            tasks = repo.list_tasks(
+                conn,
+                tenant=tenant,
+                assignee=assignee,
+                include_archived=include_archived,
+            )
+        except Exception:
+            import traceback
+            traceback.print_exc()
+            tasks = []
+        try:
+            link_counts = repo.link_counts(conn, tasks)
+        except Exception:
+            link_counts = {}
+        try:
+            comment_counts = repo.comment_counts(conn)
+        except Exception:
+            comment_counts = {}
 
         def row(task):
             data = _task_dict(task)
-            data["link_counts"] = link_counts.get(task.id, {"parents": 0, "children": 0})
-            data["comment_count"] = comment_counts.get(task.id, 0)
+            if isinstance(link_counts, dict):
+                data["link_counts"] = link_counts.get(task.id, {"parents": 0, "children": 0})
+            else:
+                data["link_counts"] = {"parents": 0, "children": 0}
+            if isinstance(comment_counts, dict):
+                data["comment_count"] = comment_counts.get(task.id, 0)
+            else:
+                data["comment_count"] = 0
             return data
 
         columns = [
@@ -484,33 +504,59 @@ def _config_payload(*, board=None):
 
 def _stats_payload(*, board=None):
     repo = _repo(board)
-    with repo.connection() as conn:
-        try:
-            return repo.board_stats(conn)
-        except Exception:
-            rows = conn.execute(
-                "SELECT status, assignee, COUNT(*) AS n FROM tasks WHERE status != 'archived' GROUP BY status, assignee"
-            ).fetchall()
-            by_status = {}
-            by_assignee = {}
-            for row in rows:
-                n = int(row["n"] or 0)
-                by_status[row["status"]] = by_status.get(row["status"], 0) + n
-                assignee = row["assignee"] or "unassigned"
-                by_assignee[assignee] = by_assignee.get(assignee, 0) + n
-            return {"by_status": by_status, "by_assignee": by_assignee}
+    try:
+        with repo.connection() as conn:
+            try:
+                result = repo.board_stats(conn)
+                if isinstance(result, dict):
+                    return result
+            except Exception:
+                pass
+            try:
+                rows = conn.execute(
+                    "SELECT status, assignee, COUNT(*) AS n FROM tasks WHERE status != 'archived' GROUP BY status, assignee"
+                ).fetchall()
+                by_status = {}
+                by_assignee = {}
+                for row in rows:
+                    # Handle both tuple rows and dict-like rows
+                    if isinstance(row, dict) or hasattr(row, "keys"):
+                        n = int(row["n"] or 0)
+                        st = row["status"]
+                        an = row["assignee"] or "unassigned"
+                    else:
+                        n = int(row[2] or 0)
+                        st = row[0]
+                        an = row[1] or "unassigned"
+                    by_status[st] = by_status.get(st, 0) + n
+                    by_assignee[an] = by_assignee.get(an, 0) + n
+                return {"by_status": by_status, "by_assignee": by_assignee}
+            except Exception:
+                return {"by_status": {}, "by_assignee": {}}
+    except Exception:
+        return {"by_status": {}, "by_assignee": {}}
 
 
 def _assignees_payload(*, board=None):
     repo = _repo(board)
-    with repo.connection() as conn:
-        try:
-            assignees = list(repo.known_assignees(conn))
-        except Exception:
-            rows = conn.execute(
-                "SELECT DISTINCT assignee FROM tasks WHERE assignee IS NOT NULL AND assignee != '' ORDER BY assignee"
-            ).fetchall()
-            assignees = [row["assignee"] for row in rows]
+    assignees = []
+    try:
+        with repo.connection() as conn:
+            try:
+                assignees = list(repo.known_assignees(conn))
+            except Exception:
+                try:
+                    rows = conn.execute(
+                        "SELECT DISTINCT assignee FROM tasks WHERE assignee IS NOT NULL AND assignee != '' ORDER BY assignee"
+                    ).fetchall()
+                    # Handle both tuple rows and dict-like rows
+                    assignees = [row["assignee"] if hasattr(row, "keys") or isinstance(row, dict) else row[0] for row in rows]
+                except Exception:
+                    assignees = []
+    except Exception:
+        import traceback
+        traceback.print_exc()
+        assignees = []
     return {"assignees": assignees}
 
 
@@ -583,8 +629,13 @@ def _dispatch_payload(parsed):
         _kb().dispatch_once
     except AttributeError:
         raise ValueError("dispatcher is unavailable")
-    with repo.connection() as conn:
-        result = repo.dispatch_once(conn, dry_run=dry_run, max_spawn=max_spawn)
+    try:
+        with repo.connection() as conn:
+            result = repo.dispatch_once(conn, dry_run=dry_run, max_spawn=max_spawn)
+    except Exception as exc:
+        import traceback
+        traceback.print_exc()
+        return _kanban_write_result({"ok": False, "error": str(exc), "read_only": False}, board=board)
     if isinstance(result, dict):
         return _kanban_write_result(result, board=board)
     try:
@@ -637,12 +688,16 @@ def _board_meta_dict(meta):
 
 
 def _board_counts_for_slug(slug):
-    repo = _repo(slug)
-    if not repo.board_exists(slug):
-        return {}
     try:
-        with repo.connection() as conn:
-            return repo.status_counts(conn)
+        repo = _repo(slug)
+        if not repo.board_exists(slug):
+            return {}
+        try:
+            with repo.connection() as conn:
+                result = repo.status_counts(conn)
+                return result if isinstance(result, dict) else {}
+        except Exception:
+            return {}
     except Exception:
         return {}
 
@@ -655,18 +710,31 @@ def _list_boards_payload(parsed):
     """
     repo = _repo()
     include_archived = _bool_query(parsed, "include_archived", False)
-    boards = repo.list_boards(include_archived=include_archived)
+    try:
+        boards = repo.list_boards(include_archived=include_archived)
+    except Exception:
+        import traceback
+        traceback.print_exc()
+        boards = []
     try:
         current = repo.get_current_board()
     except Exception:
         current = "default"
-    visible_slugs = {(_board_meta_dict(meta).get("slug")) for meta in boards}
-    default_slug = repo.default_board
+    try:
+        visible_slugs = set()
+        for meta in boards:
+            md = _board_meta_dict(meta)
+            if isinstance(md, dict):
+                slug = md.get("slug")
+                if slug:
+                    visible_slugs.add(slug)
+    except Exception:
+        visible_slugs = set()
+    try:
+        default_slug = repo.default_board
+    except Exception:
+        default_slug = "default"
     if current not in visible_slugs:
-        # The on-disk active-board pointer can outlive an archived/deleted board
-        # when another CLI/WebUI process removes it. Surface a valid current
-        # board instead of letting the frontend pin every subsequent request to
-        # a ghost slug and fail with an opaque 404.
         try:
             repo.clear_current_board()
         except Exception:
@@ -674,14 +742,24 @@ def _list_boards_payload(parsed):
         current = default_slug
     out = []
     for raw_meta in boards:
-        meta = _board_meta_dict(raw_meta)
-        slug = meta.get("slug")
-        if slug is None:
+        try:
+            meta = _board_meta_dict(raw_meta)
+            if not isinstance(meta, dict):
+                continue
+            slug = meta.get("slug")
+            if slug is None:
+                continue
+            meta["is_current"] = (slug == current)
+            meta["counts"] = _board_counts_for_slug(slug)
+            if isinstance(meta["counts"], dict):
+                meta["total"] = sum(meta["counts"].values()) if meta["counts"] else 0
+            else:
+                meta["total"] = 0
+            out.append(meta)
+        except Exception:
+            import traceback
+            traceback.print_exc()
             continue
-        meta["is_current"] = (slug == current)
-        meta["counts"] = _board_counts_for_slug(slug)
-        meta["total"] = sum(meta["counts"].values()) if meta["counts"] else 0
-        out.append(meta)
     return {"boards": out, "current": current, "read_only": False}
 
 
@@ -979,13 +1057,17 @@ def handle_kanban_get(handler, parsed) -> bool | None:
         # intellect_cli not installed (webui-only deploy). Return a clean 503
         # "kanban unavailable" rather than a 500 so the frontend's existing
         # try/catch surfaces a useful toast.
-        return bad(handler, f"kanban unavailable: {exc}", status=503)
+        return bad(handler, f"[{path}] kanban unavailable: {exc}", status=503)
     except LookupError as exc:
-        return bad(handler, str(exc), status=404)
+        return bad(handler, f"[{path}] {exc}", status=404)
     except ValueError as exc:
-        return bad(handler, str(exc))
+        return bad(handler, f"[{path}] {exc}", status=400)
     except RuntimeError as exc:
-        return bad(handler, str(exc), status=409)
+        return bad(handler, f"[{path}] {exc}", status=409)
+    except Exception as exc:
+        import traceback
+        traceback.print_exc()
+        return bad(handler, f"[{path}] {exc}", status=500)
 
 
 def handle_kanban_post(handler, parsed, body) -> bool | None:
@@ -1031,13 +1113,17 @@ def handle_kanban_post(handler, parsed, body) -> bool | None:
             task_id = path[len(_TASK_PREFIX):-len("/patch")].strip("/")
             return j(handler, _patch_task_payload(task_id, body, board=board)) or True
     except ImportError as exc:
-        return bad(handler, f"kanban unavailable: {exc}", status=503)
+        return bad(handler, f"[POST {path}] kanban unavailable: {exc}", status=503)
     except LookupError as exc:
-        return bad(handler, str(exc), status=404)
+        return bad(handler, f"[POST {path}] {exc}", status=404)
     except ValueError as exc:
-        return bad(handler, str(exc))
+        return bad(handler, f"[POST {path}] {exc}", status=400)
     except RuntimeError as exc:
-        return bad(handler, str(exc), status=409)
+        return bad(handler, f"[POST {path}] {exc}", status=409)
+    except Exception as exc:
+        import traceback
+        traceback.print_exc()
+        return bad(handler, f"[POST {path}] {exc}", status=500)
     return False
 
 
@@ -1069,13 +1155,17 @@ def handle_kanban_patch(handler, parsed, body) -> bool | None:
                 return False
             return j(handler, _patch_task_payload(task_id, body, board=board)) or True
     except ImportError as exc:
-        return bad(handler, f"kanban unavailable: {exc}", status=503)
+        return bad(handler, f"[PATCH {path}] kanban unavailable: {exc}", status=503)
     except LookupError as exc:
-        return bad(handler, str(exc), status=404)
+        return bad(handler, f"[PATCH {path}] {exc}", status=404)
     except ValueError as exc:
-        return bad(handler, str(exc))
+        return bad(handler, f"[PATCH {path}] {exc}", status=400)
     except RuntimeError as exc:
-        return bad(handler, str(exc), status=409)
+        return bad(handler, f"[PATCH {path}] {exc}", status=409)
+    except Exception as exc:
+        import traceback
+        traceback.print_exc()
+        return bad(handler, f"[PATCH {path}] {exc}", status=500)
     return False
 
 
@@ -1098,11 +1188,15 @@ def handle_kanban_delete(handler, parsed, body) -> bool | None:
         if path == "/api/kanban/links":
             return j(handler, _link_tasks_payload(body, unlink=True, board=board)) or True
     except ImportError as exc:
-        return bad(handler, f"kanban unavailable: {exc}", status=503)
+        return bad(handler, f"[DELETE {path}] kanban unavailable: {exc}", status=503)
     except LookupError as exc:
-        return bad(handler, str(exc), status=404)
+        return bad(handler, f"[DELETE {path}] {exc}", status=404)
     except ValueError as exc:
-        return bad(handler, str(exc))
+        return bad(handler, f"[DELETE {path}] {exc}", status=400)
     except RuntimeError as exc:
-        return bad(handler, str(exc), status=409)
+        return bad(handler, f"[DELETE {path}] {exc}", status=409)
+    except Exception as exc:
+        import traceback
+        traceback.print_exc()
+        return bad(handler, f"[DELETE {path}] {exc}", status=500)
     return False

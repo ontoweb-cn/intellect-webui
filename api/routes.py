@@ -3841,7 +3841,7 @@ def _handle_vault_build(handler, body) -> bool:
 def _handle_vault_build_status(handler, parsed) -> bool:
     """Query build job status."""
     from urllib.parse import parse_qs
-    qs = parse_qs(parsed.query)
+    qs = parse_qs(parsed.query or "")
     job_id = qs.get("job_id", [None])[0]
 
     if job_id:
@@ -3850,13 +3850,13 @@ def _handle_vault_build_status(handler, parsed) -> bool:
         if not job:
             return j(handler, {"error": "Job not found"}, status=404)
         return j(handler, {
-            "job_id": job["job_id"],
-            "status": job["status"],
-            "scope": job.get("scope"),
-            "scope_id": job.get("scope_id"),
-            "started_at": _llm_wiki_safe_iso(job.get("started_at")),
-            "finished_at": _llm_wiki_safe_iso(job.get("finished_at")),
-            "error": job.get("error"),
+            "job_id": job.get("job_id") if isinstance(job, dict) else job_id,
+            "status": job.get("status") if isinstance(job, dict) else "unknown",
+            "scope": job.get("scope") if isinstance(job, dict) else None,
+            "scope_id": job.get("scope_id") if isinstance(job, dict) else None,
+            "started_at": _llm_wiki_safe_iso(job.get("started_at")) if isinstance(job, dict) else None,
+            "finished_at": _llm_wiki_safe_iso(job.get("finished_at")) if isinstance(job, dict) else None,
+            "error": job.get("error") if isinstance(job, dict) else None,
         })
 
     # No job_id — return latest build status per scope
@@ -3865,17 +3865,18 @@ def _handle_vault_build_status(handler, parsed) -> bool:
     job_key = _vault_build_job_key(scope, scope_id)
     with _VAULT_BUILD_LOCK:
         last_ts = _VAULT_BUILD_LAST_RUN.get(job_key, 0)
-        # Find most recent job for this key
         recent = None
         for j in _VAULT_BUILD_JOBS.values():
+            if not isinstance(j, dict):
+                continue
             if j.get("job_key") == job_key:
                 if recent is None or j.get("started_at", 0) > recent.get("started_at", 0):
                     recent = j
     return j(handler, {
         "last_built_at": _llm_wiki_safe_iso(last_ts) if last_ts else None,
         "current_job": {
-            "job_id": recent["job_id"],
-            "status": recent["status"],
+            "job_id": recent.get("job_id"),
+            "status": recent.get("status"),
             "started_at": _llm_wiki_safe_iso(recent.get("started_at")),
         } if recent else None,
     })

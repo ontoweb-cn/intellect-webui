@@ -2094,8 +2094,8 @@ const LOCALES = {
    copy_file_path: 'Copia percorso file',
    open_in_vscode: 'Apri in VS Code',
    open_in_vscode_failed: 'Apertura in VS Code fallita: ',
-   download_folder: '下載資料夾'
-  path_copied: 'Percorso file copiato negli appunti',
+   download_folder: '下載資料夾',
+path_copied: 'Percorso file copiato negli appunti',
   path_copy_failed: 'Copia percorso fallita: ',
   session_rename: 'Rinomina conversazione',
   session_rename_desc: 'Modifica il titolo di questa conversazione',
@@ -2213,18 +2213,18 @@ const LOCALES = {
   settings_tab_appearance: 'Aspetto',
   settings_tab_preferences: 'Preferenze',
   settings_tab_plugins: 'Plugin',
-  settings_plugins_title: '插件'
-  settings_plugins_meta: '檢視已安裝的 Intellect 插件及其註冊的生命週期掛鉤。此面板為唯讀。'
-  settings_plugins_empty: '目前沒有可見的 Intellect 插件。請從 Intellect CLI/設定檔安裝或啟用插件以在此處檢視。'
-  plugins_unnamed: '未命名插件'
-  plugins_no_description: '未提供描述。'
-  plugins_no_hooks: '無已註冊的生命週期掛鉤'
-  plugins_registered_hooks: '已註冊的掛鉤'
-  plugins_enabled: '已啟用'
-  plugins_disabled: '已停用'
-  plugins_active_provider: '使用中（供應商）'
-  plugins_provider_no_hooks: '供應商插件 — 無代理可見掛鉤'
-  plugins_load_failed: '無法載入插件：'
+  settings_plugins_title: '插件',
+  settings_plugins_meta: '檢視已安裝的 Intellect 插件及其註冊的生命週期掛鉤。此面板為唯讀。',
+  settings_plugins_empty: '目前沒有可見的 Intellect 插件。請從 Intellect CLI/設定檔安裝或啟用插件以在此處檢視。',
+  plugins_unnamed: '未命名插件',
+  plugins_no_description: '未提供描述。',
+  plugins_no_hooks: '無已註冊的生命週期掛鉤',
+  plugins_registered_hooks: '已註冊的掛鉤',
+  plugins_enabled: '已啟用',
+  plugins_disabled: '已停用',
+  plugins_active_provider: '使用中（供應商）',
+  plugins_provider_no_hooks: '供應商插件 — 無代理可見掛鉤',
+  plugins_load_failed: '無法載入插件：',
   settings_tab_system: 'Sistema',
   settings_title: 'Impostazioni',
   settings_save_btn: 'Salva Impostazioni',
@@ -3480,8 +3480,8 @@ const LOCALES = {
    copy_file_path: 'ファイルパスをコピー',
    open_in_vscode: 'VS Codeで開く',
    open_in_vscode_failed: 'VS Codeで開けませんでした: ',
-   download_folder: '下載資料夾'
-  path_copied: 'ファイルパスをクリップボードにコピーしました',
+   download_folder: '下載資料夾',
+path_copied: 'ファイルパスをクリップボードにコピーしました',
   path_copy_failed: 'パスのコピーに失敗しました: ',
   session_rename: '会話の名前を変更',
   session_rename_desc: 'この会話のタイトルを編集',
@@ -3599,18 +3599,18 @@ const LOCALES = {
   settings_tab_appearance: '外観',
   settings_tab_preferences: '環境設定',
   settings_tab_plugins: 'プラグイン',
-  settings_plugins_title: '插件'
-  settings_plugins_meta: '檢視已安裝的 Intellect 插件及其註冊的生命週期掛鉤。此面板為唯讀。'
-  settings_plugins_empty: '目前沒有可見的 Intellect 插件。請從 Intellect CLI/設定檔安裝或啟用插件以在此處檢視。'
-  plugins_unnamed: '未命名插件'
-  plugins_no_description: '未提供描述。'
-  plugins_no_hooks: '無已註冊的生命週期掛鉤'
-  plugins_registered_hooks: '已註冊的掛鉤'
-  plugins_enabled: '已啟用'
-  plugins_disabled: '已停用'
-  plugins_active_provider: '使用中（供應商）'
-  plugins_provider_no_hooks: '供應商插件 — 無代理可見掛鉤'
-  plugins_load_failed: '無法載入插件：'
+  settings_plugins_title: '插件',
+  settings_plugins_meta: '檢視已安裝的 Intellect 插件及其註冊的生命週期掛鉤。此面板為唯讀。',
+  settings_plugins_empty: '目前沒有可見的 Intellect 插件。請從 Intellect CLI/設定檔安裝或啟用插件以在此處檢視。',
+  plugins_unnamed: '未命名插件',
+  plugins_no_description: '未提供描述。',
+  plugins_no_hooks: '無已註冊的生命週期掛鉤',
+  plugins_registered_hooks: '已註冊的掛鉤',
+  plugins_enabled: '已啟用',
+  plugins_disabled: '已停用',
+  plugins_active_provider: '使用中（供應商）',
+  plugins_provider_no_hooks: '供應商插件 — 無代理可見掛鉤',
+  plugins_load_failed: '無法載入插件：',
   settings_tab_system: 'システム',
   settings_title: '設定',
   settings_save_btn: '設定を保存',
@@ -4633,7 +4633,7 @@ const LOCALES = {
   new_session_creating: 'Создаём новую беседу…',
   compressing: 'Запрашиваю сжатие контекста...',
   token_usage_on: 'Отображение токенов включено',
-  usage_personality_none: '無'
+  usage_personality_none: '無',
   token_usage_off: 'Отображение токенов выключено',
   usage_cache_hit_detail: 'Кэш: {0}% попаданий ({1} чтение / {2} запись)',
   usage_cached_percent: '{0}% из кэша',
@@ -4710,16 +4710,16 @@ const LOCALES = {
   session_worktree_badge: 'Worktree',
   model_search_placeholder: 'Поиск моделей…',
   model_scope_advisory: 'Применяется к этой беседе со следующего сообщения.',
-  session_toolsets: '會話工具集'
-  session_toolsets_desc: '限制此會話的可用工具（空白 = 使用全域設定）'
-  session_toolsets_global: '全域（預設）'
-  session_toolsets_custom: '自訂'
-  session_toolsets_placeholder: 'tool1, tool2, …'
-  session_toolsets_apply: '套用'
-  session_toolsets_clear: '清除（使用全域）'
-  session_toolsets_applied: '工具集已更新'
-  session_toolsets_cleared: '工具集已清除 — 使用全域設定'
-  session_toolsets_failed: '無法更新工具集：'
+  session_toolsets: '會話工具集',
+  session_toolsets_desc: '限制此會話的可用工具（空白 = 使用全域設定）',
+  session_toolsets_global: '全域（預設）',
+  session_toolsets_custom: '自訂',
+  session_toolsets_placeholder: 'tool1, tool2, …',
+  session_toolsets_apply: '套用',
+  session_toolsets_clear: '清除（使用全域）',
+  session_toolsets_applied: '工具集已更新',
+  session_toolsets_cleared: '工具集已清除 — 使用全域設定',
+  session_toolsets_failed: '無法更新工具集：',
   model_scope_toast: 'Применяется к этой беседе со следующего сообщения.',
   reference_only_label: 'Только справка',
   settings_label_skin: 'Скин',
@@ -4792,8 +4792,8 @@ const LOCALES = {
    copy_file_path: 'Копировать путь к файлу',
    open_in_vscode: 'Открыть в VS Code',
    open_in_vscode_failed: 'Не удалось открыть в VS Code: ',
-   download_folder: '下載資料夾'
-  path_copied: 'Путь к файлу скопирован в буфер обмена',
+   download_folder: '下載資料夾',
+path_copied: 'Путь к файлу скопирован в буфер обмена',
   path_copy_failed: 'Не удалось скопировать путь: ',
   session_rename: 'Переименовать беседу',
   session_rename_desc: 'Изменить название этой беседы',
@@ -4963,19 +4963,19 @@ const LOCALES = {
   tab_logs: 'Logs',
   tab_settings: 'Настройки',
 
-  logs_title: '日誌'
-  logs_file: '檔案'
-  logs_tail: '結尾'
-  logs_auto_refresh: '自動重新整理（5 秒）'
-  logs_wrap: '換行'
-  logs_copy_all: '全部複製'
-  logs_empty: '尚無日誌行。'
-  logs_loading: '正在載入日誌…'
-  logs_load_failed: '日誌載入失敗'
-  logs_status_idle: '選擇日誌檔案以檢視最近的行。'
-  logs_no_mtime: '尚未寫入'
-  logs_truncated_hint: '顯示大型日誌檔案的尾部；已略過較早的位元組以保持記憶體受限。'
-  logs_copied: '日誌已複製'
+  logs_title: '日誌',
+  logs_file: '檔案',
+  logs_tail: '結尾',
+  logs_auto_refresh: '自動重新整理（5 秒）',
+  logs_wrap: '換行',
+  logs_copy_all: '全部複製',
+  logs_empty: '尚無日誌行。',
+  logs_loading: '正在載入日誌…',
+  logs_load_failed: '日誌載入失敗',
+  logs_status_idle: '選擇日誌檔案以檢視最近的行。',
+  logs_no_mtime: '尚未寫入',
+  logs_truncated_hint: '顯示大型日誌檔案的尾部；已略過較早的位元組以保持記憶體受限。',
+  logs_copied: '日誌已複製',
   logs_severity: 'Уровень',
   logs_severity_all: 'Все',
   logs_severity_errors: 'Ошибки',
@@ -5172,16 +5172,16 @@ const LOCALES = {
   provider_category_specialized: 'Специализированные',
   onboarding_api_key_label: 'Ключ API',
   onboarding_api_key_placeholder: 'Оставьте пустым, чтобы сохранить уже сохранённый ключ',
-  onboarding_api_key_label_optional: 'API 金鑰（可選）'
-  onboarding_api_key_placeholder_optional: '無金鑰伺服器請留空'
-  onboarding_api_key_help_keyless: '大多數 LM Studio / Ollama / vLLM 安裝預設無金鑰 — 若伺服器不需要認證請留空。使用「測試連線」按鈕驗證。'
-  oauth_login_codex: '使用 Codex (ChatGPT) 登入'
-  oauth_codex_step1: '步驟 1：造訪此 URL 並輸入代碼'
-  oauth_codex_step2: '步驟 2：在頁面上輸入此代碼'
-  oauth_codex_polling: 'Waiting for authorization...'
-  oauth_codex_success: 'Codex OAuth login successful!'
-  oauth_codex_error: 'OAuth login failed'
-  oauth_codex_expired: 'Code expired, please try again'
+  onboarding_api_key_label_optional: 'API 金鑰（可選）',
+  onboarding_api_key_placeholder_optional: '無金鑰伺服器請留空',
+  onboarding_api_key_help_keyless: '大多數 LM Studio / Ollama / vLLM 安裝預設無金鑰 — 若伺服器不需要認證請留空。使用「測試連線」按鈕驗證。',
+  oauth_login_codex: '使用 Codex (ChatGPT) 登入',
+  oauth_codex_step1: '步驟 1：造訪此 URL 並輸入代碼',
+  oauth_codex_step2: '步驟 2：在頁面上輸入此代碼',
+  oauth_codex_polling: 'Waiting for authorization...',
+  oauth_codex_success: 'Codex OAuth login successful!',
+  oauth_codex_error: 'OAuth login failed',
+  oauth_codex_expired: 'Code expired, please try again',
   onboarding_api_key_help_prefix: 'Сохраняется как секрет в вашем файле `.env` Intellect с помощью',
   onboarding_base_url_label: 'Базовый URL',
   onboarding_base_url_placeholder: 'https://your-endpoint.example/v1',
@@ -5207,19 +5207,19 @@ const LOCALES = {
   onboarding_error_choose_model: 'Выберите модель перед продолжением.',
   onboarding_error_provider_required: 'Выберите режим настройки перед продолжением.',
   onboarding_error_base_url_required: 'Для собственных endpoint-ов требуется базовый URL.',
-  onboarding_probe_test_button: '測試連線'
-  onboarding_probe_probing: '正在測試連線…'
-  onboarding_probe_ok: '已連線。可用 {n} 個模型。'
-  onboarding_probe_error_generic: '無法連線到設定的基礎 URL。'
-  onboarding_probe_error_invalid_url: '基礎 URL 必須以 http:// 或 https:// 開頭。'
-  onboarding_probe_error_dns: '無法解析主機名稱。請檢查 URL 或使用主機的 IP 位址。'
-  onboarding_probe_error_connect_refused: '連線被拒絕 — 伺服器可能未在該位址執行。若在 Docker 內，請嘗試使用主機 IP 而非 localhost。'
-  onboarding_probe_error_timeout: '端點未及時回應。請檢查伺服器是否執行中且 URL 正確。'
-  onboarding_probe_error_http_4xx: '端點回傳客戶端錯誤。請檢查認證資訊及 URL 路徑（通常以 /v1 結尾）。'
-  onboarding_probe_error_http_5xx: '端點回傳伺服器錯誤。請檢查 LM Studio / Ollama 伺服器日誌。'
-  onboarding_probe_error_parse: '端點未以預期格式回傳模型列表。請確認 URL 指向 OpenAI 相容 API 根路徑。'
-  onboarding_probe_error_unreachable: '無法連線到設定的基礎 URL。'
-  onboarding_error_probe_failed: '無法驗證設定的基礎 URL。'
+  onboarding_probe_test_button: '測試連線',
+  onboarding_probe_probing: '正在測試連線…',
+  onboarding_probe_ok: '已連線。可用 {n} 個模型。',
+  onboarding_probe_error_generic: '無法連線到設定的基礎 URL。',
+  onboarding_probe_error_invalid_url: '基礎 URL 必須以 http:// 或 https:// 開頭。',
+  onboarding_probe_error_dns: '無法解析主機名稱。請檢查 URL 或使用主機的 IP 位址。',
+  onboarding_probe_error_connect_refused: '連線被拒絕 — 伺服器可能未在該位址執行。若在 Docker 內，請嘗試使用主機 IP 而非 localhost。',
+  onboarding_probe_error_timeout: '端點未及時回應。請檢查伺服器是否執行中且 URL 正確。',
+  onboarding_probe_error_http_4xx: '端點回傳客戶端錯誤。請檢查認證資訊及 URL 路徑（通常以 /v1 結尾）。',
+  onboarding_probe_error_http_5xx: '端點回傳伺服器錯誤。請檢查 LM Studio / Ollama 伺服器日誌。',
+  onboarding_probe_error_parse: '端點未以預期格式回傳模型列表。請確認 URL 指向 OpenAI 相容 API 根路徑。',
+  onboarding_probe_error_unreachable: '無法連線到設定的基礎 URL。',
+  onboarding_error_probe_failed: '無法驗證設定的基礎 URL。',
   onboarding_error_workspace_required: 'Рабочее пространство обязательно.',
   onboarding_error_model_required: 'Модель обязательна.',
   onboarding_complete: 'Первичная настройка завершена',
@@ -5548,18 +5548,18 @@ const LOCALES = {
   settings_tab_conversation: 'Conversation',
   settings_tab_preferences: 'Preferences',
   settings_tab_plugins: 'Плагины',
-  settings_plugins_title: '插件'
-  settings_plugins_meta: '檢視已安裝的 Intellect 插件及其註冊的生命週期掛鉤。此面板為唯讀。'
-  settings_plugins_empty: '目前沒有可見的 Intellect 插件。請從 Intellect CLI/設定檔安裝或啟用插件以在此處檢視。'
-  plugins_unnamed: '未命名插件'
-  plugins_no_description: '未提供描述。'
-  plugins_no_hooks: '無已註冊的生命週期掛鉤'
-  plugins_registered_hooks: '已註冊的掛鉤'
-  plugins_enabled: '已啟用'
-  plugins_disabled: '已停用'
-  plugins_active_provider: '使用中（供應商）'
-  plugins_provider_no_hooks: '供應商插件 — 無代理可見掛鉤'
-  plugins_load_failed: '無法載入插件：'
+  settings_plugins_title: '插件',
+  settings_plugins_meta: '檢視已安裝的 Intellect 插件及其註冊的生命週期掛鉤。此面板為唯讀。',
+  settings_plugins_empty: '目前沒有可見的 Intellect 插件。請從 Intellect CLI/設定檔安裝或啟用插件以在此處檢視。',
+  plugins_unnamed: '未命名插件',
+  plugins_no_description: '未提供描述。',
+  plugins_no_hooks: '無已註冊的生命週期掛鉤',
+  plugins_registered_hooks: '已註冊的掛鉤',
+  plugins_enabled: '已啟用',
+  plugins_disabled: '已停用',
+  plugins_active_provider: '使用中（供應商）',
+  plugins_provider_no_hooks: '供應商插件 — 無代理可見掛鉤',
+  plugins_load_failed: '無法載入插件：',
   settings_tab_system: 'System',
   status_updated: 'Updated',
   status_ephemeral: 'Ephemeral snapshot — not saved to transcript history.',
@@ -5749,24 +5749,24 @@ const LOCALES = {
   projects_no_linked_teams: 'Нет связанных команд.',
   member_projects: 'Проекты',
   projects_load_failed: 'Не удалось загрузить панель проектов.',
-  checkpoint_date: '日期'
-  checkpoint_diff_files_changed: '變更的檔案'
-  checkpoint_diff_no_changes: '此檢查點無變更'
-  checkpoint_diff_title: '檢查點差異'
-  checkpoint_empty: '尚無檢查點'
-  checkpoint_error: '檢查點錯誤'
-  checkpoint_files: '檔案'
-  checkpoint_loading: '載入檢查點中…'
-  checkpoint_message: '訊息'
-  checkpoint_restore: '還原'
-  checkpoint_restore_confirm_message: '確定要還原至此檢查點？目前的變更將會遺失。'
-  checkpoint_restore_confirm_title: '確認還原'
-  checkpoint_restored: '檢查點已還原'
-  checkpoint_title: '檢查點'
-  checkpoint_view_diff: '檢視差異'
-  insights_activity_by_day: '每日活動'
-  insights_activity_by_hour: '每小時活動'
-  insights_cost: '成本'
+  checkpoint_date: '日期',
+  checkpoint_diff_files_changed: '變更的檔案',
+  checkpoint_diff_no_changes: '此檢查點無變更',
+  checkpoint_diff_title: '檢查點差異',
+  checkpoint_empty: '尚無檢查點',
+  checkpoint_error: '檢查點錯誤',
+  checkpoint_files: '檔案',
+  checkpoint_loading: '載入檢查點中…',
+  checkpoint_message: '訊息',
+  checkpoint_restore: '還原',
+  checkpoint_restore_confirm_message: '確定要還原至此檢查點？目前的變更將會遺失。',
+  checkpoint_restore_confirm_title: '確認還原',
+  checkpoint_restored: '檢查點已還原',
+  checkpoint_title: '檢查點',
+  checkpoint_view_diff: '檢視差異',
+  insights_activity_by_day: '每日活動',
+  insights_activity_by_hour: '每小時活動',
+  insights_cost: '成本',
   insights_daily_tokens: 'Daily Tokens',
   insights_model_name: 'Model',
   insights_model_sessions: 'Sessions',
@@ -5774,20 +5774,20 @@ const LOCALES = {
   insights_model_cost: 'Cost',
   insights_model_share: 'Share',
   insights_no_usage_data: 'No usage data yet',
-  insights_footer: '基於本機會話資料的洞察'
-  insights_input_tokens: '輸入 Token'
-  insights_messages: '訊息'
-  insights_models: '模型'
-  insights_no_cost: '無成本資料'
-  insights_output_tokens: '輸出 Token'
-  insights_peak_hour: '尖峰時段'
-  insights_sessions: '會話'
-  insights_title: '洞察'
-  insights_token_breakdown: 'Token 分佈'
-  insights_tokens: 'Token'
-  insights_total: '總計'
-  settings_desc_api_redact: '在日誌中遮蔽 API 金鑰與權杖'
-  settings_label_api_redact: 'API 金鑰編輯'
+  insights_footer: '基於本機會話資料的洞察',
+  insights_input_tokens: '輸入 Token',
+  insights_messages: '訊息',
+  insights_models: '模型',
+  insights_no_cost: '無成本資料',
+  insights_output_tokens: '輸出 Token',
+  insights_peak_hour: '尖峰時段',
+  insights_sessions: '會話',
+  insights_title: '洞察',
+  insights_token_breakdown: 'Token 分佈',
+  insights_tokens: 'Token',
+  insights_total: '總計',
+  settings_desc_api_redact: '在日誌中遮蔽 API 金鑰與權杖',
+  settings_label_api_redact: 'API 金鑰編輯',
   subagent_children: '子代理'
  },
 
@@ -5943,16 +5943,16 @@ const LOCALES = {
   workspace_worktree_created: 'Conversación en worktree creada',
   workspace_worktree_failed: 'Error al crear worktree: ',
   session_worktree_badge: 'Worktree',
-  session_toolsets: '會話工具集'
-  session_toolsets_desc: '限制此會話的可用工具（空白 = 使用全域設定）'
-  session_toolsets_global: '全域（預設）'
-  session_toolsets_custom: '自訂'
-  session_toolsets_placeholder: 'tool1, tool2, …'
-  session_toolsets_apply: '套用'
-  session_toolsets_clear: '清除（使用全域）'
-  session_toolsets_applied: '工具集已更新'
-  session_toolsets_cleared: '工具集已清除 — 使用全域設定'
-  session_toolsets_failed: '無法更新工具集：'
+  session_toolsets: '會話工具集',
+  session_toolsets_desc: '限制此會話的可用工具（空白 = 使用全域設定）',
+  session_toolsets_global: '全域（預設）',
+  session_toolsets_custom: '自訂',
+  session_toolsets_placeholder: 'tool1, tool2, …',
+  session_toolsets_apply: '套用',
+  session_toolsets_clear: '清除（使用全域）',
+  session_toolsets_applied: '工具集已更新',
+  session_toolsets_cleared: '工具集已清除 — 使用全域設定',
+  session_toolsets_failed: '無法更新工具集：',
   model_scope_advisory: 'Se aplica a esta conversación desde tu próximo mensaje.',
   model_scope_toast: 'Se aplica a esta conversación desde tu próximo mensaje.',
   // commands.js
@@ -5996,7 +5996,7 @@ const LOCALES = {
   compress_failed_label: 'La compresión falló',
   focus_label: 'Tema',
   token_usage_on: 'Uso de tokens activado',
-  usage_personality_none: '無'
+  usage_personality_none: '無',
   token_usage_off: 'Uso de tokens desactivado',
   usage_cache_hit_detail: 'Caché: {0}% de acierto ({1} lectura / {2} escritura)',
   usage_cached_percent: '{0}% en caché',
@@ -6096,8 +6096,8 @@ const LOCALES = {
    copy_file_path: 'Copiar ruta del archivo',
    open_in_vscode: 'Abrir en VS Code',
    open_in_vscode_failed: 'Error al abrir en VS Code: ',
-   download_folder: '下載資料夾'
-  path_copied: 'Ruta del archivo copiada al portapapeles',
+   download_folder: '下載資料夾',
+path_copied: 'Ruta del archivo copiada al portapapeles',
   path_copy_failed: 'Error al copiar la ruta: ',
   session_rename: 'Renombrar conversación',
   session_rename_desc: 'Editar el título de esta conversación',
@@ -6287,19 +6287,19 @@ const LOCALES = {
   tab_logs: 'Logs',
   tab_settings: 'Ajustes',
 
-  logs_title: '日誌'
-  logs_file: '檔案'
-  logs_tail: '結尾'
-  logs_auto_refresh: '自動重新整理（5 秒）'
-  logs_wrap: '換行'
-  logs_copy_all: '全部複製'
-  logs_empty: '尚無日誌行。'
-  logs_loading: '正在載入日誌…'
-  logs_load_failed: '日誌載入失敗'
-  logs_status_idle: '選擇日誌檔案以檢視最近的行。'
-  logs_no_mtime: '尚未寫入'
-  logs_truncated_hint: '顯示大型日誌檔案的尾部；已略過較早的位元組以保持記憶體受限。'
-  logs_copied: '日誌已複製'
+  logs_title: '日誌',
+  logs_file: '檔案',
+  logs_tail: '結尾',
+  logs_auto_refresh: '自動重新整理（5 秒）',
+  logs_wrap: '換行',
+  logs_copy_all: '全部複製',
+  logs_empty: '尚無日誌行。',
+  logs_loading: '正在載入日誌…',
+  logs_load_failed: '日誌載入失敗',
+  logs_status_idle: '選擇日誌檔案以檢視最近的行。',
+  logs_no_mtime: '尚未寫入',
+  logs_truncated_hint: '顯示大型日誌檔案的尾部；已略過較早的位元組以保持記憶體受限。',
+  logs_copied: '日誌已複製',
   logs_severity: 'Severidad',
   logs_severity_all: 'Todo',
   logs_severity_errors: 'Errores',
@@ -6499,16 +6499,16 @@ const LOCALES = {
   provider_category_specialized: 'Especializados',
   onboarding_api_key_label: 'API key',
   onboarding_api_key_placeholder: 'Déjala en blanco para conservar una key ya guardada',
-  onboarding_api_key_label_optional: 'API 金鑰（可選）'
-  onboarding_api_key_placeholder_optional: '無金鑰伺服器請留空'
-  onboarding_api_key_help_keyless: '大多數 LM Studio / Ollama / vLLM 安裝預設無金鑰 — 若伺服器不需要認證請留空。使用「測試連線」按鈕驗證。'
-  oauth_login_codex: '使用 Codex (ChatGPT) 登入'
-  oauth_codex_step1: '步驟 1：造訪此 URL 並輸入代碼'
-  oauth_codex_step2: '步驟 2：在頁面上輸入此代碼'
-  oauth_codex_polling: 'Waiting for authorization...'
-  oauth_codex_success: 'Codex OAuth login successful!'
-  oauth_codex_error: 'OAuth login failed'
-  oauth_codex_expired: 'Code expired, please try again'
+  onboarding_api_key_label_optional: 'API 金鑰（可選）',
+  onboarding_api_key_placeholder_optional: '無金鑰伺服器請留空',
+  onboarding_api_key_help_keyless: '大多數 LM Studio / Ollama / vLLM 安裝預設無金鑰 — 若伺服器不需要認證請留空。使用「測試連線」按鈕驗證。',
+  oauth_login_codex: '使用 Codex (ChatGPT) 登入',
+  oauth_codex_step1: '步驟 1：造訪此 URL 並輸入代碼',
+  oauth_codex_step2: '步驟 2：在頁面上輸入此代碼',
+  oauth_codex_polling: 'Waiting for authorization...',
+  oauth_codex_success: 'Codex OAuth login successful!',
+  oauth_codex_error: 'OAuth login failed',
+  oauth_codex_expired: 'Code expired, please try again',
   onboarding_api_key_help_prefix: 'Se guarda como secreto en tu archivo .env de Intellect usando',
   onboarding_base_url_label: 'Base URL',
   onboarding_base_url_placeholder: 'https://tu-endpoint.example/v1',
@@ -6534,19 +6534,19 @@ const LOCALES = {
   onboarding_error_choose_model: 'Elige un modelo antes de continuar.',
   onboarding_error_provider_required: 'Elige un modo de configuración antes de continuar.',
   onboarding_error_base_url_required: 'La base URL es obligatoria para endpoints personalizados.',
-  onboarding_probe_test_button: '測試連線'
-  onboarding_probe_probing: '正在測試連線…'
-  onboarding_probe_ok: '已連線。可用 {n} 個模型。'
-  onboarding_probe_error_generic: '無法連線到設定的基礎 URL。'
-  onboarding_probe_error_invalid_url: '基礎 URL 必須以 http:// 或 https:// 開頭。'
-  onboarding_probe_error_dns: '無法解析主機名稱。請檢查 URL 或使用主機的 IP 位址。'
-  onboarding_probe_error_connect_refused: '連線被拒絕 — 伺服器可能未在該位址執行。若在 Docker 內，請嘗試使用主機 IP 而非 localhost。'
-  onboarding_probe_error_timeout: '端點未及時回應。請檢查伺服器是否執行中且 URL 正確。'
-  onboarding_probe_error_http_4xx: '端點回傳客戶端錯誤。請檢查認證資訊及 URL 路徑（通常以 /v1 結尾）。'
-  onboarding_probe_error_http_5xx: '端點回傳伺服器錯誤。請檢查 LM Studio / Ollama 伺服器日誌。'
-  onboarding_probe_error_parse: '端點未以預期格式回傳模型列表。請確認 URL 指向 OpenAI 相容 API 根路徑。'
-  onboarding_probe_error_unreachable: '無法連線到設定的基礎 URL。'
-  onboarding_error_probe_failed: '無法驗證設定的基礎 URL。'
+  onboarding_probe_test_button: '測試連線',
+  onboarding_probe_probing: '正在測試連線…',
+  onboarding_probe_ok: '已連線。可用 {n} 個模型。',
+  onboarding_probe_error_generic: '無法連線到設定的基礎 URL。',
+  onboarding_probe_error_invalid_url: '基礎 URL 必須以 http:// 或 https:// 開頭。',
+  onboarding_probe_error_dns: '無法解析主機名稱。請檢查 URL 或使用主機的 IP 位址。',
+  onboarding_probe_error_connect_refused: '連線被拒絕 — 伺服器可能未在該位址執行。若在 Docker 內，請嘗試使用主機 IP 而非 localhost。',
+  onboarding_probe_error_timeout: '端點未及時回應。請檢查伺服器是否執行中且 URL 正確。',
+  onboarding_probe_error_http_4xx: '端點回傳客戶端錯誤。請檢查認證資訊及 URL 路徑（通常以 /v1 結尾）。',
+  onboarding_probe_error_http_5xx: '端點回傳伺服器錯誤。請檢查 LM Studio / Ollama 伺服器日誌。',
+  onboarding_probe_error_parse: '端點未以預期格式回傳模型列表。請確認 URL 指向 OpenAI 相容 API 根路徑。',
+  onboarding_probe_error_unreachable: '無法連線到設定的基礎 URL。',
+  onboarding_error_probe_failed: '無法驗證設定的基礎 URL。',
   onboarding_error_workspace_required: 'El espacio de trabajo es obligatorio.',
   onboarding_error_model_required: 'El modelo es obligatorio.',
   onboarding_complete: 'Onboarding completado',
@@ -6860,18 +6860,18 @@ const LOCALES = {
   settings_tab_conversation: 'Conversation',
   settings_tab_preferences: 'Preferences',
   settings_tab_plugins: 'Plugins',
-  settings_plugins_title: '插件'
-  settings_plugins_meta: '檢視已安裝的 Intellect 插件及其註冊的生命週期掛鉤。此面板為唯讀。'
-  settings_plugins_empty: '目前沒有可見的 Intellect 插件。請從 Intellect CLI/設定檔安裝或啟用插件以在此處檢視。'
-  plugins_unnamed: '未命名插件'
-  plugins_no_description: '未提供描述。'
-  plugins_no_hooks: '無已註冊的生命週期掛鉤'
-  plugins_registered_hooks: '已註冊的掛鉤'
-  plugins_enabled: '已啟用'
-  plugins_disabled: '已停用'
-  plugins_active_provider: '使用中（供應商）'
-  plugins_provider_no_hooks: '供應商插件 — 無代理可見掛鉤'
-  plugins_load_failed: '無法載入插件：'
+  settings_plugins_title: '插件',
+  settings_plugins_meta: '檢視已安裝的 Intellect 插件及其註冊的生命週期掛鉤。此面板為唯讀。',
+  settings_plugins_empty: '目前沒有可見的 Intellect 插件。請從 Intellect CLI/設定檔安裝或啟用插件以在此處檢視。',
+  plugins_unnamed: '未命名插件',
+  plugins_no_description: '未提供描述。',
+  plugins_no_hooks: '無已註冊的生命週期掛鉤',
+  plugins_registered_hooks: '已註冊的掛鉤',
+  plugins_enabled: '已啟用',
+  plugins_disabled: '已停用',
+  plugins_active_provider: '使用中（供應商）',
+  plugins_provider_no_hooks: '供應商插件 — 無代理可見掛鉤',
+  plugins_load_failed: '無法載入插件：',
   settings_tab_system: 'System',
   status_updated: 'Updated',
   status_ephemeral: 'Ephemeral snapshot — not saved to transcript history.',
@@ -6943,8 +6943,8 @@ const LOCALES = {
   settings_label_tts_auto_read: 'Leer respuestas automáticamente',
   settings_desc_tts_auto_read: 'Leer en voz alta las respuestas del asistente automáticamente',
   // Composer voice-mode pref (#1488)
-  settings_label_voice_mode: 'Hands-free voice mode button'
-  settings_desc_voice_mode: 'Show the voice-mode button (audio waveform) next to the dictation mic. Lets you speak naturally — Intellect auto-sends after a pause and reads replies aloud. Requires a browser that supports both speech recognition and TTS.'
+  settings_label_voice_mode: 'Hands-free voice mode button',
+  settings_desc_voice_mode: 'Show the voice-mode button (audio waveform) next to the dictation mic. Lets you speak naturally — Intellect auto-sends after a pause and reads replies aloud. Requires a browser that supports both speech recognition and TTS.',
   settings_label_tts_voice: 'Voz',
   settings_desc_tts_voice: 'Seleccionar voz para síntesis de voz',
   settings_label_tts_rate: 'Velocidad de voz',
@@ -7060,24 +7060,24 @@ const LOCALES = {
   projects_no_linked_teams: 'No hay equipos vinculados.',
   member_projects: 'Proyectos',
   projects_load_failed: 'No se pudo cargar el panel de proyectos.',
-  checkpoint_date: '日期'
-  checkpoint_diff_files_changed: '變更的檔案'
-  checkpoint_diff_no_changes: '此檢查點無變更'
-  checkpoint_diff_title: '檢查點差異'
-  checkpoint_empty: '尚無檢查點'
-  checkpoint_error: '檢查點錯誤'
-  checkpoint_files: '檔案'
-  checkpoint_loading: '載入檢查點中…'
-  checkpoint_message: '訊息'
-  checkpoint_restore: '還原'
-  checkpoint_restore_confirm_message: '確定要還原至此檢查點？目前的變更將會遺失。'
-  checkpoint_restore_confirm_title: '確認還原'
-  checkpoint_restored: '檢查點已還原'
-  checkpoint_title: '檢查點'
-  checkpoint_view_diff: '檢視差異'
-  insights_activity_by_day: '每日活動'
-  insights_activity_by_hour: '每小時活動'
-  insights_cost: '成本'
+  checkpoint_date: '日期',
+  checkpoint_diff_files_changed: '變更的檔案',
+  checkpoint_diff_no_changes: '此檢查點無變更',
+  checkpoint_diff_title: '檢查點差異',
+  checkpoint_empty: '尚無檢查點',
+  checkpoint_error: '檢查點錯誤',
+  checkpoint_files: '檔案',
+  checkpoint_loading: '載入檢查點中…',
+  checkpoint_message: '訊息',
+  checkpoint_restore: '還原',
+  checkpoint_restore_confirm_message: '確定要還原至此檢查點？目前的變更將會遺失。',
+  checkpoint_restore_confirm_title: '確認還原',
+  checkpoint_restored: '檢查點已還原',
+  checkpoint_title: '檢查點',
+  checkpoint_view_diff: '檢視差異',
+  insights_activity_by_day: '每日活動',
+  insights_activity_by_hour: '每小時活動',
+  insights_cost: '成本',
   insights_daily_tokens: 'Daily Tokens',
   insights_model_name: 'Model',
   insights_model_sessions: 'Sessions',
@@ -7085,32 +7085,32 @@ const LOCALES = {
   insights_model_cost: 'Cost',
   insights_model_share: 'Share',
   insights_no_usage_data: 'No usage data yet',
-  insights_footer: '基於本機會話資料的洞察'
-  insights_input_tokens: '輸入 Token'
-  insights_messages: '訊息'
-  insights_models: '模型'
-  insights_no_cost: '無成本資料'
-  insights_output_tokens: '輸出 Token'
-  insights_peak_hour: '尖峰時段'
-  insights_sessions: '會話'
-  insights_title: '洞察'
-  insights_token_breakdown: 'Token 分佈'
-  insights_tokens: 'Token'
-  insights_total: '總計'
-  settings_desc_api_redact: '在日誌中遮蔽 API 金鑰與權杖'
-  settings_label_api_redact: 'API 金鑰編輯'
-  voice_error: 'Voice not supported in this browser'
-  voice_listening: 'Listening…'
-  voice_mode_active: 'Voice mode on'
-  voice_mode_off: 'Voice mode off'
-  voice_speaking: 'Speaking…'
-  voice_thinking: 'Thinking…'
+  insights_footer: '基於本機會話資料的洞察',
+  insights_input_tokens: '輸入 Token',
+  insights_messages: '訊息',
+  insights_models: '模型',
+  insights_no_cost: '無成本資料',
+  insights_output_tokens: '輸出 Token',
+  insights_peak_hour: '尖峰時段',
+  insights_sessions: '會話',
+  insights_title: '洞察',
+  insights_token_breakdown: 'Token 分佈',
+  insights_tokens: 'Token',
+  insights_total: '總計',
+  settings_desc_api_redact: '在日誌中遮蔽 API 金鑰與權杖',
+  settings_label_api_redact: 'API 金鑰編輯',
+  voice_error: 'Voice not supported in this browser',
+  voice_listening: 'Listening…',
+  voice_mode_active: 'Voice mode on',
+  voice_mode_off: 'Voice mode off',
+  voice_speaking: 'Speaking…',
+  voice_thinking: 'Thinking…',
   // Composer voice buttons (#1488)
-  voice_dictate: 'Dictate'
-  voice_recording_active: 'Detener grabación'
-  voice_dictate_active: 'Stop dictation'
-  voice_mode_toggle: 'Voice mode'
-  voice_mode_toggle_active: 'Exit voice mode'
+  voice_dictate: 'Dictate',
+  voice_recording_active: 'Detener grabación',
+  voice_dictate_active: 'Stop dictation',
+  voice_mode_toggle: 'Voice mode',
+  voice_mode_toggle_active: 'Exit voice mode',
   subagent_children: '子代理'
  },
 
@@ -7295,7 +7295,7 @@ const LOCALES = {
   compress_failed_label: 'Komprimierung fehlgeschlagen',
   focus_label: 'Thema',
   token_usage_on: 'Token-Verbrauch an',
-  usage_personality_none: '無'
+  usage_personality_none: '無',
   token_usage_off: 'Token-Verbrauch aus',
   usage_cache_hit_detail: 'Cache: {0}% Treffer ({1} gelesen / {2} geschrieben)',
   usage_cached_percent: '{0}% im Cache',
@@ -7404,8 +7404,8 @@ const LOCALES = {
    copy_file_path: 'Dateipfad kopieren',
    open_in_vscode: 'In VS Code öffnen',
    open_in_vscode_failed: 'In VS Code öffnen fehlgeschlagen: ',
-   download_folder: '下載資料夾'
-  path_copied: 'Dateipfad in die Zwischenablage kopiert',
+   download_folder: '下載資料夾',
+path_copied: 'Dateipfad in die Zwischenablage kopiert',
   path_copy_failed: 'Pfad konnte nicht kopiert werden: ',
   session_rename: 'Unterhaltung umbenennen',
   session_rename_desc: 'Titel dieser Unterhaltung bearbeiten',
@@ -7595,19 +7595,19 @@ const LOCALES = {
   tab_logs: 'Logs',
   tab_settings: 'Einstellungen',
 
-  logs_title: '日誌'
-  logs_file: '檔案'
-  logs_tail: '結尾'
-  logs_auto_refresh: '自動重新整理（5 秒）'
-  logs_wrap: '換行'
-  logs_copy_all: '全部複製'
-  logs_empty: '尚無日誌行。'
-  logs_loading: '正在載入日誌…'
-  logs_load_failed: '日誌載入失敗'
-  logs_status_idle: '選擇日誌檔案以檢視最近的行。'
-  logs_no_mtime: '尚未寫入'
-  logs_truncated_hint: '顯示大型日誌檔案的尾部；已略過較早的位元組以保持記憶體受限。'
-  logs_copied: '日誌已複製'
+  logs_title: '日誌',
+  logs_file: '檔案',
+  logs_tail: '結尾',
+  logs_auto_refresh: '自動重新整理（5 秒）',
+  logs_wrap: '換行',
+  logs_copy_all: '全部複製',
+  logs_empty: '尚無日誌行。',
+  logs_loading: '正在載入日誌…',
+  logs_load_failed: '日誌載入失敗',
+  logs_status_idle: '選擇日誌檔案以檢視最近的行。',
+  logs_no_mtime: '尚未寫入',
+  logs_truncated_hint: '顯示大型日誌檔案的尾部；已略過較早的位元組以保持記憶體受限。',
+  logs_copied: '日誌已複製',
   logs_severity: 'Schweregrad',
   logs_severity_all: 'Alle',
   logs_severity_errors: 'Fehler',
@@ -7891,18 +7891,18 @@ const LOCALES = {
   settings_tab_conversation: 'Conversation',
   settings_tab_preferences: 'Preferences',
   settings_tab_plugins: 'Plugins',
-  settings_plugins_title: '插件'
-  settings_plugins_meta: '檢視已安裝的 Intellect 插件及其註冊的生命週期掛鉤。此面板為唯讀。'
-  settings_plugins_empty: '目前沒有可見的 Intellect 插件。請從 Intellect CLI/設定檔安裝或啟用插件以在此處檢視。'
-  plugins_unnamed: '未命名插件'
-  plugins_no_description: '未提供描述。'
-  plugins_no_hooks: '無已註冊的生命週期掛鉤'
-  plugins_registered_hooks: '已註冊的掛鉤'
-  plugins_enabled: '已啟用'
-  plugins_disabled: '已停用'
-  plugins_active_provider: '使用中（供應商）'
-  plugins_provider_no_hooks: '供應商插件 — 無代理可見掛鉤'
-  plugins_load_failed: '無法載入插件：'
+  settings_plugins_title: '插件',
+  settings_plugins_meta: '檢視已安裝的 Intellect 插件及其註冊的生命週期掛鉤。此面板為唯讀。',
+  settings_plugins_empty: '目前沒有可見的 Intellect 插件。請從 Intellect CLI/設定檔安裝或啟用插件以在此處檢視。',
+  plugins_unnamed: '未命名插件',
+  plugins_no_description: '未提供描述。',
+  plugins_no_hooks: '無已註冊的生命週期掛鉤',
+  plugins_registered_hooks: '已註冊的掛鉤',
+  plugins_enabled: '已啟用',
+  plugins_disabled: '已停用',
+  plugins_active_provider: '使用中（供應商）',
+  plugins_provider_no_hooks: '供應商插件 — 無代理可見掛鉤',
+  plugins_load_failed: '無法載入插件：',
   settings_tab_system: 'System',
   status_updated: 'Updated',
   status_ephemeral: 'Ephemeral snapshot — not saved to transcript history.',
@@ -7951,16 +7951,16 @@ const LOCALES = {
   workspace_worktree_created: 'Worktree-Unterhaltung erstellt',
   workspace_worktree_failed: 'Worktree-Erstellung fehlgeschlagen: ',
   session_worktree_badge: 'Worktree',
-  session_toolsets: '會話工具集'
-  session_toolsets_desc: '限制此會話的可用工具（空白 = 使用全域設定）'
-  session_toolsets_global: '全域（預設）'
-  session_toolsets_custom: '自訂'
-  session_toolsets_placeholder: 'tool1, tool2, …'
-  session_toolsets_apply: '套用'
-  session_toolsets_clear: '清除（使用全域）'
-  session_toolsets_applied: '工具集已更新'
-  session_toolsets_cleared: '工具集已清除 — 使用全域設定'
-  session_toolsets_failed: '無法更新工具集：'
+  session_toolsets: '會話工具集',
+  session_toolsets_desc: '限制此會話的可用工具（空白 = 使用全域設定）',
+  session_toolsets_global: '全域（預設）',
+  session_toolsets_custom: '自訂',
+  session_toolsets_placeholder: 'tool1, tool2, …',
+  session_toolsets_apply: '套用',
+  session_toolsets_clear: '清除（使用全域）',
+  session_toolsets_applied: '工具集已更新',
+  session_toolsets_cleared: '工具集已清除 — 使用全域設定',
+  session_toolsets_failed: '無法更新工具集：',
   session_time_unknown: 'Unbekannt',
   session_time_minutes_ago: (n) => `Vor ${n} Minuten`,
   session_time_hours_ago: (n) => `Vor ${n} Stunden`,
@@ -8024,16 +8024,16 @@ const LOCALES = {
   provider_category_specialized: 'Spezialisiert',
   onboarding_api_key_label: 'API-Schlüssel',
   onboarding_api_key_placeholder: 'sk-…',
-  onboarding_api_key_label_optional: 'API 金鑰（可選）'
-  onboarding_api_key_placeholder_optional: '無金鑰伺服器請留空'
-  onboarding_api_key_help_keyless: '大多數 LM Studio / Ollama / vLLM 安裝預設無金鑰 — 若伺服器不需要認證請留空。使用「測試連線」按鈕驗證。'
-  oauth_login_codex: '使用 Codex (ChatGPT) 登入'
-  oauth_codex_step1: '步驟 1：造訪此 URL 並輸入代碼'
-  oauth_codex_step2: '步驟 2：在頁面上輸入此代碼'
-  oauth_codex_polling: 'Waiting for authorization...'
-  oauth_codex_success: 'Codex OAuth login successful!'
-  oauth_codex_error: 'OAuth login failed'
-  oauth_codex_expired: 'Code expired, please try again'
+  onboarding_api_key_label_optional: 'API 金鑰（可選）',
+  onboarding_api_key_placeholder_optional: '無金鑰伺服器請留空',
+  onboarding_api_key_help_keyless: '大多數 LM Studio / Ollama / vLLM 安裝預設無金鑰 — 若伺服器不需要認證請留空。使用「測試連線」按鈕驗證。',
+  oauth_login_codex: '使用 Codex (ChatGPT) 登入',
+  oauth_codex_step1: '步驟 1：造訪此 URL 並輸入代碼',
+  oauth_codex_step2: '步驟 2：在頁面上輸入此代碼',
+  oauth_codex_polling: 'Waiting for authorization...',
+  oauth_codex_success: 'Codex OAuth login successful!',
+  oauth_codex_error: 'OAuth login failed',
+  oauth_codex_expired: 'Code expired, please try again',
   onboarding_api_key_help_prefix: 'Gefunden unter',
   onboarding_base_url_label: 'Base URL',
   onboarding_base_url_placeholder: 'https://api.openai.com/v1',
@@ -8055,19 +8055,19 @@ const LOCALES = {
   onboarding_error_choose_model: 'Bitte wählen Sie ein Modell.',
   onboarding_error_provider_required: 'Anbieter erforderlich.',
   onboarding_error_base_url_required: 'Base URL erforderlich.',
-  onboarding_probe_test_button: '測試連線'
-  onboarding_probe_probing: '正在測試連線…'
-  onboarding_probe_ok: '已連線。可用 {n} 個模型。'
-  onboarding_probe_error_generic: '無法連線到設定的基礎 URL。'
-  onboarding_probe_error_invalid_url: '基礎 URL 必須以 http:// 或 https:// 開頭。'
-  onboarding_probe_error_dns: '無法解析主機名稱。請檢查 URL 或使用主機的 IP 位址。'
-  onboarding_probe_error_connect_refused: '連線被拒絕 — 伺服器可能未在該位址執行。若在 Docker 內，請嘗試使用主機 IP 而非 localhost。'
-  onboarding_probe_error_timeout: '端點未及時回應。請檢查伺服器是否執行中且 URL 正確。'
-  onboarding_probe_error_http_4xx: '端點回傳客戶端錯誤。請檢查認證資訊及 URL 路徑（通常以 /v1 結尾）。'
-  onboarding_probe_error_http_5xx: '端點回傳伺服器錯誤。請檢查 LM Studio / Ollama 伺服器日誌。'
-  onboarding_probe_error_parse: '端點未以預期格式回傳模型列表。請確認 URL 指向 OpenAI 相容 API 根路徑。'
-  onboarding_probe_error_unreachable: '無法連線到設定的基礎 URL。'
-  onboarding_error_probe_failed: '無法驗證設定的基礎 URL。'
+  onboarding_probe_test_button: '測試連線',
+  onboarding_probe_probing: '正在測試連線…',
+  onboarding_probe_ok: '已連線。可用 {n} 個模型。',
+  onboarding_probe_error_generic: '無法連線到設定的基礎 URL。',
+  onboarding_probe_error_invalid_url: '基礎 URL 必須以 http:// 或 https:// 開頭。',
+  onboarding_probe_error_dns: '無法解析主機名稱。請檢查 URL 或使用主機的 IP 位址。',
+  onboarding_probe_error_connect_refused: '連線被拒絕 — 伺服器可能未在該位址執行。若在 Docker 內，請嘗試使用主機 IP 而非 localhost。',
+  onboarding_probe_error_timeout: '端點未及時回應。請檢查伺服器是否執行中且 URL 正確。',
+  onboarding_probe_error_http_4xx: '端點回傳客戶端錯誤。請檢查認證資訊及 URL 路徑（通常以 /v1 結尾）。',
+  onboarding_probe_error_http_5xx: '端點回傳伺服器錯誤。請檢查 LM Studio / Ollama 伺服器日誌。',
+  onboarding_probe_error_parse: '端點未以預期格式回傳模型列表。請確認 URL 指向 OpenAI 相容 API 根路徑。',
+  onboarding_probe_error_unreachable: '無法連線到設定的基礎 URL。',
+  onboarding_error_probe_failed: '無法驗證設定的基礎 URL。',
   onboarding_error_workspace_required: 'Arbeitsbereich erforderlich.',
   onboarding_error_model_required: 'Modell erforderlich.',
   onboarding_complete: 'Einrichtung abgeschlossen!',
@@ -8269,8 +8269,8 @@ const LOCALES = {
   settings_label_tts_auto_read: 'Antworten automatisch vorlesen',
   settings_desc_tts_auto_read: 'Assistenten-Antworten automatisch vorlesen',
   // Composer voice-mode pref (#1488)
-  settings_label_voice_mode: 'Hands-free voice mode button'
-  settings_desc_voice_mode: 'Show the voice-mode button (audio waveform) next to the dictation mic. Lets you speak naturally — Intellect auto-sends after a pause and reads replies aloud. Requires a browser that supports both speech recognition and TTS.'
+  settings_label_voice_mode: 'Hands-free voice mode button',
+  settings_desc_voice_mode: 'Show the voice-mode button (audio waveform) next to the dictation mic. Lets you speak naturally — Intellect auto-sends after a pause and reads replies aloud. Requires a browser that supports both speech recognition and TTS.',
   settings_label_tts_voice: 'Stimme',
   settings_desc_tts_voice: 'Stimme für Sprachsynthese auswählen',
   settings_label_tts_rate: 'Sprechgeschwindigkeit',
@@ -8387,24 +8387,24 @@ const LOCALES = {
   projects_no_linked_teams: 'Keine verknüpften Teams.',
   member_projects: 'Projekte',
   projects_load_failed: 'Projekt-Panel konnte nicht geladen werden.',
-  checkpoint_date: '日期'
-  checkpoint_diff_files_changed: '變更的檔案'
-  checkpoint_diff_no_changes: '此檢查點無變更'
-  checkpoint_diff_title: '檢查點差異'
-  checkpoint_empty: '尚無檢查點'
-  checkpoint_error: '檢查點錯誤'
-  checkpoint_files: '檔案'
-  checkpoint_loading: '載入檢查點中…'
-  checkpoint_message: '訊息'
-  checkpoint_restore: '還原'
-  checkpoint_restore_confirm_message: '確定要還原至此檢查點？目前的變更將會遺失。'
-  checkpoint_restore_confirm_title: '確認還原'
-  checkpoint_restored: '檢查點已還原'
-  checkpoint_title: '檢查點'
-  checkpoint_view_diff: '檢視差異'
-  insights_activity_by_day: '每日活動'
-  insights_activity_by_hour: '每小時活動'
-  insights_cost: '成本'
+  checkpoint_date: '日期',
+  checkpoint_diff_files_changed: '變更的檔案',
+  checkpoint_diff_no_changes: '此檢查點無變更',
+  checkpoint_diff_title: '檢查點差異',
+  checkpoint_empty: '尚無檢查點',
+  checkpoint_error: '檢查點錯誤',
+  checkpoint_files: '檔案',
+  checkpoint_loading: '載入檢查點中…',
+  checkpoint_message: '訊息',
+  checkpoint_restore: '還原',
+  checkpoint_restore_confirm_message: '確定要還原至此檢查點？目前的變更將會遺失。',
+  checkpoint_restore_confirm_title: '確認還原',
+  checkpoint_restored: '檢查點已還原',
+  checkpoint_title: '檢查點',
+  checkpoint_view_diff: '檢視差異',
+  insights_activity_by_day: '每日活動',
+  insights_activity_by_hour: '每小時活動',
+  insights_cost: '成本',
   insights_daily_tokens: 'Daily Tokens',
   insights_model_name: 'Model',
   insights_model_sessions: 'Sessions',
@@ -8412,32 +8412,32 @@ const LOCALES = {
   insights_model_cost: 'Cost',
   insights_model_share: 'Share',
   insights_no_usage_data: 'No usage data yet',
-  insights_footer: '基於本機會話資料的洞察'
-  insights_input_tokens: '輸入 Token'
-  insights_messages: '訊息'
-  insights_models: '模型'
-  insights_no_cost: '無成本資料'
-  insights_output_tokens: '輸出 Token'
-  insights_peak_hour: '尖峰時段'
-  insights_sessions: '會話'
-  insights_title: '洞察'
-  insights_token_breakdown: 'Token 分佈'
-  insights_tokens: 'Token'
-  insights_total: '總計'
-  settings_desc_api_redact: '在日誌中遮蔽 API 金鑰與權杖'
-  settings_label_api_redact: 'API 金鑰編輯'
-  voice_error: 'Voice not supported in this browser'
-  voice_listening: 'Listening…'
-  voice_mode_active: 'Voice mode on'
-  voice_mode_off: 'Voice mode off'
-  voice_speaking: 'Speaking…'
-  voice_thinking: 'Thinking…'
+  insights_footer: '基於本機會話資料的洞察',
+  insights_input_tokens: '輸入 Token',
+  insights_messages: '訊息',
+  insights_models: '模型',
+  insights_no_cost: '無成本資料',
+  insights_output_tokens: '輸出 Token',
+  insights_peak_hour: '尖峰時段',
+  insights_sessions: '會話',
+  insights_title: '洞察',
+  insights_token_breakdown: 'Token 分佈',
+  insights_tokens: 'Token',
+  insights_total: '總計',
+  settings_desc_api_redact: '在日誌中遮蔽 API 金鑰與權杖',
+  settings_label_api_redact: 'API 金鑰編輯',
+  voice_error: 'Voice not supported in this browser',
+  voice_listening: 'Listening…',
+  voice_mode_active: 'Voice mode on',
+  voice_mode_off: 'Voice mode off',
+  voice_speaking: 'Speaking…',
+  voice_thinking: 'Thinking…',
   // Composer voice buttons (#1488)
-  voice_dictate: 'Dictate'
-  voice_recording_active: 'Aufnahme stoppen'
-  voice_dictate_active: 'Stop dictation'
-  voice_mode_toggle: 'Voice mode'
-  voice_mode_toggle_active: 'Exit voice mode'
+  voice_dictate: 'Dictate',
+  voice_recording_active: 'Aufnahme stoppen',
+  voice_dictate_active: 'Stop dictation',
+  voice_mode_toggle: 'Voice mode',
+  voice_mode_toggle_active: 'Exit voice mode',
   subagent_children: '子代理'
  },
 
@@ -8597,7 +8597,7 @@ const LOCALES = {
   session_toolsets_desc: '限制此会话可用工具（留空 = 使用全局配置）',
   session_toolsets_global: '全局（默认）',
   session_toolsets_custom: '自定义',
-  session_toolsets_placeholder: 'tool1, tool2, …'
+  session_toolsets_placeholder: 'tool1, tool2, …',
   session_toolsets_apply: '应用',
   session_toolsets_clear: '清除（使用全局）',
   session_toolsets_applied: '工具集已更新',
@@ -8764,8 +8764,8 @@ const LOCALES = {
    copy_file_path: '\u590d\u5236\u6587\u4ef6\u8def\u5f84',
    open_in_vscode: '在VS Code中打开',
    open_in_vscode_failed: '在VS Code中打开失败：',
-   download_folder: '下載資料夾'
-  path_copied: '\u6587\u4ef6\u8def\u5f84\u5df2\u590d\u5236\u5230\u526a\u8d34\u677f',
+   download_folder: '下載資料夾',
+path_copied: '\u6587\u4ef6\u8def\u5f84\u5df2\u590d\u5236\u5230\u526a\u8d34\u677f',
   path_copy_failed: '\u590d\u5236\u8def\u5f84\u5931\u8d25\uff1a',
   session_rename: '\u91cd\u547d\u540d\u5bf9\u8bdd',
   session_rename_desc: '\u7f16\u8f91\u6b64\u5bf9\u8bdd\u7684\u6807\u9898',
@@ -9952,7 +9952,7 @@ const LOCALES = {
   settings_label_tts_rate: '语速',
   settings_label_tts_pitch: '音调',
   checkpoint_date: '日期',
-  checkpoint_diff_files_changed: '變更的檔案'
+  checkpoint_diff_files_changed: '變更的檔案',
   checkpoint_diff_no_changes: '此检查点与当前工作区之间无差异。',
   checkpoint_diff_title: '检查点变更',
   checkpoint_empty: '此工作区未找到检查点。',
@@ -10255,8 +10255,8 @@ const LOCALES = {
    copy_file_path: '\u8907\u88fd\u6a94\u6848\u8def\u5f91',
    open_in_vscode: '在VS Code中開啟',
    open_in_vscode_failed: '在VS Code中開啟失敗：',
-   download_folder: '下載資料夾'
-  path_copied: '\u6a94\u6848\u8def\u5f91\u5df2\u8907\u88fd\u5230\u526a\u8cbc\u7c3f',
+   download_folder: '下載資料夾',
+path_copied: '\u6a94\u6848\u8def\u5f91\u5df2\u8907\u88fd\u5230\u526a\u8cbc\u7c3f',
   path_copy_failed: '\u8907\u88fd\u8def\u5f91\u5931\u6557\uff1a',
   session_rename: '\u91cd\u65b0\u547d\u540d\u5c0d\u8a71',
   session_rename_desc: '\u7de8\u8f2f\u6b64\u5c0d\u8a71\u7684\u6a19\u984c',
@@ -10768,9 +10768,9 @@ const LOCALES = {
   onboarding_api_key_help_prefix: '\u900f\u904e\u4ee5\u4e0b\u65b9\u5f0f\u5132\u5b58\u70ba Intellect .env \u6a94\u6848\u4e2d\u7684\u6a5f\u5bc6',
   onboarding_api_key_label: 'API \u91d1\u9470',
   onboarding_api_key_placeholder: '\u7559\u7a7a\u4ee5\u4fdd\u7559\u5df2\u5132\u5b58\u7684\u91d1\u9470',
-  onboarding_api_key_label_optional: 'API 金鑰（可選）'
-  onboarding_api_key_placeholder_optional: '無金鑰伺服器請留空'
-  onboarding_api_key_help_keyless: '大多數 LM Studio / Ollama / vLLM 安裝預設無金鑰 — 若伺服器不需要認證請留空。使用「測試連線」按鈕驗證。'
+  onboarding_api_key_label_optional: 'API 金鑰（可選）',
+  onboarding_api_key_placeholder_optional: '無金鑰伺服器請留空',
+  onboarding_api_key_help_keyless: '大多數 LM Studio / Ollama / vLLM 安裝預設無金鑰 — 若伺服器不需要認證請留空。使用「測試連線」按鈕驗證。',
   onboarding_back: '\u4e0a\u4e00\u6b65',
   onboarding_badge: '\u9996\u6b21\u57f7\u884c',
   onboarding_base_url_help: '\u7528\u65bc OpenAI \u76f8\u5bb9\u8def\u7531\u5668\u3001\u81ea\u67b6\u4f3a\u670d\u5668\u3001LiteLLM\u3001Ollama\u3001LM Studio\u3001vLLM \u7b49\u7aef\u9ede\u3002',
@@ -10794,19 +10794,19 @@ const LOCALES = {
   onboarding_custom_model_placeholder: 'your_model_name',
   onboarding_env_file: '.env \u6a94\u6848\uff1a',
   onboarding_error_base_url_required: '\u81ea\u8a02\u7aef\u9ede\u9700\u8981\u57fa\u790e URL\u3002',
-  onboarding_probe_test_button: '測試連線'
-  onboarding_probe_probing: '正在測試連線…'
-  onboarding_probe_ok: '已連線。可用 {n} 個模型。'
-  onboarding_probe_error_generic: '無法連線到設定的基礎 URL。'
-  onboarding_probe_error_invalid_url: '基礎 URL 必須以 http:// 或 https:// 開頭。'
-  onboarding_probe_error_dns: '無法解析主機名稱。請檢查 URL 或使用主機的 IP 位址。'
-  onboarding_probe_error_connect_refused: '連線被拒絕 — 伺服器可能未在該位址執行。若在 Docker 內，請嘗試使用主機 IP 而非 localhost。'
-  onboarding_probe_error_timeout: '端點未及時回應。請檢查伺服器是否執行中且 URL 正確。'
-  onboarding_probe_error_http_4xx: '端點回傳客戶端錯誤。請檢查認證資訊及 URL 路徑（通常以 /v1 結尾）。'
-  onboarding_probe_error_http_5xx: '端點回傳伺服器錯誤。請檢查 LM Studio / Ollama 伺服器日誌。'
-  onboarding_probe_error_parse: '端點未以預期格式回傳模型列表。請確認 URL 指向 OpenAI 相容 API 根路徑。'
-  onboarding_probe_error_unreachable: '無法連線到設定的基礎 URL。'
-  onboarding_error_probe_failed: '無法驗證設定的基礎 URL。'
+  onboarding_probe_test_button: '測試連線',
+  onboarding_probe_probing: '正在測試連線…',
+  onboarding_probe_ok: '已連線。可用 {n} 個模型。',
+  onboarding_probe_error_generic: '無法連線到設定的基礎 URL。',
+  onboarding_probe_error_invalid_url: '基礎 URL 必須以 http:// 或 https:// 開頭。',
+  onboarding_probe_error_dns: '無法解析主機名稱。請檢查 URL 或使用主機的 IP 位址。',
+  onboarding_probe_error_connect_refused: '連線被拒絕 — 伺服器可能未在該位址執行。若在 Docker 內，請嘗試使用主機 IP 而非 localhost。',
+  onboarding_probe_error_timeout: '端點未及時回應。請檢查伺服器是否執行中且 URL 正確。',
+  onboarding_probe_error_http_4xx: '端點回傳客戶端錯誤。請檢查認證資訊及 URL 路徑（通常以 /v1 結尾）。',
+  onboarding_probe_error_http_5xx: '端點回傳伺服器錯誤。請檢查 LM Studio / Ollama 伺服器日誌。',
+  onboarding_probe_error_parse: '端點未以預期格式回傳模型列表。請確認 URL 指向 OpenAI 相容 API 根路徑。',
+  onboarding_probe_error_unreachable: '無法連線到設定的基礎 URL。',
+  onboarding_error_probe_failed: '無法驗證設定的基礎 URL。',
   onboarding_error_choose_model: '\u8acb\u5148\u9078\u64c7\u6a21\u578b\u518d\u7e7c\u7e8c\u3002',
   onboarding_error_choose_workspace: '\u8acb\u5148\u9078\u64c7\u5de5\u4f5c\u5340\u518d\u7e7c\u7e8c\u3002',
   onboarding_error_model_required: '\u9700\u8981\u6a21\u578b\u3002',
@@ -10840,13 +10840,13 @@ const LOCALES = {
   onboarding_password_will_replace: '\u5c07\u53d6\u4ee3',
   onboarding_provider_label: '\u8a2d\u5b9a\u6a21\u5f0f',
   onboarding_quick_setup_badge: '\u5feb\u901f\u8a2d\u5b9a',
-  oauth_login_codex: '使用 Codex (ChatGPT) 登入'
-  oauth_codex_step1: '步驟 1：造訪此 URL 並輸入代碼'
-  oauth_codex_step2: '步驟 2：在頁面上輸入此代碼'
-  oauth_codex_polling: 'Waiting for authorization...'
-  oauth_codex_success: 'Codex OAuth login successful!'
-  oauth_codex_error: 'OAuth login failed'
-  oauth_codex_expired: 'Code expired, please try again'
+  oauth_login_codex: '使用 Codex (ChatGPT) 登入',
+  oauth_codex_step1: '步驟 1：造訪此 URL 並輸入代碼',
+  oauth_codex_step2: '步驟 2：在頁面上輸入此代碼',
+  oauth_codex_polling: 'Waiting for authorization...',
+  oauth_codex_success: 'Codex OAuth login successful!',
+  oauth_codex_error: 'OAuth login failed',
+  oauth_codex_expired: 'Code expired, please try again',
   provider_category_easy_start: '\u5feb\u901f\u958b\u59cb',
   provider_category_self_hosted: '\u672c\u5730 / \u958b\u6e90',
   provider_category_specialized: '\u5c08\u696d\u670d\u52d9',
@@ -10927,16 +10927,16 @@ const LOCALES = {
   ws_search_placeholder: '搜尋工作區…',
   ws_no_results: '找不到工作區',
   model_search_placeholder: '\u641c\u5c0b\u6a21\u578b\u2026',
-  session_toolsets: '會話工具集'
-  session_toolsets_desc: '限制此會話的可用工具（空白 = 使用全域設定）'
-  session_toolsets_global: '全域（預設）'
-  session_toolsets_custom: '自訂'
-  session_toolsets_placeholder: 'tool1, tool2, …'
-  session_toolsets_apply: '套用'
-  session_toolsets_clear: '清除（使用全域）'
-  session_toolsets_applied: '工具集已更新'
-  session_toolsets_cleared: '工具集已清除 — 使用全域設定'
-  session_toolsets_failed: '無法更新工具集：'
+  session_toolsets: '會話工具集',
+  session_toolsets_desc: '限制此會話的可用工具（空白 = 使用全域設定）',
+  session_toolsets_global: '全域（預設）',
+  session_toolsets_custom: '自訂',
+  session_toolsets_placeholder: 'tool1, tool2, …',
+  session_toolsets_apply: '套用',
+  session_toolsets_clear: '清除（使用全域）',
+  session_toolsets_applied: '工具集已更新',
+  session_toolsets_cleared: '工具集已清除 — 使用全域設定',
+  session_toolsets_failed: '無法更新工具集：',
   model_scope_advisory: '\u5f9e\u4e0b\u4e00\u5247\u8a0a\u606f\u8d77\u9069\u7528\u65bc\u6b64\u6703\u8a71\u3002',
   model_scope_toast: '\u5f9e\u4e0b\u4e00\u5247\u8a0a\u606f\u8d77\u9069\u7528\u65bc\u6b64\u6703\u8a71\u3002',
   my_notes: '\u6211\u7684\u5099\u8a3b',
@@ -11356,31 +11356,31 @@ const LOCALES = {
   settings_label_tts_auto_read: '自動朗讀回覆',
   settings_desc_tts_auto_read: '自動朗讀助手回覆',
   // Composer voice-mode pref (#1488)
-  settings_label_voice_mode: 'Hands-free voice mode button'
-  settings_desc_voice_mode: 'Show the voice-mode button (audio waveform) next to the dictation mic. Lets you speak naturally — Intellect auto-sends after a pause and reads replies aloud. Requires a browser that supports both speech recognition and TTS.'
+  settings_label_voice_mode: 'Hands-free voice mode button',
+  settings_desc_voice_mode: 'Show the voice-mode button (audio waveform) next to the dictation mic. Lets you speak naturally — Intellect auto-sends after a pause and reads replies aloud. Requires a browser that supports both speech recognition and TTS.',
   settings_label_tts_voice: '語音',
   settings_desc_tts_voice: '選擇語音合成聲音',
   settings_label_tts_rate: '語速',
   settings_label_tts_pitch: '音調',
 
-  checkpoint_date: '日期'
-  checkpoint_diff_files_changed: '變更的檔案'
-  checkpoint_diff_no_changes: '此檢查點無變更'
-  checkpoint_diff_title: '檢查點差異'
-  checkpoint_empty: '尚無檢查點'
-  checkpoint_error: '檢查點錯誤'
-  checkpoint_files: '檔案'
-  checkpoint_loading: '載入檢查點中…'
-  checkpoint_message: '訊息'
-  checkpoint_restore: '還原'
-  checkpoint_restore_confirm_message: '確定要還原至此檢查點？目前的變更將會遺失。'
-  checkpoint_restore_confirm_title: '確認還原'
-  checkpoint_restored: '檢查點已還原'
-  checkpoint_title: '檢查點'
-  checkpoint_view_diff: '檢視差異'
-  insights_activity_by_day: '每日活動'
-  insights_activity_by_hour: '每小時活動'
-  insights_cost: '成本'
+  checkpoint_date: '日期',
+  checkpoint_diff_files_changed: '變更的檔案',
+  checkpoint_diff_no_changes: '此檢查點無變更',
+  checkpoint_diff_title: '檢查點差異',
+  checkpoint_empty: '尚無檢查點',
+  checkpoint_error: '檢查點錯誤',
+  checkpoint_files: '檔案',
+  checkpoint_loading: '載入檢查點中…',
+  checkpoint_message: '訊息',
+  checkpoint_restore: '還原',
+  checkpoint_restore_confirm_message: '確定要還原至此檢查點？目前的變更將會遺失。',
+  checkpoint_restore_confirm_title: '確認還原',
+  checkpoint_restored: '檢查點已還原',
+  checkpoint_title: '檢查點',
+  checkpoint_view_diff: '檢視差異',
+  insights_activity_by_day: '每日活動',
+  insights_activity_by_hour: '每小時活動',
+  insights_cost: '成本',
   insights_daily_tokens: 'Daily Tokens',
   insights_model_name: 'Model',
   insights_model_sessions: 'Sessions',
@@ -11388,33 +11388,33 @@ const LOCALES = {
   insights_model_cost: 'Cost',
   insights_model_share: 'Share',
   insights_no_usage_data: 'No usage data yet',
-  insights_footer: '基於本機會話資料的洞察'
-  insights_input_tokens: '輸入 Token'
-  insights_messages: '訊息'
-  insights_models: '模型'
-  insights_no_cost: '無成本資料'
-  insights_output_tokens: '輸出 Token'
-  insights_peak_hour: '尖峰時段'
-  insights_sessions: '會話'
-  insights_title: '洞察'
-  insights_token_breakdown: 'Token 分佈'
-  insights_tokens: 'Token'
-  insights_total: '總計'
-  settings_desc_api_redact: '在日誌中遮蔽 API 金鑰與權杖'
-  settings_label_api_redact: 'API 金鑰編輯'
-  voice_error: 'Voice not supported in this browser'
-  voice_listening: 'Listening…'
-  voice_mode_active: 'Voice mode on'
-  voice_mode_off: 'Voice mode off'
-  voice_speaking: 'Speaking…'
-  voice_thinking: 'Thinking…'
+  insights_footer: '基於本機會話資料的洞察',
+  insights_input_tokens: '輸入 Token',
+  insights_messages: '訊息',
+  insights_models: '模型',
+  insights_no_cost: '無成本資料',
+  insights_output_tokens: '輸出 Token',
+  insights_peak_hour: '尖峰時段',
+  insights_sessions: '會話',
+  insights_title: '洞察',
+  insights_token_breakdown: 'Token 分佈',
+  insights_tokens: 'Token',
+  insights_total: '總計',
+  settings_desc_api_redact: '在日誌中遮蔽 API 金鑰與權杖',
+  settings_label_api_redact: 'API 金鑰編輯',
+  voice_error: 'Voice not supported in this browser',
+  voice_listening: 'Listening…',
+  voice_mode_active: 'Voice mode on',
+  voice_mode_off: 'Voice mode off',
+  voice_speaking: 'Speaking…',
+  voice_thinking: 'Thinking…',
   // Composer voice buttons (#1488)
-  voice_dictate: 'Dictate'
-  voice_recording_active: '停止錄音'
-  voice_dictate_active: 'Stop dictation'
-  voice_mode_toggle: 'Voice mode'
-  voice_mode_toggle_active: 'Exit voice mode'
-  subagent_children: '子代理'
+  voice_dictate: 'Dictate',
+  voice_recording_active: '停止錄音',
+  voice_dictate_active: 'Stop dictation',
+  voice_mode_toggle: 'Voice mode',
+  voice_mode_toggle_active: 'Exit voice mode',
+  subagent_children: '子代理',
   // Memory Provider (System settings)
   memory_provider_title: '記憶體提供者',
   memory_provider_desc: '選擇並設定代理的外部記憶體後端。',
@@ -11516,16 +11516,16 @@ const LOCALES = {
   model_custom_label: 'ID de modelo customizado',
   model_custom_placeholder: 'ex: openai/gpt-5.4',
   model_search_placeholder: 'Buscar modelos…',
-  session_toolsets: '會話工具集'
-  session_toolsets_desc: '限制此會話的可用工具（空白 = 使用全域設定）'
-  session_toolsets_global: '全域（預設）'
-  session_toolsets_custom: '自訂'
-  session_toolsets_placeholder: 'tool1, tool2, …'
-  session_toolsets_apply: '套用'
-  session_toolsets_clear: '清除（使用全域）'
-  session_toolsets_applied: '工具集已更新'
-  session_toolsets_cleared: '工具集已清除 — 使用全域設定'
-  session_toolsets_failed: '無法更新工具集：'
+  session_toolsets: '會話工具集',
+  session_toolsets_desc: '限制此會話的可用工具（空白 = 使用全域設定）',
+  session_toolsets_global: '全域（預設）',
+  session_toolsets_custom: '自訂',
+  session_toolsets_placeholder: 'tool1, tool2, …',
+  session_toolsets_apply: '套用',
+  session_toolsets_clear: '清除（使用全域）',
+  session_toolsets_applied: '工具集已更新',
+  session_toolsets_cleared: '工具集已清除 — 使用全域設定',
+  session_toolsets_failed: '無法更新工具集：',
   model_search_no_results: 'Nenhum modelo encontrado',
   model_group_configured: 'Configurados',
   ws_search_placeholder: 'Buscar espaços de trabalho…',
@@ -11731,8 +11731,8 @@ const LOCALES = {
    copy_file_path: 'Copiar caminho do arquivo',
    open_in_vscode: 'Abrir no VS Code',
    open_in_vscode_failed: 'Falha ao abrir no VS Code: ',
-   download_folder: '下載資料夾'
-  path_copied: 'Caminho do arquivo copiado para a área de transferência',
+   download_folder: '下載資料夾',
+path_copied: 'Caminho do arquivo copiado para a área de transferência',
   path_copy_failed: 'Falha ao copiar caminho: ',
   session_rename: 'Renomear conversa',
   session_rename_desc: 'Editar o título desta conversa',
@@ -11845,18 +11845,18 @@ const LOCALES = {
   settings_tab_appearance: 'Aparência',
   settings_tab_preferences: 'Preferências',
   settings_tab_plugins: 'Plugins',
-  settings_plugins_title: '插件'
-  settings_plugins_meta: '檢視已安裝的 Intellect 插件及其註冊的生命週期掛鉤。此面板為唯讀。'
-  settings_plugins_empty: '目前沒有可見的 Intellect 插件。請從 Intellect CLI/設定檔安裝或啟用插件以在此處檢視。'
-  plugins_unnamed: '未命名插件'
-  plugins_no_description: '未提供描述。'
-  plugins_no_hooks: '無已註冊的生命週期掛鉤'
-  plugins_registered_hooks: '已註冊的掛鉤'
-  plugins_enabled: '已啟用'
-  plugins_disabled: '已停用'
-  plugins_active_provider: '使用中（供應商）'
-  plugins_provider_no_hooks: '供應商插件 — 無代理可見掛鉤'
-  plugins_load_failed: '無法載入插件：'
+  settings_plugins_title: '插件',
+  settings_plugins_meta: '檢視已安裝的 Intellect 插件及其註冊的生命週期掛鉤。此面板為唯讀。',
+  settings_plugins_empty: '目前沒有可見的 Intellect 插件。請從 Intellect CLI/設定檔安裝或啟用插件以在此處檢視。',
+  plugins_unnamed: '未命名插件',
+  plugins_no_description: '未提供描述。',
+  plugins_no_hooks: '無已註冊的生命週期掛鉤',
+  plugins_registered_hooks: '已註冊的掛鉤',
+  plugins_enabled: '已啟用',
+  plugins_disabled: '已停用',
+  plugins_active_provider: '使用中（供應商）',
+  plugins_provider_no_hooks: '供應商插件 — 無代理可見掛鉤',
+  plugins_load_failed: '無法載入插件：',
   settings_tab_system: 'Sistema',
   settings_title: 'Configurações',
   settings_save_btn: 'Salvar Configurações',
@@ -12020,19 +12020,19 @@ const LOCALES = {
   tab_logs: 'Logs',
   tab_settings: 'Configurações',
 
-  logs_title: '日誌'
-  logs_file: '檔案'
-  logs_tail: '結尾'
-  logs_auto_refresh: '自動重新整理（5 秒）'
-  logs_wrap: '換行'
-  logs_copy_all: '全部複製'
-  logs_empty: '尚無日誌行。'
-  logs_loading: '正在載入日誌…'
-  logs_load_failed: '日誌載入失敗'
-  logs_status_idle: '選擇日誌檔案以檢視最近的行。'
-  logs_no_mtime: '尚未寫入'
-  logs_truncated_hint: '顯示大型日誌檔案的尾部；已略過較早的位元組以保持記憶體受限。'
-  logs_copied: '日誌已複製'
+  logs_title: '日誌',
+  logs_file: '檔案',
+  logs_tail: '結尾',
+  logs_auto_refresh: '自動重新整理（5 秒）',
+  logs_wrap: '換行',
+  logs_copy_all: '全部複製',
+  logs_empty: '尚無日誌行。',
+  logs_loading: '正在載入日誌…',
+  logs_load_failed: '日誌載入失敗',
+  logs_status_idle: '選擇日誌檔案以檢視最近的行。',
+  logs_no_mtime: '尚未寫入',
+  logs_truncated_hint: '顯示大型日誌檔案的尾部；已略過較早的位元組以保持記憶體受限。',
+  logs_copied: '日誌已複製',
   logs_severity: 'Severidade',
   logs_severity_all: 'Todos',
   logs_severity_errors: 'Erros',
@@ -12231,17 +12231,17 @@ const LOCALES = {
   provider_category_self_hosted: 'Open / self-hosted',
   provider_category_specialized: 'Especializado',
   onboarding_api_key_label: 'API key',
-  oauth_login_codex: '使用 Codex (ChatGPT) 登入'
-  oauth_codex_step1: '步驟 1：造訪此 URL 並輸入代碼'
-  oauth_codex_step2: '步驟 2：在頁面上輸入此代碼'
-  oauth_codex_polling: 'Waiting for authorization...'
-  oauth_codex_success: 'Codex OAuth login successful!'
-  oauth_codex_error: 'OAuth login failed'
-  oauth_codex_expired: 'Code expired, please try again'
+  oauth_login_codex: '使用 Codex (ChatGPT) 登入',
+  oauth_codex_step1: '步驟 1：造訪此 URL 並輸入代碼',
+  oauth_codex_step2: '步驟 2：在頁面上輸入此代碼',
+  oauth_codex_polling: 'Waiting for authorization...',
+  oauth_codex_success: 'Codex OAuth login successful!',
+  oauth_codex_error: 'OAuth login failed',
+  oauth_codex_expired: 'Code expired, please try again',
   onboarding_api_key_placeholder: 'Deixe em branco para manter key existente',
-  onboarding_api_key_label_optional: 'API 金鑰（可選）'
-  onboarding_api_key_placeholder_optional: '無金鑰伺服器請留空'
-  onboarding_api_key_help_keyless: '大多數 LM Studio / Ollama / vLLM 安裝預設無金鑰 — 若伺服器不需要認證請留空。使用「測試連線」按鈕驗證。'
+  onboarding_api_key_label_optional: 'API 金鑰（可選）',
+  onboarding_api_key_placeholder_optional: '無金鑰伺服器請留空',
+  onboarding_api_key_help_keyless: '大多數 LM Studio / Ollama / vLLM 安裝預設無金鑰 — 若伺服器不需要認證請留空。使用「測試連線」按鈕驗證。',
   onboarding_api_key_help_prefix: 'Salvo como segredo no .env do Intellect usando',
   onboarding_base_url_label: 'Base URL',
   onboarding_base_url_placeholder: 'https://seu-endpoint.exemplo/v1',
@@ -12267,19 +12267,19 @@ const LOCALES = {
   onboarding_error_choose_model: 'Escolha modelo antes de continuar.',
   onboarding_error_provider_required: 'Escolha modo de setup antes de continuar.',
   onboarding_error_base_url_required: 'Base URL é necessária para endpoints customizados.',
-  onboarding_probe_test_button: '測試連線'
-  onboarding_probe_probing: '正在測試連線…'
-  onboarding_probe_ok: '已連線。可用 {n} 個模型。'
-  onboarding_probe_error_generic: '無法連線到設定的基礎 URL。'
-  onboarding_probe_error_invalid_url: '基礎 URL 必須以 http:// 或 https:// 開頭。'
-  onboarding_probe_error_dns: '無法解析主機名稱。請檢查 URL 或使用主機的 IP 位址。'
-  onboarding_probe_error_connect_refused: '連線被拒絕 — 伺服器可能未在該位址執行。若在 Docker 內，請嘗試使用主機 IP 而非 localhost。'
-  onboarding_probe_error_timeout: '端點未及時回應。請檢查伺服器是否執行中且 URL 正確。'
-  onboarding_probe_error_http_4xx: '端點回傳客戶端錯誤。請檢查認證資訊及 URL 路徑（通常以 /v1 結尾）。'
-  onboarding_probe_error_http_5xx: '端點回傳伺服器錯誤。請檢查 LM Studio / Ollama 伺服器日誌。'
-  onboarding_probe_error_parse: '端點未以預期格式回傳模型列表。請確認 URL 指向 OpenAI 相容 API 根路徑。'
-  onboarding_probe_error_unreachable: '無法連線到設定的基礎 URL。'
-  onboarding_error_probe_failed: '無法驗證設定的基礎 URL。'
+  onboarding_probe_test_button: '測試連線',
+  onboarding_probe_probing: '正在測試連線…',
+  onboarding_probe_ok: '已連線。可用 {n} 個模型。',
+  onboarding_probe_error_generic: '無法連線到設定的基礎 URL。',
+  onboarding_probe_error_invalid_url: '基礎 URL 必須以 http:// 或 https:// 開頭。',
+  onboarding_probe_error_dns: '無法解析主機名稱。請檢查 URL 或使用主機的 IP 位址。',
+  onboarding_probe_error_connect_refused: '連線被拒絕 — 伺服器可能未在該位址執行。若在 Docker 內，請嘗試使用主機 IP 而非 localhost。',
+  onboarding_probe_error_timeout: '端點未及時回應。請檢查伺服器是否執行中且 URL 正確。',
+  onboarding_probe_error_http_4xx: '端點回傳客戶端錯誤。請檢查認證資訊及 URL 路徑（通常以 /v1 結尾）。',
+  onboarding_probe_error_http_5xx: '端點回傳伺服器錯誤。請檢查 LM Studio / Ollama 伺服器日誌。',
+  onboarding_probe_error_parse: '端點未以預期格式回傳模型列表。請確認 URL 指向 OpenAI 相容 API 根路徑。',
+  onboarding_probe_error_unreachable: '無法連線到設定的基礎 URL。',
+  onboarding_error_probe_failed: '無法驗證設定的基礎 URL。',
   onboarding_error_workspace_required: 'Workspace é necessário.',
   onboarding_error_model_required: 'Modelo é necessário.',
   onboarding_complete: 'Configuração completa',
@@ -12473,8 +12473,8 @@ const LOCALES = {
   settings_label_tts_auto_read: 'Ler respostas automaticamente',
   settings_desc_tts_auto_read: 'Ler automaticamente as respostas do assistente',
   // Composer voice-mode pref (#1488)
-  settings_label_voice_mode: 'Hands-free voice mode button'
-  settings_desc_voice_mode: 'Show the voice-mode button (audio waveform) next to the dictation mic. Lets you speak naturally — Intellect auto-sends after a pause and reads replies aloud. Requires a browser that supports both speech recognition and TTS.'
+  settings_label_voice_mode: 'Hands-free voice mode button',
+  settings_desc_voice_mode: 'Show the voice-mode button (audio waveform) next to the dictation mic. Lets you speak naturally — Intellect auto-sends after a pause and reads replies aloud. Requires a browser that supports both speech recognition and TTS.',
   settings_label_tts_voice: 'Voz',
   settings_desc_tts_voice: 'Selecionar voz para síntese de voz',
   settings_label_tts_rate: 'Velocidade da fala',
@@ -12590,51 +12590,51 @@ const LOCALES = {
   projects_no_linked_teams: 'Nenhuma equipe vinculada.',
   member_projects: 'Projetos',
   projects_load_failed: 'Não foi possível carregar o painel de projetos.',
-  checkpoint_date: '日期'
-  checkpoint_diff_files_changed: '變更的檔案'
-  checkpoint_diff_no_changes: '此檢查點無變更'
-  checkpoint_diff_title: '檢查點差異'
-  checkpoint_empty: '尚無檢查點'
-  checkpoint_error: '檢查點錯誤'
-  checkpoint_files: '檔案'
-  checkpoint_loading: '載入檢查點中…'
-  checkpoint_message: '訊息'
-  checkpoint_restore: '還原'
-  checkpoint_restore_confirm_message: '確定要還原至此檢查點？目前的變更將會遺失。'
-  checkpoint_restore_confirm_title: '確認還原'
-  checkpoint_restored: '檢查點已還原'
-  checkpoint_title: '檢查點'
-  checkpoint_view_diff: '檢視差異'
-  insights_activity_by_day: '每日活動'
-  insights_activity_by_hour: '每小時活動'
-  insights_cost: '成本'
-  insights_footer: '基於本機會話資料的洞察'
-  insights_input_tokens: '輸入 Token'
-  insights_messages: '訊息'
-  insights_models: '模型'
-  insights_no_cost: '無成本資料'
-  insights_output_tokens: '輸出 Token'
-  insights_peak_hour: '尖峰時段'
-  insights_sessions: '會話'
-  insights_title: '洞察'
-  insights_token_breakdown: 'Token 分佈'
-  insights_tokens: 'Token'
-  insights_total: '總計'
-  settings_desc_api_redact: '在日誌中遮蔽 API 金鑰與權杖'
-  settings_label_api_redact: 'API 金鑰編輯'
-  voice_error: 'Voice not supported in this browser'
-  voice_listening: 'Listening…'
-  voice_mode_active: 'Voice mode on'
-  voice_mode_off: 'Voice mode off'
-  voice_speaking: 'Speaking…'
-  voice_thinking: 'Thinking…'
+  checkpoint_date: '日期',
+  checkpoint_diff_files_changed: '變更的檔案',
+  checkpoint_diff_no_changes: '此檢查點無變更',
+  checkpoint_diff_title: '檢查點差異',
+  checkpoint_empty: '尚無檢查點',
+  checkpoint_error: '檢查點錯誤',
+  checkpoint_files: '檔案',
+  checkpoint_loading: '載入檢查點中…',
+  checkpoint_message: '訊息',
+  checkpoint_restore: '還原',
+  checkpoint_restore_confirm_message: '確定要還原至此檢查點？目前的變更將會遺失。',
+  checkpoint_restore_confirm_title: '確認還原',
+  checkpoint_restored: '檢查點已還原',
+  checkpoint_title: '檢查點',
+  checkpoint_view_diff: '檢視差異',
+  insights_activity_by_day: '每日活動',
+  insights_activity_by_hour: '每小時活動',
+  insights_cost: '成本',
+  insights_footer: '基於本機會話資料的洞察',
+  insights_input_tokens: '輸入 Token',
+  insights_messages: '訊息',
+  insights_models: '模型',
+  insights_no_cost: '無成本資料',
+  insights_output_tokens: '輸出 Token',
+  insights_peak_hour: '尖峰時段',
+  insights_sessions: '會話',
+  insights_title: '洞察',
+  insights_token_breakdown: 'Token 分佈',
+  insights_tokens: 'Token',
+  insights_total: '總計',
+  settings_desc_api_redact: '在日誌中遮蔽 API 金鑰與權杖',
+  settings_label_api_redact: 'API 金鑰編輯',
+  voice_error: 'Voice not supported in this browser',
+  voice_listening: 'Listening…',
+  voice_mode_active: 'Voice mode on',
+  voice_mode_off: 'Voice mode off',
+  voice_speaking: 'Speaking…',
+  voice_thinking: 'Thinking…',
   // Composer voice buttons (#1488)
-  voice_dictate: 'Dictate'
-  voice_recording_active: 'Parar gravação'
-  voice_dictate_active: 'Stop dictation'
-  voice_mode_toggle: 'Voice mode'
-  voice_mode_toggle_active: 'Exit voice mode'
-  subagent_children: '子代理'
+  voice_dictate: 'Dictate',
+  voice_recording_active: 'Parar gravação',
+  voice_dictate_active: 'Stop dictation',
+  voice_mode_toggle: 'Voice mode',
+  voice_mode_toggle_active: 'Exit voice mode',
+  subagent_children: '子代理',
   // login-flow keys (issue #1442)
   sign_out_failed: 'Falha ao sair: ',
   auth_disabled: 'Autenticação desativada — proteção por senha removida',
@@ -12783,16 +12783,16 @@ const LOCALES = {
   model_custom_label: 'Custom model ID',
   model_custom_placeholder: 'e.g. openai/gpt-5.4',
   model_search_placeholder: 'Search models…',
-  session_toolsets: '會話工具集'
-  session_toolsets_desc: '限制此會話的可用工具（空白 = 使用全域設定）'
-  session_toolsets_global: '全域（預設）'
-  session_toolsets_custom: '自訂'
-  session_toolsets_placeholder: 'tool1, tool2, …'
-  session_toolsets_apply: '套用'
-  session_toolsets_clear: '清除（使用全域）'
-  session_toolsets_applied: '工具集已更新'
-  session_toolsets_cleared: '工具集已清除 — 使用全域設定'
-  session_toolsets_failed: '無法更新工具集：'
+  session_toolsets: '會話工具集',
+  session_toolsets_desc: '限制此會話的可用工具（空白 = 使用全域設定）',
+  session_toolsets_global: '全域（預設）',
+  session_toolsets_custom: '自訂',
+  session_toolsets_placeholder: 'tool1, tool2, …',
+  session_toolsets_apply: '套用',
+  session_toolsets_clear: '清除（使用全域）',
+  session_toolsets_applied: '工具集已更新',
+  session_toolsets_cleared: '工具集已清除 — 使用全域設定',
+  session_toolsets_failed: '無法更新工具集：',
   model_search_no_results: 'No models found',
   model_group_configured: '구성됨',
   ws_search_placeholder: '워크스페이스 검색…',
@@ -13015,8 +13015,8 @@ const LOCALES = {
    copy_file_path: '파일 경로 복사',
    open_in_vscode: 'VS Code에서 열기',
    open_in_vscode_failed: 'VS Code에서 열기 실패: ',
-   download_folder: '下載資料夾'
-  path_copied: '파일 경로가 클립보드에 복사되었습니다',
+   download_folder: '下載資料夾',
+path_copied: '파일 경로가 클립보드에 복사되었습니다',
   path_copy_failed: '경로 복사 실패: ',
   session_rename: '대화 이름 변경',
   session_rename_desc: '이 대화의 제목 편집',
@@ -13134,18 +13134,18 @@ const LOCALES = {
   settings_tab_appearance: '외형',
   settings_tab_preferences: '환경설정',
   settings_tab_plugins: '플러그인',
-  settings_plugins_title: '插件'
-  settings_plugins_meta: '檢視已安裝的 Intellect 插件及其註冊的生命週期掛鉤。此面板為唯讀。'
-  settings_plugins_empty: '目前沒有可見的 Intellect 插件。請從 Intellect CLI/設定檔安裝或啟用插件以在此處檢視。'
-  plugins_unnamed: '未命名插件'
-  plugins_no_description: '未提供描述。'
-  plugins_no_hooks: '無已註冊的生命週期掛鉤'
-  plugins_registered_hooks: '已註冊的掛鉤'
-  plugins_enabled: '已啟用'
-  plugins_disabled: '已停用'
-  plugins_active_provider: '使用中（供應商）'
-  plugins_provider_no_hooks: '供應商插件 — 無代理可見掛鉤'
-  plugins_load_failed: '無法載入插件：'
+  settings_plugins_title: '插件',
+  settings_plugins_meta: '檢視已安裝的 Intellect 插件及其註冊的生命週期掛鉤。此面板為唯讀。',
+  settings_plugins_empty: '目前沒有可見的 Intellect 插件。請從 Intellect CLI/設定檔安裝或啟用插件以在此處檢視。',
+  plugins_unnamed: '未命名插件',
+  plugins_no_description: '未提供描述。',
+  plugins_no_hooks: '無已註冊的生命週期掛鉤',
+  plugins_registered_hooks: '已註冊的掛鉤',
+  plugins_enabled: '已啟用',
+  plugins_disabled: '已停用',
+  plugins_active_provider: '使用中（供應商）',
+  plugins_provider_no_hooks: '供應商插件 — 無代理可見掛鉤',
+  plugins_load_failed: '無法載入插件：',
   settings_tab_system: '시스템',
   settings_title: '설정',
   settings_save_btn: '설정 저장',
@@ -13308,19 +13308,19 @@ const LOCALES = {
   tab_logs: 'Logs',
   tab_settings: '설정',
 
-  logs_title: '日誌'
-  logs_file: '檔案'
-  logs_tail: '結尾'
-  logs_auto_refresh: '自動重新整理（5 秒）'
-  logs_wrap: '換行'
-  logs_copy_all: '全部複製'
-  logs_empty: '尚無日誌行。'
-  logs_loading: '正在載入日誌…'
-  logs_load_failed: '日誌載入失敗'
-  logs_status_idle: '選擇日誌檔案以檢視最近的行。'
-  logs_no_mtime: '尚未寫入'
-  logs_truncated_hint: '顯示大型日誌檔案的尾部；已略過較早的位元組以保持記憶體受限。'
-  logs_copied: '日誌已複製'
+  logs_title: '日誌',
+  logs_file: '檔案',
+  logs_tail: '結尾',
+  logs_auto_refresh: '自動重新整理（5 秒）',
+  logs_wrap: '換行',
+  logs_copy_all: '全部複製',
+  logs_empty: '尚無日誌行。',
+  logs_loading: '正在載入日誌…',
+  logs_load_failed: '日誌載入失敗',
+  logs_status_idle: '選擇日誌檔案以檢視最近的行。',
+  logs_no_mtime: '尚未寫入',
+  logs_truncated_hint: '顯示大型日誌檔案的尾部；已略過較早的位元組以保持記憶體受限。',
+  logs_copied: '日誌已複製',
   logs_severity: '심각도',
   logs_severity_all: '전체',
   logs_severity_errors: '오류',
@@ -13519,17 +13519,17 @@ const LOCALES = {
   provider_category_self_hosted: 'Open / self-hosted',
   provider_category_specialized: 'Specialized',
   onboarding_api_key_label: 'API key',
-  oauth_login_codex: '使用 Codex (ChatGPT) 登入'
-  oauth_codex_step1: '步驟 1：造訪此 URL 並輸入代碼'
-  oauth_codex_step2: '步驟 2：在頁面上輸入此代碼'
-  oauth_codex_polling: 'Waiting for authorization...'
-  oauth_codex_success: 'Codex OAuth login successful!'
-  oauth_codex_error: 'OAuth login failed'
-  oauth_codex_expired: 'Code expired, please try again'
+  oauth_login_codex: '使用 Codex (ChatGPT) 登入',
+  oauth_codex_step1: '步驟 1：造訪此 URL 並輸入代碼',
+  oauth_codex_step2: '步驟 2：在頁面上輸入此代碼',
+  oauth_codex_polling: 'Waiting for authorization...',
+  oauth_codex_success: 'Codex OAuth login successful!',
+  oauth_codex_error: 'OAuth login failed',
+  oauth_codex_expired: 'Code expired, please try again',
   onboarding_api_key_placeholder: 'Leave blank to keep an existing saved key',
-  onboarding_api_key_label_optional: 'API 金鑰（可選）'
-  onboarding_api_key_placeholder_optional: '無金鑰伺服器請留空'
-  onboarding_api_key_help_keyless: '大多數 LM Studio / Ollama / vLLM 安裝預設無金鑰 — 若伺服器不需要認證請留空。使用「測試連線」按鈕驗證。'
+  onboarding_api_key_label_optional: 'API 金鑰（可選）',
+  onboarding_api_key_placeholder_optional: '無金鑰伺服器請留空',
+  onboarding_api_key_help_keyless: '大多數 LM Studio / Ollama / vLLM 安裝預設無金鑰 — 若伺服器不需要認證請留空。使用「測試連線」按鈕驗證。',
   onboarding_api_key_help_prefix: 'Saved as a secret in your Intellect .env file using',
   onboarding_base_url_label: 'Base URL',
   onboarding_base_url_placeholder: 'https://your-endpoint.example/v1',
@@ -13555,19 +13555,19 @@ const LOCALES = {
   onboarding_error_choose_model: 'Choose a model before continuing.',
   onboarding_error_provider_required: 'Choose a setup mode before continuing.',
   onboarding_error_base_url_required: 'Base URL is required for custom endpoints.',
-  onboarding_probe_test_button: '測試連線'
-  onboarding_probe_probing: '正在測試連線…'
-  onboarding_probe_ok: '已連線。可用 {n} 個模型。'
-  onboarding_probe_error_generic: '無法連線到設定的基礎 URL。'
-  onboarding_probe_error_invalid_url: '基礎 URL 必須以 http:// 或 https:// 開頭。'
-  onboarding_probe_error_dns: '無法解析主機名稱。請檢查 URL 或使用主機的 IP 位址。'
-  onboarding_probe_error_connect_refused: '連線被拒絕 — 伺服器可能未在該位址執行。若在 Docker 內，請嘗試使用主機 IP 而非 localhost。'
-  onboarding_probe_error_timeout: '端點未及時回應。請檢查伺服器是否執行中且 URL 正確。'
-  onboarding_probe_error_http_4xx: '端點回傳客戶端錯誤。請檢查認證資訊及 URL 路徑（通常以 /v1 結尾）。'
-  onboarding_probe_error_http_5xx: '端點回傳伺服器錯誤。請檢查 LM Studio / Ollama 伺服器日誌。'
-  onboarding_probe_error_parse: '端點未以預期格式回傳模型列表。請確認 URL 指向 OpenAI 相容 API 根路徑。'
-  onboarding_probe_error_unreachable: '無法連線到設定的基礎 URL。'
-  onboarding_error_probe_failed: '無法驗證設定的基礎 URL。'
+  onboarding_probe_test_button: '測試連線',
+  onboarding_probe_probing: '正在測試連線…',
+  onboarding_probe_ok: '已連線。可用 {n} 個模型。',
+  onboarding_probe_error_generic: '無法連線到設定的基礎 URL。',
+  onboarding_probe_error_invalid_url: '基礎 URL 必須以 http:// 或 https:// 開頭。',
+  onboarding_probe_error_dns: '無法解析主機名稱。請檢查 URL 或使用主機的 IP 位址。',
+  onboarding_probe_error_connect_refused: '連線被拒絕 — 伺服器可能未在該位址執行。若在 Docker 內，請嘗試使用主機 IP 而非 localhost。',
+  onboarding_probe_error_timeout: '端點未及時回應。請檢查伺服器是否執行中且 URL 正確。',
+  onboarding_probe_error_http_4xx: '端點回傳客戶端錯誤。請檢查認證資訊及 URL 路徑（通常以 /v1 結尾）。',
+  onboarding_probe_error_http_5xx: '端點回傳伺服器錯誤。請檢查 LM Studio / Ollama 伺服器日誌。',
+  onboarding_probe_error_parse: '端點未以預期格式回傳模型列表。請確認 URL 指向 OpenAI 相容 API 根路徑。',
+  onboarding_probe_error_unreachable: '無法連線到設定的基礎 URL。',
+  onboarding_error_probe_failed: '無法驗證設定的基礎 URL。',
   onboarding_error_workspace_required: 'Workspace is required.',
   onboarding_error_model_required: 'Model is required.',
   onboarding_complete: '설정 완료',
@@ -13845,8 +13845,8 @@ const LOCALES = {
   settings_label_tts_auto_read: '답변 자동 읽기',
   settings_desc_tts_auto_read: '도움말 답변을 자동으로 읽어줌',
   // Composer voice-mode pref (#1488)
-  settings_label_voice_mode: 'Hands-free voice mode button'
-  settings_desc_voice_mode: 'Show the voice-mode button (audio waveform) next to the dictation mic. Lets you speak naturally — Intellect auto-sends after a pause and reads replies aloud. Requires a browser that supports both speech recognition and TTS.'
+  settings_label_voice_mode: 'Hands-free voice mode button',
+  settings_desc_voice_mode: 'Show the voice-mode button (audio waveform) next to the dictation mic. Lets you speak naturally — Intellect auto-sends after a pause and reads replies aloud. Requires a browser that supports both speech recognition and TTS.',
   settings_label_tts_voice: '음성',
   settings_desc_tts_voice: '음성 합성 음성 선택',
   settings_label_tts_rate: '말 속도',
@@ -13962,24 +13962,24 @@ const LOCALES = {
   projects_no_linked_teams: '연결된 팀이 없습니다.',
   member_projects: '프로젝트',
   projects_load_failed: '프로젝트 패널을 불러올 수 없습니다.',
-  checkpoint_date: '日期'
-  checkpoint_diff_files_changed: '變更的檔案'
-  checkpoint_diff_no_changes: '此檢查點無變更'
-  checkpoint_diff_title: '檢查點差異'
-  checkpoint_empty: '尚無檢查點'
-  checkpoint_error: '檢查點錯誤'
-  checkpoint_files: '檔案'
-  checkpoint_loading: '載入檢查點中…'
-  checkpoint_message: '訊息'
-  checkpoint_restore: '還原'
-  checkpoint_restore_confirm_message: '確定要還原至此檢查點？目前的變更將會遺失。'
-  checkpoint_restore_confirm_title: '確認還原'
-  checkpoint_restored: '檢查點已還原'
-  checkpoint_title: '檢查點'
-  checkpoint_view_diff: '檢視差異'
-  insights_activity_by_day: '每日活動'
-  insights_activity_by_hour: '每小時活動'
-  insights_cost: '成本'
+  checkpoint_date: '日期',
+  checkpoint_diff_files_changed: '變更的檔案',
+  checkpoint_diff_no_changes: '此檢查點無變更',
+  checkpoint_diff_title: '檢查點差異',
+  checkpoint_empty: '尚無檢查點',
+  checkpoint_error: '檢查點錯誤',
+  checkpoint_files: '檔案',
+  checkpoint_loading: '載入檢查點中…',
+  checkpoint_message: '訊息',
+  checkpoint_restore: '還原',
+  checkpoint_restore_confirm_message: '確定要還原至此檢查點？目前的變更將會遺失。',
+  checkpoint_restore_confirm_title: '確認還原',
+  checkpoint_restored: '檢查點已還原',
+  checkpoint_title: '檢查點',
+  checkpoint_view_diff: '檢視差異',
+  insights_activity_by_day: '每日活動',
+  insights_activity_by_hour: '每小時活動',
+  insights_cost: '成本',
   insights_daily_tokens: '일별 토큰',
   insights_model_name: '모델',
   insights_model_sessions: '세션',
@@ -13987,32 +13987,32 @@ const LOCALES = {
   insights_model_cost: '비용',
   insights_model_share: '비율',
   insights_no_usage_data: '아직 사용 데이터가 없습니다',
-  insights_footer: '基於本機會話資料的洞察'
-  insights_input_tokens: '輸入 Token'
-  insights_messages: '訊息'
-  insights_models: '模型'
-  insights_no_cost: '無成本資料'
-  insights_output_tokens: '輸出 Token'
-  insights_peak_hour: '尖峰時段'
-  insights_sessions: '會話'
-  insights_title: '洞察'
-  insights_token_breakdown: 'Token 分佈'
-  insights_tokens: 'Token'
-  insights_total: '總計'
-  settings_desc_api_redact: '在日誌中遮蔽 API 金鑰與權杖'
-  settings_label_api_redact: 'API 金鑰編輯'
-  voice_error: 'Voice not supported in this browser'
-  voice_listening: 'Listening…'
-  voice_mode_active: 'Voice mode on'
-  voice_mode_off: 'Voice mode off'
-  voice_speaking: 'Speaking…'
-  voice_thinking: 'Thinking…'
+  insights_footer: '基於本機會話資料的洞察',
+  insights_input_tokens: '輸入 Token',
+  insights_messages: '訊息',
+  insights_models: '模型',
+  insights_no_cost: '無成本資料',
+  insights_output_tokens: '輸出 Token',
+  insights_peak_hour: '尖峰時段',
+  insights_sessions: '會話',
+  insights_title: '洞察',
+  insights_token_breakdown: 'Token 分佈',
+  insights_tokens: 'Token',
+  insights_total: '總計',
+  settings_desc_api_redact: '在日誌中遮蔽 API 金鑰與權杖',
+  settings_label_api_redact: 'API 金鑰編輯',
+  voice_error: 'Voice not supported in this browser',
+  voice_listening: 'Listening…',
+  voice_mode_active: 'Voice mode on',
+  voice_mode_off: 'Voice mode off',
+  voice_speaking: 'Speaking…',
+  voice_thinking: 'Thinking…',
   // Composer voice buttons (#1488)
-  voice_dictate: 'Dictate'
-  voice_recording_active: '녹음 중지'
-  voice_dictate_active: 'Stop dictation'
-  voice_mode_toggle: 'Voice mode'
-  voice_mode_toggle_active: 'Exit voice mode'
+  voice_dictate: 'Dictate',
+  voice_recording_active: '녹음 중지',
+  voice_dictate_active: 'Stop dictation',
+  voice_mode_toggle: 'Voice mode',
+  voice_mode_toggle_active: 'Exit voice mode',
   subagent_children: '子代理'
  },
 
@@ -14329,7 +14329,7 @@ const LOCALES = {
   reveal_in_finder: 'Révéler dans le gestionnaire de fichiers',
   reveal_failed: 'Échec de la révélation :',
   copy_file_path: 'Copier le chemin du fichier',
-  download_folder: '下載資料夾'
+  download_folder: '下載資料夾',
   path_copied: 'Chemin du fichier copié dans le presse-papiers',
   path_copy_failed: 'Échec de la copie du chemin :',
   session_rename: 'Renommer la conversation',
@@ -14437,18 +14437,18 @@ const LOCALES = {
   settings_tab_appearance: 'Apparence',
   settings_tab_preferences: 'Préférences',
   settings_tab_plugins: 'Plugins',
-  settings_plugins_title: '插件'
-  settings_plugins_meta: '檢視已安裝的 Intellect 插件及其註冊的生命週期掛鉤。此面板為唯讀。'
-  settings_plugins_empty: '目前沒有可見的 Intellect 插件。請從 Intellect CLI/設定檔安裝或啟用插件以在此處檢視。'
-  plugins_unnamed: '未命名插件'
-  plugins_no_description: '未提供描述。'
-  plugins_no_hooks: '無已註冊的生命週期掛鉤'
-  plugins_registered_hooks: '已註冊的掛鉤'
-  plugins_enabled: '已啟用'
-  plugins_disabled: '已停用'
-  plugins_active_provider: '使用中（供應商）'
-  plugins_provider_no_hooks: '供應商插件 — 無代理可見掛鉤'
-  plugins_load_failed: '無法載入插件：'
+  settings_plugins_title: '插件',
+  settings_plugins_meta: '檢視已安裝的 Intellect 插件及其註冊的生命週期掛鉤。此面板為唯讀。',
+  settings_plugins_empty: '目前沒有可見的 Intellect 插件。請從 Intellect CLI/設定檔安裝或啟用插件以在此處檢視。',
+  plugins_unnamed: '未命名插件',
+  plugins_no_description: '未提供描述。',
+  plugins_no_hooks: '無已註冊的生命週期掛鉤',
+  plugins_registered_hooks: '已註冊的掛鉤',
+  plugins_enabled: '已啟用',
+  plugins_disabled: '已停用',
+  plugins_active_provider: '使用中（供應商）',
+  plugins_provider_no_hooks: '供應商插件 — 無代理可見掛鉤',
+  plugins_load_failed: '無法載入插件：',
   settings_tab_system: 'Système',
   settings_title: 'Paramètres',
   settings_save_btn: 'Enregistrer les paramètres',
