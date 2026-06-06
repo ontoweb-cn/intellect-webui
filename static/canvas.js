@@ -97,7 +97,7 @@ function _canvasSendToComposer() {
 }
 
 function _canvasClear() {
-  _canvasData = {content: '', updated_at: Date.now() / 1000, filename: 'canvas.md'};
+  _canvasData = {content: '', updated_at: Math.floor(Date.now() / 1000), filename: 'canvas.md'};
   _renderCanvas();
   clearTimeout(_canvasAutoSaveTimer);
   _canvasSave();

@@ -56,9 +56,13 @@ async def search_searxng(query: str, base_url: str) -> dict[str, Any]:
         return {"results": [], "error": "SearXNG request timed out"}
     except httpx.HTTPStatusError as exc:
         return {"results": [], "error": f"SearXNG returned HTTP {exc.response.status_code}"}
+    except ValueError:
+        # Non-JSON response (proxy landing page, maintenance page, etc.) (F8)
+        return {"results": [], "error": "SearXNG returned an unexpected response format"}
     except Exception as exc:
         logger.debug("SearXNG search failed: %s", exc)
-        return {"results": [], "error": str(exc)}
+        # F6: don't leak internal IPs/hostnames from httpx exception messages
+        return {"results": [], "error": "SearXNG request failed — check the server URL and connectivity"}
 
 
 def get_searxng_config(config: dict | None = None) -> dict[str, Any]:
@@ -83,5 +87,8 @@ async def probe_searxng(base_url: str) -> dict[str, Any]:
             resp.raise_for_status()
             data = resp.json()
             return {"ok": True, "version": data.get("version", "unknown")}
-    except Exception as exc:
-        return {"ok": False, "error": str(exc)}
+    except ValueError:
+        return {"ok": False, "error": "Unexpected response from SearXNG instance"}
+    except Exception:
+        # F6: don't leak internal network details in error messages
+        return {"ok": False, "error": "Could not connect to the SearXNG instance — verify the URL and network access"}

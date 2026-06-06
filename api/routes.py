@@ -4139,6 +4139,55 @@ def _handle_search_probe(handler, parsed) -> bool:
     return j(handler, status)
 
 
+# ── Canvas (P3-5 / F3 fix) ─────────────────────────────────────────────
+
+_CANVAS_DIR = "canvas"
+
+
+def _canvas_find_file(handler) -> Path | None:
+    """Resolve the canvas save file for the active profile."""
+    try:
+        from api.profiles import get_active_intellect_home
+        d = Path(get_active_intellect_home()) / _CANVAS_DIR
+    except Exception:
+        d = Path(os.getenv("INTELLECT_HOME", str(Path.home() / ".intellect"))) / _CANVAS_DIR
+    d.mkdir(parents=True, exist_ok=True)
+    return d / "canvas.json"
+
+
+def _canvas_load_from_disk(handler) -> dict:
+    """Read the saved canvas from disk."""
+    path = _canvas_find_file(handler)
+    if not path.exists():
+        return {"content": "", "updated_at": None, "filename": "canvas.md"}
+    try:
+        data = json.loads(path.read_text())
+        return data if isinstance(data, dict) else {"content": "", "updated_at": None, "filename": "canvas.md"}
+    except Exception:
+        return {"content": "", "updated_at": None, "filename": "canvas.md"}
+
+
+def _handle_canvas_load(handler, parsed) -> bool:
+    """GET /api/canvas/load — return saved canvas content (F3)."""
+    return j(handler, _canvas_load_from_disk(handler))
+
+
+def _handle_canvas_save(handler, body) -> bool:
+    """POST /api/canvas/save — persist canvas content to disk (F3)."""
+    path = _canvas_find_file(handler)
+    try:
+        data = {
+            "content": str(body.get("content", "") if body else ""),
+            "updated_at": (body or {}).get("updated_at") or time.time(),
+            "filename": str((body or {}).get("filename", "canvas.md")),
+        }
+        path.write_text(json.dumps(data))
+        path.chmod(0o600)
+        return j(handler, {"ok": True, "updated_at": data["updated_at"]})
+    except Exception as exc:
+        return j(handler, {"ok": False, "error": str(exc)}, status=500)
+
+
 def _handle_insights(handler, parsed) -> bool:
     """Return usage analytics from local WebUI session data."""
     import collections
@@ -5062,6 +5111,8 @@ def handle_get(handler, parsed) -> bool:
         return _handle_search(handler, parsed)
     if parsed.path == "/api/search/probe":
         return _handle_search_probe(handler, parsed)
+    if parsed.path == "/api/canvas/load":
+        return _handle_canvas_load(handler, parsed)
 
     if parsed.path.startswith("/api/kanban/"):
         from api.kanban_bridge import handle_kanban_get
@@ -7223,6 +7274,10 @@ def handle_post(handler, parsed) -> bool:
         return _handle_vault_build(handler, body)
     if parsed.path == "/api/wiki/toggle":
         return _handle_wiki_toggle(handler, body)
+    if parsed.path == "/api/canvas/save":
+        return _handle_canvas_save(handler, body)
+    if parsed.path == "/api/canvas/load":
+        return j(handler, _canvas_load_from_disk(handler))
 
     # ── Profile API (POST) ──
     if parsed.path == "/api/profile/switch":
