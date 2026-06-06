@@ -3077,6 +3077,7 @@ async function loadInsights(animate) {
       api('/api/wiki/build/status').catch(() => ({})),
       api('/api/analytics').catch(() => null),
     ]);
+    await _loadSearchConfig();
     _renderInsights(data, box, wikiStatus, buildStatus, analytics);
     if (typeof _syncSystemHealthMonitorVisibility === 'function') _syncSystemHealthMonitorVisibility();
     if (typeof pollSystemHealth === 'function') void pollSystemHealth();
