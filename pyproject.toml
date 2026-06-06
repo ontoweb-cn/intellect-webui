@@ -38,3 +38,28 @@ select = ["E9", "F", "B"]
 # Tests legitimately use `assert False` as an explicit failure marker (B011) and
 # occasionally shadow loop vars in table-driven cases (B007).
 "tests/**" = ["B011", "B007"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-m 'not integration' --timeout=60"
+markers = [
+    "integration: marks tests requiring external services",
+]
+
+[tool.coverage.run]
+source = ["api", "server"]
+omit = ["*/tests/*", "*/__pycache__/*", "*/venv/*", "*/node_modules/*"]
+
+[tool.coverage.report]
+exclude_lines = [
+    "pragma: no cover",
+    "def __repr__",
+    "raise AssertionError",
+    "raise NotImplementedError",
+    "if __name__ == .__main__.:",
+    "if TYPE_CHECKING:",
+]
+
+[tool.bandit]
+exclude_dirs = ["tests", "venv", "__pycache__", ".git", "node_modules", "static", "default-home"]
+skips = ["B101"]
