@@ -1829,9 +1829,9 @@ function attachLiveStream(activeSid, streamId, uploaded=[], options={}){
             S.lastUsage=d.usage;_syncCtxIndicator(d.usage);
             // #503 — compute per-turn cost delta and attach to last assistant message
             if(lastAsst){
-              const prevIn=_prevIn;
-              const prevOut=_prevOut;
-              const prevCost=_prevCost;
+              let prevIn=_prevIn;
+              let prevOut=_prevOut;
+              let prevCost=_prevCost;
               const curIn=d.usage.input_tokens||0;
               const curOut=d.usage.output_tokens||0;
               const curCost=d.usage.estimated_cost||0;
