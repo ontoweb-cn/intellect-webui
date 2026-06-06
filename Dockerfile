@@ -91,7 +91,7 @@ EXPOSE 9119
 # P4-5: improved health check with longer start-period for agent bootstrap
 # and tighter retry for faster container restart on failure.
 HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=2 \
-  CMD curl -fsS http://localhost:9119/_health || exit 1
+  CMD curl -fsS http://localhost:9119/health || exit 1
 
 # docker_init.bash performs root-only bind-mount setup, then drops to intellectwebui
 # before starting the WebUI server. The production image does not ship sudo.
