@@ -2,11 +2,35 @@
 
 ## [Unreleased]
 
-### Added
+### Added (P1-P6 — June 2026)
 
-- **OAuth Settings dynamic credential forms (W0)** — Auth Services edit form reads `credential_fields` from `GET /api/oauth/providers` (builtin catalog via agent). Enterprise providers (WeCom, DingTalk, Feishu, etc.) show tenant-scoped fields; PUT merges `tenant_config` in `state.db`.
+- **i18n Complete (P1-3)** — All 637 missing translations filled across 10 languages. zh-Hant (80 keys), ja (13), ko (105), plus remaining European languages.
+- **M1 Member ID Format (P1-2)** — Invite form no longer accepts user-supplied member IDs; all new members get auto-generated 12-char hex.
+- **LLM Wiki Toggle (P3-9)** — Enable/Disable button on Insights panel, `POST /api/wiki/toggle` endpoint writes config.
+- **Skill Analytics (P6-1)** — `GET /api/analytics` endpoint + Insights panel bar chart showing top-8 most-used skills.
+- **Browser Smoke CI (P1-9)** — `.github/workflows/browser-smoke.yml`: starts WebUI server, validates page load.
+- **Keyboard Shortcuts (P5-12)** — Ctrl+` (Cmd+`) toggles between chat and last-used panel.
+- **Documentation Index (P2-7)** — `docs/README.md` maps all 25 documentation files by topic.
 
-- **Member OAuth login icons** — Login/register provider grid prefers `logo_svg` from the members OAuth API before built-in SVG fallbacks.
+### Changed (P4)
+
+- **Accessibility (P4-1)** — Skip-link to messages, `aria-live="polite"` on msgInner, `prefers-reduced-motion` media query, `.sr-only` utility class.
+- **Docker Health (P4-5)** — Improved healthcheck with 15s interval, 30s start-period for agent bootstrap.
+
+### Fixed (P1)
+
+- **Phase 6 Bug Fixes (P1-4)** — `const`→`let` for cost delta variables preventing mobile TypeError; SSE reconnect allowed when page unfocused.
+
+### CI (P3)
+
+- **Coverage (P3-7)** — `pytest-cov` integrated, CI coverage job with summary reporting.
+- **Security Scanning (P3-8)** — `.github/workflows/security-scan.yml`: bandit + pip-audit + gitleaks on PR and weekly.
+
+---
+
+## [Previous]
+
+<details><summary>Earlier releases</summary>
 
 - **Member session DB parity tests** — `tests/test_member_db_session_sync.py` covers WebUI cookie helpers writing `member_sessions` in `state.db`.
 

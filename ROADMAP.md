@@ -2,7 +2,7 @@
 
 > Web companion to the Intellect Agent CLI. Same workflows, browser-native.
 >
-> Last updated: v0.51.31 (May 9, 2026) — 5028 tests collected — Release H 12-PR contributor batch (image-mode fix + race fixes + composer drafts + locale parity + custom-provider dedup + TTL config + heartbeat polish)
+> Last updated: v0.52.6 (June 6, 2026) — 5028 tests collected — P1-P6 batch (i18n completion + M1 fix + wiki toggle + a11y + CI security + bug fixes + analytics)
 > Test source: `pytest tests/ --collect-only -q`
 > Per-version detail: see [CHANGELOG.md](./CHANGELOG.md)
 

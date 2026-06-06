@@ -2,7 +2,7 @@
 
 > Forward-looking sprint plan and active queue.
 >
-> Current state: v0.50.281 | 3995 tests | port 9119
+> Current state: v0.52.6 | 5028 tests | port 9119 | P1-P6 batch merged 2026-06-06
 > Target A (CLI parity): ✅ Complete
 > Target B (Claude parity): ~95% — full subagent transparency UI and code-execution cells remain
 >
