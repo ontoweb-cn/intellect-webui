@@ -4096,6 +4096,49 @@ def _handle_wiki_toggle(handler, body) -> bool:
         return j(handler, {"enabled": enabled, "ok": False, "error": str(exc)}, status=500)
 
 
+def _handle_search(handler, parsed) -> bool:
+    """Proxy a web search query to a configured SearXNG instance (P3-4)."""
+    from api.search import get_searxng_config, search_searxng
+    from api.members import _load_config
+    from urllib.parse import parse_qs
+
+    cfg = _load_config()
+    searxng = get_searxng_config(cfg)
+    if not searxng["enabled"] or not searxng["url"]:
+        return j(handler, {"error": "SearXNG search is not enabled. Set features.searxng_enabled and features.searxng_url in config.yaml."}, status=400)
+
+    query = parse_qs(parsed.query).get("q", [""])[0].strip()
+    if not query:
+        return j(handler, {"error": "Missing ?q= parameter"}, status=400)
+
+    import asyncio
+    loop = asyncio.new_event_loop()
+    try:
+        results = loop.run_until_complete(search_searxng(query, searxng["url"]))
+    finally:
+        loop.close()
+    return j(handler, results)
+
+
+def _handle_search_probe(handler, parsed) -> bool:
+    """Test connectivity to the configured SearXNG instance (P3-4)."""
+    from api.search import get_searxng_config, probe_searxng
+    from api.members import _load_config
+
+    cfg = _load_config()
+    searxng = get_searxng_config(cfg)
+    if not searxng["url"]:
+        return j(handler, {"ok": False, "error": "No SearXNG URL configured"}, status=400)
+
+    import asyncio
+    loop = asyncio.new_event_loop()
+    try:
+        status = loop.run_until_complete(probe_searxng(searxng["url"]))
+    finally:
+        loop.close()
+    return j(handler, status)
+
+
 def _handle_insights(handler, parsed) -> bool:
     """Return usage analytics from local WebUI session data."""
     import collections
@@ -5015,6 +5058,10 @@ def handle_get(handler, parsed) -> bool:
         return _handle_insights(handler, parsed)
     if parsed.path == "/api/analytics":
         return _handle_analytics(handler, parsed)
+    if parsed.path == "/api/search":
+        return _handle_search(handler, parsed)
+    if parsed.path == "/api/search/probe":
+        return _handle_search_probe(handler, parsed)
 
     if parsed.path.startswith("/api/kanban/"):
         from api.kanban_bridge import handle_kanban_get
