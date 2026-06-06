@@ -3121,6 +3121,21 @@ function _renderSystemHealthPanel() {
     </section>`;
 }
 
+async function _toggleLlmWiki(enabled) {
+  try {
+    var r = await api('/api/wiki/toggle', {method:'POST', body:JSON.stringify({enabled:!!enabled})});
+    if (r && r.ok) {
+      if (typeof showToast === 'function') showToast(enabled ? 'LLM Wiki enabled' : 'LLM Wiki disabled', 2000);
+      setTimeout(function(){ if(typeof loadInsights==='function') loadInsights(); }, 500);
+    } else {
+      if (typeof showToast === 'function') showToast('Failed to toggle LLM Wiki' + (r && r.error ? ': ' + r.error : ''), 4000);
+    }
+  } catch(e) {
+    if (typeof showToast === 'function') showToast('Failed to toggle LLM Wiki: ' + (e.message || String(e)), 4000);
+  }
+}
+window._toggleLlmWiki = _toggleLlmWiki;
+
 function _renderLlmWikiStatus(d, buildStatus) {
   const status = d || {status:'error'};
   const isReady = status.available && status.status === 'ready';
@@ -3202,6 +3217,7 @@ function _renderLlmWikiStatus(d, buildStatus) {
         <span>${buildInfo}</span>
         <span style="display:flex;align-items:center;gap:8px">
           ${buildBtn}
+          ${status.has_config ? '<button type="button" class="sm-btn" style="font-size:11px" onclick="void _toggleLlmWiki(' + JSON.stringify(!status.enabled) + ')">' + (status.enabled ? 'Disable' : 'Enable') + '</button>' : ''}
           <a href="${esc(vaultHref)}" target="_blank" rel="noopener noreferrer" style="font-size:11px">Browse Vault →</a>
           <a href="${esc(docsUrl)}" target="_blank" rel="noopener noreferrer" style="font-size:11px">Docs</a>
         </span>
