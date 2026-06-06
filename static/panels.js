@@ -3151,21 +3151,22 @@ async function _loadSearchConfig() {
 
 function _renderSearchSettings() {
   var sc = _searchConfig || {enabled: false, url: ""};
-  return "<section class="insights-card" id="searxngSettings">"
-    + "<div class="insights-card-title">" + (typeof t==="function"?t("settings_search_title"):"Built-in Web Search") + "</div>"
-    + "<div class="wiki-status-note">" + (typeof t==="function"?t("settings_search_desc"):"Self-hosted SearXNG meta-search engine. No API key required.") + "</div>"
-    + "<div style="display:flex;align-items:center;gap:8px;margin-top:8px">"
-    + "<label style="font-size:12px;display:flex;align-items:center;gap:4px;cursor:pointer">"
-    + "<input type="checkbox" id="searxngEnabled" " + (sc.enabled?"checked":"") + " onchange="_saveSearchConfig()">"
-    + (typeof t==="function"?t("settings_search_enable"):"Enable SearXNG search") + "</label>"
-    + "</div>"
-    + "<div style="margin-top:4px">"
-    + "<input type="text" id="searxngUrl" value="" + esc(sc.url) + "" placeholder="https://searxng.example.com" style="width:100%;font-size:12px;padding:4px 8px;border:1px solid var(--border-muted);border-radius:var(--radius-sm);background:var(--input-bg);color:var(--text)" onchange="_saveSearchConfig()">"
-    + "</div>"
-    + "<div style="margin-top:6px;display:flex;align-items:center;gap:8px">"
-    + "<button class="sm-btn" style="font-size:11px" onclick="void _probeSearxng()">" + (typeof t==="function"?t("settings_search_test"):"Test Connection") + "</button>"
-    + "<span id="searxngProbeStatus" style="font-size:11px"></span>"
-    + "</div></section>";
+  var html = "<section class='"insights-card"' id='"searxngSettings"'>";
+  html += "<div class='"insights-card-title"'>" + (typeof t==="function"?t("settings_search_title"):"Built-in Web Search") + "</div>";
+  html += "<div class='"wiki-status-note"'>" + (typeof t==="function"?t("settings_search_desc"):"Self-hosted SearXNG meta-search engine. No API key required.") + "</div>";
+  html += "<div style='"display:flex;align-items:center;gap:8px;margin-top:8px"'>";
+  html += "<label style='"font-size:12px;display:flex;align-items:center;gap:4px;cursor:pointer"'>";
+  html += "<input type='"checkbox"' id='"searxngEnabled"' " + (sc.enabled?"checked":"") + " onchange='"_saveSearchConfig()"'>";
+  html += (typeof t==="function"?t("settings_search_enable"):"Enable SearXNG search") + "</label>";
+  html += "</div>";
+  html += "<div style='"margin-top:4px"'>";
+  html += "<input type='"text"' id='"searxngUrl"' value='"" + esc(sc.url) + ""' placeholder='"https://searxng.example.com"' style='"width:100%;font-size:12px;padding:4px 8px;border:1px solid var(--border-muted);border-radius:var(--radius-sm);background:var(--input-bg);color:var(--text)"' onchange='"_saveSearchConfig()"'>";
+  html += "</div>";
+  html += "<div style='"margin-top:6px;display:flex;align-items:center;gap:8px"'>";
+  html += "<button class='"sm-btn"' style='"font-size:11px"' onclick='"void _probeSearxng()"'>" + (typeof t==="function"?t("settings_search_test"):"Test Connection") + "</button>";
+  html += "<span id='"searxngProbeStatus"' style='"font-size:11px"'></span>";
+  html += "</div></section>";
+  return html;
 }
 
 async function _saveSearchConfig() {
