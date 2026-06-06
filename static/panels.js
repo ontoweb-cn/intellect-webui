@@ -3069,12 +3069,13 @@ async function loadInsights(animate) {
   }
   const period = ($('insightsPeriod') || {}).value || '30';
   try {
-    const [data, wikiStatus, buildStatus] = await Promise.all([
+    const [data, wikiStatus, buildStatus, analytics] = await Promise.all([
       api(`/api/insights?days=${period}`),
       api('/api/wiki/status').catch(err => ({status:'error', error: err.message || String(err)})),
       api('/api/wiki/build/status').catch(() => ({})),
+      api('/api/analytics').catch(() => null),
     ]);
-    _renderInsights(data, box, wikiStatus, buildStatus);
+    _renderInsights(data, box, wikiStatus, buildStatus, analytics);
     if (typeof _syncSystemHealthMonitorVisibility === 'function') _syncSystemHealthMonitorVisibility();
     if (typeof pollSystemHealth === 'function') void pollSystemHealth();
   } catch(e) {
@@ -3292,7 +3293,7 @@ function _bucketDailyTokensForChart(rows) {
   return result;
 }
 
-function _renderInsights(d, box, wikiStatus, buildStatus) {
+function _renderInsights(d, box, wikiStatus, buildStatus, analytics) {
   const fmtNum = n => Number(n || 0).toLocaleString();
   const fmtCost = c => {
     const value = Number(c || 0);
@@ -3406,6 +3407,7 @@ function _renderInsights(d, box, wikiStatus, buildStatus) {
     </div>
     ${dowHtml}
     ${hodHtml}
+    ${_renderSkillsAnalytics(analytics)}
     <div style="text-align:center;color:var(--muted);font-size:10px;margin-top:12px;opacity:.6">${esc(t('insights_footer').replace('{days}', d.period_days))}</div>
   `;
 }
@@ -8614,4 +8616,23 @@ async function _restoreCheckpoint(workspace,checkpoint,message){
   }catch(e){
     showToast(t('checkpoint_restore')+': '+e.message,'error');
   }
+}
+
+function _renderSkillsAnalytics(analytics) {
+  if (!analytics || !analytics.summary) return '';
+  var s = analytics.summary;
+  var top = (analytics.top_used || []).slice(0, 8);
+  if (!top.length) return '';
+  return '<div class="insights-card" style="margin-top:16px">'
+    + '<div class="insights-card-title">' + esc(String(s.total_skills)) + ' Skills &middot; ' + esc(String(s.active_30d)) + ' active (30d) &middot; ' + esc(String(s.total_usage_count)) + ' uses</div>'
+    + '<div class="insights-bars">'
+    + top.map(function(t) {
+        var maxVal = Math.max(1, top[0] ? top[0].total : 0);
+        var pct = Math.min(100, Math.round(t.total / maxVal * 100));
+        return '<div class="insights-bar-row">'
+          + '<span class="insights-bar-label" style="flex:0 0 160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px">' + esc(t.name) + '</span>'
+          + '<span class="insights-bar" style="flex:1"><span class="insights-bar-fill" style="width:' + pct + '%"></span></span>'
+          + '<span class="insights-bar-value" style="flex:0 0 45px;text-align:right;font-size:11px">' + esc(String(t.total)) + '</span></div>';
+      }).join('')
+    + '</div></div>';
 }
