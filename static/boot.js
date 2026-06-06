@@ -1186,6 +1186,12 @@ document.addEventListener('keydown',async e=>{
     // stream running on its own session; the user just gets a fresh blank one.
     await newSession();await renderSessionList();closeMobileSidebar();$('msg').focus();
   }
+  // P5-12: Ctrl+` (backtick) toggles between chat and last-used panel
+  if(e.key==='`'&&(e.metaKey||e.ctrlKey)&&!S.busy){
+    e.preventDefault();
+    if(_currentPanel!=='chat'){switchPanel('chat');}else if(_lastUsedPanel&&_lastUsedPanel!=='chat'){switchPanel(_lastUsedPanel);}
+    return;
+  }
   if(e.key==='Escape'){
     // Close onboarding overlay if open (skip/dismiss the wizard)
     const onboardingOverlay=$('onboardingOverlay');
