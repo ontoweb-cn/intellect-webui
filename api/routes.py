@@ -4076,6 +4076,26 @@ def _handle_analytics(handler, parsed) -> bool:
         return j(handler, {"error": str(exc)}, status=500)
 
 
+def _handle_wiki_toggle(handler, body) -> bool:
+    """Toggle LLM Wiki enabled/disabled for the active profile (P3-9)."""
+    enabled = bool(body.get("enabled", False)) if body else False
+    try:
+        from api.members import _load_config as _wiki_cfg_load
+        from intellect_cli.config import save_config as _wiki_cfg_save
+        cfg = _wiki_cfg_load()
+        skills = cfg.get("skills") if isinstance(cfg.get("skills"), dict) else {}
+        config_section = skills.get("config") if isinstance(skills.get("config"), dict) else {}
+        wiki_cfg = config_section.get("wiki") if isinstance(config_section.get("wiki"), dict) else {}
+        wiki_cfg["enabled"] = enabled
+        config_section["wiki"] = wiki_cfg
+        skills["config"] = config_section
+        cfg["skills"] = skills
+        _wiki_cfg_save(cfg)
+        return j(handler, {"enabled": enabled, "ok": True})
+    except Exception as exc:
+        return j(handler, {"enabled": enabled, "ok": False, "error": str(exc)}, status=500)
+
+
 def _handle_insights(handler, parsed) -> bool:
     """Return usage analytics from local WebUI session data."""
     import collections
@@ -7154,6 +7174,8 @@ def handle_post(handler, parsed) -> bool:
     # ── Vault Build (POST) ──
     if parsed.path == "/api/wiki/build":
         return _handle_vault_build(handler, body)
+    if parsed.path == "/api/wiki/toggle":
+        return _handle_wiki_toggle(handler, body)
 
     # ── Profile API (POST) ──
     if parsed.path == "/api/profile/switch":
