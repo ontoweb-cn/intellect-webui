@@ -4188,6 +4188,35 @@ def _handle_canvas_save(handler, body) -> bool:
         return j(handler, {"ok": False, "error": str(exc)}, status=500)
 
 
+def _handle_code_status(handler, parsed) -> bool:
+    """Return code execution availability and supported languages (P3-6)."""
+    try:
+        from tools.code_execution import get_executor
+        executor = get_executor()
+        return j(handler, {
+            "docker_available": executor.is_available(),
+            "languages": executor.list_languages(),
+        })
+    except ImportError:
+        return j(handler, {"docker_available": False, "languages": []})
+
+
+def _handle_code_execute(handler, body) -> bool:
+    """Execute code in a sandboxed container (P3-6)."""
+    try:
+        from tools.code_execution import execute_code_cell
+    except ImportError:
+        return j(handler, {"error": "Code execution engine not available"}, status=503)
+
+    code = str(body.get("code", "") if body else "").strip()
+    language = str(body.get("language", "python") if body else "python").strip()
+    if not code:
+        return j(handler, {"error": "No code provided"}, status=400)
+
+    result = execute_code_cell(code, language=language)
+    return j(handler, result)
+
+
 def _handle_insights(handler, parsed) -> bool:
     """Return usage analytics from local WebUI session data."""
     import collections
@@ -5113,6 +5142,8 @@ def handle_get(handler, parsed) -> bool:
         return _handle_search_probe(handler, parsed)
     if parsed.path == "/api/canvas/load":
         return _handle_canvas_load(handler, parsed)
+    if parsed.path == "/api/code/status":
+        return _handle_code_status(handler, parsed)
 
     if parsed.path.startswith("/api/kanban/"):
         from api.kanban_bridge import handle_kanban_get
@@ -7276,8 +7307,8 @@ def handle_post(handler, parsed) -> bool:
         return _handle_wiki_toggle(handler, body)
     if parsed.path == "/api/canvas/save":
         return _handle_canvas_save(handler, body)
-    if parsed.path == "/api/canvas/load":
-        return j(handler, _canvas_load_from_disk(handler))
+    if parsed.path == "/api/code/execute":
+        return _handle_code_execute(handler, body)
 
     # ── Profile API (POST) ──
     if parsed.path == "/api/profile/switch":
