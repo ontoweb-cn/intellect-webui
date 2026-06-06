@@ -4061,6 +4061,21 @@ def _vault_access_check(member_id: str, vault_type: str, vault_id: str) -> bool:
     return False
 
 
+def _handle_analytics(handler, parsed) -> bool:
+    """Return skill lifecycle analytics from the agent (P6-1)."""
+    try:
+        from agent.skill_analytics import collect_skill_analytics
+        from intellect_state import SessionDB
+        db = SessionDB()
+        try:
+            data = collect_skill_analytics(db=db)
+        finally:
+            db.close()
+        return j(handler, data)
+    except Exception as exc:
+        return j(handler, {"error": str(exc)}, status=500)
+
+
 def _handle_insights(handler, parsed) -> bool:
     """Return usage analytics from local WebUI session data."""
     import collections
@@ -4978,6 +4993,8 @@ def handle_get(handler, parsed) -> bool:
     # ── Insights / knowledge status ──
     if parsed.path == "/api/insights":
         return _handle_insights(handler, parsed)
+    if parsed.path == "/api/analytics":
+        return _handle_analytics(handler, parsed)
 
     if parsed.path.startswith("/api/kanban/"):
         from api.kanban_bridge import handle_kanban_get
