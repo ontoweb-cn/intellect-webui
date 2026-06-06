@@ -41,19 +41,10 @@ def test_two_container_webui_mounts_agent_src_readonly():
     )
 
 
-def test_three_container_webui_mounts_agent_src_readonly():
-    src = (REPO / "docker-compose.three-container.yml").read_text(encoding="utf-8")
-    assert (
-        "intellect-agent-src:/home/intellectwebui/.intellect/intellect-agent:ro" in src
-    ), (
-        "three-container: the WebUI must mount intellect-agent-src with :ro."
-    )
-
-
 def test_agent_service_keeps_writable_agent_src_mount():
     """The agent SERVICE writes the source tree to the volume on first up.
     It must stay read-write — only the WebUI side is read-only."""
-    for fn in ("docker-compose.two-container.yml", "docker-compose.three-container.yml"):
+    for fn in ("docker-compose.two-container.yml",):
         src = (REPO / fn).read_text(encoding="utf-8")
         # The agent's mount is `intellect-agent-src:/opt/intellect` (no :ro suffix).
         # Look for the line that has /opt/intellect without :ro.
@@ -84,14 +75,6 @@ def test_two_container_workspace_uses_home_env_var():
     assert "${INTELLECT_WORKSPACE:-~/workspace}" not in src, (
         "two-container: tilde-form workspace default still present — change to ${HOME}/workspace."
     )
-
-
-def test_three_container_workspace_uses_home_env_var():
-    src = (REPO / "docker-compose.three-container.yml").read_text(encoding="utf-8")
-    assert "${INTELLECT_WORKSPACE:-${HOME}/workspace}:/workspace" in src, (
-        "three-container: workspace default must use ${HOME}/workspace, not ~/workspace."
-    )
-    assert "${INTELLECT_WORKSPACE:-~/workspace}" not in src
 
 
 def test_single_container_workspace_already_uses_home_env_var():
@@ -127,7 +110,7 @@ def test_compose_files_point_to_docker_md_for_upgrades():
     """Both multi-container compose files should reference docs/docker.md
     near the named-volumes block so anyone reading the compose file directly
     finds the upgrade procedure."""
-    for fn in ("docker-compose.two-container.yml", "docker-compose.three-container.yml"):
+    for fn in ("docker-compose.two-container.yml",):
         src = (REPO / fn).read_text(encoding="utf-8")
         assert "docs/docker.md" in src, (
             f"{fn}: must reference docs/docker.md so users reading the compose "

@@ -8,12 +8,36 @@
 # This is the simplest setup: one WebUI container that runs the agent in-process.
 # The WebUI auto-detects host UID/GID from the mounted .intellect volume.
 #
-# For multi-container setups (separate agent + webui or agent+webui+dashboard),
-# see docker-compose.two-container.yml or docker-compose.three-container.yml.
+# Services:
+#   intellect-webui — browser chat interface (agent in-process) on port 9119
+#   falkordb          — temporal knowledge graph for the Graphiti memory plugin
+#                       (host port 6380; only when memory.provider=graphiti)
+#
+# Hindsight memory: docker_init.bash installs hindsight-client>=0.4.22 on every
+# startup (outside the .deps_installed fast-restart guard).
+#
+# For a multi-container setup (separate agent gateway + webui),
+# see docker-compose.two-container.yml.
 
 services:
+  falkordb:
+    # FalkorDB = Redis with the graph module loaded.  Used by the Graphiti
+    # memory plugin when the in-process agent has memory.provider=graphiti.
+    # Listens on 6379 inside the docker network; mapped to host 6380 so it does
+    # NOT collide with a developer's local Redis on 6379.
+    image: falkordb/falkordb:latest
+    ports:
+      - "127.0.0.1:6380:6379"
+    volumes:
+      - falkordb-data:/data
+    restart: unless-stopped
+    networks:
+      - intellect-net
+
   intellect-webui:
     build: .
+    depends_on:
+      - falkordb
     ports:
     # select only one; use 127.0.0.1 version to expose to localhost only
       - "127.0.0.1:9119:9119"
@@ -54,4 +78,28 @@ services:
       #   world-readable. Both are documented in api/startup.py.
       # - INTELLECT_SKIP_CHMOD=1
       # - INTELLECT_HOME_MODE=0640
+      # Graphiti memory plugin — point at the falkordb service.  Read by
+      # plugins/memory/graphiti/config.py only when memory.provider=graphiti
+      # in config.yaml; harmless when the plugin is inactive.
+      # Override GRAPHITI_FALKORDB_PASSWORD via .env if FalkorDB has auth.
+      - GRAPHITI_FALKORDB_HOST=falkordb
+      - GRAPHITI_FALKORDB_PORT=6379
+      # - GRAPHITI_FALKORDB_PASSWORD=
     restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:9119/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      start_period: 30s
+      retries: 2
+    networks:
+      - intellect-net
+
+networks:
+  intellect-net:
+    driver: bridge
+
+volumes:
+  # FalkorDB graph data.  Survives `docker compose down`; remove explicitly
+  # with `docker volume rm <project>_falkordb-data` to start fresh.
+  falkordb-data:

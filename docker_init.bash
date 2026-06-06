@@ -391,7 +391,23 @@ else
     fi
   done
   if [ -n "$_agent_src" ]; then
-    uv pip install "$_agent_src[all]" --trusted-host pypi.org --trusted-host files.pythonhosted.org || error_exit "Failed to install intellect-agent's requirements"
+    # Stage agent source into a writable dir before `uv pip install`. The
+    # two-container compose mounts intellect-agent-src :ro on the WebUI; setuptools
+    # egg_info touches the source tree and would EROFS on a read-only mount (#2470).
+    _stage_src=$(mktemp -d /tmp/intellectwebui-agent-src-XXXXXX) || error_exit "Failed to create agent source staging directory"
+    if command -v rsync &>/dev/null; then
+      rsync -a \
+        --exclude='*.egg-info' \
+        --exclude='build' \
+        --exclude='dist' \
+        --exclude='__pycache__' \
+        "$_agent_src"/ "$_stage_src"/ || error_exit "Failed to stage intellect-agent source for install"
+    else
+      cp -a "$_agent_src"/. "$_stage_src"/ || error_exit "Failed to stage intellect-agent source for install"
+      rm -rf "$_stage_src"/*.egg-info "$_stage_src"/build "$_stage_src"/dist 2>/dev/null || true
+    fi
+    uv pip install "$_stage_src[all]" --trusted-host pypi.org --trusted-host files.pythonhosted.org || error_exit "Failed to install intellect-agent's requirements"
+    rm -rf "$_stage_src"
   else
     echo ""
     echo "!! WARNING: intellect-agent source not found."

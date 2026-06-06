@@ -2,16 +2,24 @@
 #
 # QUICK START:
 #   docker compose -f docker-compose.two-container.yml up -d
-#   Open http://localhost:8787
+#   Open http://localhost:9119
 #
 # This runs the agent and web UI in separate containers connected via shared
 # Docker volumes. The WebUI installs the agent's Python dependencies from the
 # shared agent source volume at startup.
 #
+# Services:
+#   intellect-agent — gateway API on port 8642
+#   intellect-webui — browser chat interface on port 9119
+#   falkordb          — temporal knowledge graph for the Graphiti memory plugin
+#                       (host port 6380; only when memory.provider=graphiti)
+#
+# Hindsight memory: docker_init.bash installs hindsight-client>=0.4.22 on every
+# WebUI startup (outside the .deps_installed fast-restart guard).
+#
 # WHEN TO USE THIS:
 #   - You want isolation between the agent gateway and the WebUI
 #   - You're already running intellect-agent in its own container
-#   - You don't need the dashboard (use docker-compose.three-container.yml for that)
 #
 # WHEN NOT TO USE THIS:
 #   - You hit "Permission denied" trying to share an existing ~/.intellect directory
@@ -46,10 +54,24 @@
 #     echo "GID=$(id -g)" >> .env
 
 services:
+  falkordb:
+    # FalkorDB = Redis with the graph module loaded.  Used by the Graphiti
+    # memory plugin in intellect-agent.  Listens on 6379 inside the docker
+    # network; mapped to host 6380 so it does NOT collide with local Redis.
+    image: falkordb/falkordb:latest
+    ports:
+      - "127.0.0.1:6380:6379"
+    volumes:
+      - falkordb-data:/data
+    restart: unless-stopped
+    networks:
+      - intellect-net
+
   intellect-agent:
     image: ontoweb/intellect-agent:latest
-    container_name: intellect-agent
     command: gateway run
+    depends_on:
+      - falkordb
     ports:
       # Gateway API — exposed on localhost only.
       # Other containers on intellect-net reach it via http://intellect-agent:8642.
@@ -67,6 +89,13 @@ services:
       # The agent image's entrypoint already supports usermod remapping.
       - INTELLECT_UID=${UID:-1000}
       - INTELLECT_GID=${GID:-1000}
+      # Graphiti memory plugin — point at the falkordb service.  Read by
+      # plugins/memory/graphiti/config.py only when memory.provider=graphiti
+      # in config.yaml; harmless when the plugin is inactive.
+      # Override GRAPHITI_FALKORDB_PASSWORD via .env if FalkorDB has auth.
+      - GRAPHITI_FALKORDB_HOST=falkordb
+      - GRAPHITI_FALKORDB_PORT=6379
+      # - GRAPHITI_FALKORDB_PASSWORD=
       # Bind-mount permission handling for the agent — narrow set of overrides.
       # NOTE: The agent's INTELLECT_HOME_MODE applies to the INTELLECT_HOME *directory*
       # mode (default 0700) — NOT to credential files like the WebUI's variant.
@@ -81,12 +110,11 @@ services:
       - intellect-net
 
   intellect-webui:
-    image: registry.gitee.com/ontoweb/intellect-webui:latest
-    container_name: intellect-webui
+    image: ${WEBUI_IMAGE:-ghcr.io/ontoweb/intellect-webui:latest}
     depends_on:
       - intellect-agent
     ports:
-      - "127.0.0.1:8787:8787"
+      - "127.0.0.1:9119:9119"
     volumes:
       # Same intellect home as the agent — shares config, sessions, state
       - intellect-home:/home/intellectwebui/.intellect
@@ -103,7 +131,7 @@ services:
       - ${INTELLECT_WORKSPACE:-${HOME}/workspace}:/workspace
     environment:
       - INTELLECT_WEBUI_HOST=0.0.0.0
-      - INTELLECT_WEBUI_PORT=8787
+      - INTELLECT_WEBUI_PORT=9119
       - INTELLECT_WEBUI_STATE_DIR=/home/intellectwebui/.intellect/webui
       # Match your host user's UID/GID for correct file permissions.
       # In two-container setups the WebUI auto-detects UID/GID from the shared
@@ -123,6 +151,12 @@ services:
       # - INTELLECT_SKIP_CHMOD=1
       # - INTELLECT_HOME_MODE=0640
     restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:9119/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      start_period: 30s
+      retries: 2
     networks:
       - intellect-net
 
@@ -145,3 +179,6 @@ volumes:
   #   The full procedure (and why) is documented in docs/docker.md.
   intellect-home:
   intellect-agent-src:
+  # FalkorDB graph data.  Survives `docker compose down`; remove explicitly
+  # with `docker volume rm <project>_falkordb-data` to start fresh.
+  falkordb-data:

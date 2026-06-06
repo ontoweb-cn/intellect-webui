@@ -8,10 +8,20 @@ This is the comprehensive Docker reference. For a 5-minute quickstart, see the [
 |---|---|---|
 | **Single-container** (recommended) | You just want chat working. WebUI runs the agent in-process. | `docker-compose.yml` |
 | **Two-container** | You want isolation between gateway (CLI/Telegram/cron) and chat UI. | `docker-compose.two-container.yml` |
-| **Three-container** | Two-container PLUS the dashboard for monitoring. | `docker-compose.three-container.yml` |
 | **All-in-one image** (community fork — third-party, not maintained by us) | Podman 3.4 / multi-arch / supervisord-style preference. | [sunnysktsang/intellect-suite](https://github.com/sunnysktsang/intellect-suite) — see [#1399](https://gitee.com/ontoweb/intellect-webui/issues/1399) for the original discussion |
 
+For the agent monitoring dashboard (`intellect dashboard`, port 9009), run it on the host or inside the agent container — see [`docs/webui-vs-dashboard.md`](webui-vs-dashboard.md).
+
 If something stops working, **start with the single-container setup** — it's the simplest path and fixes most permission/UID/path-mismatch issues by construction.
+
+## Memory plugins (Graphiti + Hindsight)
+
+| Plugin | Compose support | How it works |
+|---|---|---|
+| **Graphiti** | `docker-compose.yml`, `docker-compose.two-container.yml` | A **FalkorDB** sidecar (`falkordb:6379`, host `127.0.0.1:6380`) ships with both stacks. Set `memory.provider: graphiti` in `config.yaml`; compose already sets `GRAPHITI_FALKORDB_HOST` / `GRAPHITI_FALKORDB_PORT`. Data persists in the `falkordb-data` named volume. |
+| **Hindsight** | All WebUI images (any compose file) | `docker_init.bash` installs `hindsight-client>=0.4.22` on every startup, outside the `.deps_installed` fast-restart guard. No extra compose service required. |
+
+**Members / OAuth:** both stacks listen on port **9119** by default. Register your IdP callback as `http://127.0.0.1:9119/api/members/oauth/callback` (or match whatever host/port you publish). See [`docs/members-oauth-webui.md`](members-oauth-webui.md).
 
 ## Production image security model
 
@@ -39,7 +49,7 @@ cd intellect-webui
 cp .env.docker.example .env
 # Edit .env if needed (most users can skip this on Linux)
 docker compose up -d
-open http://localhost:8787
+open http://localhost:9119
 ```
 
 That's it. Your existing `~/.intellect` directory is mounted, your `~/workspace` is browsable, and the WebUI auto-detects your UID/GID from the mounted volume.
@@ -143,9 +153,14 @@ If you must use a bind mount: pick a host path, then mount it to `/opt/intellect
 
 ## Multi-container architecture
 
-The two- and three-container setups use **named Docker volumes** (not bind mounts) by default for a reason: named volumes solve the UID/GID problem by construction. Docker creates the volume's root directory with the correct ownership, all containers reading/writing to it see the same files, no host-side permission setup required.
+The two-container setup uses **named Docker volumes** (not bind mounts) by default for a reason: named volumes solve the UID/GID problem by construction. Docker creates the volume's root directory with the correct ownership, all containers reading/writing to it see the same files, no host-side permission setup required.
 
 ```
+      ┌──────────────┐
+      │   falkordb   │  Graphiti memory (host 6380 → container 6379)
+      └──────┬───────┘
+             │ in-network
+             ↓
                  ┌─────────────────────────────────┐
                  │      intellect-home (volume)       │
                  │  (config, sessions, state, ...)  │
@@ -155,7 +170,7 @@ The two- and three-container setups use **named Docker volumes** (not bind mount
                           │              │
       ┌──────────────┐    │              │    ┌──────────────┐
       │ intellect-agent │────┘              └────│ intellect-webui │
-      │  (port 8642) │                        │  (port 8787) │
+      │  (port 8642) │                        │  (port 9119) │
       └──────────────┘                        └──────────────┘
               │                                       ↑
               │ rw                                    │ ro
@@ -166,7 +181,9 @@ The two- and three-container setups use **named Docker volumes** (not bind mount
       └─────────────────────────┘
 ```
 
-The WebUI container doesn't ship with the agent's Python deps — at startup it runs `uv pip install /home/intellectwebui/.intellect/intellect-agent` to install them from the shared volume. The WebUI mount is read-only; the agent container is the only writer.
+The WebUI container doesn't ship with the agent's Python deps — at startup `docker_init.bash` stages the read-only agent source into a writable temp dir, then runs `uv pip install` against that copy (setuptools would otherwise hit `EROFS` on the `:ro` mount). The WebUI mount is read-only; the agent container is the only writer.
+
+Two-container WebUI pulls `ghcr.io/ontoweb/intellect-webui:latest` by default. Override with `WEBUI_IMAGE` in `.env` after a local `docker build`.
 
 ## Upgrading the agent container
 
@@ -177,17 +194,10 @@ This is the root cause of [#1416](https://gitee.com/ontoweb/intellect-webui/issu
 To upgrade the agent image cleanly, drop the source volume before recreating:
 
 ```bash
-# Two-container setup
 docker compose -f docker-compose.two-container.yml down
 docker volume rm <project>_intellect-agent-src
 docker compose -f docker-compose.two-container.yml pull
 docker compose -f docker-compose.two-container.yml up -d
-
-# Three-container setup
-docker compose -f docker-compose.three-container.yml down
-docker volume rm <project>_intellect-agent-src
-docker compose -f docker-compose.three-container.yml pull
-docker compose -f docker-compose.three-container.yml up -d
 ```
 
 Replace `<project>` with your Compose project name (the parent directory by default; check with `docker volume ls`). The `intellect-home` volume (config, sessions, state) is left untouched — only `intellect-agent-src` (the agent's installed Python source) is recreated.
@@ -196,11 +206,10 @@ Replace `<project>` with your Compose project name (the parent directory by defa
 
 ## What the multi-container setup isolates (and what it doesn't)
 
-The two- and three-container setups give you **process, network, and resource isolation** between the gateway and the chat UI:
+The two-container setup gives you **process, network, and resource isolation** between the gateway and the chat UI:
 
 - Each service has its own PID namespace and lifecycle — the agent process can crash without taking down the chat UI and vice versa.
 - The gateway API (port 8642) is bound by the agent service only; the WebUI cannot bind it. Other containers reach the gateway via the `intellect-net` Docker network.
-- Resource limits (`deploy.resources.limits` in `docker-compose.three-container.yml`) apply per service, so you can cap the agent independently of the dashboard.
 - Restart policies, log streams, and container health checks are scoped per service.
 
 What multi-container does **not** isolate:
@@ -241,7 +250,6 @@ volumes:
 
 - [`docker-compose.yml`](../docker-compose.yml) — single container (recommended)
 - [`docker-compose.two-container.yml`](../docker-compose.two-container.yml) — agent + webui
-- [`docker-compose.three-container.yml`](../docker-compose.three-container.yml) — agent + dashboard + webui
 - [`.env.docker.example`](../.env.docker.example) — environment variable template
 - [`Dockerfile`](../Dockerfile) — single-container build
 - [`docker_init.bash`](../docker_init.bash) — container entrypoint script

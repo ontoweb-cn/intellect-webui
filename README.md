@@ -143,7 +143,7 @@ If an AI assistant is helping with install, reinstall, bootstrap, provider setup
 
 **Pre-built images** (amd64 + arm64) are published to GHCR on every release.
 
-For a comprehensive setup guide covering all 3 compose files, common failure modes, and bind-mount migration, see [`docs/docker.md`](docs/docker.md). The README covers the 5-minute happy path.
+For a comprehensive setup guide covering both compose files, common failure modes, and bind-mount migration, see [`docs/docker.md`](docs/docker.md). The README covers the 5-minute happy path.
 
 ### 5-minute quickstart (single container)
 
@@ -198,12 +198,11 @@ docker run -d \
 If you want the agent and WebUI in separate containers (for isolation, or because you're already running an agent gateway elsewhere):
 
 ```bash
-# Agent + WebUI
+# Agent + WebUI — open http://localhost:9119
 docker compose -f docker-compose.two-container.yml up -d
-
-# Agent + Dashboard + WebUI
-docker compose -f docker-compose.three-container.yml up -d
 ```
+
+For the agent monitoring dashboard, run `intellect dashboard` in the agent container or on the host — see [`docs/webui-vs-dashboard.md`](docs/webui-vs-dashboard.md).
 
 Both compose files use **named Docker volumes** by default, which solves the UID/GID problem by construction. If you need bind mounts to share an existing host directory, see [`docs/docker.md`](docs/docker.md) for the full migration recipe.
 

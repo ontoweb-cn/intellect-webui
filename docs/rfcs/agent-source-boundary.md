@@ -48,7 +48,7 @@ not require mounting the live source checkout.
 ## Decoupling task list
 
 1. Keep the Docker default safe: WebUI-side `intellect-agent-src` stays read-only in
-   two- and three-container compose files.
+   the two-container compose file.
 2. Keep documenting the boundary honestly: multi-container isolates process,
    network, and resources, not filesystem/source compatibility.
 3. Warn loudly when the WebUI container sees a writable agent-source mount in

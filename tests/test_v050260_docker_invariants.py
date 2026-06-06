@@ -1,7 +1,7 @@
 """Regression tests for v0.50.260 — Docker compose file invariants.
 
 PR #1428 fixed a UID/GID mismatch between the agent container and the webui
-container in the two- and three-container compose files. This test module
+container in the two-container compose file. This test module
 pins the invariants that prevented the original bug from coming back AND
 extends coverage to the related fixes shipped alongside #1428:
 
@@ -49,34 +49,6 @@ def test_two_container_compose_aligns_agent_uid_with_webui():
     assert "WANTED_GID=${GID:-1000}" in src
 
 
-def test_three_container_compose_aligns_all_three_services():
-    """REGRESSION (#1399, fixed in #1428): all three services in the
-    three-container compose file must use ${UID}/${GID} as the source.
-    Before #1428 the agent and dashboard defaulted to 10000 while the
-    webui defaulted to 1000."""
-    src = (REPO / "docker-compose.three-container.yml").read_text(encoding="utf-8")
-
-    # Agent + dashboard both use INTELLECT_UID/INTELLECT_GID with ${UID:-1000} as source
-    # (Two occurrences each — once per service)
-    assert src.count("INTELLECT_UID=${UID:-1000}") >= 2, (
-        "three-container: both intellect-agent and intellect-dashboard must set "
-        "INTELLECT_UID=${UID:-1000}"
-    )
-    assert src.count("INTELLECT_GID=${GID:-1000}") >= 2
-
-    # WebUI uses WANTED_UID=${UID:-1000}
-    assert "WANTED_UID=${UID:-1000}" in src
-    assert "WANTED_GID=${GID:-1000}" in src
-
-    # The pre-#1428 default of 10000 must NOT appear anywhere
-    # (negative-pattern guard prevents revert)
-    assert "INTELLECT_UID:-10000" not in src, (
-        "Pre-#1428 default (INTELLECT_UID:-10000) must not return — that's the "
-        "bug shape. All UIDs should pull from ${UID:-1000}."
-    )
-    assert "INTELLECT_GID:-10000" not in src
-
-
 def test_single_container_compose_uses_same_uid_source():
     """The single-container compose file should use the same ${UID} default
     as the multi-container files for consistency."""
@@ -93,7 +65,7 @@ def test_compose_files_document_skip_chmod_escape_hatch():
     hit by #1389 (the auth.json/.env chmod-override bug) can find the fix
     in the file they're reading. The fix shipped in v0.50.254 but Docker
     users may not be reading CHANGELOGs."""
-    for fname in ("docker-compose.yml", "docker-compose.two-container.yml", "docker-compose.three-container.yml"):
+    for fname in ("docker-compose.yml", "docker-compose.two-container.yml"):
         src = (REPO / fname).read_text(encoding="utf-8")
         assert "INTELLECT_SKIP_CHMOD" in src, (
             f"{fname}: must document INTELLECT_SKIP_CHMOD as a bind-mount "
@@ -116,7 +88,8 @@ def test_env_docker_example_exists():
 
     # Must document the critical vars
     for var in ("UID", "GID", "INTELLECT_HOME", "INTELLECT_WORKSPACE",
-                "INTELLECT_WEBUI_PASSWORD", "INTELLECT_SKIP_CHMOD", "INTELLECT_HOME_MODE"):
+                "INTELLECT_WEBUI_PASSWORD", "INTELLECT_SKIP_CHMOD", "INTELLECT_HOME_MODE",
+                "WEBUI_IMAGE"):
         assert var in src, (
             f".env.docker.example must document {var} — without it, users "
             f"hit by the related failure mode have no in-template hint."
@@ -183,8 +156,7 @@ def test_compose_files_parse_as_valid_yaml():
     file that breaks `docker compose up` for everyone."""
     import yaml
 
-    for fname in ("docker-compose.yml", "docker-compose.two-container.yml",
-                  "docker-compose.three-container.yml"):
+    for fname in ("docker-compose.yml", "docker-compose.two-container.yml"):
         path = REPO / fname
         try:
             data = yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -213,45 +185,36 @@ def test_agent_service_does_not_recommend_invalid_home_mode():
         "INTELLECT_HOME_MODE=0660",
     )
 
-    for fname in ("docker-compose.two-container.yml", "docker-compose.three-container.yml"):
-        src = (REPO / fname).read_text(encoding="utf-8")
+    fname = "docker-compose.two-container.yml"
+    src = (REPO / fname).read_text(encoding="utf-8")
+    service_marker = "  intellect-agent:"
+    idx = src.find(service_marker)
+    assert idx != -1, f"{fname} must define intellect-agent"
+    after = idx + len(service_marker)
+    next_match = re.search(r"\n  [a-z][a-z0-9-]*:\n|\n[a-z]", src[after:])
+    block_end = after + next_match.start() if next_match else len(src)
+    block = src[idx:block_end]
 
-        # Find each agent/dashboard service block by name and slice to the next
-        # top-level service or root key.
-        for service_name in ("intellect-agent", "intellect-dashboard"):
-            service_marker = "  " + service_name + ":"
-            idx = src.find(service_marker)
-            if idx == -1:
-                continue
-            # Find next service line (2-space-indented name + colon) or root key
-            after = idx + len(service_marker)
-            # Match next "  name:" at indent 2 or root-level (no indent)
-            next_match = re.search(r"\n  [a-z][a-z0-9-]*:\n|\n[a-z]", src[after:])
-            block_end = after + next_match.start() if next_match else len(src)
-            block = src[idx:block_end]
-
-            for bad in BAD_VALUES:
-                assert bad not in block, (
-                    f"{fname} service `{service_name}` recommends `{bad}` — "
-                    f"the agent's INTELLECT_HOME_MODE applies to the INTELLECT_HOME "
-                    f"directory, and a mode without owner-execute prevents "
-                    f"traversal. Use 0750 (group-traversable) or 0701 (x-only). "
-                    f"See Opus pre-release advisor finding for v0.50.260."
-                )
+    for bad in BAD_VALUES:
+        assert bad not in block, (
+            f"{fname} service intellect-agent recommends `{bad}` — "
+            f"the agent's INTELLECT_HOME_MODE applies to the INTELLECT_HOME "
+            f"directory, and a mode without owner-execute prevents "
+            f"traversal. Use 0750 (group-traversable) or 0701 (x-only). "
+            f"See Opus pre-release advisor finding for v0.50.260."
+        )
 
 
 def test_compose_files_warn_about_home_mode_asymmetry():
     """The compose files must explicitly warn about the WebUI vs agent
     INTELLECT_HOME_MODE semantic asymmetry so users don't copy the WebUI's
     valid 0640 value into the agent service."""
-    for fname in ("docker-compose.two-container.yml", "docker-compose.three-container.yml"):
-        src = (REPO / fname).read_text(encoding="utf-8").lower()
-        # Look for a comment that distinguishes directory mode from credential file mode
-        assert "directory" in src and "credential" in src, (
-            f"{fname} must contain comments explaining that INTELLECT_HOME_MODE "
-            f"means different things for the agent (directory mode) vs the "
-            f"WebUI (credential file threshold)."
-        )
+    src = (REPO / "docker-compose.two-container.yml").read_text(encoding="utf-8").lower()
+    assert "directory" in src and "credential" in src, (
+        "docker-compose.two-container.yml must contain comments explaining that "
+        "INTELLECT_HOME_MODE means different things for the agent (directory mode) "
+        "vs the WebUI (credential file threshold)."
+    )
 
 
 def test_env_docker_example_warns_about_home_mode_asymmetry():
@@ -262,3 +225,54 @@ def test_env_docker_example_warns_about_home_mode_asymmetry():
         ".env.docker.example must include a MULTI-CONTAINER WARNING about "
         "the INTELLECT_HOME_MODE semantic asymmetry between WebUI and agent."
     )
+
+
+# ── 8: Graphiti (FalkorDB) on single/two-container; three-container removed ──
+
+
+def test_single_and_two_container_ship_falkordb_sidecar():
+    """Graphiti memory needs FalkorDB on the primary chat stacks."""
+    for fname in ("docker-compose.yml", "docker-compose.two-container.yml"):
+        src = (REPO / fname).read_text(encoding="utf-8")
+        assert "falkordb:" in src, f"{fname} must define a falkordb service"
+        assert "falkordb/falkordb:latest" in src
+        assert "GRAPHITI_FALKORDB_HOST=falkordb" in src
+        assert "GRAPHITI_FALKORDB_PORT=6379" in src
+        assert "falkordb-data:" in src
+
+
+def test_three_container_compose_removed():
+    """The agent+dashboard+webui three-container stack was retired."""
+    assert not (REPO / "docker-compose.three-container.yml").exists()
+
+
+def test_both_compose_stacks_use_port_9119():
+    """Single- and two-container stacks must agree on the default WebUI port."""
+    for fname in ("docker-compose.yml", "docker-compose.two-container.yml"):
+        src = (REPO / fname).read_text(encoding="utf-8")
+        assert "INTELLECT_WEBUI_PORT=9119" in src, (
+            f"{fname} must set INTELLECT_WEBUI_PORT=9119"
+        )
+        assert "127.0.0.1:9119:9119" in src, (
+            f"{fname} must publish WebUI on host port 9119"
+        )
+        assert "8787" not in src, (
+            f"{fname} must not retain the legacy 8787 port mapping"
+        )
+
+
+def test_two_container_webui_image_defaults_to_ghcr():
+    """Two-container WebUI should pull from the same registry as release CI."""
+    src = (REPO / "docker-compose.two-container.yml").read_text(encoding="utf-8")
+    assert "${WEBUI_IMAGE:-ghcr.io/ontoweb/intellect-webui:latest}" in src
+    assert "registry.gitee.com" not in src
+
+
+def test_compose_files_avoid_fixed_container_names():
+    """Fixed container_name values prevent running single- and two-container stacks together."""
+    for fname in ("docker-compose.yml", "docker-compose.two-container.yml"):
+        src = (REPO / fname).read_text(encoding="utf-8")
+        assert "container_name:" not in src, (
+            f"{fname} must not set container_name — let Compose prefix names "
+            f"by project so stacks can coexist."
+        )

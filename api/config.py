@@ -96,7 +96,7 @@ def _platform_default_intellect_home() -> Path:
 
 # ── Network config (env-overridable) ─────────────────────────────────────────
 HOST = os.getenv("INTELLECT_WEBUI_HOST", "127.0.0.1")
-PORT = int(os.getenv("INTELLECT_WEBUI_PORT", "8787"))
+PORT = int(os.getenv("INTELLECT_WEBUI_PORT", "9119"))
 
 # ── TLS/HTTPS config (optional, env-overridable) ────────────────────────────
 TLS_CERT = os.getenv("INTELLECT_WEBUI_TLS_CERT", "").strip() or None

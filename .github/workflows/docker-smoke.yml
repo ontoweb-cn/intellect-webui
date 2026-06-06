@@ -9,9 +9,9 @@ name: Docker smoke
 # each variant against a real Docker daemon on the GHA runner.
 #
 # Scope (intentionally small for v1):
-#   - 3 compose variants (single, two-container, three-container)
+#   - 2 compose variants (single, two-container)
 #   - For multi-container variants, rebuild the local Dockerfile and re-tag
-#     it as registry.gitee.com/ontoweb/intellect-webui:latest BEFORE `up` so the PR's
+#     it as ghcr.io/ontoweb/intellect-webui:latest BEFORE `up` so the PR's
 #     changes to docker_init.bash / Dockerfile actually execute. Without this
 #     the multi-container variants would pull the previous release from GHCR
 #     and silently miss every PR-level regression.
@@ -62,7 +62,7 @@ jobs:
       - name: Validate every compose file parses
         run: |
           set -euo pipefail
-          for f in docker-compose.yml docker-compose.two-container.yml docker-compose.three-container.yml; do
+          for f in docker-compose.yml docker-compose.two-container.yml; do
             echo "::group::compose config: $f"
             docker compose -f "$f" config > /dev/null
             echo "::endgroup::"
@@ -79,7 +79,6 @@ jobs:
         variant:
           - single
           - two-container
-          - three-container
     steps:
       - uses: actions/checkout@v4
 
@@ -93,9 +92,6 @@ jobs:
               ;;
             two-container)
               echo "compose_file=docker-compose.two-container.yml" >> "$GITHUB_OUTPUT"
-              ;;
-            three-container)
-              echo "compose_file=docker-compose.three-container.yml" >> "$GITHUB_OUTPUT"
               ;;
           esac
           # Per-run project name so concurrent jobs / reruns can't clobber each other.
@@ -124,7 +120,7 @@ jobs:
       - name: Build local Dockerfile
         # We always build the local Dockerfile so the PR's changes are tested,
         # even on the multi-container variants whose compose files reference
-        # registry.gitee.com/ontoweb/intellect-webui:latest. Without this retag, multi-container
+        # ghcr.io/ontoweb/intellect-webui:latest. Without this retag, multi-container
         # smoke runs would test the previous release, not the PR.
         # Use Buildx with GHA cache backend so repeated Docker layer downloads
         # don't dominate the smoke-test wall-clock time.
@@ -133,7 +129,7 @@ jobs:
           docker buildx build \
             --cache-to type=gha,mode=max \
             --cache-from type=gha \
-            -t registry.gitee.com/ontoweb/intellect-webui:latest \
+            -t ghcr.io/ontoweb/intellect-webui:latest \
             --load .
 
       - name: Prepare ephemeral host paths
@@ -180,12 +176,11 @@ jobs:
           echo "::endgroup::"
 
           # ----- WebUI /health probe -----
-          # Single-container: WebUI is on the host on 127.0.0.1:8787.
-          # Two/three-container: same — both compose files publish 127.0.0.1:8787.
+          # Both compose files publish 127.0.0.1:9119.
           echo "::group::Probe /health"
           attempts=0
           max_attempts=30
-          until curl --fail --silent --max-time 5 http://127.0.0.1:8787/health > /dev/null; do
+          until curl --fail --silent --max-time 5 http://127.0.0.1:9119/health > /dev/null; do
             attempts=$((attempts + 1))
             if [ "$attempts" -ge "$max_attempts" ]; then
               echo "❌ WebUI /health never returned 200 after $max_attempts attempts (~60s)"

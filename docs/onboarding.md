@@ -35,7 +35,6 @@ For Windows users who want the supported path today, use WSL2 and see
 | Local bootstrap | You run WebUI directly on Linux, macOS, or WSL2 | Best for a personal server, Mac mini, VPS, or homelab host. |
 | Docker single-container | You want the simplest container setup | Recommended first Docker path. WebUI runs the agent in-process. |
 | Docker two-container | You already run the agent gateway separately | More isolated, but tools launched from WebUI run in the WebUI container. |
-| Docker three-container | You want agent gateway plus dashboard plus WebUI | Same caveats as two-container, plus the dashboard service. |
 | Native Windows community path | You are intentionally testing unsupported native Windows | Community-maintained for now, not the official bootstrap path. |
 
 If a Docker install gets confusing, start again with the single-container setup.
@@ -174,7 +173,7 @@ File an issue when the diagnostics point to WebUI rather than local
 configuration. Include:
 
 1. Install path: local bootstrap, Docker single-container, Docker
-   two-container, Docker three-container, WSL2, or community native Windows.
+   two-container, WSL2, or community native Windows.
 2. Output from `/health`, or the startup banner if the server never starts.
 3. The provider selected in onboarding and the Base URL shape, with secrets
    redacted.

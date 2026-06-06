@@ -16,6 +16,9 @@
 
 - **Accessibility (P4-1)** — Skip-link to messages, `aria-live="polite"` on msgInner, `prefers-reduced-motion` media query, `.sr-only` utility class.
 - **Docker Health (P4-5)** — Improved healthcheck with 15s interval, 30s start-period for agent bootstrap.
+- **Docker memory plugins** — FalkorDB (Graphiti) sidecar and `GRAPHITI_FALKORDB_*` env vars ship with `docker-compose.yml` (single-container) and `docker-compose.two-container.yml`. Hindsight (`hindsight-client` via `docker_init.bash`) is documented on those compose files.
+- **Docker three-container removal** — Removed `docker-compose.three-container.yml` and all CI/docs references. Use single- or two-container for chat; run `intellect dashboard` separately when you need the monitoring dashboard (see `docs/webui-vs-dashboard.md`).
+- **Docker packaging hardening** — `docker_init.bash` stages intellect-agent source into a writable temp dir before `uv pip install` (fixes EROFS on the two-container `:ro` agent-src mount). Both compose stacks now use port **9119** consistently (`api/config.py` default aligned). Two-container WebUI image defaults to `ghcr.io/ontoweb/intellect-webui:latest` via `WEBUI_IMAGE`. Fixed `container_name` collisions removed so single- and two-container stacks can coexist. Dockerfile and compose healthchecks respect `INTELLECT_WEBUI_PORT`.
 
 ### Fixed (P1)
 
