@@ -347,8 +347,10 @@ function _hasUnreadForSession(s) {
 function _isSessionActivelyViewedForList(sid) {
   if (!sid || !S.session || S.session.session_id !== sid) return false;
   if (typeof _loadingSessionId !== 'undefined' && _loadingSessionId && _loadingSessionId !== sid) return false;
+  // Allow SSE reconnect even when the page is not focused — background
+  // tabs/panes still need to stay in sync.  The visibility check is still
+  // enforced below because hidden tabs can throttle their poll interval.
   if (typeof document !== 'undefined' && document.visibilityState && document.visibilityState !== 'visible') return false;
-  if (typeof document !== 'undefined' && typeof document.hasFocus === 'function' && !document.hasFocus()) return false;
   return true;
 }
 
