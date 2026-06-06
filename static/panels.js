@@ -3141,6 +3141,56 @@ window._toggleLlmWiki = _toggleLlmWiki;
 
 function _renderLlmWikiStatus(d, buildStatus) {
   const status = d || {status:'error'};
+
+var _searchConfig = null;
+
+async function _loadSearchConfig() {
+  try { _searchConfig = await api("/api/search/config"); } catch(_) { _searchConfig = {enabled:false, url:""}; }
+}
+
+function _renderSearchSettings() {
+  var sc = _searchConfig || {enabled: false, url: ""};
+  return "<section class="insights-card" id="searxngSettings">"
+    + "<div class="insights-card-title">" + (typeof t==="function"?t("settings_search_title"):"Built-in Web Search") + "</div>"
+    + "<div class="wiki-status-note">" + (typeof t==="function"?t("settings_search_desc"):"Self-hosted SearXNG meta-search engine. No API key required.") + "</div>"
+    + "<div style="display:flex;align-items:center;gap:8px;margin-top:8px">"
+    + "<label style="font-size:12px;display:flex;align-items:center;gap:4px;cursor:pointer">"
+    + "<input type="checkbox" id="searxngEnabled" " + (sc.enabled?"checked":"") + " onchange="_saveSearchConfig()">"
+    + (typeof t==="function"?t("settings_search_enable"):"Enable SearXNG search") + "</label>"
+    + "</div>"
+    + "<div style="margin-top:4px">"
+    + "<input type="text" id="searxngUrl" value="" + esc(sc.url) + "" placeholder="https://searxng.example.com" style="width:100%;font-size:12px;padding:4px 8px;border:1px solid var(--border-muted);border-radius:var(--radius-sm);background:var(--input-bg);color:var(--text)" onchange="_saveSearchConfig()">"
+    + "</div>"
+    + "<div style="margin-top:6px;display:flex;align-items:center;gap:8px">"
+    + "<button class="sm-btn" style="font-size:11px" onclick="void _probeSearxng()">" + (typeof t==="function"?t("settings_search_test"):"Test Connection") + "</button>"
+    + "<span id="searxngProbeStatus" style="font-size:11px"></span>"
+    + "</div></section>";
+}
+
+async function _saveSearchConfig() {
+  var enabled = document.getElementById("searxngEnabled");
+  var url = document.getElementById("searxngUrl");
+  var body = { enabled: enabled ? enabled.checked : false, url: url ? url.value.trim() : "" };
+  try {
+    await api("/api/search/config", { method: "POST", body: JSON.stringify(body) });
+    _searchConfig = body;
+  } catch(_) {}
+}
+
+async function _probeSearxng() {
+  var status = document.getElementById("searxngProbeStatus");
+  if (status) { status.textContent = "Testing…"; status.style.color = "var(--muted)"; }
+  try {
+    var r = await api("/api/search/probe");
+    if (status) {
+      status.textContent = r.ok ? ("Connected (" + esc(r.version) + ")") : ("Failed: " + esc(r.error));
+      status.style.color = r.ok ? "var(--success)" : "var(--error)";
+    }
+  } catch(e) {
+    if (status) { status.textContent = "Failed: " + esc(e.message||String(e)); status.style.color = "var(--error)"; }
+  }
+}
+
   const isReady = status.available && status.status === 'ready';
   const isEmpty = status.available && status.status === 'empty';
   const isError = status.status === 'error';
@@ -3415,6 +3465,7 @@ function _renderInsights(d, box, wikiStatus, buildStatus, analytics) {
   box.innerHTML = `
     ${_renderSystemHealthPanel()}
     ${_renderLlmWikiStatus(wikiStatus, buildStatus)}
+    ${_renderSearchSettings()}
     <div class="insights-grid">
       ${overviewCards.map(c => `<div class="insights-stat"><div class="insights-stat-icon">${c.icon}</div><div class="insights-stat-info"><div class="insights-stat-value">${c.value}</div><div class="insights-stat-label">${esc(c.label)}</div></div></div>`).join('')}
     </div>

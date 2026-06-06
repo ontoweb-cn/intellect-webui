@@ -4139,6 +4139,34 @@ def _handle_search_probe(handler, parsed) -> bool:
     return j(handler, status)
 
 
+# ── Search Config (P5-4) ──────────────────────────────────────────────
+
+def _handle_search_config_get(handler, parsed) -> bool:
+    """GET /api/search/config — return current search configuration."""
+    from api.search import get_searxng_config
+    from api.members import _load_config
+    cfg = _load_config()
+    return j(handler, get_searxng_config(cfg))
+
+
+def _handle_search_config_save(handler, body) -> bool:
+    """POST /api/search/config — persist search configuration."""
+    try:
+        from api.members import _load_config
+        from intellect_cli.config import save_config as _scfg_save
+        cfg = _load_config()
+        features = cfg.get("features") if isinstance(cfg.get("features"), dict) else {}
+        if body and "enabled" in body:
+            features["searxng_enabled"] = bool(body["enabled"])
+        if body and "url" in body:
+            features["searxng_url"] = str(body.get("url", "")).strip()
+        cfg["features"] = features
+        _scfg_save(cfg)
+        return j(handler, {"ok": True, "enabled": features.get("searxng_enabled", False), "url": features.get("searxng_url", "")})
+    except Exception as exc:
+        return j(handler, {"ok": False, "error": str(exc)}, status=500)
+
+
 # ── Canvas (P3-5 / F3 fix) ─────────────────────────────────────────────
 
 _CANVAS_DIR = "canvas"
@@ -5140,6 +5168,8 @@ def handle_get(handler, parsed) -> bool:
         return _handle_search(handler, parsed)
     if parsed.path == "/api/search/probe":
         return _handle_search_probe(handler, parsed)
+    if parsed.path == "/api/search/config":
+        return _handle_search_config_get(handler, parsed)
     if parsed.path == "/api/canvas/load":
         return _handle_canvas_load(handler, parsed)
     if parsed.path == "/api/code/status":
@@ -7307,6 +7337,8 @@ def handle_post(handler, parsed) -> bool:
         return _handle_wiki_toggle(handler, body)
     if parsed.path == "/api/canvas/save":
         return _handle_canvas_save(handler, body)
+    if parsed.path == "/api/search/config":
+        return _handle_search_config_save(handler, body)
     if parsed.path == "/api/code/execute":
         return _handle_code_execute(handler, body)
 
