@@ -2,27 +2,32 @@
 # Build a standalone native binary for Intellect Web UI via Nuitka.
 #
 # Usage:
-#   ./build.sh                   # standalone build → server.dist/
-#   ./build.sh --onefile         # single-file build → server.bin
-#   ./build.sh --clean           # remove all build artifacts
-#   ./build.sh --onefile --clean # clean then onefile build
+#   ./build.sh                         # standalone build → server.dist/
+#   ./build.sh --onefile               # single-file build → server.bin
+#   ./build.sh --onefile --bundle-agent  # release build with intellect-agent[all]
+#   ./build.sh --clean                 # remove all build artifacts
 #
-# Prerequisites: Python 3.11+, pip install nuitka pyyaml cryptography
+# Environment:
+#   INTELLECT_AGENT_REPO   Path to intellect-agent checkout (default: ../intellect-agent)
+#   INTELLECT_WEBUI_OUTPUT Output directory for onefile builds
+#   HINDSIGHT_CLIENT_VERSION  Pin for hindsight-client (default: 0.6.1)
 set -euo pipefail
 
 MODE="standalone"
 CLEAN_FIRST=0
+BUNDLE_AGENT=0
+HINDSIGHT_CLIENT_VERSION="${HINDSIGHT_CLIENT_VERSION:-0.6.1}"
 
 for arg in "$@"; do
   case "$arg" in
-    --onefile)    MODE="onefile" ;;
-    --standalone) MODE="standalone" ;;
-    --clean)      CLEAN_FIRST=1 ;;
-    *)            echo "Unknown flag: $arg"; exit 1 ;;
+    --onefile)       MODE="onefile" ;;
+    --standalone)    MODE="standalone" ;;
+    --clean)         CLEAN_FIRST=1 ;;
+    --bundle-agent)  BUNDLE_AGENT=1 ;;
+    *)               echo "Unknown flag: $arg"; exit 1 ;;
   esac
 done
 
-# ── Platform detection ─────────────────────────────────────────────────
 OS=$(uname -s)
 ARCH=$(uname -m)
 
@@ -42,42 +47,21 @@ STATIC_DIR="${INTELLECT_WEBUI_STATIC_DIR:-webui}"
 OUTPUT_DIR="${INTELLECT_WEBUI_OUTPUT:-.}"
 TARGET="${PLATFORM}-${ARCH}"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+AGENT_REPO="${INTELLECT_AGENT_REPO:-${SCRIPT_DIR}/../intellect-agent}"
+BUILD_VENV="${INTELLECT_WEBUI_BUILD_VENV:-${TMPDIR:-/tmp}/intellect-webui-build-venv}"
 
 echo "=== Intellect WebUI binary build ==="
-echo "  platform : $TARGET"
-echo "  mode     : $MODE"
-echo "  python   : $(python3 --version 2>&1 || echo 'NOT FOUND')"
+echo "  platform     : $TARGET"
+echo "  mode         : $MODE"
+echo "  bundle-agent : $BUNDLE_AGENT"
 echo ""
 
-# ── Prerequisite checks ─────────────────────────────────────────────────
-if ! command -v python3 &>/dev/null; then
-  echo "ERROR: python3 not found"
-  exit 1
-fi
-
-if ! python3 -c "import nuitka" 2>/dev/null; then
-  echo "ERROR: nuitka not installed. Run: pip3 install nuitka"
-  exit 1
-fi
-
-echo "[ok] Nuitka $(python3 -m nuitka --version 2>&1 | head -1)"
-
-for pkg in yaml cryptography; do
-  if ! python3 -c "import $pkg" 2>/dev/null; then
-    echo "ERROR: $pkg not installed. Run: pip3 install -r requirements.txt"
-    exit 1
-  fi
-done
-echo "[ok] project dependencies present"
-echo ""
-
-# ── Clean ───────────────────────────────────────────────────────────────
 if [ "$CLEAN_FIRST" -eq 1 ]; then
   echo "[clean] removing previous build artifacts..."
-  rm -rf "$SCRIPT_DIR/server.build" "$SCRIPT_DIR/server.dist" "$SCRIPT_DIR/server.onefile-build" "$SCRIPT_DIR/server.bin"
+  rm -rf "$SCRIPT_DIR/server.build" "$SCRIPT_DIR/server.onefile-build" "$SCRIPT_DIR/server.bin" "$SCRIPT_DIR/server.dist"
+  rm -rf "$BUILD_VENV"
 fi
 
-# ── Build ────────────────────────────────────────────────────────────────
 MODE_FLAG="--standalone"
 OUTPUT_NAME="intellect-webui-${TARGET}"
 if [ "$MODE" = "onefile" ]; then
@@ -86,13 +70,54 @@ fi
 
 cd "$SCRIPT_DIR"
 
-python3 -m nuitka \
+if [ "$BUNDLE_AGENT" -eq 1 ]; then
+  if ! command -v uv >/dev/null 2>&1; then
+    echo "ERROR: uv required for --bundle-agent (install: https://docs.astral.sh/uv/)" >&2
+    exit 1
+  fi
+  if [ ! -f "${AGENT_REPO}/pyproject.toml" ]; then
+    echo "ERROR: intellect-agent not found at ${AGENT_REPO}" >&2
+    exit 1
+  fi
+  uv venv "$BUILD_VENV"
+  uv pip install --python "$BUILD_VENV/bin/python" --no-cache \
+    -r requirements.txt \
+    'nuitka==2.8.10' cython ordered-set pyyaml cryptography
+  uv pip install --python "$BUILD_VENV/bin/python" --no-cache \
+    "${AGENT_REPO}[all]" \
+    "hindsight-client==${HINDSIGHT_CLIENT_VERSION}"
+  "$BUILD_VENV/bin/python" -c "import agent; import yaml; import intellect_cli"
+  PYTHON="$BUILD_VENV/bin/python"
+else
+  if ! command -v python3 >/dev/null 2>&1; then
+    echo "ERROR: python3 not found" >&2
+    exit 1
+  fi
+  if ! python3 -c "import nuitka" 2>/dev/null; then
+    echo "ERROR: nuitka not installed. Run: pip3 install nuitka" >&2
+    exit 1
+  fi
+  for pkg in yaml cryptography; do
+    if ! python3 -c "import $pkg" 2>/dev/null; then
+      echo "ERROR: $pkg not installed. Run: pip3 install -r requirements.txt" >&2
+      exit 1
+    fi
+  done
+  PYTHON=python3
+fi
+
+NUITKA_EXTRA=()
+if [ "$BUNDLE_AGENT" -eq 1 ]; then
+  NUITKA_EXTRA+=(--include-package-data=agent)
+fi
+
+"$PYTHON" -m nuitka \
   $MODE_FLAG \
-  --include-data-dir=static=${STATIC_DIR} \
+  --include-data-dir=static="${STATIC_DIR}" \
   --assume-yes-for-downloads \
+  "${NUITKA_EXTRA[@]}" \
   server.py
 
-# ── Rename output ────────────────────────────────────────────────────────
 mkdir -p "$OUTPUT_DIR"
 if [ "$MODE" = "standalone" ]; then
   if [ -f "$SCRIPT_DIR/server.dist/server.bin" ]; then
