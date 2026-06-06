@@ -1213,6 +1213,24 @@ document.addEventListener('keydown',async e=>{
       if(bar){const cancel=bar.querySelector('.msg-edit-cancel');if(cancel)cancel.click();}
     }
   }
+  // P4-2: Arrow key navigation in session sidebar — Up/Down to move between
+  // sessions, Enter to select. Only active when the sidebar search input
+  // is focused (so normal page scrolling is unaffected).
+  if((e.key==='ArrowDown'||e.key==='ArrowUp')&&document.activeElement===$('sessionSearch')&&!e.ctrlKey&&!e.metaKey){
+    const items=document.querySelectorAll('.session-item:not([style*=\"display: none\"])');
+    if(!items.length) return;
+    let idx=Array.from(items).findIndex(el=>el.classList.contains('session-item-focused'));
+    if(idx===-1) idx=0;
+    else idx=e.key==='ArrowDown'?Math.min(idx+1,items.length-1):Math.max(idx-1,0);
+    items.forEach(el=>el.classList.remove('session-item-focused'));
+    items[idx].classList.add('session-item-focused');
+    items[idx].scrollIntoView({block:'nearest'});
+    e.preventDefault();
+  }
+  if(e.key==='Enter'&&document.activeElement===$('sessionSearch')){
+    const focused=document.querySelector('.session-item-focused');
+    if(focused){focused.click();e.preventDefault();}
+  }
 });
 $('msg').addEventListener('paste',e=>{
   const items=Array.from(e.clipboardData?.items||[]);
