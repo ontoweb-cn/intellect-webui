@@ -58,6 +58,11 @@ if [ "$NODE_VERSION" -lt 18 ]; then
     exit 2
 fi
 
+# Quartz v4.5+ requires Node >= 22; we use --ignore-engines so npm install
+# succeeds on Node 18/20. To pin a specific Quartz release, set the env var:
+#   QUARTZ_GIT_REF=v4.4.0  (last tag tested with Node 18)
+# ──────────────────────────────────────────────────────────────────────────
+
 # ── Quartz project directory ──────────────────────────────────────────────
 # Persistent clone of jackyzha0/quartz for node_modules caching.
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -90,9 +95,9 @@ _bootstrap_quartz_project() {
 
     cd "$dest"
     if [ -f package-lock.json ]; then
-        npm ci || npm install
+        npm ci --ignore-engines || npm install --ignore-engines
     else
-        npm install
+        npm install --ignore-engines
     fi
     npx quartz plugin install --from-config 2>/dev/null || true
     echo "── Quartz SSG ready at $dest ──"
