@@ -33,6 +33,30 @@ def test_wiki_catalog_route_registered(monkeypatch):
     assert routes.handle_get(MagicMock(), urlparse("/api/wiki/catalog")) is True
 
 
+def test_wiki_catalog_single_user_personal_matches_status(tmp_path, monkeypatch):
+    """Single-user My Wiki must not check wiki/global/ when legacy ~/wiki exists."""
+    import api.routes as routes
+
+    wiki_dir = tmp_path / "wiki"
+    wiki_dir.mkdir()
+    (wiki_dir / "index.md").write_text("# Home\n", encoding="utf-8")
+    (wiki_dir / "entities").mkdir()
+    (wiki_dir / "entities" / "note.md").write_text("# Note\n", encoding="utf-8")
+
+    monkeypatch.setenv("WIKI_PATH", str(wiki_dir))
+    monkeypatch.setattr(routes, "_llm_wiki_active_intellect_home", lambda: tmp_path)
+
+    with patch("api.members.resolve_member_id", return_value=None), \
+         patch("api.members._load_config", return_value={}), \
+         patch("agent.membership.is_members_enabled", return_value=False):
+        status = routes._build_llm_wiki_status()
+        payload = _capture_catalog()
+
+    assert status["status"] == "ready"
+    assert payload["personal"]["wiki"]["status"] == "ready"
+    assert payload["personal"]["badge"] != "missing"
+
+
 def test_wiki_catalog_single_user_personal(tmp_path, monkeypatch):
     import api.routes as routes
 

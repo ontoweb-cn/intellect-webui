@@ -3865,7 +3865,19 @@ def _build_wiki_global_catalog_entry(handler, actor: str | None, members_on: boo
 
 def _build_wiki_catalog_entry(scope: str, scope_id: str | None, label: str) -> dict:
     if scope == "global":
-        full_wiki = _build_llm_wiki_status(target_scope="global")
+        members_on = False
+        try:
+            from agent.membership import is_members_enabled
+
+            members_on = is_members_enabled(_llm_wiki_agent_config())
+        except Exception:
+            pass
+        # Single-user personal wiki is also labeled scope=global but lives at ~/wiki
+        # (or WIKI_PATH). Organization wiki/global/ is multi-user only.
+        if members_on:
+            full_wiki = _build_llm_wiki_status(target_scope="global")
+        else:
+            full_wiki = _build_llm_wiki_status()
     else:
         member_id, team_id, project_id = _scope_ids_for_wiki_status(scope, scope_id)
         full_wiki = _build_llm_wiki_status(
