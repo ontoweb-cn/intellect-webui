@@ -107,6 +107,44 @@ def test_wiki_init_refuses_existing(tmp_path, monkeypatch):
     assert captured["payload"]["error_code"] == "wiki_already_exists"
 
 
+def test_wiki_init_single_user_scope_global_legacy_path(tmp_path, monkeypatch):
+    """Wiki panel sends scope=global for personal wiki; single-user must not require admin."""
+    import api.routes as routes
+
+    wiki = tmp_path / "wiki"
+    monkeypatch.setenv("INTELLECT_HOME", str(tmp_path))
+    monkeypatch.setenv("WIKI_PATH", str(wiki))
+    monkeypatch.setattr(routes, "_llm_wiki_active_intellect_home", lambda: tmp_path)
+    captured = {}
+
+    def fake_j(handler, payload, status=200, extra_headers=None):
+        captured["status"] = status
+        captured["payload"] = payload
+        return True
+
+    monkeypatch.setattr(routes, "j", fake_j)
+    monkeypatch.setattr(
+        routes,
+        "_llm_wiki_tenant_context",
+        lambda _h, _p: (None, None, None),
+    )
+    monkeypatch.setattr(routes, "_queue_vault_build", lambda _h, _b, **kw: {"queued": False, "ok": True})
+
+    with patch("agent.membership.is_members_enabled", return_value=False), patch.object(
+        routes, "_vault_config", return_value={"build_trigger": "manual"}
+    ):
+        routes._handle_wiki_init(
+            SimpleNamespace(path="/api/wiki/init"),
+            {"scope": "global", "trigger_build": True},
+        )
+
+    assert captured["status"] == 200
+    assert captured["payload"]["ok"] is True
+    assert wiki.is_dir()
+    assert (wiki / "SCHEMA.md").is_file()
+    assert captured["payload"]["scope"] == "global"
+
+
 def test_api_wiki_init_route_registered():
     src = (REPO / "api" / "routes.py").read_text(encoding="utf-8")
     assert 'parsed.path == "/api/wiki/init"' in src

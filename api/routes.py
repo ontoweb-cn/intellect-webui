@@ -4469,7 +4469,18 @@ def _handle_wiki_init(handler, body) -> bool:
     trigger_build = bool((body or {}).get("trigger_build", True))
     req_scope = str((body or {}).get("scope") or "").strip().lower()
 
-    if req_scope == "global":
+    members_on = False
+    try:
+        from agent.membership import is_members_enabled
+
+        members_on = is_members_enabled(_llm_wiki_agent_config())
+    except Exception:
+        pass
+
+    # scope=global in the request body means Organization wiki (wiki/global/) only when
+    # multi-user mode is on. In single-user mode the catalog still labels personal wiki
+    # as scope "global" (legacy ~/wiki path) — do not require admin or use wiki/global/.
+    if req_scope == "global" and members_on:
         try:
             from agent.membership import Action
             from api.members import _member_authorize, _store

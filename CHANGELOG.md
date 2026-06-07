@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- **Wiki init in single-user mode** — Wiki panel sent `scope: global` for the personal legacy wiki (`~/wiki`), which incorrectly required admin and targeted `wiki/global/`. Init now uses the legacy path when `members.enabled` is false.
 - **Vault build exit code 3** — `quartz/build.sh` no longer runs `npm install quartz` (wrong npm package). It clones [jackyzha0/quartz](https://github.com/jackyzha0/quartz) into `~/.quartz/project` instead; supports `QUARTZ_GIT_URL` / `QUARTZ_GIT_REF` mirrors. Removes stale broken installs automatically.
 - **Vault concepts/pages 404** — Quartz pretty URLs omit `.html`; WebUI vault serving now resolves `path`, `path.html`, and `path/index.html`. Builds always apply scoped `baseUrl` (`QUARTZ_BASE_HOST` + `QUARTZ_BASE_PATH`) via updated `quartz.config.ts`.
 
