@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **Vault build exit code 3** — `quartz/build.sh` no longer runs `npm install quartz` (wrong npm package). It clones [jackyzha0/quartz](https://github.com/jackyzha0/quartz) into `~/.quartz/project` instead; supports `QUARTZ_GIT_URL` / `QUARTZ_GIT_REF` mirrors. Removes stale broken installs automatically.
+- **Vault concepts/pages 404** — Quartz pretty URLs omit `.html`; WebUI vault serving now resolves `path`, `path.html`, and `path/index.html`. Builds always apply scoped `baseUrl` (`QUARTZ_BASE_HOST` + `QUARTZ_BASE_PATH`) via updated `quartz.config.ts`.
+
 ### Added (P1-P6 — June 2026)
 
 - **LLM Wiki scoped paths + Global contributions** — Runtime `WIKI_*` env injection on agent runs (`inject_wiki_runtime_env`); multi-tenant paths via `wiki/global/` + member/team/project; Global wiki read-only for members with admin merge queue (`POST/GET /api/wiki/contributions`, `wiki_merge` staging). Wiki panel shows Organization (Global) scope and pending review count. Requires matching **intellect-agent** sibling changes (SKILL v2.2, schema v25 `wiki_contributions`).

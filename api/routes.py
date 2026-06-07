@@ -4105,6 +4105,12 @@ def _queue_vault_build(handler, body, *, wiki_path: Path | None = None) -> dict:
     if vault_output is None:
         vault_output = Path(__file__).parent.parent / "static" / "vault"
 
+    build_host = "127.0.0.1:9119"
+    try:
+        build_host = (handler.headers.get("Host") or build_host).strip()
+    except Exception:
+        pass
+
     job_id = f"build_{uuid.uuid4().hex[:12]}"
     job = {
         "job_id": job_id,
@@ -4146,9 +4152,11 @@ def _queue_vault_build(handler, body, *, wiki_path: Path | None = None) -> dict:
                 base_path = f"/vault/m/{scope_id}"
 
             timeout = int(vcfg.get("build_timeout_seconds", 300))
+            build_env = os.environ.copy()
+            build_env["QUARTZ_BASE_HOST"] = build_host
             result = subprocess.run(
                 ["bash", str(script), str(resolved_wiki), str(vault_output), title, base_path],
-                capture_output=True, text=True, timeout=timeout,
+                capture_output=True, text=True, timeout=timeout, env=build_env,
             )
             if result.returncode == 0:
                 job["status"] = "done"
@@ -4224,6 +4232,29 @@ def _handle_vault_build_status(handler, parsed) -> bool:
 
 
 # ── Vault serving ─────────────────────────────────────────────────────────
+
+def _vault_resolve_static_file(vault_dir: Path, file_path: str) -> Path | None:
+    """Resolve a Quartz pretty URL to an on-disk file (adds .html / index.html)."""
+    root = vault_dir.resolve()
+    rel = (file_path or "").strip("/")
+    candidates: list[Path] = []
+    if rel:
+        candidates.append(root / rel)
+        if not rel.endswith(".html"):
+            candidates.append(root / f"{rel}.html")
+        candidates.append(root / rel / "index.html")
+    else:
+        candidates.append(root / "index.html")
+    for candidate in candidates:
+        try:
+            resolved = candidate.resolve()
+            resolved.relative_to(root)
+        except ValueError:
+            continue
+        if resolved.is_file():
+            return resolved
+    return None
+
 
 def _handle_vault_serve(handler, parsed) -> bool:
     """Serve Quartz vault static files with tenant-aware routing.
@@ -4332,23 +4363,13 @@ def _handle_vault_serve(handler, parsed) -> bool:
         except Exception:
             pass
 
-    # Default to index.html for directory requests
-    if not file_path:
-        file_path = "index.html"
-
-    # Resolve and serve the file
-    target = (vault_dir / file_path).resolve()
-    try:
-        # Path traversal guard
-        target.relative_to(vault_dir.resolve())
-    except ValueError:
-        return j(handler, {"error": "Forbidden"}, status=403)
-
-    if not target.exists() or not target.is_file():
+    # Resolve Quartz pretty URLs (concepts/foo → concepts/foo.html)
+    target = _vault_resolve_static_file(vault_dir, file_path)
+    if target is None:
         # 404 fallback: serve vault's 404.html if available
         fallback = vault_dir / "404.html"
         if fallback.exists() and fallback.is_file():
-            target = fallback
+            target = fallback.resolve()
         else:
             return j(handler, {"error": "Not found"}, status=404)
 

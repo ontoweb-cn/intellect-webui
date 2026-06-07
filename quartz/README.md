@@ -7,7 +7,14 @@ Builds static [Quartz](https://quartz.jzhao.xyz/) sites from Intellect LLM Wiki 
 - **Node.js >= 18**
 - **npm** (for first-time Quartz installation)
 
-Quartz v5 is installed automatically into `~/.quartz/project/` on first build.
+On first build, the script **clones** [jackyzha0/quartz](https://github.com/jackyzha0/quartz) into `~/.quartz/project/` and runs `npm install`. Do **not** `npm install quartz` — the npm package named `quartz` is an unrelated Transmission daemon client and will cause **exit code 3**.
+
+Override clone source when GitHub is unreachable:
+
+```bash
+export QUARTZ_GIT_URL=https://your-mirror/jackyzha0/quartz.git
+export QUARTZ_GIT_REF=v4
+```
 
 ## Usage
 
@@ -41,7 +48,17 @@ Quartz v5 is installed automatically into `~/.quartz/project/` on first build.
 - `quartz.config.ts` — Quartz site configuration template (title, theme, plugins)
 - `quartz.layout.ts` — (Optional) Custom layout overrides
 
-The build script injects `QUARTZ_SITE_TITLE` and `QUARTZ_BASE_PATH` environment variables, which override the defaults in `quartz.config.ts`.
+The build script injects:
+
+| Variable | Purpose |
+|----------|---------|
+| `QUARTZ_SITE_TITLE` | Page title / site name |
+| `QUARTZ_BASE_PATH` | URL path prefix (e.g. `/vault/m/alice`) |
+| `QUARTZ_BASE_HOST` | Host header for Quartz `baseUrl` (e.g. `127.0.0.1:9119`) |
+
+WebUI passes `QUARTZ_BASE_HOST` from the incoming request `Host` header so SPA links resolve under `/vault/m/...` instead of the site root.
+
+Quartz emits **pretty URLs** without `.html` (e.g. `/concepts/agent-skills`). Intellect WebUI's vault static handler maps those to `concepts/agent-skills.html` on disk — no extra build flags required.
 
 ## Caching
 

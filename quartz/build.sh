@@ -12,8 +12,9 @@
 #   base_path         — URL base path prefix (default: "/vault")
 #
 # Prerequisites:
-#   - Node.js >= 18
-#   - npm (for installing Quartz dependencies on first run)
+#   - Node.js >= 18 (Quartz v4+ recommends >= 22)
+#   - git, npm
+#   - Network access to clone https://github.com/jackyzha0/quartz (override via QUARTZ_GIT_URL)
 #
 # Exit codes:
 #   0 — Build succeeded
@@ -58,47 +59,61 @@ if [ "$NODE_VERSION" -lt 18 ]; then
 fi
 
 # ── Quartz project directory ──────────────────────────────────────────────
-# Persistent directory for node_modules caching and incremental builds.
+# Persistent clone of jackyzha0/quartz for node_modules caching.
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 QUARTZ_HOME="${QUARTZ_HOME:-$HOME/.quartz}"
 QUARTZ_PROJECT="$QUARTZ_HOME/project"
+QUARTZ_GIT_URL="${QUARTZ_GIT_URL:-https://github.com/jackyzha0/quartz.git}"
+QUARTZ_GIT_REF="${QUARTZ_GIT_REF:-v4}"
 
-# First-time setup: create Quartz project skeleton if it doesn't exist
-if [ ! -f "$QUARTZ_PROJECT/package.json" ]; then
-    echo "── Setting up Quartz project at $QUARTZ_PROJECT ──"
-    mkdir -p "$QUARTZ_PROJECT"
-    cd "$QUARTZ_PROJECT"
-
-    # Create minimal package.json
-    cat > package.json << 'PJSON'
-{
-  "name": "intellect-quartz-vault",
-  "version": "1.0.0",
-  "private": true,
-  "description": "Quartz static site builder for Intellect LLM Wiki vaults",
-  "scripts": {
-    "build": "quartz build"
-  }
+_is_quartz_ssg_project() {
+    [ -f "$1/quartz/bootstrap-cli.mjs" ]
 }
-PJSON
 
-    # Install Quartz
-    if ! npm install quartz@latest --save 2>/dev/null; then
-        echo "Error: failed to install Quartz. Check network and npm configuration."
+_bootstrap_quartz_project() {
+    local dest="$1"
+    if ! command -v git &>/dev/null; then
+        echo "Error: git is required to clone Quartz (jackyzha0/quartz)"
         exit 2
     fi
-    echo "── Quartz installed ──"
+
+    echo "── Cloning Quartz SSG from $QUARTZ_GIT_URL (ref: $QUARTZ_GIT_REF) ──"
+    rm -rf "$dest"
+    if ! git clone --depth 1 --branch "$QUARTZ_GIT_REF" "$QUARTZ_GIT_URL" "$dest" 2>/dev/null; then
+        echo "── Ref $QUARTZ_GIT_REF unavailable; cloning default branch ──"
+        if ! git clone --depth 1 "$QUARTZ_GIT_URL" "$dest"; then
+            echo "Error: failed to clone Quartz from $QUARTZ_GIT_URL"
+            echo "Hint: the npm package 'quartz' is NOT the SSG — set QUARTZ_GIT_URL to a reachable mirror."
+            exit 2
+        fi
+    fi
+
+    cd "$dest"
+    if [ -f package-lock.json ]; then
+        npm ci || npm install
+    else
+        npm install
+    fi
+    npx quartz plugin install --from-config 2>/dev/null || true
+    echo "── Quartz SSG ready at $dest ──"
+}
+
+if ! _is_quartz_ssg_project "$QUARTZ_PROJECT"; then
+    if [ -d "$QUARTZ_PROJECT" ]; then
+        echo "── Removing invalid Quartz install at $QUARTZ_PROJECT ──"
+        echo "   (npm install quartz installs the wrong package — must clone jackyzha0/quartz)"
+        rm -rf "$QUARTZ_PROJECT"
+    fi
+    _bootstrap_quartz_project "$QUARTZ_PROJECT"
 fi
 
 # ── Prepare build workspace ───────────────────────────────────────────────
 # Copy config templates from script dir, symlink wiki content
 cd "$QUARTZ_PROJECT"
 
-# Copy quartz.config.ts template if not present or if template is newer
-if [ ! -f quartz.config.ts ] || [ "$SCRIPT_DIR/quartz.config.ts" -nt quartz.config.ts ]; then
-    if [ -f "$SCRIPT_DIR/quartz.config.ts" ]; then
-        cp "$SCRIPT_DIR/quartz.config.ts" quartz.config.ts
-    fi
+# Always apply Intellect vault config (title, baseUrl, wiki ignorePatterns)
+if [ -f "$SCRIPT_DIR/quartz.config.ts" ]; then
+    cp "$SCRIPT_DIR/quartz.config.ts" quartz.config.ts
 fi
 
 # Copy quartz.layout.ts template
@@ -106,9 +121,10 @@ if [ -f "$SCRIPT_DIR/quartz.layout.ts" ] && [ ! -f quartz.layout.ts ]; then
     cp "$SCRIPT_DIR/quartz.layout.ts" quartz.layout.ts
 fi
 
-# Override site title and base path for this build
+# Override site title, host, and base path for this build
 export QUARTZ_SITE_TITLE="$SITE_TITLE"
 export QUARTZ_BASE_PATH="$BASE_PATH"
+export QUARTZ_BASE_HOST="${QUARTZ_BASE_HOST:-127.0.0.1:9119}"
 
 # Replace content symlink with current wiki source
 rm -rf content
@@ -121,10 +137,10 @@ echo "  Output:  $VAULT_OUTPUT"
 echo "  Title:   $SITE_TITLE"
 echo "  Base:    $BASE_PATH"
 
-if npx quartz build --directory "$QUARTZ_PROJECT" --output "$VAULT_OUTPUT" 2>&1; then
+if (cd "$QUARTZ_PROJECT" && npx quartz build) 2>&1; then
     echo "── Build succeeded ──"
 else
-    echo "Error: Quartz build failed"
+    echo "Error: Quartz build failed (exit 3). Check Node >= 18, git clone, and wiki markdown."
     exit 3
 fi
 
