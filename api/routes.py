@@ -4191,7 +4191,14 @@ def _queue_vault_build(handler, body, *, wiki_path: Path | None = None) -> dict:
         with _VAULT_BUILD_LOCK:
             _VAULT_BUILD_LAST_RUN[job_key] = time.time()
         try:
-            script = Path(__file__).parent.parent / "quartz" / "build.sh"
+            quartz_dir = Path(__file__).parent.parent / "quartz"
+            if sys.platform == "win32":
+                script = quartz_dir / "build.ps1"
+                script_cmd = ["powershell", "-NoProfile", "-NonInteractive", "-File", str(script)]
+            else:
+                script = quartz_dir / "build.sh"
+                script_cmd = ["bash", str(script)]
+
             if not script.exists():
                 job["status"] = "failed"
                 job["error"] = f"Build script not found: {script}"
@@ -4208,8 +4215,9 @@ def _queue_vault_build(handler, body, *, wiki_path: Path | None = None) -> dict:
             timeout = int(vcfg.get("build_timeout_seconds", 300))
             build_env = os.environ.copy()
             build_env["QUARTZ_BASE_HOST"] = build_host
+            build_args = script_cmd + [str(resolved_wiki), str(vault_output), title, base_path]
             result = subprocess.run(
-                ["bash", str(script), str(resolved_wiki), str(vault_output), title, base_path],
+                build_args,
                 capture_output=True, text=True, timeout=timeout, env=build_env,
             )
             if result.returncode == 0:
