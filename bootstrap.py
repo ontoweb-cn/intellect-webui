@@ -92,10 +92,12 @@ def is_wsl() -> bool:
 
 def ensure_supported_platform() -> None:
     if platform.system() == "Windows" and not is_wsl():
-        raise RuntimeError(
-            "Native Windows is not supported for this bootstrap yet. "
-            "Please run it from Linux, macOS, or inside WSL2."
+        info(
+            "Native Windows support is experimental. "
+            "Some features (e.g. embedded terminal) may not work yet. "
+            "For the best experience, run under WSL2 or use start.ps1."
         )
+        # Continue — no longer a hard error; Windows users can proceed.
 
 
 def _agent_dir_from_intellect_cli() -> Path | None:
