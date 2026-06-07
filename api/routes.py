@@ -1285,6 +1285,13 @@ def _csrf_exempt_path(path: str) -> bool:
     }
 
 
+def _api_path_normalized(path: str) -> str:
+    """Normalize API paths for routing (strip trailing slash)."""
+    if not path or path == "/":
+        return path or "/"
+    return path.rstrip("/") or "/"
+
+
 _CSRF_FAILURE_ATTR = "_intellect_csrf_failure_reason"
 
 
@@ -3393,6 +3400,93 @@ def _llm_wiki_config_path() -> str | None:
     )
 
 
+def _llm_wiki_agent_config() -> dict:
+    try:
+        from api.config import get_config as _get_cfg
+        cfg = _get_cfg()
+        return cfg if isinstance(cfg, dict) else {}
+    except Exception:
+        return {}
+
+
+def _llm_wiki_env_override(member_id: str | None = None) -> str | None:
+    from intellect_cli.wiki_scaffold import env_wiki_path_for_scoping
+
+    scoped = env_wiki_path_for_scoping(
+        _llm_wiki_agent_config(), member_id=member_id
+    )
+    if scoped:
+        return scoped
+    return _llm_wiki_env_file_path(_llm_wiki_active_intellect_home())
+
+
+def _llm_wiki_tenant_context(handler, parsed) -> tuple[str | None, str | None, str | None]:
+    member_id = None
+    team_id = None
+    project_id = None
+    try:
+        from api.members import resolve_member_id, resolve_team_id, resolve_project_id
+        member_id = resolve_member_id(handler, parsed)
+        if member_id:
+            team_id = resolve_team_id(handler, parsed, member_id=member_id)
+            project_id = resolve_project_id(handler, parsed, member_id=member_id)
+    except Exception:
+        pass
+    qs = parse_qs(getattr(parsed, "query", "") or "")
+    if qs.get("member_id"):
+        member_id = qs["member_id"][0].strip() or None
+    if qs.get("team_id"):
+        team_id = qs["team_id"][0].strip() or None
+    if qs.get("project_id"):
+        project_id = qs["project_id"][0].strip() or None
+    return member_id, team_id, project_id
+
+
+def _llm_wiki_resolve_target(
+    member_id: str | None = None,
+    team_id: str | None = None,
+    project_id: str | None = None,
+    *,
+    target_scope: str | None = None,
+):
+    from intellect_cli.wiki_scaffold import resolve_wiki_target
+    return resolve_wiki_target(
+        intellect_home=_llm_wiki_active_intellect_home(),
+        member_id=member_id,
+        team_id=team_id,
+        project_id=project_id,
+        target_scope=target_scope,
+        env_wiki_path=_llm_wiki_env_override(member_id=member_id),
+        config=_llm_wiki_agent_config(),
+    )
+
+
+def _llm_wiki_safe_path_hint(wiki_path: Path, path_source: str) -> str:
+    from intellect_cli.wiki_scaffold import redact_path_hint
+    intellect_home = _llm_wiki_active_intellect_home()
+    try:
+        resolved = wiki_path.expanduser().resolve()
+        if resolved.is_relative_to(intellect_home.expanduser().resolve()):
+            return redact_path_hint(wiki_path)
+        if resolved.is_relative_to(Path.home().resolve()):
+            return redact_path_hint(wiki_path)
+    except Exception:
+        pass
+    if path_source == "WIKI_PATH":
+        return "WIKI_PATH (configured)"
+    return redact_path_hint(wiki_path)
+
+
+def _llm_wiki_wiki_settings() -> tuple[bool, bool]:
+    cfg = _llm_wiki_agent_config()
+    skills = cfg.get("skills") if isinstance(cfg.get("skills"), dict) else {}
+    config_section = skills.get("config") if isinstance(skills.get("config"), dict) else {}
+    wiki_cfg = config_section.get("wiki") if isinstance(config_section.get("wiki"), dict) else {}
+    has_config = bool(wiki_cfg) or bool(_llm_wiki_config_path()) or bool(_llm_wiki_env_override())
+    enabled = bool(wiki_cfg.get("enabled", True)) if wiki_cfg else has_config
+    return enabled, has_config
+
+
 # Cap WIKI walks to prevent self-DoS if WIKI_PATH points at /, /etc, /home, etc.
 # Real LLM wikis have under a few thousand files; 10k is generous and catches misconfig.
 _LLM_WIKI_MAX_FILES = 10000
@@ -3541,15 +3635,41 @@ def _build_llm_wiki_status(
     member_id: str | None = None,
     team_id: str | None = None,
     project_id: str | None = None,
+    *,
+    target_scope: str | None = None,
 ) -> dict:
     """Return private-safe LLM Wiki status metadata without reading page bodies."""
+    from intellect_cli.wiki_scaffold import is_forbidden_path
     try:
-        wiki_path, path_source, scope, scope_id, path_configured = _llm_wiki_resolve_scoped_path(
-            member_id=member_id, team_id=team_id, project_id=project_id
+        target = _llm_wiki_resolve_target(
+            member_id=member_id,
+            team_id=team_id,
+            project_id=project_id,
+            target_scope=target_scope,
         )
+        wiki_path = target.path
+        path_source = target.path_source
+        scope = target.scope
+        scope_id = target.scope_id
+        path_configured = path_source not in ("default",)
+        enabled, has_config = _llm_wiki_wiki_settings()
+        path_hint = _llm_wiki_safe_path_hint(wiki_path, path_source)
+        init_block_reason = None
+        init_available = False
+        if is_forbidden_path(wiki_path):
+            init_block_reason = "forbidden_path"
+        elif not wiki_path.exists():
+            init_available = True
+        elif not wiki_path.is_dir():
+            init_block_reason = "not_directory"
+        elif (wiki_path / "SCHEMA.md").exists() or (wiki_path / "index.md").exists():
+            init_block_reason = "wiki_already_exists"
+        else:
+            init_available = True
+
         base = {
             "available": False,
-            "enabled": False,
+            "enabled": enabled,
             "status": "missing",
             "entry_count": 0,
             "page_count": 0,
@@ -3560,14 +3680,19 @@ def _build_llm_wiki_status(
             "path_source": path_source,
             "scope": scope,
             "scope_id": scope_id,
-            "toggle_available": False,
-            "toggle_reason": "Intellect Agent exposes WIKI_PATH/wiki.path for location, but no stable on/off config flag is currently available.",
+            "target_path_hint": path_hint,
+            "init_available": init_available,
+            "init_block_reason": init_block_reason,
+            "has_config": has_config,
+            "toggle_available": has_config,
+            "toggle_reason": None if has_config else "No wiki config section found in config.yaml.",
             "docs_url": _LLM_WIKI_DOCS_URL,
         }
         if not wiki_path.exists():
             return base
         if not wiki_path.is_dir():
             base["status"] = "not_directory"
+            base["init_available"] = False
             return base
 
         page_files = _llm_wiki_page_files(wiki_path)
@@ -3583,12 +3708,13 @@ def _build_llm_wiki_status(
 
         base.update({
             "available": True,
-            "enabled": True,
             "status": "ready" if page_files else "empty",
             "entry_count": len(page_files),
             "page_count": len(page_files),
             "raw_source_count": _llm_wiki_count_files(wiki_path / "raw"),
             "last_updated": _llm_wiki_safe_iso(latest),
+            "init_available": False,
+            "init_block_reason": "wiki_already_exists" if init_block_reason == "wiki_already_exists" else None,
         })
         return base
     except Exception as exc:
@@ -3608,45 +3734,251 @@ def _build_llm_wiki_status(
             "docs_url": _LLM_WIKI_DOCS_URL,
             "scope": "unknown",
             "scope_id": None,
+            "target_path_hint": None,
+            "init_available": False,
+            "init_block_reason": "error",
+            "has_config": False,
             "error": type(exc).__name__,
         }
 
 
 def _handle_llm_wiki_status(handler, parsed) -> bool:
-    """Return LLM Wiki status with tenant-scoped path resolution.
-
-    Resolves member_id, team_id, project_id from the request context
-    (cookies, headers, or query params) and passes them to the scoped
-    resolver so the status reflects the wiki belonging to the active tenant.
-    """
-    member_id = None
-    team_id = None
-    project_id = None
-
-    # Try to resolve tenant context from the request
-    try:
-        from api.members import resolve_member_id, resolve_team_id, resolve_project_id
-        member_id = resolve_member_id(handler, parsed)
-        if member_id:
-            team_id = resolve_team_id(handler, parsed, member_id=member_id)
-            project_id = resolve_project_id(handler, parsed, member_id=member_id)
-    except Exception:
-        pass
-
-    # Also accept explicit overrides via query params (for admin/debug use)
-    qs = parse_qs(parsed.query)
-    if qs.get("member_id"):
-        member_id = qs["member_id"][0].strip() or None
-    if qs.get("team_id"):
-        team_id = qs["team_id"][0].strip() or None
-    if qs.get("project_id"):
-        project_id = qs["project_id"][0].strip() or None
-
+    """Return LLM Wiki status with tenant-scoped path resolution."""
+    member_id, team_id, project_id = _llm_wiki_tenant_context(handler, parsed)
     j(handler, _build_llm_wiki_status(
         member_id=member_id,
         team_id=team_id,
         project_id=project_id,
     ))
+    return True
+
+
+def _vault_url_for_scope(scope: str, scope_id: str | None) -> str:
+    if scope == "project" and scope_id:
+        return f"/vault/p/{scope_id}/"
+    if scope == "team" and scope_id:
+        return f"/vault/t/{scope_id}/"
+    if scope == "member" and scope_id:
+        return f"/vault/m/{scope_id}/"
+    return "/vault/"
+
+
+def _vault_built_status(scope: str, scope_id: str | None) -> tuple[bool, str | None]:
+    """Return whether vault index.html exists and its mtime as ISO."""
+    vault_dir = _vault_dir_for_scope(scope, scope_id)
+    if vault_dir is None:
+        fallback = Path(__file__).parent.parent / "static" / "vault"
+        index = fallback / "index.html"
+        if index.is_file():
+            return True, _llm_wiki_safe_iso(index.stat().st_mtime)
+        return False, None
+    index = vault_dir / "index.html"
+    if index.is_file():
+        return True, _llm_wiki_safe_iso(index.stat().st_mtime)
+    return False, None
+
+
+def _latest_build_job(scope: str, scope_id: str | None) -> dict | None:
+    job_key = _vault_build_job_key(scope, scope_id)
+    with _VAULT_BUILD_LOCK:
+        recent = None
+        for job in _VAULT_BUILD_JOBS.values():
+            if not isinstance(job, dict) or job.get("job_key") != job_key:
+                continue
+            if recent is None or (job.get("started_at") or 0) > (recent.get("started_at") or 0):
+                recent = job
+    return recent
+
+
+def _estimate_build_progress(job: dict) -> int:
+    status = job.get("status")
+    if status == "queued":
+        return 15
+    if status == "done":
+        return 100
+    if status == "failed":
+        return 0
+    if status == "running":
+        started = job.get("started_at") or 0
+        if started:
+            elapsed = max(0.0, time.time() - float(started))
+            timeout = int(_vault_config().get("build_timeout_seconds", 300))
+            pct = 15 + int(min(elapsed / max(timeout, 1), 1.0) * 75)
+            return min(pct, 90)
+        return 15
+    return 0
+
+
+def _wiki_catalog_badge(wiki_status: str, vault_built: bool, build_status: str | None) -> str:
+    if build_status in ("queued", "running"):
+        return "building"
+    if wiki_status == "missing":
+        return "missing"
+    if wiki_status == "empty":
+        return "empty"
+    if vault_built:
+        return "ready"
+    if build_status == "failed":
+        return "failed"
+    return "no_vault"
+
+
+def _scope_ids_for_wiki_status(scope: str, scope_id: str | None) -> tuple[str | None, str | None, str | None]:
+    member_id = team_id = project_id = None
+    if scope == "member":
+        member_id = scope_id
+    elif scope == "team":
+        team_id = scope_id
+    elif scope == "project":
+        project_id = scope_id
+    return member_id, team_id, project_id
+
+
+def _build_wiki_global_catalog_entry(handler, actor: str | None, members_on: bool) -> dict:
+    from intellect_cli.wiki_scaffold import global_wiki_dir, wiki_write_mode
+
+    entry = _build_wiki_catalog_entry("global", None, "Global Wiki")
+    can_write = False
+    pending = 0
+    if actor and members_on:
+        try:
+            from agent.membership import Action
+            from api.members import _member_authorize, _store
+
+            store = _store()
+            try:
+                can_write = _member_authorize(store, actor, Action.ADMIN)
+                if can_write:
+                    pending = store.count_pending_wiki_contributions()
+            finally:
+                store.close()
+        except Exception:
+            pass
+    entry["can_read"] = True
+    entry["can_write"] = can_write
+    entry["write_mode"] = wiki_write_mode("global", "admin" if can_write else "member")
+    entry["pending_contributions"] = pending
+    entry["visible"] = bool(members_on)
+    entry["path_hint"] = str(global_wiki_dir(_llm_wiki_active_intellect_home()))
+    return entry
+
+
+def _build_wiki_catalog_entry(scope: str, scope_id: str | None, label: str) -> dict:
+    if scope == "global":
+        full_wiki = _build_llm_wiki_status(target_scope="global")
+    else:
+        member_id, team_id, project_id = _scope_ids_for_wiki_status(scope, scope_id)
+        full_wiki = _build_llm_wiki_status(
+            member_id=member_id, team_id=team_id, project_id=project_id
+        )
+    effective_scope = scope or full_wiki.get("scope") or "global"
+    effective_id = scope_id if scope_id is not None else full_wiki.get("scope_id")
+    wiki_summary = {
+        "status": full_wiki.get("status"),
+        "page_count": full_wiki.get("page_count", 0),
+        "init_available": bool(full_wiki.get("init_available")),
+        "target_path_hint": full_wiki.get("target_path_hint"),
+    }
+    built, last_built_at = _vault_built_status(effective_scope, effective_id)
+    recent = _latest_build_job(effective_scope, effective_id)
+    build_status = recent.get("status") if recent else None
+    build_block: dict = {
+        "status": build_status if recent else "idle",
+        "job_id": recent.get("job_id") if recent else None,
+    }
+    if recent and build_status in ("queued", "running", "failed"):
+        build_block["error"] = recent.get("error")
+    badge = _wiki_catalog_badge(
+        str(wiki_summary.get("status") or "missing"),
+        built,
+        build_status,
+    )
+    return {
+        "scope": effective_scope,
+        "scope_id": effective_id,
+        "label": label,
+        "slug": effective_id,
+        "badge": badge,
+        "wiki": wiki_summary,
+        "vault": {
+            "built": built,
+            "last_built_at": last_built_at,
+            "url": _vault_url_for_scope(effective_scope, effective_id),
+            "build": build_block,
+        },
+    }
+
+
+def _handle_wiki_catalog(handler, parsed) -> bool:
+    """Return wiki/vault catalog for the current member (sidebar data source)."""
+    from urllib.parse import parse_qs
+
+    from api.members import _load_config, _resolve_actor_display_name, _store, resolve_member_id
+
+    qs = parse_qs(parsed.query or "")
+    include_empty = qs.get("include_empty", ["1"])[0].strip() != "0"
+    actor = resolve_member_id(handler, parsed)
+    config = _load_config()
+    teams_list: list[dict] = []
+    projects_list: list[dict] = []
+    members_on = teams_on = projects_on = False
+    try:
+        from agent.membership import is_members_enabled, is_projects_enabled, is_teams_enabled
+
+        members_on = is_members_enabled(config)
+        teams_on = is_teams_enabled(config) if members_on else False
+        projects_on = is_projects_enabled(config) if members_on else False
+    except Exception:
+        pass
+
+    if actor and members_on:
+        personal = _build_wiki_catalog_entry(
+            "member", actor, _resolve_actor_display_name(actor)
+        )
+    else:
+        target = _llm_wiki_resolve_target()
+        personal = _build_wiki_catalog_entry(
+            target.scope, target.scope_id, "My Wiki"
+        )
+
+    if actor and teams_on:
+        store = _store()
+        try:
+            for row in store.list_teams_brief(actor):
+                tid = row.get("team_id") or row.get("id")
+                if not tid or not _vault_access_check(actor, "team", str(tid)):
+                    continue
+                entry = _build_wiki_catalog_entry(
+                    "team", str(tid), row.get("display_name") or str(tid)
+                )
+                if include_empty or entry.get("badge") != "missing":
+                    teams_list.append(entry)
+        finally:
+            store.close()
+
+    if actor and projects_on:
+        store = _store()
+        try:
+            for row in store.list_projects_brief(actor):
+                pid = row.get("project_id") or row.get("id")
+                if not pid or not _vault_access_check(actor, "project", str(pid)):
+                    continue
+                entry = _build_wiki_catalog_entry(
+                    "project", str(pid), row.get("display_name") or row.get("name") or str(pid)
+                )
+                if include_empty or entry.get("badge") != "missing":
+                    projects_list.append(entry)
+        finally:
+            store.close()
+
+    global_entry = _build_wiki_global_catalog_entry(handler, actor, members_on)
+    j(handler, {
+        "ok": True,
+        "personal": personal,
+        "teams": teams_list,
+        "projects": projects_list,
+        "global": global_entry,
+    })
     return True
 
 
@@ -3705,74 +4037,74 @@ def _vault_build_job_key(scope: str, scope_id: str | None) -> str:
     return f"{scope}:{scope_id or 'global'}"
 
 
-def _handle_vault_build(handler, body) -> bool:
-    """Trigger a Quartz vault build for the specified scope."""
+def _vault_resolve_wiki_path_for_build(
+    handler,
+    scope: str,
+    scope_id: str | None,
+    wiki_path: Path | None = None,
+) -> Path:
+    if wiki_path is not None:
+        return wiki_path
+    from urllib.parse import urlsplit
+    member_id, team_id, project_id = _llm_wiki_tenant_context(handler, urlsplit(handler.path))
+    if scope in ("project", "team", "member") and scope_id:
+        home = _llm_wiki_active_intellect_home()
+        dir_key = {"project": "projects", "team": "teams", "member": "members"}[scope]
+        return home / dir_key / scope_id / "wiki"
+    return _llm_wiki_resolve_target(
+        member_id=member_id, team_id=team_id, project_id=project_id
+    ).path
+
+
+def _queue_vault_build(handler, body, *, wiki_path: Path | None = None) -> dict:
+    """Queue a Quartz vault build. Returns a JSON-serializable payload."""
     scope = body.get("scope", "") if body else ""
     scope_id = body.get("scope_id") if body else None
 
-    # Auto-detect scope from request context if not specified
     if not scope:
-        try:
-            from api.members import resolve_member_id, resolve_team_id, resolve_project_id
-            from urllib.parse import urlsplit
-            parsed_url = urlsplit(handler.path)
-            member_id = resolve_member_id(handler, parsed_url)
-            if member_id:
-                project_id = resolve_project_id(handler, parsed_url, member_id=member_id)
-                if project_id:
-                    scope = "project"
-                    scope_id = project_id
-                else:
-                    team_id = resolve_team_id(handler, parsed_url, member_id=member_id)
-                    if team_id:
-                        scope = "team"
-                        scope_id = team_id
-                    else:
-                        scope = "member"
-                        scope_id = member_id
-        except Exception:
-            pass
+        from urllib.parse import urlsplit
+        member_id, team_id, project_id = _llm_wiki_tenant_context(handler, urlsplit(handler.path))
+        target = _llm_wiki_resolve_target(
+            member_id=member_id, team_id=team_id, project_id=project_id
+        )
+        scope = target.scope
+        scope_id = target.scope_id
 
     if not scope:
         scope = "global"
         scope_id = None
 
     job_key = _vault_build_job_key(scope, scope_id)
-
-    # Throttle check
     vcfg = _vault_config()
     throttle = int(vcfg.get("build_throttle_seconds", 600))
     with _VAULT_BUILD_LOCK:
         last = _VAULT_BUILD_LAST_RUN.get(job_key, 0)
         if time.time() - last < throttle:
             remaining = int(throttle - (time.time() - last))
-            return j(handler, {
+            return {
                 "ok": False,
+                "queued": False,
                 "error": f"Build throttled. Next build available in {remaining}s.",
                 "job_id": None,
                 "status": "throttled",
-            })
+            }
 
-    # Check if already building
     with _VAULT_BUILD_LOCK:
         for existing_job in _VAULT_BUILD_JOBS.values():
             if existing_job.get("job_key") == job_key and existing_job.get("status") == "running":
-                return j(handler, {
+                return {
                     "ok": False,
+                    "queued": False,
                     "error": "A build is already in progress for this vault.",
                     "job_id": existing_job.get("job_id"),
                     "status": "running",
-                })
+                }
 
-    # Resolve wiki path and vault output path
-    wiki_path, _source, _s, _sid, _cfg = _llm_wiki_resolve_scoped_path()
+    resolved_wiki = _vault_resolve_wiki_path_for_build(handler, scope, scope_id, wiki_path)
     vault_output = _vault_dir_for_scope(scope, scope_id)
-
     if vault_output is None:
-        # Global vault: serve from static/vault/
         vault_output = Path(__file__).parent.parent / "static" / "vault"
 
-    # Create build job
     job_id = f"build_{uuid.uuid4().hex[:12]}"
     job = {
         "job_id": job_id,
@@ -3780,7 +4112,7 @@ def _handle_vault_build(handler, body) -> bool:
         "status": "queued",
         "scope": scope,
         "scope_id": scope_id,
-        "wiki_path": str(wiki_path),
+        "wiki_path": str(resolved_wiki),
         "vault_output": str(vault_output),
         "started_at": None,
         "finished_at": None,
@@ -3789,7 +4121,6 @@ def _handle_vault_build(handler, body) -> bool:
     with _VAULT_BUILD_LOCK:
         _VAULT_BUILD_JOBS[job_id] = job
 
-    # Launch build in background thread
     def _run_build():
         job["status"] = "running"
         job["started_at"] = time.time()
@@ -3803,7 +4134,7 @@ def _handle_vault_build(handler, body) -> bool:
                 job["finished_at"] = time.time()
                 return
 
-            title = f"LLM Wiki"
+            title = "LLM Wiki"
             if scope_id:
                 title = f"{scope.title()} Wiki — {scope_id}"
             base_path = "/vault"
@@ -3816,7 +4147,7 @@ def _handle_vault_build(handler, body) -> bool:
 
             timeout = int(vcfg.get("build_timeout_seconds", 300))
             result = subprocess.run(
-                ["bash", str(script), str(wiki_path), str(vault_output), title, base_path],
+                ["bash", str(script), str(resolved_wiki), str(vault_output), title, base_path],
                 capture_output=True, text=True, timeout=timeout,
             )
             if result.returncode == 0:
@@ -3835,7 +4166,12 @@ def _handle_vault_build(handler, body) -> bool:
     t = threading.Thread(target=_run_build, daemon=True)
     t.start()
 
-    return j(handler, {"ok": True, "job_id": job_id, "status": "queued"})
+    return {"ok": True, "queued": True, "job_id": job_id, "status": "queued"}
+
+
+def _handle_vault_build(handler, body) -> bool:
+    """Trigger a Quartz vault build for the specified scope."""
+    return j(handler, _queue_vault_build(handler, body))
 
 
 def _handle_vault_build_status(handler, parsed) -> bool:
@@ -3865,21 +4201,26 @@ def _handle_vault_build_status(handler, parsed) -> bool:
     job_key = _vault_build_job_key(scope, scope_id)
     with _VAULT_BUILD_LOCK:
         last_ts = _VAULT_BUILD_LAST_RUN.get(job_key, 0)
-        recent = None
-        for j in _VAULT_BUILD_JOBS.values():
-            if not isinstance(j, dict):
-                continue
-            if j.get("job_key") == job_key:
-                if recent is None or j.get("started_at", 0) > recent.get("started_at", 0):
-                    recent = j
-    return j(handler, {
-        "last_built_at": _llm_wiki_safe_iso(last_ts) if last_ts else None,
-        "current_job": {
+    recent = _latest_build_job(scope, scope_id)
+    vault_built, vault_mtime = _vault_built_status(scope, scope_id)
+    last_built_at = _llm_wiki_safe_iso(last_ts) if last_ts else vault_mtime
+    payload: dict = {
+        "last_built_at": last_built_at,
+        "vault_built": vault_built,
+        "current_job": None,
+    }
+    if recent:
+        status = recent.get("status")
+        payload["current_job"] = {
             "job_id": recent.get("job_id"),
-            "status": recent.get("status"),
+            "status": status,
             "started_at": _llm_wiki_safe_iso(recent.get("started_at")),
-        } if recent else None,
-    })
+            "finished_at": _llm_wiki_safe_iso(recent.get("finished_at")),
+            "error": recent.get("error"),
+            "progress_phase": "quartz_build" if status == "running" else None,
+            "progress_pct": _estimate_build_progress(recent),
+        }
+    return j(handler, payload)
 
 
 # ── Vault serving ─────────────────────────────────────────────────────────
@@ -4095,6 +4436,210 @@ def _handle_wiki_toggle(handler, body) -> bool:
         return j(handler, {"enabled": enabled, "ok": True})
     except Exception as exc:
         return j(handler, {"enabled": enabled, "ok": False, "error": str(exc)}, status=500)
+
+
+def _handle_wiki_init(handler, body) -> bool:
+    """Initialize the scoped LLM Wiki directory scaffold."""
+    from intellect_cli.wiki_scaffold import init_wiki, resolve_wiki_target
+    from urllib.parse import urlsplit
+
+    member_id, team_id, project_id = _llm_wiki_tenant_context(handler, urlsplit(handler.path))
+    domain = str((body or {}).get("domain") or "General knowledge").strip() or "General knowledge"
+    trigger_build = bool((body or {}).get("trigger_build", True))
+    req_scope = str((body or {}).get("scope") or "").strip().lower()
+
+    if req_scope == "global":
+        try:
+            from agent.membership import Action
+            from api.members import _member_authorize, _store
+
+            store = _store()
+            try:
+                if not member_id or not _member_authorize(store, member_id, Action.ADMIN):
+                    return j(handler, {"ok": False, "error": "admin required for global wiki init"}, status=403)
+            finally:
+                store.close()
+        except Exception:
+            return j(handler, {"ok": False, "error": "admin required"}, status=403)
+        target = resolve_wiki_target(
+            intellect_home=_llm_wiki_active_intellect_home(),
+            target_scope="global",
+            config=_llm_wiki_agent_config(),
+        )
+    else:
+        target = _llm_wiki_resolve_target(
+            member_id=member_id, team_id=team_id, project_id=project_id
+        )
+    result = init_wiki(target.path, domain=domain)
+    if not result.ok:
+        status = 403 if result.error_code == "forbidden_path" else 400
+        return j(handler, {
+            "ok": False,
+            "error": result.error,
+            "error_code": result.error_code,
+        }, status=status)
+
+    build_payload: dict = {"queued": False}
+    vcfg = _vault_config()
+    if trigger_build and vcfg.get("build_trigger") != "manual":
+        build_body = {"scope": target.scope, "scope_id": target.scope_id}
+        build_resp = _queue_vault_build(handler, build_body, wiki_path=target.path)
+        if isinstance(build_resp, dict):
+            build_payload = build_resp
+    elif trigger_build:
+        build_payload = {"queued": False, "build_skipped_reason": "manual_build_trigger"}
+
+    return j(handler, {
+        "ok": True,
+        "status": "empty",
+        "scope": target.scope,
+        "scope_id": target.scope_id,
+        "path_hint": _llm_wiki_safe_path_hint(target.path, target.path_source),
+        "files_created": result.files_created,
+        "build": build_payload,
+    })
+
+
+def _handle_wiki_contributions_get(handler, parsed) -> bool:
+    parts = [p for p in parsed.path.split("/") if p]
+    if len(parts) < 4:
+        return j(handler, {"error": "not found"}, status=404)
+    contrib_id = parts[3]
+    from api.wiki_contributions_handlers import (
+        handle_wiki_contribution_diff,
+        handle_wiki_contribution_get,
+    )
+    if len(parts) == 5 and parts[4] == "diff":
+        return handle_wiki_contribution_diff(handler, parsed, contrib_id)
+    if len(parts) == 4:
+        return handle_wiki_contribution_get(handler, parsed, contrib_id)
+    return j(handler, {"error": "not found"}, status=404)
+
+
+def _handle_wiki_contributions_post(handler, parsed, body) -> bool:
+    parts = [p for p in parsed.path.split("/") if p]
+    if len(parts) < 4:
+        return j(handler, {"error": "not found"}, status=404)
+    contrib_id = parts[3]
+    from api.wiki_contributions_handlers import (
+        handle_wiki_contribution_review,
+        handle_wiki_contribution_withdraw,
+    )
+    if len(parts) == 5 and parts[4] == "review":
+        return handle_wiki_contribution_review(handler, parsed, contrib_id, body)
+    if len(parts) == 5 and parts[4] == "withdraw":
+        return handle_wiki_contribution_withdraw(handler, parsed, contrib_id)
+    return j(handler, {"error": "not found"}, status=404)
+
+
+def _handle_vault_config_get(handler, parsed) -> bool:
+    """GET /api/vault/config — return merged vault configuration."""
+    from intellect_cli.vault_build import get_scheduler_status
+
+    merged = _vault_config()
+    raw_keys: set[str] = set()
+    try:
+        from api.config import get_config as _get_cfg
+        agent_cfg = _get_cfg()
+        if isinstance(agent_cfg, dict):
+            vault_cfg = agent_cfg.get("vault")
+            if isinstance(vault_cfg, dict):
+                raw_keys = set(vault_cfg.keys())
+    except Exception:
+        pass
+    defaults_applied = [k for k in _VAULT_DEFAULTS if k not in raw_keys]
+    scheduler = get_scheduler_status(merged, _llm_wiki_active_intellect_home())
+    j(handler, {
+        **merged,
+        "defaults_applied": defaults_applied,
+        "scheduler": scheduler,
+        "ok": True,
+    })
+    return True
+
+
+def _handle_vault_config_save(handler, body) -> bool:
+    """POST/PATCH /api/vault/config — persist vault routing / build trigger settings."""
+    if not body:
+        j(handler, {"ok": False, "error": "Missing request body"}, status=400)
+        return True
+
+    allowed = {"routing", "build_trigger", "build_schedule"}
+    updates = {k: body[k] for k in allowed if k in body}
+    if not updates:
+        j(handler, {"ok": False, "error": "No supported vault fields in body"}, status=400)
+        return True
+
+    if "routing" in updates:
+        routing = str(updates["routing"]).strip().lower()
+        if routing not in ("context", "explicit"):
+            j(handler, {"ok": False, "error": "routing must be 'context' or 'explicit'"}, status=400)
+            return True
+        updates["routing"] = routing
+
+    if "build_trigger" in updates:
+        trigger = str(updates["build_trigger"]).strip().lower()
+        if trigger not in ("auto", "manual", "scheduled"):
+            j(handler, {"ok": False, "error": "build_trigger must be auto, manual, or scheduled"}, status=400)
+            return True
+        updates["build_trigger"] = trigger
+
+    if "build_schedule" in updates:
+        schedule = str(updates["build_schedule"]).strip()
+        try:
+            from intellect_cli.vault_build import validate_cron_schedule
+            validate_cron_schedule(schedule)
+        except ValueError as exc:
+            j(handler, {"ok": False, "error": str(exc)}, status=400)
+            return True
+        updates["build_schedule"] = schedule
+
+    if updates.get("build_trigger") == "scheduled" and "build_schedule" not in updates:
+        merged = _vault_config()
+        if not str(merged.get("build_schedule", "")).strip():
+            j(handler, {"ok": False, "error": "build_schedule required when build_trigger is scheduled"}, status=400)
+            return True
+
+    try:
+        from api.members import _load_config as _vcfg_load
+        from intellect_cli.config import save_config as _vcfg_save
+        from api.config import reload_config
+        cfg = _vcfg_load()
+        vault = cfg.get("vault") if isinstance(cfg.get("vault"), dict) else {}
+        vault.update(updates)
+        cfg["vault"] = vault
+        _vcfg_save(cfg)
+        reload_config()
+        from intellect_cli.vault_build import get_scheduler_status
+        j(handler, {
+            "ok": True,
+            **updates,
+            "scheduler": get_scheduler_status(_vault_config(), _llm_wiki_active_intellect_home()),
+        })
+    except Exception as exc:
+        j(handler, {"ok": False, "error": str(exc)}, status=500)
+    return True
+
+
+def _handle_vault_tick(handler, body) -> bool:
+    """POST /api/vault/tick — run one scheduled vault build tick."""
+    from intellect_cli.vault_build import run_scheduled_vault_tick
+
+    force = bool((body or {}).get("force", False))
+    result = run_scheduled_vault_tick(_vault_config(), intellect_home=_llm_wiki_active_intellect_home(), force=force)
+    return j(handler, {
+        "ok": result.ok,
+        "ran": result.ran,
+        "skipped_reason": result.skipped_reason,
+        "built": result.built,
+        "skipped": result.skipped,
+        "failed": result.failed,
+        "summary": result.summary,
+        "details": [
+            {"scope": d.scope, "scope_id": d.scope_id, "action": d.action, "reason": d.reason}
+            for d in result.details
+        ],
+    })
 
 
 def _handle_search(handler, parsed) -> bool:
@@ -5188,8 +5733,17 @@ def handle_get(handler, parsed) -> bool:
         return True
     if parsed.path == "/api/wiki/status":
         return _handle_llm_wiki_status(handler, parsed)
+    if parsed.path == "/api/wiki/catalog":
+        return _handle_wiki_catalog(handler, parsed)
+    if parsed.path == "/api/wiki/contributions":
+        from api.wiki_contributions_handlers import handle_wiki_contributions_list
+        return handle_wiki_contributions_list(handler, parsed)
+    if parsed.path.startswith("/api/wiki/contributions/"):
+        return _handle_wiki_contributions_get(handler, parsed)
     if parsed.path == "/api/wiki/build/status":
         return _handle_vault_build_status(handler, parsed)
+    if _api_path_normalized(parsed.path) == "/api/vault/config":
+        return _handle_vault_config_get(handler, parsed)
 
     # ── Vault static serving ──
     if parsed.path == "/vault" or parsed.path.startswith("/vault/"):
@@ -7334,8 +7888,19 @@ def handle_post(handler, parsed) -> bool:
     # ── Vault Build (POST) ──
     if parsed.path == "/api/wiki/build":
         return _handle_vault_build(handler, body)
+    if parsed.path == "/api/wiki/init":
+        return _handle_wiki_init(handler, body)
     if parsed.path == "/api/wiki/toggle":
         return _handle_wiki_toggle(handler, body)
+    if parsed.path == "/api/wiki/contributions":
+        from api.wiki_contributions_handlers import handle_wiki_contributions_create
+        return handle_wiki_contributions_create(handler, parsed, body)
+    if parsed.path.startswith("/api/wiki/contributions/"):
+        return _handle_wiki_contributions_post(handler, parsed, body)
+    if _api_path_normalized(parsed.path) == "/api/vault/config":
+        return _handle_vault_config_save(handler, body)
+    if parsed.path == "/api/vault/tick":
+        return _handle_vault_tick(handler, body)
     if parsed.path == "/api/canvas/save":
         return _handle_canvas_save(handler, body)
     if parsed.path == "/api/search/config":
@@ -8195,6 +8760,8 @@ def handle_patch(handler, parsed) -> bool:
         if result is False:
             return _kanban_unknown_endpoint(handler, parsed, "PATCH")
         return True
+    if _api_path_normalized(parsed.path) == "/api/vault/config":
+        return _handle_vault_config_save(handler, body)
     return False
 
 
@@ -8232,6 +8799,13 @@ def handle_delete(handler, parsed) -> bool:
         if result is False:
             return _kanban_unknown_endpoint(handler, parsed, "DELETE")
         return True
+
+    # ── MCP server management (DELETE) ──
+    if parsed.path.startswith("/api/mcp/servers/"):
+        from urllib.parse import unquote
+        name = unquote(parsed.path[len("/api/mcp/servers/"):])
+        if name:
+            return _handle_mcp_server_delete(handler, name)
 
     # ── OAuth provider management (DELETE) ──
     if parsed.path.startswith("/api/providers/oauth/"):

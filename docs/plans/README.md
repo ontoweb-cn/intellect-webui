@@ -1,6 +1,6 @@
 # intellect-webui 开发计划索引
 
-> 最后更新: 2026-06-05（**W4b / W5** ✅；团队/项目管理员 + 踢人 + 企业 OAuth E2E + teams/projects i18n ✅；§9 人工 QA 待签字）
+> 最后更新: 2026-06-07（**Insights 分层统计** 设计稿；Vault Phase 3 ✅；§9 人工 QA 待签字）
 
 ---
 
@@ -51,7 +51,11 @@
 | `webui-agent-gap-analysis.md` | intellect-webui ↔ agent 协议差异分析 | 🔄 存储/HA 已对齐；§9 真机 QA 待签字；i18n teams/projects ✅、全量 parity 待做 |
 | [oauth-device-code-msal-p3.md](../../intellect-agent/docs/plans/oauth-device-code-msal-p3.md) | P3 可选：设备码流统一、Azure MSAL 原生 | 📋 规划参考 |
 | `session-member-isolation-plan.md` | 多用户会话隔离加固（A–E + E.6；E.1 暂缓） | ✅ 已落地 |
-| `groovy-jingling-perlis.md` | Obsidian LLM WIKI 多租户隔离 & Quartz-Vault 分站生成 | 🔄 Phase 1 ✅ / Phase 2 ✅ / Phase 3 待实施 |
+| `groovy-jingling-perlis.md` | Obsidian LLM WIKI 多租户隔离 & Quartz-Vault 分站生成 | 🔄 Phase 1–2 ✅ / Phase 3 调度 ✅ / static 迁移待做 |
+| `insights-scoped-analytics.md` | Insights 按个人 / 团队·项目 / Profile / 来源（CLI·Gateway）分层统计 | 📋 设计稿 |
+| `wiki-vault-browser-panel.md` | Wiki Rail 入口 + 侧栏作用域目录 + 主区 Vault 浏览与构建进度 | ✅ P1 已实现 |
+| `llm-wiki-scoped-path.md` | 多租户路径隔离 + Global Wiki RBAC + Skill 更新；**✅ 已批准**，待联合 PR | ✅ 已批准 |
+| `llm-wiki-global-contribution.md` | 个人 wiki → Global **审核合并**（Contributions API + admin 收件箱 + `wiki_merge`） | 📋 设计稿 M1/P2 |
 
 ## 已完成的功能清单
 
@@ -135,6 +139,28 @@
 - [ ] 密码重置邮件/通知
 - [ ] OAuth 登录流错误提示 / provider 一致性
 
+### P1 — Insights 分层统计（详见 `insights-scoped-analytics.md`）
+
+> 现状：用量卡读全量 `_index.json`；Wiki 卡已租户感知；Skill 分析读全库 `state.db`。目标：与 `/api/sessions` 同款隔离 + 按来源拆分。
+
+- [ ] **P1a** — `GET /api/insights` 接入 `session_visibility` + profile 过滤；默认 `scope=personal`
+- [ ] **P1b** — Insights UI 作用域选择器 + i18n
+- [ ] **P2a** — `scope=team` / `project`（含 project 可见性补齐）
+- [ ] **P2b** — 按来源（WebUI / CLI / Gateway / Cron）分组与筛选
+- [ ] **P3a** — `scope=profile` 全量聚合（owner/admin + `session_isolation.*` 门控）
+- [ ] **P3b** — `sync_to_insights` 合并 state.db，避免双计数
+- [ ] **P3c** — `GET /api/analytics` 同 scope 过滤
+
+### P1 — Wiki / Vault 浏览面板（详见 `wiki-vault-browser-panel.md`）
+
+> Rail Wiki 图标；侧栏按个人/团队/项目分组（显示名称）；主区 iframe 展示 Vault；构建中分阶段进度 + 轮询。
+
+- [x] **P1a** — Rail + `panelWiki` / `mainWiki` 壳 + `GET /api/wiki/catalog`（personal）
+- [x] **P1b** — 团队/项目分组 + 显示名 + 权限过滤
+- [x] **P1c** — Vault iframe ready / no_vault 状态
+- [x] **P1d** — 构建触发 + 进度条 + 完成后自动加载
+- [ ] **P2** — Init wiki、Global 行、流式构建进度、移动端
+
 ### P2 — 性能 / 体验
 - [ ] `get_status()` 双 `_store()` 连接合并
 - [ ] `reload_config` 线程安全
@@ -142,10 +168,14 @@
 - [ ] i18n 全量 parity（成员审计等 ~53 key / locale）
 
 ### LLM WIKI & Quartz Vault（多租户隔离）
-- [x] **Phase 1** — WIKI 路径按 project → team → member → global 层级隔离
-- [x] **Phase 1** — `_llm_wiki_resolve_scoped_path()` 租户感知路径解析
+- [x] **Phase 1** — WIKI 路径按 project → team → member → global 层级隔离（`resolve_wiki_target`）
+- [x] **Phase 1** — WebUI `_llm_wiki_resolve_target()` 与 agent 解析对齐
 - [x] **Phase 1** — Insights 面板显示 WIKI 归属范围（scope + scope_id）
-- [x] **Phase 1** — llm-wiki SKILL.md 更新路径指令；runtime_context WIKI_PATH 注入
+- [x] **Phase 1** — llm-wiki SKILL.md 路径指令；`runtime_context.build_env_snapshot` 实现
+- [ ] **Phase 1b** — **P0 联合 PR**：`inject_wiki_runtime_env` + Docker forward `WIKI_*`（见 [`llm-wiki-scoped-path.md`](llm-wiki-scoped-path.md)）
+- [ ] **Phase 1b** — **Global Wiki**：`wiki/global/` 全员读、owner/admin 写 + `WIKI_WRITE_MODE`
+- [ ] **Phase 1b** — `wiki.scoping: auto` + doctor 警告 legacy `WIKI_PATH`
+- [ ] **Phase 2** — Skill 包更新（`skills_sync`）与 wiki 数据迁移（`intellect wiki migrate`）
 - [x] **Phase 2** — Quartz 构建工具链（`quartz/build.sh` + `quartz.config.ts`）
 - [x] **Phase 2** — Vault 服务端点：`/vault/` context 重定向 + `/vault/{p,t,m,g}/*` 显式路由
 - [x] **Phase 2** — `POST /api/wiki/build` 构建触发 API（节流 + 并发控制）
@@ -153,7 +183,7 @@
 - [x] **Phase 2** — Insights 面板 "Rebuild Vault" 按钮 + 构建状态显示
 - [x] **Phase 2** — `config.yaml` 新增 `vault` 配置段（routing / build_trigger / throttle 等）
 - [ ] **Phase 3** — 现有 `static/vault/` 迁移到 vaults/global/ + 文档更新
-- [ ] **Phase 3** — Quartz 定时构建调度器（`scheduled` 模式）
+- [x] **Phase 3** — Quartz 定时构建调度器（`scheduled` 模式）→ [`vault-scheduled-build-phase3.md`](vault-scheduled-build-phase3.md)
 
 ### 联合 PR 之后（非 P0 门禁）
 - [ ] **OAuth §9 人工 QA** — [oauth-qa-signoff.md](../../intellect-agent/docs/plans/oauth-qa-signoff.md)（自动化已覆盖子集）

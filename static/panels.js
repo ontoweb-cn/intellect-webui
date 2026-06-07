@@ -40,7 +40,7 @@ let _logsSeverityFilter = 'all';
 const APP_TITLEBAR_KEYS = {
   chat: 'tab_chat', tasks: 'tab_tasks', skills: 'tab_skills',
   memory: 'tab_memory', workspaces: 'tab_workspaces',
-  profiles: 'tab_profiles', members: 'tab_members', teams: 'tab_teams', projects: 'tab_projects', todos: 'tab_todos', insights: 'tab_insights', logs: 'tab_logs', settings: 'tab_settings',
+  profiles: 'tab_profiles', members: 'tab_members', teams: 'tab_teams', projects: 'tab_projects', todos: 'tab_todos', wiki: 'tab_wiki', insights: 'tab_insights', logs: 'tab_logs', settings: 'tab_settings',
 };
 
 /**
@@ -238,6 +238,9 @@ async function switchPanel(name, opts = {}) {
   if (prevPanel === 'kanban' && nextPanel !== 'kanban') {
     if (typeof _kanbanStopPolling === 'function') _kanbanStopPolling();
   }
+  if (prevPanel === 'wiki' && nextPanel !== 'wiki') {
+    if (typeof _wikiStopBuildPoll === 'function') _wikiStopBuildPoll();
+  }
   if (_currentPanel !== 'chat') _lastUsedPanel = _currentPanel;
   _currentPanel = nextPanel;
   // Update nav tabs (rail + mobile sidebar-nav share data-panel)
@@ -252,7 +255,7 @@ async function switchPanel(name, opts = {}) {
   // showing-<name> class on <main>; no class means chat (the default).
   const mainEl = document.querySelector('main.main');
   if (mainEl) {
-    ['settings','skills','memory','tasks','kanban','workspaces','profiles','members','teams','projects','insights','logs'].forEach(p => {
+    ['settings','skills','memory','tasks','kanban','workspaces','profiles','members','teams','projects','wiki','insights','logs'].forEach(p => {
       mainEl.classList.toggle('showing-' + p, nextPanel === p);
     });
   }
@@ -284,6 +287,7 @@ async function switchPanel(name, opts = {}) {
     }
   }
   if (nextPanel === 'todos') loadTodos();
+  if (nextPanel === 'wiki' && typeof loadWikiPanel === 'function') await loadWikiPanel();
   if (nextPanel === 'insights') await loadInsights();
   if (nextPanel === 'logs') await loadLogs();
   _syncLogsAutoRefresh();
@@ -3076,6 +3080,7 @@ async function loadInsights(animate) {
       api('/api/wiki/status').catch(err => ({status:'error', error: err.message || String(err)})),
       api('/api/wiki/build/status').catch(() => ({})),
       api('/api/analytics').catch(() => null),
+      _loadVaultConfig(),
     ]);
     await _loadSearchConfig();
     _renderInsights(data, box, wikiStatus, buildStatus, analytics);
@@ -3206,13 +3211,16 @@ function _renderLlmWikiStatus(d, buildStatus) {
   const toggleNote = status.toggle_available
     ? 'Toggle available from configured Intellect Agent setting.'
     : (status.toggle_reason || 'No stable LLM Wiki on/off config flag was detected, so this panel is read-only.');
+  const pathHint = status.target_path_hint || '';
+  const missingMsg = (typeof t === 'function' ? t('wiki_status_missing_at') : 'No LLM Wiki directory was found at {path}.')
+    .replace('{path}', pathHint || 'the configured path');
   const statusNote = isReady
     ? 'LLM Wiki is configured and page metadata is visible without exposing wiki content.'
     : isEmpty
       ? 'LLM Wiki exists but has no entity, concept, comparison, or query pages yet.'
       : isError
         ? `Unable to inspect LLM Wiki status${status.error ? ': ' + status.error : ''}.`
-        : 'No LLM Wiki directory was found. Set WIKI_PATH or skills.config.wiki.path to enable status visibility.';
+        : missingMsg;
 
   // Scope badge
   const scope = status.scope || 'global';
@@ -3250,6 +3258,19 @@ function _renderLlmWikiStatus(d, buildStatus) {
     buildBtn = '<button class="btn-tiny" onclick="triggerVaultBuild(\'' + esc(scope) + '\',\'' + esc(status.scope_id || '') + '\')" style="font-size:10px;padding:2px 8px"' + btnDisabled + '>\u{1F504} Rebuild Vault</button>';
   }
 
+  var initBtn = '';
+  if (status.init_available) {
+    initBtn = '<button type="button" class="sm-btn" style="font-size:11px" onclick="void initLlmWiki()">' + esc(typeof t === 'function' ? t('wiki_init_btn') : 'Initialize Wiki') + '</button>';
+  }
+
+  var routingHint = '';
+  if (_vaultConfig && _vaultConfig.routing) {
+    var modeLabel = _vaultConfig.routing === 'explicit'
+      ? (typeof t === 'function' ? t('vault_routing_explicit') : 'Explicit paths only')
+      : (typeof t === 'function' ? t('vault_routing_context') : 'Context-aware');
+    routingHint = '<span style="font-size:10px;color:var(--muted)">' + esc((typeof t === 'function' ? t('vault_routing_current') : 'Vault routing: {mode}').replace('{mode}', modeLabel)) + '</span>';
+  }
+
   return `
     <div class="insights-card wiki-status-card" id="llmWikiStatusCard">
       <div class="wiki-status-head">
@@ -3270,8 +3291,9 @@ function _renderLlmWikiStatus(d, buildStatus) {
         <div><span>Last writer</span><strong>${esc(status.last_writer || 'Not available')}</strong></div>
       </div>
       <div class="wiki-status-footer">
-        <span>${buildInfo}</span>
-        <span style="display:flex;align-items:center;gap:8px">
+        <span>${buildInfo}${routingHint ? ' · ' + routingHint : ''}</span>
+        <span style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          ${initBtn}
           ${buildBtn}
           ${status.has_config ? '<button type="button" class="sm-btn" style="font-size:11px" onclick="void _toggleLlmWiki(' + JSON.stringify(!status.enabled) + ')">' + (status.enabled ? 'Disable' : 'Enable') + '</button>' : ''}
           <a href="${esc(vaultHref)}" target="_blank" rel="noopener noreferrer" style="font-size:11px">Browse Vault →</a>
@@ -3280,6 +3302,132 @@ function _renderLlmWikiStatus(d, buildStatus) {
       </div>
     </div>`;
 }
+
+var _vaultConfig = null;
+
+async function _loadVaultConfig() {
+  try {
+    _vaultConfig = await api('/api/vault/config');
+  } catch (_) {
+    _vaultConfig = { routing: 'context' };
+  }
+}
+
+async function initLlmWiki() {
+  var pathHint = '';
+  try {
+    var st = await api('/api/wiki/status');
+    pathHint = (st && st.target_path_hint) || '';
+  } catch (_) {}
+  var confirmTpl = (typeof t === 'function' ? t('wiki_init_confirm_body') : 'Create wiki at {path}?');
+  if (!window.confirm(confirmTpl.replace('{path}', pathHint || 'this location'))) return;
+  var domain = '';
+  if (typeof window.prompt === 'function') {
+    var prompted = window.prompt((typeof t === 'function' ? t('wiki_init_domain_prompt') : 'Domain (optional):'), '');
+    if (prompted === null) return;
+    domain = String(prompted).trim();
+  }
+  try {
+    var body = { trigger_build: true };
+    if (domain) body.domain = domain;
+    var r = await api('/api/wiki/init', { method: 'POST', body: JSON.stringify(body) });
+    if (r && r.ok) {
+      if (typeof showToast === 'function') showToast(typeof t === 'function' ? t('wiki_init_success') : 'Wiki initialized.', 2500);
+      if (typeof loadInsights === 'function') setTimeout(function() { loadInsights(); }, 400);
+      if (typeof loadVaultWikiSettings === 'function') loadVaultWikiSettings();
+    } else {
+      if (typeof showToast === 'function') showToast((typeof t === 'function' ? t('wiki_init_failed') : 'Failed to initialize wiki.') + (r && r.error ? ': ' + r.error : ''), 'error');
+    }
+  } catch (e) {
+    if (typeof showToast === 'function') showToast((typeof t === 'function' ? t('wiki_init_failed') : 'Failed to initialize wiki.') + ': ' + (e.message || String(e)), 'error');
+  }
+}
+window.initLlmWiki = initLlmWiki;
+
+async function loadVaultWikiSettings() {
+  var card = $('vaultWikiSettingsCard');
+  if (!card) return;
+  try {
+    var cfg = await api('/api/vault/config');
+    _vaultConfig = cfg;
+    var wikiStatus = await api('/api/wiki/status').catch(function() { return {}; });
+    var routing = (cfg && cfg.routing) || 'context';
+    var trigger = (cfg && cfg.build_trigger) || 'auto';
+    var schedule = (cfg && cfg.build_schedule) || '0 * * * *';
+    var sched = (cfg && cfg.scheduler) || {};
+    var initBtn = (wikiStatus && wikiStatus.init_available)
+      ? '<button type="button" class="sm-btn" style="font-size:11px;margin-top:8px" onclick="void initLlmWiki()">' + esc(typeof t === 'function' ? t('wiki_init_btn') : 'Initialize Wiki') + '</button>'
+      : '';
+    var schedInfo = '';
+    if (trigger === 'scheduled') {
+      var lastTick = sched.last_tick_summary ? esc(sched.last_tick_summary) : '—';
+      var nextTick = sched.next_tick_estimate ? esc(new Date(sched.next_tick_estimate).toLocaleString()) : '—';
+      schedInfo = '<div style="font-size:11px;color:var(--muted);margin-top:8px;line-height:1.5">' +
+        esc(typeof t === 'function' ? t('vault_scheduler_last') : 'Last scheduled run') + ': ' + lastTick + '<br>' +
+        esc(typeof t === 'function' ? t('vault_scheduler_next') : 'Next estimated run') + ': ' + nextTick + '<br>' +
+        esc(typeof t === 'function' ? t('vault_scheduler_gateway_hint') : 'Scheduled builds require intellect gateway.') +
+        '</div>';
+    }
+    card.innerHTML =
+      '<div style="font-size:12px;font-weight:500;margin-bottom:6px">' + esc(typeof t === 'function' ? t('vault_routing_title') : 'Vault URL routing') + '</div>' +
+      '<label style="display:flex;gap:8px;align-items:flex-start;font-size:12px;margin-bottom:6px;cursor:pointer">' +
+        '<input type="radio" name="vaultRouting" value="context" ' + (routing === 'context' ? 'checked' : '') + ' onchange="void saveVaultConfig({routing:this.value})">' +
+        '<span><strong>' + esc(typeof t === 'function' ? t('vault_routing_context') : 'Context-aware') + '</strong><br><span style="color:var(--muted);font-size:11px">' + esc(typeof t === 'function' ? t('vault_routing_context_desc') : '') + '</span></span>' +
+      '</label>' +
+      '<label style="display:flex;gap:8px;align-items:flex-start;font-size:12px;margin-bottom:10px;cursor:pointer">' +
+        '<input type="radio" name="vaultRouting" value="explicit" ' + (routing === 'explicit' ? 'checked' : '') + ' onchange="void saveVaultConfig({routing:this.value})">' +
+        '<span><strong>' + esc(typeof t === 'function' ? t('vault_routing_explicit') : 'Explicit paths only') + '</strong><br><span style="color:var(--muted);font-size:11px">' + esc(typeof t === 'function' ? t('vault_routing_explicit_desc') : '') + '</span></span>' +
+      '</label>' +
+      '<div style="font-size:12px;font-weight:500;margin-bottom:6px">' + esc(typeof t === 'function' ? t('vault_build_trigger_title') : 'Build trigger') + '</div>' +
+      '<select id="vaultBuildTrigger" class="settings-select" style="width:100%;font-size:12px;margin-bottom:6px" onchange="void onVaultBuildTriggerChange()">' +
+        '<option value="auto"' + (trigger === 'auto' ? ' selected' : '') + '>' + esc(typeof t === 'function' ? t('vault_build_trigger_auto') : 'Auto (after sessions)') + '</option>' +
+        '<option value="manual"' + (trigger === 'manual' ? ' selected' : '') + '>' + esc(typeof t === 'function' ? t('vault_build_trigger_manual') : 'Manual only') + '</option>' +
+        '<option value="scheduled"' + (trigger === 'scheduled' ? ' selected' : '') + '>' + esc(typeof t === 'function' ? t('vault_build_trigger_scheduled') : 'Scheduled (cron)') + '</option>' +
+      '</select>' +
+      '<div id="vaultScheduleRow" style="display:' + (trigger === 'scheduled' ? 'block' : 'none') + ';margin-bottom:6px">' +
+        '<label style="font-size:11px;color:var(--muted)">' + esc(typeof t === 'function' ? t('vault_build_schedule_label') : 'Cron schedule') + '</label>' +
+        '<input type="text" id="vaultBuildSchedule" value="' + esc(schedule) + '" placeholder="0 * * * *" style="width:100%;font-size:12px;padding:4px 8px;margin-top:4px;border:1px solid var(--border-muted);border-radius:var(--radius-sm);background:var(--input-bg);color:var(--text)" onchange="void saveVaultConfig({build_schedule:this.value})">' +
+        '<div style="font-size:10px;color:var(--muted);margin-top:4px">' + esc(typeof t === 'function' ? t('vault_build_schedule_hint') : '5-field cron, e.g. 0 * * * * = hourly') + '</div>' +
+      '</div>' + schedInfo + initBtn;
+  } catch (e) {
+    card.innerHTML = '<div style="color:var(--error);font-size:12px">' + esc((typeof t === 'function' ? t('vault_routing_save_failed') : 'Failed to load vault settings.') + ': ' + (e.message || String(e))) + '</div>';
+  }
+}
+
+function onVaultBuildTriggerChange() {
+  var sel = document.getElementById('vaultBuildTrigger');
+  var row = document.getElementById('vaultScheduleRow');
+  if (!sel) return;
+  if (row) row.style.display = sel.value === 'scheduled' ? 'block' : 'none';
+  var body = { build_trigger: sel.value };
+  if (sel.value === 'scheduled') {
+    var inp = document.getElementById('vaultBuildSchedule');
+    if (inp && inp.value.trim()) body.build_schedule = inp.value.trim();
+  }
+  void saveVaultConfig(body);
+}
+
+async function saveVaultConfig(updates) {
+  try {
+    var r = await api('/api/vault/config', { method: 'POST', body: JSON.stringify(updates || {}) });
+    if (r && r.ok) {
+      _vaultConfig = Object.assign({}, _vaultConfig || {}, updates || {}, { scheduler: r.scheduler });
+      if (typeof showToast === 'function') showToast(typeof t === 'function' ? t('vault_config_saved') : 'Vault settings saved.', 2000);
+      if ((updates || {}).build_trigger) loadVaultWikiSettings();
+    } else {
+      if (typeof showToast === 'function') showToast((typeof t === 'function' ? t('vault_routing_save_failed') : 'Failed to save vault settings.') + (r && r.error ? ': ' + r.error : ''), 'error');
+    }
+  } catch (e) {
+    if (typeof showToast === 'function') showToast((typeof t === 'function' ? t('vault_routing_save_failed') : 'Failed to save vault settings.') + ': ' + (e.message || String(e)), 'error');
+  }
+}
+
+async function saveVaultRouting(routing) {
+  return saveVaultConfig({ routing: routing });
+}
+window.saveVaultRouting = saveVaultRouting;
+window.saveVaultConfig = saveVaultConfig;
+window.onVaultBuildTriggerChange = onVaultBuildTriggerChange;
 
 /**
  * Bucket daily token rows for chart display.
@@ -7713,7 +7861,38 @@ function toggleMcpServer(name, enabled){
     loadMcpServers();
   }).catch(()=>{showToast(t('mcp_toggle_failed'),'error');loadMcpServers();});
 }
+let _mcpServerListDelegationBound=false;
+function _bindMcpServerListActions(){
+  if(_mcpServerListDelegationBound) return;
+  const list=$('mcpServerList');
+  if(!list) return;
+  list.addEventListener('click',e=>{
+    const deleteBtn=e.target.closest('.mcp-delete-btn');
+    if(!deleteBtn) return;
+    const name=deleteBtn.getAttribute('data-mcp-name');
+    if(name) deleteMcpServer(name);
+  });
+  _mcpServerListDelegationBound=true;
+}
+async function deleteMcpServer(name){
+  const ok=await showConfirmDialog({
+    title:t('mcp_delete_confirm_title'),
+    message:t('mcp_delete_confirm_message',name),
+    confirmLabel:t('delete_title'),
+    danger:true,
+    focusCancel:true,
+  });
+  if(!ok) return;
+  api('/api/mcp/servers/'+encodeURIComponent(name),{method:'DELETE'}).then(r=>{
+    if(r&&r.ok){
+      showToast(t('mcp_deleted',name));
+      loadMcpServers();
+      loadMcpTools();
+    }else showToast(t('mcp_delete_failed'),'error');
+  }).catch(()=>showToast(t('mcp_delete_failed'),'error'));
+}
 function loadMcpServers(){
+  _bindMcpServerListActions();
   const list=$('mcpServerList');
   if(!list) return;
   list.innerHTML=`<div style="color:var(--muted);font-size:12px;padding:6px 0">${esc(t('loading'))}</div>`;
@@ -7741,6 +7920,9 @@ function loadMcpServers(){
       const toggleBtn=r.toggle_supported
         ?`<button type="button" class="mcp-toggle-btn ${isEnabled?'mcp-toggle-enabled':'mcp-toggle-disabled'}" title="${esc(t(isEnabled?'mcp_disable_server':'mcp_enable_server'))}" onclick="toggleMcpServer('${encodedName}',${!isEnabled})">${esc(t(isEnabled?'mcp_enabled_yes':'mcp_enabled_no'))}</button>`
         :`<span>${esc(t(isEnabled?'mcp_enabled_yes':'mcp_enabled_no'))}</span>`;
+      const deleteBtn=r.toggle_supported
+        ?`<button type="button" class="mcp-delete-btn" data-mcp-name="${esc(s.name)}" title="${esc(t('mcp_delete_confirm_title'))}">${esc(t('delete_title'))}</button>`
+        :'';
       return `<div class="mcp-server-row">
         <div class="mcp-server-row-head">
           <span class="mcp-server-name">${esc(s.name)}</span>
@@ -7748,7 +7930,7 @@ function loadMcpServers(){
           ${statusBadge}
         </div>
         <div class="mcp-server-detail">${esc(detail)}${secretInfo?' | '+esc(secretInfo):''}</div>
-        <div class="mcp-server-meta"><span class="mcp-tool-count">${esc(t('mcp_tool_count',toolCount))}</span>${toggleBtn}</div>
+        <div class="mcp-server-meta"><span class="mcp-tool-count">${esc(t('mcp_tool_count',toolCount))}</span>${toggleBtn}${deleteBtn}</div>
       </div>`;
     }).join('');
   }).catch(()=>{list.innerHTML=`<div class="mcp-error-state" style="color:#ef4444;font-size:12px;padding:6px 0">${esc(t('mcp_load_failed'))}</div>`});
@@ -8179,7 +8361,7 @@ function loadGatewayStatus(){
 const _origSwitchSettings=switchSettingsSection;
 switchSettingsSection=function(name){
   _origSwitchSettings(name);
-  if(name==='system'){loadMcpServers();loadMcpTools();loadGatewayStatus();loadMembersSetupCard();loadMemoryProviders();}
+  if(name==='system'){loadVaultWikiSettings();loadMcpServers();loadMcpTools();loadGatewayStatus();loadMembersSetupCard();loadMemoryProviders();}
 };
 
 var _membersBootstrapActive=false;

@@ -2886,12 +2886,13 @@ main.main > #mainTasks,
 main.main > #mainKanban,
 main.main > #mainWorkspaces,
 main.main > #mainProfiles,
+main.main > #mainWiki,
 main.main > #mainInsights,
 main.main > #mainLogs,
 main.main > #mainMembers,
 main.main > #mainTeams,
 main.main > #mainProjects{display:none;}
-main.main:not(.showing-settings):not(.showing-skills):not(.showing-memory):not(.showing-tasks):not(.showing-kanban):not(.showing-workspaces):not(.showing-profiles):not(.showing-insights):not(.showing-logs):not(.showing-members):not(.showing-teams):not(.showing-projects) > #mainChat{display:flex;}
+main.main:not(.showing-settings):not(.showing-skills):not(.showing-memory):not(.showing-tasks):not(.showing-kanban):not(.showing-workspaces):not(.showing-profiles):not(.showing-wiki):not(.showing-insights):not(.showing-logs):not(.showing-members):not(.showing-teams):not(.showing-projects) > #mainChat{display:flex;}
 main.main.showing-settings > #mainSettings{display:flex;overflow-y:auto;}
 main.main.showing-members > #mainMembers{display:flex;overflow-y:auto;}
 main.main.showing-teams > #mainTeams{display:flex;overflow-y:auto;}
@@ -2904,6 +2905,7 @@ main.main.showing-projects > #mainProjects{display:flex;overflow-y:auto;}
 #mainProjects .projects-pane.active{display:block;}
 main.main.showing-skills > #mainSkills{display:flex;}
 main.main.showing-memory > #mainMemory{display:flex;}
+main.main.showing-wiki > #mainWiki{display:flex;}
 main.main.showing-tasks > #mainTasks{display:flex;}
 main.main.showing-kanban > #mainKanban{display:flex;overflow-y:auto;}
 main.main.showing-workspaces > #mainWorkspaces{display:flex;}
@@ -2928,6 +2930,26 @@ main.main.showing-logs > #mainLogs{display:flex;}
 .side-menu-group-title{font-size:10px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.08em;padding:10px 10px 4px;flex-shrink:0;}
 .side-menu-item.active svg{color:var(--accent-text);}
 .side-menu-item svg{flex-shrink:0;width:16px;height:16px;opacity:.9;}
+.wiki-catalog-wrap{padding:0;}
+.wiki-catalog{display:flex;flex-direction:column;gap:2px;padding:8px;}
+.wiki-catalog-item{justify-content:space-between;align-items:flex-start;gap:8px;}
+.wiki-catalog-item-main{display:flex;flex-direction:column;min-width:0;flex:1;}
+.wiki-catalog-item-label{font-size:13px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.wiki-catalog-item-sub{font-size:10px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.wiki-catalog-badge{font-size:10px;font-weight:600;padding:2px 6px;border-radius:999px;flex-shrink:0;text-transform:uppercase;letter-spacing:.04em;}
+.wiki-catalog-badge--ready{background:color-mix(in srgb,var(--success) 18%,transparent);color:var(--success);}
+.wiki-catalog-badge--building{background:color-mix(in srgb,var(--accent) 18%,transparent);color:var(--accent-text);}
+.wiki-catalog-badge--missing,.wiki-catalog-badge--no_vault{background:color-mix(in srgb,var(--muted) 20%,transparent);color:var(--muted);}
+.wiki-catalog-badge--empty{background:color-mix(in srgb,var(--warning, #d97706) 18%,transparent);color:var(--warning, #d97706);}
+.wiki-catalog-badge--failed{background:color-mix(in srgb,var(--error) 18%,transparent);color:var(--error);}
+#mainWiki .wiki-viewer-body{flex:1;min-height:0;display:flex;flex-direction:column;}
+#mainWiki .wiki-viewer-state{flex:1;min-height:0;}
+#mainWiki .wiki-viewer-state[hidden]{display:none!important;}
+#mainWiki .wiki-vault-frame-wrap{flex:1;min-height:0;padding:0;}
+.wiki-vault-frame{width:100%;height:100%;min-height:320px;border:none;background:var(--bg);}
+.wiki-build-progress{height:6px;background:var(--border);border-radius:999px;overflow:hidden;margin-top:16px;max-width:360px;width:100%;}
+.wiki-build-progress-bar{height:100%;background:var(--accent);border-radius:999px;transition:width .4s ease;}
+.wiki-build-progress-note{font-size:11px;color:var(--muted);margin-top:8px;}
 
 /* Main canvas: centered, comfortable max-width */
 .settings-main{padding:24px;max-width:768px;width:100%;margin:0 auto;min-width:0;}
@@ -3042,7 +3064,7 @@ main.main.showing-logs > #mainLogs{display:flex;}
 .mcp-server-row-head{display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:wrap;}
 .mcp-server-name{font-weight:600;color:var(--text);}
 .mcp-server-detail{color:var(--muted);font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%;}
-.mcp-server-meta{display:flex;gap:10px;color:var(--muted);font-size:11px;}
+.mcp-server-meta{display:flex;align-items:center;flex-wrap:wrap;gap:6px;color:var(--muted);font-size:11px;}
 .mcp-transport-badge,.mcp-status-badge{font-size:9px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;padding:2px 6px;border-radius:999px;flex-shrink:0;}
 .mcp-stdio{background:rgba(99,102,241,.12);color:#818cf8;}
 .mcp-unknown{background:rgba(161,161,170,.12);color:#a1a1aa;}
@@ -3056,6 +3078,8 @@ main.main.showing-logs > #mainLogs{display:flex;}
 .mcp-toggle-btn:hover{opacity:.8;}
 .mcp-toggle-enabled{background:rgba(34,197,94,.15);color:#4ade80;border-color:rgba(34,197,94,.3);}
 .mcp-toggle-disabled{background:rgba(161,161,170,.12);color:#a1a1aa;border-color:rgba(161,161,170,.25);}
+.mcp-delete-btn{font-size:10px;font-weight:600;padding:2px 8px;border-radius:999px;border:1px solid rgba(239,68,68,.35);background:rgba(239,68,68,.12);color:#f87171;cursor:pointer;margin-left:6px;transition:opacity .15s;}
+.mcp-delete-btn:hover{opacity:.8;}
 .mcp-readonly-note,.mcp-restart-hint{margin-top:8px;color:var(--muted);font-size:11px;line-height:1.45;background:var(--code-bg);border:1px solid var(--border2);border-radius:6px;padding:8px 10px;}
 .mcp-tool-search{width:100%;margin:0 0 8px 0;padding:8px 10px;background:var(--code-bg);color:var(--text);border:1px solid var(--border2);border-radius:8px;font-size:12px;outline:none;}
 .mcp-tool-search:focus{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent-bg-soft);}

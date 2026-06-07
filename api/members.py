@@ -1211,14 +1211,33 @@ def apply_runtime_context_to_agent(agent, ctx=None) -> None:
         agent.runtime_context = ctx
 
 
-def push_member_runtime_env() -> dict[str, Optional[str]]:
-    """Apply INTELLECT_MEMBER_ID/TEAM/PROJECT for agent runs; returns prior env snapshot."""
-    ctx = get_bound_runtime_context()
-    old = {
+def _resolve_member_role(member_id: str | None) -> str | None:
+    if not member_id:
+        return None
+    store = _store()
+    try:
+        return _actor_role(store, member_id)
+    except Exception:
+        return None
+    finally:
+        store.close()
+
+
+def push_member_runtime_env(ctx=None) -> dict[str, Optional[str]]:
+    """Apply member/team/project + scoped WIKI_* env for agent runs; return prior snapshot."""
+    if ctx is None:
+        ctx = get_bound_runtime_context()
+    old: dict[str, Optional[str]] = {
         "INTELLECT_MEMBER_ID": os.environ.get("INTELLECT_MEMBER_ID"),
         "INTELLECT_TEAM": os.environ.get("INTELLECT_TEAM"),
         "INTELLECT_PROJECT": os.environ.get("INTELLECT_PROJECT"),
     }
+    try:
+        from agent.runtime_context import inject_wiki_runtime_env, snapshot_wiki_runtime_env
+
+        old.update(snapshot_wiki_runtime_env())
+    except Exception:
+        pass
     if not ctx or not ctx.member_id:
         return old
     os.environ["INTELLECT_MEMBER_ID"] = str(ctx.member_id)
@@ -1230,15 +1249,38 @@ def push_member_runtime_env() -> dict[str, Optional[str]]:
         os.environ["INTELLECT_PROJECT"] = str(ctx.project_id)
     else:
         os.environ.pop("INTELLECT_PROJECT", None)
+    try:
+        from agent.runtime_context import inject_wiki_runtime_env
+
+        config = _load_config()
+        role = _resolve_member_role(ctx.member_id)
+        inject_wiki_runtime_env(ctx, config, actor_role=role)
+    except Exception:
+        logger.debug("inject_wiki_runtime_env failed", exc_info=True)
     return old
 
 
 def pop_member_runtime_env(snapshot: dict[str, Optional[str]]) -> None:
-    for key, val in snapshot.items():
+    for key in ("INTELLECT_MEMBER_ID", "INTELLECT_TEAM", "INTELLECT_PROJECT"):
+        val = snapshot.get(key)
         if val is None:
             os.environ.pop(key, None)
         else:
             os.environ[key] = val
+    try:
+        from agent.runtime_context import restore_wiki_runtime_env
+
+        restore_wiki_runtime_env(snapshot)
+    except Exception:
+        for key in (
+            "WIKI_PATH", "WIKI_SCOPE", "WIKI_SCOPE_ID",
+            "WIKI_WRITE_MODE", "WIKI_SKILL_VERSION", "WIKI_TARGET_SCOPE",
+        ):
+            val = snapshot.get(key)
+            if val is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = val
 
 
 def _member_public_path(path: str, method: str) -> bool:

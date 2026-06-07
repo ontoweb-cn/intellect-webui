@@ -3804,13 +3804,6 @@ def _run_agent_streaming(
                 # thread.  push_member_runtime_env() reads thread-local storage
                 # (_tls) which is NOT inherited by this worker thread, so we
                 # inject the value that was captured on the request thread.
-                _member_env_snapshot = {
-                    "INTELLECT_MEMBER_ID": os.environ.get("INTELLECT_MEMBER_ID"),
-                    "INTELLECT_TEAM": os.environ.get("INTELLECT_TEAM"),
-                    "INTELLECT_PROJECT": os.environ.get("INTELLECT_PROJECT"),
-                }
-                if member_id:
-                    os.environ["INTELLECT_MEMBER_ID"] = str(member_id)
                 from api.members import (
                     apply_runtime_context_to_agent,
                     build_runtime_context,
@@ -3824,17 +3817,7 @@ def _run_agent_streaming(
                         team_id=member_team_id,
                         project_id=member_project_id,
                     )
-                if _ctx and _ctx.member_id:
-                    os.environ["INTELLECT_MEMBER_ID"] = str(_ctx.member_id)
-                    if _ctx.team_id:
-                        os.environ["INTELLECT_TEAM"] = str(_ctx.team_id)
-                    else:
-                        os.environ.pop("INTELLECT_TEAM", None)
-                    if _ctx.project_id:
-                        os.environ["INTELLECT_PROJECT"] = str(_ctx.project_id)
-                    else:
-                        os.environ.pop("INTELLECT_PROJECT", None)
-                push_member_runtime_env()
+                _member_env_snapshot = push_member_runtime_env(_ctx)
                 _worker_rt_ctx = _ctx
             except Exception:
                 _member_env_snapshot = {}

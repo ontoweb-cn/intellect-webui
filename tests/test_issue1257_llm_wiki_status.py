@@ -41,7 +41,8 @@ def test_llm_wiki_status_reads_synthetic_fixture_without_exposing_content(tmp_pa
     assert status["raw_source_count"] == 1
     assert status["last_updated"] is not None
     assert status["last_writer"] is None
-    assert status["toggle_available"] is False
+    assert status["toggle_available"] is True
+    assert status["has_config"] is True
     assert status["docs_url"].endswith("/research-llm-wiki")
     serialized = repr(status)
     assert "Sensitive body text" not in serialized
@@ -58,12 +59,28 @@ def test_llm_wiki_status_reports_unavailable_when_path_missing(tmp_path, monkeyp
     status = routes._build_llm_wiki_status()
 
     assert status["available"] is False
-    assert status["enabled"] is False
     assert status["entry_count"] == 0
     assert status["page_count"] == 0
     assert status["raw_source_count"] == 0
     assert status["last_updated"] is None
     assert status["status"] == "missing"
+    assert status["init_available"] is True
+    assert status["target_path_hint"] is not None
+
+
+def test_llm_wiki_status_member_scope_when_missing(tmp_path, monkeypatch):
+    import api.routes as routes
+
+    monkeypatch.setenv("INTELLECT_HOME", str(tmp_path))
+    monkeypatch.delenv("WIKI_PATH", raising=False)
+    monkeypatch.setattr(routes, "_llm_wiki_active_intellect_home", lambda: tmp_path)
+
+    status = routes._build_llm_wiki_status(member_id="abc123")
+
+    assert status["scope"] == "member"
+    assert status["scope_id"] == "abc123"
+    assert status["status"] == "missing"
+    assert status["init_available"] is True
 
 
 def test_api_wiki_status_route_is_registered(monkeypatch, tmp_path):
@@ -98,3 +115,6 @@ def test_insights_panel_fetches_and_renders_llm_wiki_status_card():
     assert "wiki-status-card" in style_src
     assert "raw/" in panels_src
     assert "recent_entries" not in panels_src
+    assert "initLlmWiki" in panels_src
+    assert "vaultWikiSettingsCard" in index_src
+    assert "/api/wiki/init" in panels_src

@@ -1,7 +1,9 @@
 """Tests for issue #538 — MCP server management API."""
 import json, pytest
 from unittest.mock import patch, MagicMock, call
+from urllib.parse import urlparse
 from api.routes import (
+    handle_delete,
     _handle_mcp_servers_list,
     _handle_mcp_server_update,
     _handle_mcp_server_delete,
@@ -243,6 +245,39 @@ class TestMcpDelete:
         _handle_mcp_server_delete(h, '')
         status = h.send_response.call_args[0][0]
         assert status == 400
+
+
+class TestMcpDeleteRoute:
+    """DELETE /api/mcp/servers/<name> via handle_delete()."""
+
+    @patch('api.routes._check_csrf', return_value=True)
+    @patch('api.routes.reload_config')
+    @patch('api.routes._save_yaml_config_file')
+    @patch('api.routes._get_config_path', return_value='/tmp/test.yaml')
+    @patch('api.routes.get_config')
+    def test_handle_delete_routes_to_handler(
+        self, mock_cfg, mock_path, mock_save, mock_reload, _mock_csrf,
+    ):
+        mock_cfg.return_value = {'mcp_servers': {'target': {'command': 'rm'}}}
+        h = _make_handler()
+        h.path = '/api/mcp/servers/target'
+        h.command = 'DELETE'
+        parsed = urlparse(h.path)
+        handled = handle_delete(h, parsed)
+        assert handled is not False
+        status = h.send_response.call_args[0][0]
+        assert status == 200
+        payload = _json_payload(h)
+        assert payload == {'ok': True, 'deleted': 'target'}
+        saved = mock_save.call_args[0][1]
+        assert 'target' not in saved.get('mcp_servers', {})
+
+    @patch('api.routes._check_csrf', return_value=True)
+    def test_handle_delete_bare_path_not_matched(self, _mock_csrf):
+        h = _make_handler()
+        h.path = '/api/mcp/servers/'
+        parsed = urlparse(h.path)
+        assert handle_delete(h, parsed) is False
 
 
 class TestMaskSecrets:

@@ -4,6 +4,15 @@
 
 ### Added (P1-P6 — June 2026)
 
+- **LLM Wiki scoped paths + Global contributions** — Runtime `WIKI_*` env injection on agent runs (`inject_wiki_runtime_env`); multi-tenant paths via `wiki/global/` + member/team/project; Global wiki read-only for members with admin merge queue (`POST/GET /api/wiki/contributions`, `wiki_merge` staging). Wiki panel shows Organization (Global) scope and pending review count. Requires matching **intellect-agent** sibling changes (SKILL v2.2, schema v25 `wiki_contributions`).
+- **Insights scoped analytics plan** — `docs/plans/insights-scoped-analytics.md` defines follow-up work to filter Insights by member, team/project, profile (owner/admin), and session source (WebUI, CLI, Gateway, cron).
+- **Wiki / Vault browser panel** — New Wiki rail tab with scoped sidebar catalog (personal / teams / projects with display names), main-area Quartz Vault iframe, build/rebuild/init actions, and estimated build progress polling (`GET /api/wiki/catalog`, extended `GET /api/wiki/build/status`).
+- **Wiki / Vault browser panel plan** — `docs/plans/wiki-vault-browser-panel.md` designs a dedicated Wiki rail entry, scoped sidebar catalog (personal/teams/projects with display names), and main-area Vault iframe with build progress polling.
+- **LLM Wiki init & Vault routing UI** — Insights and Settings › System expose **Initialize Wiki** when the scoped wiki directory is missing (`POST /api/wiki/init`, shared `intellect_cli.wiki_scaffold`). Settings adds `vault.routing` toggle (`GET/POST /api/vault/config`). Wiki status API now reports intended tenant scope, `target_path_hint`, and `init_available`.
+- **Vault scheduled builds (Phase 3)** — `vault.build_trigger: scheduled` now runs via gateway cron ticker and `intellect vault tick`. Shared `intellect_cli.vault_build` discovers multi-tenant wikis, respects throttle/mtime, and persists scheduler state. WebUI Settings adds build trigger + cron schedule; `POST /api/vault/tick` for external schedulers.
+- **MCP architecture doc** — `docs/mcp-architecture.md` documents intellect-agent MCP client/server mechanics, OAuth refresh, dynamic `list_changed` refresh, toolset enablement, and intellect-webui MCP management API integration.
+- **MCP server delete** — wire `DELETE /api/mcp/servers/{name}` in `handle_delete` and restore Settings › System delete button with `data-mcp-name` event delegation and confirm dialog (#538).
+
 - **i18n Complete (P1-3)** — All 637 missing translations filled across 10 languages. zh-Hant (80 keys), ja (13), ko (105), plus remaining European languages.
 - **M1 Member ID Format (P1-2)** — Invite form no longer accepts user-supplied member IDs; all new members get auto-generated 12-char hex.
 - **LLM Wiki Toggle (P3-9)** — Enable/Disable button on Insights panel, `POST /api/wiki/toggle` endpoint writes config.
