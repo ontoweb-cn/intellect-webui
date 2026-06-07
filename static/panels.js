@@ -3264,7 +3264,7 @@ function _renderLlmWikiStatus(d, buildStatus) {
   }
 
   var routingHint = '';
-  if (_vaultConfig && _vaultConfig.routing) {
+  if (_vaultConfig && _vaultConfig.routing && (_vaultConfig.members_enabled || _vaultConfig.routing_available)) {
     var modeLabel = _vaultConfig.routing === 'explicit'
       ? (typeof t === 'function' ? t('vault_routing_explicit') : 'Explicit paths only')
       : (typeof t === 'function' ? t('vault_routing_context') : 'Context-aware');
@@ -3347,9 +3347,19 @@ window.initLlmWiki = initLlmWiki;
 async function loadVaultWikiSettings() {
   var card = $('vaultWikiSettingsCard');
   if (!card) return;
+  var membersOn = false;
   try {
     var cfg = await api('/api/vault/config');
     _vaultConfig = cfg;
+    var descEl = document.getElementById('vaultWikiSettingsDesc');
+    if (descEl) {
+      membersOn = !!(cfg && (cfg.members_enabled || cfg.routing_available));
+      descEl.textContent = typeof t === 'function'
+        ? t(membersOn ? 'vault_wiki_settings_desc' : 'vault_wiki_settings_desc_single')
+        : (membersOn
+          ? 'Initialize your knowledge base and configure how /vault/ URLs are routed.'
+          : 'Initialize your knowledge base and configure vault rebuild triggers.');
+    }
     var wikiStatus = await api('/api/wiki/status').catch(function() { return {}; });
     var routing = (cfg && cfg.routing) || 'context';
     var trigger = (cfg && cfg.build_trigger) || 'auto';
@@ -3368,16 +3378,21 @@ async function loadVaultWikiSettings() {
         esc(typeof t === 'function' ? t('vault_scheduler_gateway_hint') : 'Scheduled builds require intellect gateway.') +
         '</div>';
     }
+    var routingBlock = '';
+    if (membersOn) {
+      routingBlock =
+        '<div style="font-size:12px;font-weight:500;margin-bottom:6px">' + esc(typeof t === 'function' ? t('vault_routing_title') : 'Vault URL routing') + '</div>' +
+        '<label style="display:flex;gap:8px;align-items:flex-start;font-size:12px;margin-bottom:6px;cursor:pointer">' +
+          '<input type="radio" name="vaultRouting" value="context" ' + (routing === 'context' ? 'checked' : '') + ' onchange="void saveVaultConfig({routing:this.value})">' +
+          '<span><strong>' + esc(typeof t === 'function' ? t('vault_routing_context') : 'Context-aware') + '</strong><br><span style="color:var(--muted);font-size:11px">' + esc(typeof t === 'function' ? t('vault_routing_context_desc') : '') + '</span></span>' +
+        '</label>' +
+        '<label style="display:flex;gap:8px;align-items:flex-start;font-size:12px;margin-bottom:10px;cursor:pointer">' +
+          '<input type="radio" name="vaultRouting" value="explicit" ' + (routing === 'explicit' ? 'checked' : '') + ' onchange="void saveVaultConfig({routing:this.value})">' +
+          '<span><strong>' + esc(typeof t === 'function' ? t('vault_routing_explicit') : 'Explicit paths only') + '</strong><br><span style="color:var(--muted);font-size:11px">' + esc(typeof t === 'function' ? t('vault_routing_explicit_desc') : '') + '</span></span>' +
+        '</label>';
+    }
     card.innerHTML =
-      '<div style="font-size:12px;font-weight:500;margin-bottom:6px">' + esc(typeof t === 'function' ? t('vault_routing_title') : 'Vault URL routing') + '</div>' +
-      '<label style="display:flex;gap:8px;align-items:flex-start;font-size:12px;margin-bottom:6px;cursor:pointer">' +
-        '<input type="radio" name="vaultRouting" value="context" ' + (routing === 'context' ? 'checked' : '') + ' onchange="void saveVaultConfig({routing:this.value})">' +
-        '<span><strong>' + esc(typeof t === 'function' ? t('vault_routing_context') : 'Context-aware') + '</strong><br><span style="color:var(--muted);font-size:11px">' + esc(typeof t === 'function' ? t('vault_routing_context_desc') : '') + '</span></span>' +
-      '</label>' +
-      '<label style="display:flex;gap:8px;align-items:flex-start;font-size:12px;margin-bottom:10px;cursor:pointer">' +
-        '<input type="radio" name="vaultRouting" value="explicit" ' + (routing === 'explicit' ? 'checked' : '') + ' onchange="void saveVaultConfig({routing:this.value})">' +
-        '<span><strong>' + esc(typeof t === 'function' ? t('vault_routing_explicit') : 'Explicit paths only') + '</strong><br><span style="color:var(--muted);font-size:11px">' + esc(typeof t === 'function' ? t('vault_routing_explicit_desc') : '') + '</span></span>' +
-      '</label>' +
+      routingBlock +
       '<div style="font-size:12px;font-weight:500;margin-bottom:6px">' + esc(typeof t === 'function' ? t('vault_build_trigger_title') : 'Build trigger') + '</div>' +
       '<select id="vaultBuildTrigger" class="settings-select" style="width:100%;font-size:12px;margin-bottom:6px" onchange="void onVaultBuildTriggerChange()">' +
         '<option value="auto"' + (trigger === 'auto' ? ' selected' : '') + '>' + esc(typeof t === 'function' ? t('vault_build_trigger_auto') : 'Auto (after sessions)') + '</option>' +

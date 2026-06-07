@@ -3754,24 +3754,58 @@ def _handle_llm_wiki_status(handler, parsed) -> bool:
 
 
 def _vault_url_for_scope(scope: str, scope_id: str | None) -> str:
-    if scope == "project" and scope_id:
-        return f"/vault/p/{scope_id}/"
-    if scope == "team" and scope_id:
-        return f"/vault/t/{scope_id}/"
-    if scope == "member" and scope_id:
-        return f"/vault/m/{scope_id}/"
+    if scope in _VAULT_SCOPE_DIRS and scope_id:
+        return f"/vault/{scope[0]}/{scope_id}/"
     return "/vault/"
+
+
+def _llm_wiki_members_enabled() -> bool:
+    try:
+        from agent.membership import is_members_enabled
+
+        return bool(is_members_enabled(_llm_wiki_agent_config()))
+    except Exception:
+        return False
+
+
+def _llm_wiki_tenant_context_safe(handler, parsed_url) -> tuple[str | None, str | None, str | None]:
+    """Resolve tenant context, returning all None when members are not enabled."""
+    member_id, team_id, project_id = _llm_wiki_tenant_context(handler, parsed_url)
+    if not _llm_wiki_members_enabled():
+        return None, None, None
+    return member_id, team_id, project_id
+
+
+def _vault_intellect_home() -> Path:
+    """Return INTELLECT_HOME for vault paths (delegates to canonical resolver)."""
+    return _llm_wiki_active_intellect_home()
+
+
+def _vault_global_output_dir() -> Path:
+    return _vault_intellect_home() / "vaults" / "global"
+
+
+def _vault_static_bundle_dir() -> Path:
+    return Path(__file__).parent.parent / "static" / "vault"
+
+
+def _resolve_global_vault_serve_dir() -> Path:
+    """Prefer user-built vaults/global; fall back to bundled static/vault demo."""
+    user_global = _vault_global_output_dir()
+    if (user_global / "index.html").is_file():
+        return user_global
+    static = _vault_static_bundle_dir()
+    if static.exists():
+        return static
+    return user_global
 
 
 def _vault_built_status(scope: str, scope_id: str | None) -> tuple[bool, str | None]:
     """Return whether vault index.html exists and its mtime as ISO."""
-    vault_dir = _vault_dir_for_scope(scope, scope_id)
-    if vault_dir is None:
-        fallback = Path(__file__).parent.parent / "static" / "vault"
-        index = fallback / "index.html"
-        if index.is_file():
-            return True, _llm_wiki_safe_iso(index.stat().st_mtime)
-        return False, None
+    if scope == "global" or not scope_id:
+        vault_dir = _resolve_global_vault_serve_dir()
+    else:
+        vault_dir = _vault_dir_for_scope(scope, scope_id)
     index = vault_dir / "index.html"
     if index.is_file():
         return True, _llm_wiki_safe_iso(index.stat().st_mtime)
@@ -3865,13 +3899,7 @@ def _build_wiki_global_catalog_entry(handler, actor: str | None, members_on: boo
 
 def _build_wiki_catalog_entry(scope: str, scope_id: str | None, label: str) -> dict:
     if scope == "global":
-        members_on = False
-        try:
-            from agent.membership import is_members_enabled
-
-            members_on = is_members_enabled(_llm_wiki_agent_config())
-        except Exception:
-            pass
+        members_on = _llm_wiki_members_enabled()
         # Single-user personal wiki is also labeled scope=global but lives at ~/wiki
         # (or WIKI_PATH). Organization wiki/global/ is multi-user only.
         if members_on:
@@ -3996,6 +4024,13 @@ def _handle_wiki_catalog(handler, parsed) -> bool:
 
 # ── Vault config ──────────────────────────────────────────────────────────
 
+# Mapping from logical scope name to filesystem directory component.
+_VAULT_SCOPE_DIRS: dict[str, str] = {
+    "project": "projects",
+    "team": "teams",
+    "member": "members",
+}
+
 _VAULT_DEFAULTS = {
     "routing": "context",             # "context" | "explicit"
     "build_trigger": "auto",          # "auto" | "manual" | "scheduled"
@@ -4022,20 +4057,13 @@ def _vault_config() -> dict:
     return merged
 
 
-def _vault_dir_for_scope(scope: str, scope_id: str | None) -> Path | None:
-    """Resolve vault output directory for a given scope."""
-    if not scope_id or scope == "global":
-        return None
-    try:
-        from api.profiles import get_active_intellect_home
-        home = Path(get_active_intellect_home())
-    except Exception:
-        home = Path(os.getenv("INTELLECT_HOME", str(Path.home() / ".intellect")))
-    scope_dirs = {"project": "projects", "team": "teams", "member": "members"}
-    dir_key = scope_dirs.get(scope)
-    if not dir_key:
-        return None
-    return home / "vaults" / dir_key / scope_id
+def _vault_dir_for_scope(scope: str, scope_id: str | None) -> Path:
+    """Resolve vault build output directory for a given scope."""
+    home = _vault_intellect_home()
+    if scope in _VAULT_SCOPE_DIRS and scope_id:
+        dir_key = _VAULT_SCOPE_DIRS[scope]
+        return home / "vaults" / dir_key / scope_id
+    return _vault_global_output_dir()
 
 
 # ── Vault build management ────────────────────────────────────────────────
@@ -4057,12 +4085,29 @@ def _vault_resolve_wiki_path_for_build(
 ) -> Path:
     if wiki_path is not None:
         return wiki_path
-    from urllib.parse import urlsplit
-    member_id, team_id, project_id = _llm_wiki_tenant_context(handler, urlsplit(handler.path))
-    if scope in ("project", "team", "member") and scope_id:
-        home = _llm_wiki_active_intellect_home()
-        dir_key = {"project": "projects", "team": "teams", "member": "members"}[scope]
+
+    members_on = _llm_wiki_members_enabled()
+    home = _llm_wiki_active_intellect_home()
+
+    if scope == "global":
+        if members_on:
+            from intellect_cli.wiki_scaffold import global_wiki_dir
+
+            return global_wiki_dir(home)
+        return _llm_wiki_resolve_target(
+            member_id=None, team_id=None, project_id=None
+        ).path
+
+    if scope in _VAULT_SCOPE_DIRS and scope_id:
+        dir_key = _VAULT_SCOPE_DIRS[scope]
         return home / dir_key / scope_id / "wiki"
+
+    # Fallback: resolve tenant context for scoped path resolution
+    from urllib.parse import urlsplit
+
+    member_id, team_id, project_id = _llm_wiki_tenant_context_safe(
+        handler, urlsplit(handler.path)
+    )
     return _llm_wiki_resolve_target(
         member_id=member_id, team_id=team_id, project_id=project_id
     ).path
@@ -4075,7 +4120,10 @@ def _queue_vault_build(handler, body, *, wiki_path: Path | None = None) -> dict:
 
     if not scope:
         from urllib.parse import urlsplit
-        member_id, team_id, project_id = _llm_wiki_tenant_context(handler, urlsplit(handler.path))
+
+        member_id, team_id, project_id = _llm_wiki_tenant_context_safe(
+            handler, urlsplit(handler.path)
+        )
         target = _llm_wiki_resolve_target(
             member_id=member_id, team_id=team_id, project_id=project_id
         )
@@ -4114,8 +4162,6 @@ def _queue_vault_build(handler, body, *, wiki_path: Path | None = None) -> dict:
 
     resolved_wiki = _vault_resolve_wiki_path_for_build(handler, scope, scope_id, wiki_path)
     vault_output = _vault_dir_for_scope(scope, scope_id)
-    if vault_output is None:
-        vault_output = Path(__file__).parent.parent / "static" / "vault"
 
     build_host = "127.0.0.1:9119"
     try:
@@ -4156,12 +4202,8 @@ def _queue_vault_build(handler, body, *, wiki_path: Path | None = None) -> dict:
             if scope_id:
                 title = f"{scope.title()} Wiki — {scope_id}"
             base_path = "/vault"
-            if scope == "project":
-                base_path = f"/vault/p/{scope_id}"
-            elif scope == "team":
-                base_path = f"/vault/t/{scope_id}"
-            elif scope == "member":
-                base_path = f"/vault/m/{scope_id}"
+            if scope in _VAULT_SCOPE_DIRS and scope_id:
+                base_path = f"/vault/{scope[0]}/{scope_id}"
 
             timeout = int(vcfg.get("build_timeout_seconds", 300))
             build_env = os.environ.copy()
@@ -4174,7 +4216,8 @@ def _queue_vault_build(handler, body, *, wiki_path: Path | None = None) -> dict:
                 job["status"] = "done"
             else:
                 job["status"] = "failed"
-                job["error"] = result.stderr[:500] if result.stderr else f"Exit code: {result.returncode}"
+                err_text = (result.stderr or result.stdout or "").strip()
+                job["error"] = err_text[:500] if err_text else f"Exit code: {result.returncode}"
         except subprocess.TimeoutExpired:
             job["status"] = "failed"
             job["error"] = f"Build timed out after {timeout}s"
@@ -4290,31 +4333,27 @@ def _handle_vault_serve(handler, parsed) -> bool:
     if rest.startswith("/"):
         rest = rest[1:]
 
+    # Reverse mapping: url prefix char → scope type
+    _VAULT_URL_PREFIX_TO_SCOPE = {s[0]: s for s in _VAULT_SCOPE_DIRS}
+
     vault_type = "global"
     vault_id = None
     file_path = ""
 
-    if rest.startswith("p/") and len(rest) > 2:
-        vault_type = "project"
-        parts = rest[2:].split("/", 1)
-        vault_id = parts[0]
-        file_path = parts[1] if len(parts) > 1 else ""
-    elif rest.startswith("t/") and len(rest) > 2:
-        vault_type = "team"
-        parts = rest[2:].split("/", 1)
-        vault_id = parts[0]
-        file_path = parts[1] if len(parts) > 1 else ""
-    elif rest.startswith("m/") and len(rest) > 2:
-        vault_type = "member"
-        parts = rest[2:].split("/", 1)
-        vault_id = parts[0]
-        file_path = parts[1] if len(parts) > 1 else ""
+    # p/{id}/..., t/{id}/..., m/{id}/...
+    if len(rest) > 2 and rest[1:2] == "/":
+        prefix = rest[0:1]
+        if prefix in _VAULT_URL_PREFIX_TO_SCOPE:
+            vault_type = _VAULT_URL_PREFIX_TO_SCOPE[prefix]
+            parts = rest[2:].split("/", 1)
+            vault_id = parts[0]
+            file_path = parts[1] if len(parts) > 1 else ""
     elif rest.startswith("g/") and len(rest) > 2:
         vault_type = "global"
         file_path = rest[2:]
     elif rest == "" or rest == "g":
-        # /vault/ or /vault/g — context redirect or global
-        if routing == "context":
+        # /vault/ or /vault/g — context redirect (multi-user only) or global
+        if routing == "context" and _llm_wiki_members_enabled():
             try:
                 from api.members import resolve_member_id, resolve_team_id, resolve_project_id
                 from urllib.parse import urlsplit
@@ -4342,23 +4381,14 @@ def _handle_vault_serve(handler, parsed) -> bool:
 
     # Resolve vault directory on disk
     if vault_type == "global":
-        # Try static/vault/ first (backward compat), then vaults/global/
-        static_vault = Path(__file__).parent.parent / "static" / "vault"
-        if static_vault.exists():
-            vault_dir = static_vault
-        else:
-            try:
-                from api.profiles import get_active_intellect_home
-                vault_dir = Path(get_active_intellect_home()) / "vaults" / "global"
-            except Exception:
-                vault_dir = Path(os.getenv("INTELLECT_HOME", str(Path.home() / ".intellect"))) / "vaults" / "global"
+        vault_dir = _resolve_global_vault_serve_dir()
     else:
         vault_dir = _vault_dir_for_scope(vault_type, vault_id)
-        if vault_dir is None or not vault_dir.exists():
-            # Fall back to global vault
-            static_vault = Path(__file__).parent.parent / "static" / "vault"
-            if static_vault.exists():
-                vault_dir = static_vault
+        if not vault_dir.exists():
+            # Fall back to global vault (built or bundled demo)
+            fallback = _resolve_global_vault_serve_dir()
+            if fallback.exists():
+                vault_dir = fallback
                 vault_type = "global"
                 vault_id = None
             else:
@@ -4481,13 +4511,7 @@ def _handle_wiki_init(handler, body) -> bool:
     trigger_build = bool((body or {}).get("trigger_build", True))
     req_scope = str((body or {}).get("scope") or "").strip().lower()
 
-    members_on = False
-    try:
-        from agent.membership import is_members_enabled
-
-        members_on = is_members_enabled(_llm_wiki_agent_config())
-    except Exception:
-        pass
+    members_on = _llm_wiki_members_enabled()
 
     # scope=global in the request body means Organization wiki (wiki/global/) only when
     # multi-user mode is on. In single-user mode the catalog still labels personal wiki
@@ -4593,10 +4617,13 @@ def _handle_vault_config_get(handler, parsed) -> bool:
         pass
     defaults_applied = [k for k in _VAULT_DEFAULTS if k not in raw_keys]
     scheduler = get_scheduler_status(merged, _llm_wiki_active_intellect_home())
+    members_on = _llm_wiki_members_enabled()
     j(handler, {
         **merged,
         "defaults_applied": defaults_applied,
         "scheduler": scheduler,
+        "members_enabled": members_on,
+        "routing_available": members_on,
         "ok": True,
     })
     return True
@@ -4615,6 +4642,12 @@ def _handle_vault_config_save(handler, body) -> bool:
         return True
 
     if "routing" in updates:
+        if not _llm_wiki_members_enabled():
+            j(handler, {
+                "ok": False,
+                "error": "Vault URL routing applies only when multi-user mode is enabled",
+            }, status=400)
+            return True
         routing = str(updates["routing"]).strip().lower()
         if routing not in ("context", "explicit"):
             j(handler, {"ok": False, "error": "routing must be 'context' or 'explicit'"}, status=400)
@@ -4639,8 +4672,8 @@ def _handle_vault_config_save(handler, body) -> bool:
         updates["build_schedule"] = schedule
 
     if updates.get("build_trigger") == "scheduled" and "build_schedule" not in updates:
-        merged = _vault_config()
-        if not str(merged.get("build_schedule", "")).strip():
+        current = _vault_config()
+        if not str(current.get("build_schedule", "")).strip():
             j(handler, {"ok": False, "error": "build_schedule required when build_trigger is scheduled"}, status=400)
             return True
 

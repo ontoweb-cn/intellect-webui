@@ -46,7 +46,8 @@ def test_vault_config_save_accepts_build_trigger(tmp_path, monkeypatch):
         return True
 
     monkeypatch.setattr(routes, "j", fake_j)
-    with patch("intellect_cli.vault_build.get_scheduler_status", return_value={"active": True}):
+    with patch("intellect_cli.vault_build.get_scheduler_status", return_value={"active": True}), \
+         patch("intellect_cli.vault_build.validate_cron_schedule"):
         routes._handle_vault_config_save(SimpleNamespace(), {"build_trigger": "scheduled", "build_schedule": "0 * * * *"})
 
     assert captured["status"] == 200
