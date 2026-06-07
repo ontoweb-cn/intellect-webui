@@ -129,16 +129,21 @@ function Test-OwnedWebuiPid {
     if ($args -match "bootstrap\.py|server\.py|start\.ps1|start\.sh") {
         return $true
     }
-    return $true  # Be permissive if we can't verify args
+    return $false  # Not a recognized WebUI process — refuse
 }
 
 function Get-CurrentPid {
     $pidVal = Read-PidFile
     if (-not $pidVal) { return $null }
-    if (Test-ProcessAlive $pidVal) {
-        return $pidVal
+    if (-not (Test-ProcessAlive $pidVal)) {
+        return $null
     }
-    return $null
+    if (-not (Test-OwnedWebuiPid $pidVal)) {
+        # PID is alive but belongs to an unrelated process (recycled PID)
+        Clear-StalePid
+        return $null
+    }
+    return $pidVal
 }
 
 function Clear-StalePid {
@@ -258,21 +263,21 @@ function Start-Cmd {
     # Set env to tell bootstrap.py to preserve env vars
     $env:INTELLECT_WEBUI_PRESERVE_ENV = "1"
 
-    # Launch as background process
-    $psi = New-Object System.Diagnostics.ProcessStartInfo
-    $psi.FileName = $pythonExe
-    $psi.Arguments = "`"$ScriptDir\bootstrap.py`" --no-browser --foreground --host $hostName $port $bootstrapArgs"
-    $psi.WorkingDirectory = $ScriptDir
-    $psi.UseShellExecute = $false
-    $psi.RedirectStandardOutput = $true
-    $psi.RedirectStandardError = $true
-    $psi.CreateNoWindow = $true
-    # Preserve current env
-    foreach ($key in [Environment]::GetEnvironmentVariables("Process").Keys) {
-        $psi.EnvironmentVariables[$key] = [Environment]::GetEnvironmentVariable($key, "Process")
+    # Build argument string for Start-Process (single string form)
+    $bootstrapArgStr = ($bootstrapArgs -join " ")
+    $procArgs = "`"$ScriptDir\bootstrap.py`" --no-browser --foreground --host $hostName $port"
+    if ($bootstrapArgStr) {
+        $procArgs = "$procArgs $bootstrapArgStr"
     }
 
-    $proc = [System.Diagnostics.Process]::Start($psi)
+    # Launch with direct file redirection (no pipes — avoids serialization issues)
+    $proc = Start-Process -FilePath $pythonExe `
+        -ArgumentList $procArgs `
+        -WorkingDirectory $ScriptDir `
+        -NoNewWindow `
+        -RedirectStandardOutput $LogFile `
+        -RedirectStandardError $LogFile `
+        -PassThru
 
     $pidVal = $proc.Id
     [string]$pidVal | Out-File -FilePath $PidFile -Force -Encoding ascii
@@ -289,18 +294,6 @@ function Start-Cmd {
     Write-Ctl "Started Intellect WebUI (PID $pidVal)" "Green"
     Write-Ctl "Bound: ${hostName}:${port}"
     Write-Ctl "Log: $LogFile"
-
-    # Start async log writer
-    $logWriter = {
-        param($proc, $logPath)
-        try {
-            $stdout = $proc.StandardOutput.ReadToEnd()
-            $stderr = $proc.StandardError.ReadToEnd()
-            if ($stdout) { $stdout | Out-File -FilePath $logPath -Append -Encoding utf8 }
-            if ($stderr) { $stderr | Out-File -FilePath $logPath -Append -Encoding utf8 }
-        } catch { }
-    }
-    Start-Job -ScriptBlock $logWriter -ArgumentList $proc, $LogFile -Name "WebUILogWriter" | Out-Null
 }
 
 function Stop-Cmd {

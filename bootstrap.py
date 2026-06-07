@@ -272,6 +272,17 @@ def intellect_command_exists() -> bool:
 
 
 def install_intellect_agent() -> None:
+    if sys.platform == "win32":
+        info("Intellect Agent not found.")
+        info(
+            "On Windows, use the PowerShell installer instead: "
+            "https://raw.githubusercontent.com/NousResearch/intellect-agent/main/scripts/install.ps1"
+        )
+        info("Or run: powershell -c \"irm https://... | iex\"")
+        raise RuntimeError(
+            "Intellect Agent is required but not installed. "
+            "Use install.ps1 on Windows."
+        )
     info(f"Intellect Agent not found. Attempting install via {INSTALLER_URL}")
     subprocess.run(
         ["/bin/bash", "-lc", f"curl -fsSL {INSTALLER_URL} | bash"], check=True

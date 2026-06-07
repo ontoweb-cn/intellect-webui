@@ -55,4 +55,4 @@ def test_bootstrap_script_contains_official_installer_and_windows_guard():
         "https://raw.githubusercontent.com/NousResearch/intellect-agent/main/scripts/install.sh"
         in src
     )
-    assert "Native Windows is not supported" in src
+    assert "Native Windows support is experimental" in src
