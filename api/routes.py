@@ -213,15 +213,24 @@ def _skills_list_from_dir(skills_dir: Path, category: str | None = None) -> dict
     scan root explicit so per-client WebUI profile switches do not race on or
     leak through the skills tool's module-global ``SKILLS_DIR``.
     """
-    from agent.skill_utils import iter_skill_index_files
-    from tools.skills_tool import (
-        MAX_DESCRIPTION_LENGTH,
-        _EXCLUDED_SKILL_DIRS,
-        _get_disabled_skill_names,
-        _parse_frontmatter,
-        _sort_skills,
-        skill_matches_platform,
-    )
+    try:
+        from agent.skill_utils import iter_skill_index_files
+        from tools.skills_tool import (
+            MAX_DESCRIPTION_LENGTH,
+            _EXCLUDED_SKILL_DIRS,
+            _get_disabled_skill_names,
+            _parse_frontmatter,
+            _sort_skills,
+            skill_matches_platform,
+        )
+    except ImportError as e:
+        logger.warning("Skills listing unavailable — agent modules not installed: %s", e)
+        return {
+            "success": False,
+            "skills": [],
+            "categories": [],
+            "error": "Agent not installed — skills listing requires the Intellect agent Python package to be available in the container.",
+        }
 
     if not skills_dir.exists():
         skills_dir.mkdir(parents=True, exist_ok=True)
