@@ -1,6 +1,8 @@
 # intellect-webui 开发计划索引
 
-> 最后更新: 2026-06-07（**Insights 分层统计** 设计稿；Vault Phase 3 ✅；§9 人工 QA 待签字）
+> 最后更新: 2026-06-08（**Editions** 用户文档 + `docker-compose.team.yml`；性能优化待开发计划入索引）
+
+**产品 Edition（Community / Team）**：[`../editions.md`](../editions.md) · 跨仓库架构 [agent `webui-editions-community-vs-team.md`](../../intellect-agent/docs/plans/webui-editions-community-vs-team.md)
 
 ---
 
@@ -56,6 +58,7 @@
 | `wiki-vault-browser-panel.md` | Wiki Rail 入口 + 侧栏作用域目录 + 主区 Vault 浏览与构建进度 | ✅ P1 已实现 |
 | `llm-wiki-scoped-path.md` | 多租户路径隔离 + Global Wiki RBAC + Skill 更新；**✅ 已批准**，待联合 PR | ✅ 已批准 |
 | `llm-wiki-global-contribution.md` | 个人 wiki → Global **审核合并**（Contributions API + admin 收件箱 + `wiki_merge`） | 📋 设计稿 M1/P2 |
+| [`performance-optimization-plan.md`](performance-optimization-plan.md) | 全栈性能优化 backlog（Phase J-1～J-5：i18n/懒加载/bootstrap/虚拟滚动/存储 RFC） | 📋 待开发 |
 
 ## 已完成的功能清单
 
@@ -162,10 +165,19 @@
 - [ ] **P2** — Init wiki、Global 行、流式构建进度、移动端
 
 ### P2 — 性能 / 体验
+
+> **Canonical backlog**：[`performance-optimization-plan.md`](performance-optimization-plan.md)（Phase J-1～J-5）。下列为索引摘要。
+
+- [ ] **J-1** i18n 按需加载 + panels 懒加载 + `GET /api/bootstrap`
+- [ ] **J-2** 消息真虚拟滚动 + index.html 面板惰性 DOM + 轮询合并
+- [ ] **J-3** session index backfill + STREAMS 清理 + HTTP 并发治理
+- [ ] **J-4** 消息存储分层 / state.db 统一（需 RFC）
+- [ ] **J-5** `/health` 性能指标 + CI perf gate
 - [ ] `get_status()` 双 `_store()` 连接合并
 - [ ] `reload_config` 线程安全
 - [x] i18n teams/projects（ja/ko/es/ru/tr/de/it/pt/fr）— `test_teams_projects_locale.py`
 - [ ] i18n 全量 parity（成员审计等 ~53 key / locale）
+- [ ] #2950 / #2949 renderMessages 与 visWithIdx 剩余项（见 J-2）
 
 ### LLM WIKI & Quartz Vault（多租户隔离）
 - [x] **Phase 1** — WIKI 路径按 project → team → member → global 层级隔离（`resolve_wiki_target`）

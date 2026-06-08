@@ -1,0 +1,43 @@
+# Intellect Team Edition — Docker Compose reference config
+#
+# Mounted read-only by docker-compose.team.yml at:
+#   $INTELLECT_HOME/config.yaml
+#
+# Secrets: set POSTGRES_PASSWORD in .env; compose injects INTELLECT_PG_DSN.
+# Provider API keys: add via WebUI onboarding or ~/.intellect/.env on the volume.
+
+edition: team
+
+storage:
+  backend: postgresql
+  postgresql:
+    host: postgres
+    port: 5432
+    database: intellect
+    user: intellect
+    # Prefer INTELLECT_PG_DSN from the environment (set by compose).
+
+cache:
+  backend: redis
+  redis:
+    url: redis://redis:6379/0
+
+events:
+  backend: redis
+  redis:
+    url: redis://redis:6379/1
+
+members:
+  enabled: true
+  teams:
+    enabled: true
+  projects:
+    enabled: true
+  oauth:
+    enabled: true
+    # Change when publishing on a real host / TLS terminator.
+    callback_base_url: http://127.0.0.1:9119
+  registration:
+    local_requires_approval: true
+  rbac:
+    version: 1

@@ -6,13 +6,16 @@ This is the comprehensive Docker reference. For a 5-minute quickstart, see the [
 
 | Setup | When to use | File |
 |---|---|---|
-| **Single-container** (recommended) | You just want chat working. WebUI runs the agent in-process. | `docker-compose.yml` |
+| **Single-container** (recommended) | **Community Edition** — personal / SQLite chat. WebUI runs the agent in-process. | `docker-compose.yml` |
+| **Team stack** | **Team Edition** — PostgreSQL + Redis + multi-user members. | `docker-compose.team.yml` |
 | **Two-container** | You want isolation between gateway (CLI/Telegram/cron) and chat UI. | `docker-compose.two-container.yml` |
 | **All-in-one image** (community fork — third-party, not maintained by us) | Podman 3.4 / multi-arch / supervisord-style preference. | [sunnysktsang/intellect-suite](https://github.com/sunnysktsang/intellect-suite) — see [#1399](https://gitee.com/ontoweb/intellect-webui/issues/1399) for the original discussion |
 
 For the agent monitoring dashboard (`intellect dashboard`, port 9009), run it on the host or inside the agent container — see [`docs/webui-vs-dashboard.md`](webui-vs-dashboard.md).
 
 If something stops working, **start with the single-container setup** — it's the simplest path and fixes most permission/UID/path-mismatch issues by construction.
+
+For **Community vs Team** product Editions (config, members, compose choice), see [`editions.md`](editions.md).
 
 ## Memory plugins (Graphiti + Hindsight)
 
@@ -53,6 +56,25 @@ open http://localhost:9119
 ```
 
 That's it. Your existing `~/.intellect` directory is mounted, your `~/workspace` is browsable, and the WebUI auto-detects your UID/GID from the mounted volume.
+
+## Team Edition quickstart (`docker-compose.team.yml`)
+
+Use this for **new Team installs** with PostgreSQL, Redis, and `members.enabled: true`. You need a local [intellect-agent](https://gitee.com/ontoweb/intellect-agent) checkout for the mount (`INTELLECT_AGENT_SRC`).
+
+```bash
+git clone https://gitee.com/ontoweb/intellect-webui
+cd intellect-webui
+cp .env.docker.team.example .env
+# Edit: POSTGRES_PASSWORD, INTELLECT_AGENT_SRC, UID/GID on macOS
+docker compose -f docker-compose.team.yml up -d
+open http://localhost:9119
+```
+
+1. Complete **provider onboarding** in the browser (API keys).
+2. Run **Members bootstrap** (Settings → Members & OAuth).
+3. Optional HA: set `INTELLECT_WEBUI_WORKERS=2` in `.env` after PG/Redis are healthy.
+
+Reference config mounted into the container: [`deploy/config-team.docker.yaml`](../deploy/config-team.docker.yaml). Edition overview: [`editions.md`](editions.md). Full ops checklist: [`team-edition-runbook.md`](team-edition-runbook.md).
 
 ## What goes wrong (and how to fix it)
 

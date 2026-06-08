@@ -5268,6 +5268,13 @@ def _handle_health(handler, parsed):
     deep = parse_qs(parsed.query or "").get("deep", [""])[0].lower() in {"1", "true", "yes", "on"}
     stream_check = _streams_lock_health()
     run_check = _run_lifecycle_health()
+    try:
+        from api.editions import get_edition_health_metadata
+
+        edition_meta = get_edition_health_metadata()
+    except Exception:
+        edition_meta = {"edition": "unknown"}
+
     payload = {
         "status": "ok" if stream_check.get("status") == "ok" else "degraded",
         "sessions": len(SESSIONS),
@@ -5277,6 +5284,7 @@ def _handle_health(handler, parsed):
         "last_run_finished_at": run_check.get("last_run_finished_at"),
         "uptime_seconds": round(time.time() - SERVER_START_TIME, 1),
         "accept_loop": _accept_loop_health(handler),
+        **edition_meta,
     }
     if "oldest_run_age_seconds" in run_check:
         payload["oldest_run_age_seconds"] = run_check["oldest_run_age_seconds"]

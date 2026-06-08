@@ -1,0 +1,109 @@
+# Intellect WebUI — Team Edition Docker Compose
+#
+# QUICK START:
+#   cp .env.docker.team.example .env
+#   # Edit .env: UID/GID, POSTGRES_PASSWORD, INTELLECT_AGENT_SRC
+#   docker compose -f docker-compose.team.yml up -d
+#   open http://localhost:9119
+#
+# Services:
+#   postgres        — Team state (members, sessions, PG storage backend)
+#   redis           — cache + events (required for INTELLECT_WEBUI_WORKERS>1)
+#   intellect-webui — browser UI (agent in-process) on port 9119
+#
+# Requires a local intellect-agent source checkout mounted at
+# INTELLECT_AGENT_SRC so docker_init.bash can install agent deps (incl. PG/Redis).
+#
+# After first boot: complete provider onboarding in the UI, then Members bootstrap
+# (Settings → Members & OAuth) or `intellect members bootstrap` against the same volume.
+#
+# Community / single-user SQLite: use docker-compose.yml instead.
+# See docs/editions.md and docs/docker.md.
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-intellect}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-intellect}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U ${POSTGRES_USER:-intellect} -d ${POSTGRES_DB:-intellect}",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    restart: unless-stopped
+    networks:
+      - intellect-team-net
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "60", "1", "--loglevel", "warning"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+    networks:
+      - intellect-team-net
+
+  intellect-webui:
+    build: .
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:9119:9119"
+    volumes:
+      # Team state: config, .env, PG-backed agent data, webui sessions index
+      - intellect-home:/home/intellectwebui/.intellect
+      # Team Edition config (overrides config.yaml inside the named volume)
+      - ./deploy/config-team.docker.yaml:/home/intellectwebui/.intellect/config.yaml:ro
+      # Agent source for in-process agent + pip install extras (required)
+      - ${INTELLECT_AGENT_SRC:?Set INTELLECT_AGENT_SRC in .env to your intellect-agent checkout}:/home/intellectwebui/.intellect/intellect-agent:ro
+      - ${INTELLECT_WORKSPACE:-${HOME}/workspace}:/workspace
+    environment:
+      - WANTED_UID=${UID:-1000}
+      - WANTED_GID=${GID:-1000}
+      - INTELLECT_WEBUI_HOST=0.0.0.0
+      - INTELLECT_WEBUI_PORT=9119
+      - INTELLECT_WEBUI_STATE_DIR=/home/intellectwebui/.intellect/webui
+      - INTELLECT_HOME=/home/intellectwebui/.intellect
+      # Team backends (override config when rotating secrets without editing YAML)
+      - INTELLECT_PG_DSN=postgresql://${POSTGRES_USER:-intellect}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-intellect}
+      - INTELLECT_CACHE_BACKEND=redis
+      - INTELLECT_EVENTS_BACKEND=redis
+      # HA: keep 1 until PG+Redis are verified; see agent/webui_ha.py
+      - INTELLECT_WEBUI_WORKERS=${INTELLECT_WEBUI_WORKERS:-1}
+      # Optional remote gate (Team still uses member login when members.enabled)
+      # - INTELLECT_WEBUI_PASSWORD=change-me
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:9119/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      start_period: 45s
+      retries: 3
+    networks:
+      - intellect-team-net
+
+networks:
+  intellect-team-net:
+    driver: bridge
+
+volumes:
+  intellect-home:
+  postgres-data:
+  redis-data:

@@ -167,6 +167,18 @@ echo "INTELLECT_WEBUI_PASSWORD=change-me-to-something-strong" >> .env
 docker compose up -d --force-recreate
 ```
 
+### Team Edition (PostgreSQL + Redis + members)
+
+For **self-hosted multi-user** deployments (Team Edition), use the Team compose stack:
+
+```bash
+cp .env.docker.team.example .env
+# Set POSTGRES_PASSWORD and INTELLECT_AGENT_SRC=/path/to/intellect-agent
+docker compose -f docker-compose.team.yml up -d
+```
+
+Then open http://localhost:9119, finish provider onboarding, and run **Members bootstrap** in Settings. See [`docs/editions.md`](docs/editions.md).
+
 ### Manual `docker run` (no compose)
 
 ```bash
