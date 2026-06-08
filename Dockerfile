@@ -67,13 +67,9 @@ USER root
 RUN curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin sh
 
 COPY --chown=root:root . /apptoo
-# The server resolves static assets at <repo_root>/$INTELLECT_WEBUI_STATIC_DIR
-# (see api/config.py). The frontend ships under static/, so materialize a
-# webui/ copy to match the configured path; otherwise index.html and all
-# JS/CSS/icons resolve to a non-existent /app/webui and 404.
-RUN cp -r /apptoo/static /apptoo/webui
-# Ensure webui static files are accessible at the configured STATIC_DIR path
-ENV INTELLECT_WEBUI_STATIC_DIR=webui
+# Frontend assets ship under static/ and index.html references that prefix.
+# Keep api/config.py's default INTELLECT_WEBUI_STATIC_DIR=static so /static/*
+# resolves in-container; Nuitka onefile builds may override to webui separately.
 
 # Bake the git version tag into the image so the settings badge works even
 # when .git is not present (it is excluded by .dockerignore).

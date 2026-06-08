@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- **Docker static asset 404** — Production image no longer sets `INTELLECT_WEBUI_STATIC_DIR=webui`; the shell page references `/static/*` and the bundled tree stays under `static/`.
 - **Wiki init in single-user mode** — Wiki panel sent `scope: global` for the personal legacy wiki (`~/wiki`), which incorrectly required admin and targeted `wiki/global/`. Init now uses the legacy path when `members.enabled` is false.
 - **Wiki sidebar missing in single-user mode** — Catalog treated `scope: global` as Organization `wiki/global/` while Insights used legacy `~/wiki`. My Wiki badge now follows the same path resolution as `/api/wiki/status`.
 - **Vault build in single-user mode** — Global builds no longer write into bundled `static/vault/`; output goes to `{INTELLECT_HOME}/vaults/global/`. Wiki source ignores stale member cookies when `members.enabled` is false; Organization `wiki/global/` is still used when multi-user is on.
