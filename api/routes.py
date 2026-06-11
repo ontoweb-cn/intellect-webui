@@ -4490,12 +4490,11 @@ def _handle_analytics(handler, parsed) -> bool:
     """Return skill lifecycle analytics from the agent (P6-1)."""
     try:
         from agent.skill_analytics import collect_skill_analytics
-        from intellect_state import SessionDB
-        db = SessionDB()
-        try:
-            data = collect_skill_analytics(db=db)
-        finally:
-            db.close()
+        from api.storage_bridge import get_session_db
+        db = get_session_db()
+        if db is None:
+            return j(handler, {"error": "Session DB unavailable"}, status=503)
+        data = collect_skill_analytics(db=db)
         return j(handler, data)
     except Exception as exc:
         return j(handler, {"error": str(exc)}, status=500)
