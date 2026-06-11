@@ -5614,9 +5614,14 @@ def handle_get(handler, parsed) -> bool:
         from api.updates import WEBUI_VERSION
         version_token = quote(WEBUI_VERSION, safe="")
         _i18n_json = json.dumps(_login_strings, ensure_ascii=False).replace("<", "\\u003c")
-        _ctx_json = json.dumps(
-            build_login_context(handler, parsed), ensure_ascii=False
-        ).replace("<", "\\u003c")
+        try:
+            _ctx = build_login_context(handler, parsed)
+        except Exception:
+            # Degrade gracefully when the DB is unreachable (e.g. PG down).
+            # The login page still renders; member/OAuth sections will be
+            # hidden by the frontend when members_status reports an error.
+            _ctx = {"members_enabled": False, "oauth_enabled": False, "mode": "legacy"}
+        _ctx_json = json.dumps(_ctx, ensure_ascii=False).replace("<", "\\u003c")
         _page = (
             _LOGIN_PAGE_HTML.replace("{{BOT_NAME}}", _bn)
             .replace("{{STATIC_DIR}}", STATIC_DIR)
