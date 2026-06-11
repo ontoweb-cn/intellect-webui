@@ -5872,6 +5872,12 @@ def handle_get(handler, parsed) -> bool:
     if parsed.path == "/api/models/live":
         return _handle_live_models(handler, parsed)
 
+    if parsed.path == "/api/model/auxiliary":
+        # The settings UI calls this on boot; it only needs the tasks list.
+        # Return an empty list by default — the POST /api/model/set handler
+        # persists per-task overrides at runtime.
+        return j(handler, {"tasks": []})
+
     # ── Providers (GET) ──
     if parsed.path == "/api/providers":
         return j(handler, get_providers())
