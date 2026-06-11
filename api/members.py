@@ -220,10 +220,51 @@ def local_registration_requires_approval(config: Optional[dict[str, Any]] = None
     return bool(get_registration_config(cfg).get("local_requires_approval", True))
 
 
+_store_cache = None
+_store_cache_config_fingerprint = None
+
+
 def _store():
+    """Return a cached MembershipStore, invalidating only when config changes.
+
+    Every call used to create a new MembershipStore → SessionDB →
+    PGStorageBackend → connection pool → DDL.  With N concurrent requests
+    this exhausted the PostgreSQL pool (pool_size=5 + max_overflow=10) and
+    caused the parallel CREATE INDEX deadlocks reported in #???.
+
+    Now we keep a single store per config, so the connection pool is created
+    once and reused.  The returned wrapper delegates close() to a no-op so
+    existing try/finally callers continue to work without tearing down the
+    shared pool.
+    """
+    global _store_cache, _store_cache_config_fingerprint
     from agent.membership import MembershipStore
 
-    return MembershipStore(config=_load_config())
+    config = _load_config()
+    import json
+    try:
+        fp = json.dumps(config, sort_keys=True, default=str)
+    except Exception:
+        fp = None
+    if _store_cache is None or fp != _store_cache_config_fingerprint:
+        if _store_cache is not None:
+            try:
+                _store_cache.close()
+            except Exception:
+                pass
+        _store_cache = MembershipStore(config=config)
+        _store_cache_config_fingerprint = fp
+
+    class _NoCloseStore:
+        """Wrapper that delegates everything to the cached store except close()."""
+        def __init__(self, delegate):
+            self._delegate = delegate
+        def __getattr__(self, name):
+            return getattr(self._delegate, name)
+        def close(self):
+            pass  # shared pool — do not close
+
+    return _NoCloseStore(_store_cache)
 
 
 def _webui_return_to(path: Optional[str]) -> str:
@@ -1864,25 +1905,37 @@ def get_status(handler, parsed) -> dict[str, Any]:
         "webui_auth_enabled": is_auth_enabled(),
     }
     if enabled:
-        store = _store()
         try:
-            members_list = store.list_members(enabled_only=True)
-            payload["bootstrap_complete"] = len(members_list) > 0
-            # Check if the first owner has been provisioned (has a password).
-            # The automatic bootstrap owner has no password — the onboarding
-            # wizard must still run to set credentials, so the frontend
-            # suppresses the login redirect during the first-run window.
-            payload["owner_provisioned"] = any(
-                m.get("role") == "owner" and m.get("password_hash")
-                for m in (store.list_members(enabled_only=False) or [])
-            )
-        finally:
-            store.close()
+            store = _store()
+        except Exception:
+            logger.debug("Cannot open member store (DB unreachable?)", exc_info=True)
+            store = None
+        if store is not None:
+            try:
+                members_list = store.list_members(enabled_only=True)
+                payload["bootstrap_complete"] = len(members_list) > 0
+                # Check if the first owner has been provisioned (has a password).
+                # The automatic bootstrap owner has no password — the onboarding
+                # wizard must still run to set credentials, so the frontend
+                # suppresses the login redirect during the first-run window.
+                payload["owner_provisioned"] = any(
+                    m.get("role") == "owner" and m.get("password_hash")
+                    for m in (store.list_members(enabled_only=False) or [])
+                )
+            finally:
+                store.close()
+        else:
+            payload["bootstrap_complete"] = False
+            payload["owner_provisioned"] = False
     else:
         payload["bootstrap_complete"] = False
     if enabled:
-        payload.update(_oauth_status_fields(handler, parsed, config))
-        payload["local_registration_requires_approval"] = local_registration_requires_approval(config)
+        try:
+            payload.update(_oauth_status_fields(handler, parsed, config))
+            payload["local_registration_requires_approval"] = local_registration_requires_approval(config)
+        except Exception:
+            logger.debug("OAuth/registration status probe failed (DB unreachable?)", exc_info=True)
+            payload["local_registration_requires_approval"] = True
     if actor:
         from api.user_profile import _find_avatar_path, _sanitize_profile_key
 

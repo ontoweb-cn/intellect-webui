@@ -27,7 +27,7 @@ function _t(key, ...args) {
   return key;
 }
 
-const ONBOARDING={status:null,step:0,steps:['database','system','setup','workspace','password','owner','finish'],form:{provider:'openrouter',workspace:'',model:'',password:'',apiKey:'',baseUrl:'',dbMode:'fields',dbDsn:'',dbHost:'localhost',dbPort:5432,dbDatabase:'intellect',dbUser:'intellect',dbPassword:'',dbSslMode:'prefer',skipDatabase:false,dbInitResult:null,ownerName:'',ownerPassword:'',ownerPasswordConfirm:'',skipOwner:false},active:false,probe:{status:'idle',error:null,detail:'',models:null,probedKey:''},dbProbe:{status:'idle',error:null,detail:'',serverVersion:''}};
+const ONBOARDING={status:null,step:0,steps:['database','system','setup','workspace','owner','finish'],form:{provider:'openrouter',workspace:'',model:'',apiKey:'',baseUrl:'',dbMode:'fields',dbDsn:'',dbHost:'localhost',dbPort:5432,dbDatabase:'intellect',dbUser:'intellect',dbPassword:'',dbSslMode:'prefer',skipDatabase:false,dbInitResult:null,ownerName:'',ownerPassword:'',ownerPasswordConfirm:'',skipOwner:false},active:false,probe:{status:'idle',error:null,detail:'',models:null,probedKey:''},dbProbe:{status:'idle',error:null,detail:'',serverVersion:''}};
 
 // ── Database probe ─────────────────────────────────────────────────────────
 function _setDbProbeState(patch){
@@ -53,6 +53,10 @@ async function _testOnboardingPgConnection(){
     const res=await api('/api/onboarding/database/test',{method:'POST',body:JSON.stringify(body)});
     if(res&&res.ok){
       _setDbProbeState({status:'ok',error:null,detail:res.message||'',serverVersion:res.server_version||''});
+      // Auto-advance to the next step when the connection test succeeds.
+      // The user already clicked "Test Connection" — requiring a second
+      // click on "Continue" for a confirmed-green connection is friction.
+      setTimeout(()=>nextOnboardingStep(),300);
     }else{
       _setDbProbeState({status:'error',error:(res&&res.error)||'connection_failed',detail:(res&&res.message)||_t('onboarding_db_connection_error_detail')||'Connection failed',serverVersion:''});
     }
@@ -215,7 +219,6 @@ function _onboardingStepMeta(key){
     system:{title:_t('onboarding_step_system_title'),desc:_t('onboarding_step_system_desc')},
     setup:{title:_t('onboarding_step_setup_title'),desc:_t('onboarding_step_setup_desc')},
     workspace:{title:_t('onboarding_step_workspace_title'),desc:_t('onboarding_step_workspace_desc')},
-    password:{title:_t('onboarding_step_password_title'),desc:_t('onboarding_step_password_desc')},
     owner:{title:_t('onboarding_step_owner_title'),desc:_t('onboarding_step_owner_desc')},
     finish:{title:_t('onboarding_step_finish_title'),desc:_t('onboarding_step_finish_desc')}
   })[key];
@@ -410,27 +413,31 @@ function _renderOnboardingBody(){
                 <input type="number" id="onboardingDbPort" value="${ONBOARDING.form.dbPort||defaults.port||5432}" placeholder="5432" onchange="ONBOARDING.form.dbPort=parseInt(this.value)||5432;ONBOARDING.dbProbe={status:'idle',error:null,detail:'',serverVersion:''};">
               </label>
             </div>
-            <label class="onboarding-field">
-              <span>${_t('onboarding_db_name')||'Database'}</span>
-              <input type="text" id="onboardingDbDatabase" value="${esc(ONBOARDING.form.dbDatabase||defaults.database||'intellect')}" placeholder="intellect" onchange="ONBOARDING.form.dbDatabase=this.value;ONBOARDING.dbProbe={status:'idle',error:null,detail:'',serverVersion:''};">
-            </label>
-            <label class="onboarding-field">
-              <span>${_t('onboarding_db_user')||'User'}</span>
-              <input type="text" id="onboardingDbUser" value="${esc(ONBOARDING.form.dbUser||defaults.user||'intellect')}" placeholder="intellect" onchange="ONBOARDING.form.dbUser=this.value;ONBOARDING.dbProbe={status:'idle',error:null,detail:'',serverVersion:''};">
-            </label>
-            <label class="onboarding-field">
-              <span>${_t('onboarding_db_password')||'Password'}</span>
-              <input type="password" id="onboardingDbPassword" value="${esc(ONBOARDING.form.dbPassword||'')}" placeholder="(optional)" onchange="ONBOARDING.form.dbPassword=this.value;ONBOARDING.dbProbe={status:'idle',error:null,detail:'',serverVersion:''};">
-            </label>
-            <label class="onboarding-field">
-              <span>${_t('onboarding_db_ssl_mode')||'SSL Mode'}</span>
-              <select id="onboardingDbSslMode" onchange="ONBOARDING.form.dbSslMode=this.value;ONBOARDING.dbProbe={status:'idle',error:null,detail:'',serverVersion:''};">
-                <option value="prefer" ${(ONBOARDING.form.dbSslMode||'prefer')==='prefer'?'selected':''}>prefer</option>
-                <option value="require" ${ONBOARDING.form.dbSslMode==='require'?'selected':''}>require</option>
-                <option value="disable" ${ONBOARDING.form.dbSslMode==='disable'?'selected':''}>disable</option>
-                <option value="verify-full" ${ONBOARDING.form.dbSslMode==='verify-full'?'selected':''}>verify-full</option>
-              </select>
-            </label>
+            <div class="onboarding-database-fields">
+              <label class="onboarding-field" style="flex:1">
+                <span>${_t('onboarding_db_name')||'Database'}</span>
+                <input type="text" id="onboardingDbDatabase" value="${esc(ONBOARDING.form.dbDatabase||defaults.database||'intellect')}" placeholder="intellect" onchange="ONBOARDING.form.dbDatabase=this.value;ONBOARDING.dbProbe={status:'idle',error:null,detail:'',serverVersion:''};">
+              </label>
+              <label class="onboarding-field" style="flex:1">
+                <span>${_t('onboarding_db_ssl_mode')||'SSL Mode'}</span>
+                <select id="onboardingDbSslMode" onchange="ONBOARDING.form.dbSslMode=this.value;ONBOARDING.dbProbe={status:'idle',error:null,detail:'',serverVersion:''};">
+                  <option value="prefer" ${(ONBOARDING.form.dbSslMode||'prefer')==='prefer'?'selected':''}>prefer</option>
+                  <option value="require" ${ONBOARDING.form.dbSslMode==='require'?'selected':''}>require</option>
+                  <option value="disable" ${ONBOARDING.form.dbSslMode==='disable'?'selected':''}>disable</option>
+                  <option value="verify-full" ${ONBOARDING.form.dbSslMode==='verify-full'?'selected':''}>verify-full</option>
+                </select>
+              </label>
+            </div>
+            <div class="onboarding-database-fields">
+              <label class="onboarding-field" style="flex:1">
+                <span>${_t('onboarding_db_user')||'User'}</span>
+                <input type="text" id="onboardingDbUser" value="${esc(ONBOARDING.form.dbUser||defaults.user||'intellect')}" placeholder="intellect" onchange="ONBOARDING.form.dbUser=this.value;ONBOARDING.dbProbe={status:'idle',error:null,detail:'',serverVersion:''};">
+              </label>
+              <label class="onboarding-field" style="flex:1">
+                <span>${_t('onboarding_db_password')||'Password'}</span>
+                <input type="password" id="onboardingDbPassword" value="${esc(ONBOARDING.form.dbPassword||'')}" placeholder="(optional)" onchange="ONBOARDING.form.dbPassword=this.value;ONBOARDING.dbProbe={status:'idle',error:null,detail:'',serverVersion:''};">
+              </label>
+            </div>
           `}
           <div class="onboarding-database-probe-status">
             ${probe.status==='testing'?`
@@ -441,12 +448,10 @@ function _renderOnboardingBody(){
               <div class="onboarding-probe-status error">${_t('onboarding_db_test_error')||'✗ Connection failed'}: ${esc(probe.detail||probe.error||'')}</div>
             `:''}
           </div>
-          <div class="onboarding-database-actions">
-            <button class="sm-btn" id="onboardingDbTestBtn" onclick="_testOnboardingPgConnection()" type="button" ${!canTest?'disabled':''}>${_t('onboarding_db_test_btn')||'Test Connection'}</button>
+          <div class="onboarding-database-actions" style="display:flex;gap:10px">
+            <button class="sm-btn" id="onboardingDbTestBtn" onclick="_testOnboardingPgConnection()" type="button" ${!canTest?'disabled':''} style="flex:0 0 60%">${_t('onboarding_db_test_btn')||'Test Connection'}</button>
+            <button class="sm-btn" onclick="_onboardingSkipDatabase()" type="button" style="flex:0 0 calc(40% - 10px)">${_t('onboarding_db_skip')||'Skip — use SQLite instead'}</button>
           </div>
-        </div>
-        <div class="onboarding-database-footer">
-          <button class="muted-btn" onclick="_onboardingSkipDatabase()" type="button">${_t('onboarding_db_skip')||'Skip — use SQLite instead'}</button>
         </div>
       </div>`;
     return;
@@ -460,7 +465,6 @@ function _renderOnboardingBody(){
       <div class="onboarding-panel-grid">
         <div class="onboarding-check ${intellectOk?'ok':'warn'}"><strong>${_t('onboarding_check_agent')}</strong><span>${intellectOk?_t('onboarding_check_agent_ready'):_t('onboarding_check_agent_missing')}</span></div>
         <div class="onboarding-check ${(setupOk?'ok':system.provider_configured?'warn':'muted')}"><strong>${_t('onboarding_check_provider')}</strong><span>${_providerStatusLabel(system)}</span></div>
-        <div class="onboarding-check ${(settings.password_enabled?'ok':'muted')}"><strong>${_t('onboarding_check_password')}</strong><span>${settings.password_enabled?_t('onboarding_check_password_enabled'):_t('onboarding_check_password_disabled')}</span></div>
       </div>
       <div class="onboarding-copy">
         <p><strong>${_t('onboarding_config_file')}</strong> ${esc(system.config_path||_t('onboarding_unknown'))}</p>
@@ -569,17 +573,6 @@ function _renderOnboardingBody(){
     return;
   }
 
-  if(key==='password'){
-    _setOnboardingNotice(settings.password_enabled?_t('onboarding_notice_password_enabled'):_t('onboarding_notice_password_recommended'), settings.password_enabled?'success':'info');
-    body.innerHTML=`
-      <label class="onboarding-field">
-        <span>${_t('onboarding_password_label')}</span>
-        <input id="onboardingPasswordInput" type="password" value="${esc(ONBOARDING.form.password||'')}" placeholder="${_t('onboarding_password_placeholder')}" oninput="ONBOARDING.form.password=this.value">
-      </label>
-      <p class="onboarding-copy">${_t('onboarding_password_help')}</p>`;
-    return;
-  }
-
   if(key==='owner'){
     const ownerStatus=ONBOARDING.status.owner||{};
     const ownerExists=!!ownerStatus.owner_exists;
@@ -646,17 +639,9 @@ function _renderOnboardingBody(){
       <div><strong>${_t('onboarding_provider_label')}</strong><span>${esc((provider&&provider.label)||ONBOARDING.form.provider||_t('onboarding_not_set'))}</span></div>
       <div><strong>${_t('onboarding_model_label')}</strong><span>${esc(_getOnboardingSelectedModel()||_t('onboarding_not_set'))}</span></div>
       <div><strong>${_t('onboarding_workspace_label')}</strong><span>${esc(ONBOARDING.form.workspace||_t('onboarding_not_set'))}</span></div>
-      <div><strong>${_t('onboarding_check_password')}</strong><span>${_t(_getOnboardingPasswordSummaryKey(settings))}</span></div>
     </div>
     ${ONBOARDING.form.baseUrl?`<p class="onboarding-copy"><strong>${_t('onboarding_base_url_label')}</strong> ${esc(ONBOARDING.form.baseUrl)}</p>`:''}
     <p class="onboarding-copy">${_t('onboarding_finish_help')}</p>`;
-}
-
-function _getOnboardingPasswordSummaryKey(settings){
-  const hasExistingPassword=!!(settings&&settings.password_enabled);
-  const hasNewPassword=!!((ONBOARDING.form.password||'').trim());
-  if(hasNewPassword) return hasExistingPassword?'onboarding_password_will_replace':'onboarding_password_will_enable';
-  return hasExistingPassword?'onboarding_password_keep_existing':'onboarding_password_remains_disabled';
 }
 
 function syncOnboardingWorkspaceSelect(value){
@@ -689,7 +674,6 @@ async function loadOnboardingWizard(){
     ONBOARDING.form.provider=current.provider||'openrouter';
     ONBOARDING.form.workspace=(status.workspaces&&status.workspaces.last)||status.settings.default_workspace||'';
     ONBOARDING.form.model=status.settings.default_model||current.model||'';
-    ONBOARDING.form.password='';
     ONBOARDING.form.apiKey='';
     ONBOARDING.form.baseUrl=current.base_url||'';
     // Populate database step defaults from status
@@ -760,7 +744,6 @@ async function _saveOnboardingProviderSetup(){
 async function _saveOnboardingDefaults(){
   const workspace=(ONBOARDING.form.workspace||'').trim();
   const model=(ONBOARDING.form.model||'').trim();
-  const password=(ONBOARDING.form.password||'').trim();
   if(!workspace) throw new Error(_t('onboarding_error_choose_workspace'));
   if(!model) throw new Error(_t('onboarding_error_choose_model'));
   const known=_getOnboardingWorkspaceChoices().some(ws=>ws.path===workspace);
@@ -768,12 +751,7 @@ async function _saveOnboardingDefaults(){
     await api('/api/workspaces/add',{method:'POST',body:JSON.stringify({path:workspace})});
   }
   // Model persisted by /api/onboarding/setup — no /api/default-model call needed here
-  const body={default_workspace:workspace};
-  if(password) body._set_password=password;
-  const saved=await api('/api/settings',{method:'POST',body:JSON.stringify(body)});
-  if(ONBOARDING.status){
-    ONBOARDING.status.settings={...(ONBOARDING.status.settings||{}),password_enabled:!!saved.auth_enabled};
-  }
+  const saved=await api('/api/settings',{method:'POST',body:JSON.stringify({default_workspace:workspace})});
   try{localStorage.setItem('intellect-webui-model',model)}catch{}
   if($('modelSelect')) _applyModelToDropdown(model,$('modelSelect'));
 }
@@ -844,6 +822,13 @@ async function nextOnboardingStep(){
       }
       // Reset skipDatabase so users can change their mind
       ONBOARDING.form.skipDatabase=false;
+      // Refresh status so the owner step sees the live members_table_exists
+      // state — the schema was just created by _initOnboardingPgDatabase.
+      try{
+        const fresh=await api('/api/onboarding/status');
+        if(fresh&&fresh.owner) ONBOARDING.status.owner=fresh.owner;
+        if(fresh&&fresh.database) ONBOARDING.status.database=fresh.database;
+      }catch(e){ console.warn('onboarding status refresh failed',e); }
     }
     if(ONBOARDING.steps[ONBOARDING.step]==='setup'){
       ONBOARDING.form.provider=(($('onboardingProviderSelect')||{}).value||ONBOARDING.form.provider||'').trim();
@@ -874,9 +859,6 @@ async function nextOnboardingStep(){
       ONBOARDING.form.model=(($('onboardingModelInput')||{}).value||($('onboardingModelSelect')||{}).value||ONBOARDING.form.model||'').trim();
       if(!ONBOARDING.form.workspace) throw new Error(_t('onboarding_error_workspace_required'));
       if(!ONBOARDING.form.model) throw new Error(_t('onboarding_error_model_required'));
-    }
-    if(ONBOARDING.steps[ONBOARDING.step]==='password'){
-      ONBOARDING.form.password=(($('onboardingPasswordInput')||{}).value||'').trim();
     }
     if(ONBOARDING.steps[ONBOARDING.step]==='owner'){
       // Collect form values

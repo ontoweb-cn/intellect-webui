@@ -1729,9 +1729,12 @@ function applyBotName(){
   const _workspaceListReady = loadWorkspaceList();
   // Render the session list before restoring the saved conversation so a stale
   // saved-session/client-side boot error cannot leave the sidebar empty forever.
-  const _onboardingReady=_bootSettings.onboarding_completed
-    ?Promise.resolve(false)
-    :loadOnboardingWizard();
+  // Always consult the server-side onboarding status — the stored
+  // onboarding_completed flag in settings.json can be stale (persisted
+  // by a previous auto-complete run after config.yaml was deleted).
+  // loadOnboardingWizard() calls GET /api/onboarding/status which
+  // computes the definitive answer from the live filesystem + env.
+  const _onboardingReady=loadOnboardingWizard();
   // Resolve actor (localStorage + status cache) before listing sessions or resuming
   // a saved session id — avoids loading the previous member's session after switch.
   if(typeof initMemberAuth==='function') await initMemberAuth();

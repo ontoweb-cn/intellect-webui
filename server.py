@@ -464,6 +464,58 @@ def _raise_fd_soft_limit(target: int = 4096) -> dict:
     return {"status": "raised", "soft": desired, "hard": hard, "previous_soft": soft}
 
 
+def _ensure_pg_schema_once() -> bool:
+    """Run PostgreSQL schema init once at startup, before the server accepts
+    requests.  Uses a file lock so concurrent workers (multi-process mode)
+    do not race on DDL.  Returns True if schema init ran (or was already
+    done), False if PostgreSQL is not configured."""
+    import json
+    import fcntl
+
+    from api.config import STATE_DIR as _state_dir
+
+    # Only applicable when PostgreSQL is configured as the storage backend.
+    try:
+        from intellect_cli.config import load_config as _load_intellect_config
+        from agent.membership import is_members_enabled as _is_members_enabled
+        _cfg = _load_intellect_config()
+        _storage = _cfg.get("storage", {}) if isinstance(_cfg, dict) else {}
+        if _storage.get("backend") != "postgresql":
+            return False  # SQLite — nothing to do
+    except Exception:
+        return False  # Intellect not importable — nothing to do
+
+    _lock_path = _state_dir / ".pg_schema_init.lock"
+    _state_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        _lock_fd = open(str(_lock_path), "w")
+        fcntl.flock(_lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except (OSError, IOError):
+        # Another process is already initialising — wait for it
+        print("[startup] PostgreSQL schema init in progress (another worker), waiting...", flush=True)
+        try:
+            fcntl.flock(_lock_fd, fcntl.LOCK_EX)  # blocking wait
+            print("[startup] PostgreSQL schema init lock acquired.", flush=True)
+        except Exception:
+            # If we still can't lock, proceed anyway — per-request DDL is idempotent
+            print("[startup] WARNING: Could not acquire schema init lock, proceeding.", flush=True)
+            return True
+
+    try:
+        from agent.storage.postgres_backend import init_postgresql_schema as _init_schema
+        # Ensure we have a DSN.  The storage config may have been written by
+        # the onboarding wizard; if not, PGStorageBackend.initialize() will
+        # use its own defaults (env vars, etc.).
+        _dsn = _storage.get("postgresql", {}).get("dsn", "") if isinstance(_storage, dict) else ""
+        _init_schema(dsn=_dsn, config=_cfg, update_config=False, verify_only=False)
+        print("[startup] PostgreSQL schema initialized.", flush=True)
+        return True
+    except Exception as e:
+        print(f"[startup] WARNING: PostgreSQL schema init failed: {e}", flush=True)
+        print("[startup] Falling back to per-request DDL (idempotent).", flush=True)
+        return True  # not fatal — per-request DDL is idempotent
+
+
 def main() -> None:
     from api.config import print_startup_config, verify_intellect_imports, _INTELLECT_FOUND
 
@@ -557,6 +609,12 @@ def main() -> None:
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     SESSION_DIR.mkdir(parents=True, exist_ok=True)
     DEFAULT_WORKSPACE.mkdir(parents=True, exist_ok=True)
+
+    # Run PostgreSQL schema init once before the server accepts requests.
+    # Without this, the first N concurrent requests each trigger DDL via
+    # _store() → PGStorageBackend.initialize() → init_intellect_schema(),
+    # exhausting the connection pool with parallel CREATE INDEX statements.
+    _ensure_pg_schema_once()
 
     # Start the gateway session watcher for real-time SSE updates
     try:

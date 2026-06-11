@@ -748,12 +748,21 @@ def check_auth(handler, parsed) -> bool:
     # provisioned owner exists yet, allow the paths the onboarding wizard
     # needs (API endpoints, settings, root HTML, and /api/members/status
     # which is called by fetchMembersStatus/refreshMemberChrome during boot).
+    # Also allow all /api/ paths — during the first-run window there is no
+    # sensitive data (no provisioned owner, no sessions, no workspaces).
+    # The boot sequence calls /api/profile/active, /api/sessions, etc.
+    # before the onboarding overlay renders; without this wildcard any
+    # non-onboarding API returns 401 and the frontend api() handler fires
+    # redirectToMemberLogin(), bouncing the user to /login before the
+    # wizard can appear.
     if _first_run_onboarding_open():
         if parsed.path in _ONBOARDING_PATHS:
             return True
         if parsed.path in ('/',):
             return True
         if parsed.path == '/api/members/status':
+            return True
+        if parsed.path.startswith('/api/'):
             return True
 
     # Multi-user: member OAuth / redeem session satisfies the WebUI gate (production).

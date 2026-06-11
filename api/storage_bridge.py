@@ -19,6 +19,10 @@ from typing import Any, Iterator
 
 logger = logging.getLogger(__name__)
 
+# Cached PostgreSQL SessionDB — shared across all requests to avoid creating
+# a new connection pool + running DDL on every call to get_session_db().
+_pg_session_db_cache = None
+
 
 def resolve_intellect_home(profile: str | None = None) -> Path:
     """Return INTELLECT_HOME for *profile* (name) or the active WebUI profile.
@@ -286,7 +290,12 @@ def get_session_db(profile: str | None = None):
     try:
         with _scoped_intellect_home(home):
             if resolve_storage_backend_name(profile) == "postgresql":
-                return SessionDB()
+                # Cache the PG SessionDB so concurrent requests share one
+                # connection pool instead of each creating a new pool + DDL.
+                global _pg_session_db_cache
+                if _pg_session_db_cache is None:
+                    _pg_session_db_cache = SessionDB()
+                return _pg_session_db_cache
             db_path = resolve_state_db_path(profile)
             if db_path is None or not db_path.is_file():
                 return None

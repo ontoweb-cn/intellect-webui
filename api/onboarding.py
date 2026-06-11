@@ -1460,6 +1460,34 @@ def _build_setup_catalog(cfg: dict) -> dict:
     }
 
 
+def _is_owner_provisioned() -> bool:
+    """Return True if a provisioned owner (with password) exists, using a
+    short-lived cache to avoid repeated DB queries."""
+    global _owner_provisioned_cache
+    now = time.time()
+    if _owner_provisioned_cache and (now - _owner_provisioned_cache[0]) < 5.0:
+        return bool(_owner_provisioned_cache[1])
+    try:
+        from agent.membership import MembershipDB
+        from intellect_cli.config import load_config
+
+        store = MembershipDB(config=load_config())
+        try:
+            for m in (store.list_members(enabled_only=False) or []):
+                if m.get("role") == "owner" and m.get("password_hash"):
+                    _owner_provisioned_cache = (now, True)
+                    return True
+        finally:
+            store.close()
+    except Exception:
+        pass
+    _owner_provisioned_cache = (now, False)
+    return False
+
+
+_owner_provisioned_cache = None
+
+
 def get_onboarding_status() -> dict:
     settings = load_settings()
     cfg = get_config()
@@ -1505,6 +1533,7 @@ def get_onboarding_status() -> dict:
     config_auto_completed = config_exists and (
         bool(runtime.get("chat_ready"))
         or (_is_non_wizard_provider and bool(runtime.get("provider_configured")))
+        or _is_owner_provisioned()
     )
 
     # Persist the flag so it survives future transient import failures (e.g. after
@@ -1525,6 +1554,19 @@ def get_onboarding_status() -> dict:
             settings["onboarding_completed"] = True
         except Exception:
             logger.debug("Failed to persist onboarding_completed", exc_info=True)
+
+    # Clear a stale onboarding_completed flag when config.yaml no longer
+    # exists.  Without this, the settings.json value survives config.yaml
+    # deletion and the frontend gate in boot.js (which checks the flag
+    # directly) would skip the wizard on the next page load.  Belt-and-
+    # suspenders with the completed= gate above that also ignores the
+    # stored flag when config_exists is False.
+    if not config_exists and settings.get("onboarding_completed"):
+        try:
+            save_settings({"onboarding_completed": False})
+            settings["onboarding_completed"] = False
+        except Exception:
+            logger.debug("Failed to clear stale onboarding_completed", exc_info=True)
 
     return {
         "completed": bool(settings.get("onboarding_completed")) or auto_completed or config_auto_completed,

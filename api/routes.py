@@ -1291,7 +1291,7 @@ def _csrf_exempt_path(path: str) -> bool:
         "/api/auth/passkey/options",
         "/api/auth/passkey/login",
         "/api/csp-report",
-    }
+    } or path.startswith("/api/onboarding/")
 
 
 def _api_path_normalized(path: str) -> str:
