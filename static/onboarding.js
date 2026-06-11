@@ -304,7 +304,7 @@ function _renderOnboardingModelField(){
     return `<label class="onboarding-field"><span>${_t('onboarding_model_label')}</span><input id="onboardingModelInput" value="${esc(_getOnboardingSelectedModel())}" placeholder="${_t('onboarding_custom_model_placeholder')}" oninput="ONBOARDING.form.model=this.value"></label><p class="onboarding-copy">${_t('onboarding_custom_model_help')}</p>`;
   }
   const options=choices.map(m=>`<option value="${esc(m.id)}">${esc(m.label)}</option>`).join('');
-  return `<label class="onboarding-field"><span>${_t('onboarding_model_label')}</span><select id="onboardingModelSelect" onchange="ONBOARDING.form.model=this.value">${options}</select></label><p class="onboarding-copy">${_t('onboarding_workspace_help')}</p>`;
+  return `<label class="onboarding-field"><span>${_t('onboarding_model_label')}</span><select id="onboardingModelSelect" onchange="ONBOARDING.form.model=this.value">${options}</select></label><p class="onboarding-copy">${_t('onboarding_model_help')||_t('onboarding_workspace_help')}</p>`;
 }
 
 function _renderOnboardingProviderOAuthField(provider){
@@ -312,9 +312,9 @@ function _renderOnboardingProviderOAuthField(provider){
   return `<div class="onboarding-oauth-card onboarding-oauth-pending" style="margin-top:12px">
     <div class="onboarding-oauth-icon">🔑</div>
     <div style="flex:1">
-      <strong>Use Claude Code OAuth instead</strong>
-      <p style="margin-top:6px;color:var(--muted);font-size:13px"><strong>Claude Code subscription credentials are not the same as an Anthropic API key.</strong> Use this path only when you want Intellect to use Claude Code credentials already available on the server, or start a short polling flow while you complete <code>claude setup-token</code> on the host.</p>
-      <div style="margin-top:10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap"><button class="sm-btn" id="anthropicOAuthBtn" onclick="startAnthropicOAuth()" type="button">Login with Claude Code</button></div>
+      <strong>${_t('onboarding_oauth_anthropic_card_title')||'Use Claude Code OAuth instead'}</strong>
+      <p style="margin-top:6px;color:var(--muted);font-size:13px">${_t('onboarding_oauth_anthropic_card_body')||'<strong>Claude Code subscription credentials are not the same as an Anthropic API key.</strong> Use this path only when you want Intellect to use Claude Code credentials already available on the server, or start a short polling flow while you complete <code>claude setup-token</code> on the host.'}</p>
+      <div style="margin-top:10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap"><button class="sm-btn" id="anthropicOAuthBtn" onclick="startAnthropicOAuth()" type="button">${_t('onboarding_oauth_anthropic_button')||'Login with Claude Code'}</button></div>
       <div id="anthropicOAuthFlow" style="display:none;margin-top:12px"></div>
     </div>
   </div>`;
@@ -480,7 +480,7 @@ function _renderOnboardingBody(){
     const showBaseUrl=provider&&provider.requires_base_url;
     const keyHelp=provider
       ? (provider.id==='anthropic'
-        ? 'Anthropic API key path: paste an Anthropic Console API key here. This is separate from a Claude Code subscription; use the Claude Code OAuth card if you want subscription credentials instead.'
+        ? (_t('onboarding_anthropic_key_help')||'Anthropic API key path: paste an Anthropic Console API key here. This is separate from a Claude Code subscription; use the Claude Code OAuth card if you want subscription credentials instead.')
         : `${_t('onboarding_api_key_help_prefix')} ${esc(provider.env_var)}.`)
       : '';
 
@@ -491,7 +491,7 @@ function _renderOnboardingBody(){
       const isReady=!!(ONBOARDING.status.system||{}).chat_ready;
       const providerLabel=esc(currentProviderName);
       const codexOauthPendingBody=currentProviderName==='openai-codex'
-        ? 'This instance is configured to use <strong>openai-codex</strong>, which uses OAuth rather than an API key. Use the button below to authenticate with ChatGPT, then continue once provider status refreshes.'
+        ? _t('onboarding_oauth_codex_pending_body')||'This instance is configured to use <strong>openai-codex</strong>, which uses OAuth rather than an API key. Use the button below to authenticate with ChatGPT, then continue once provider status refreshes.'
         : _t('onboarding_oauth_provider_not_ready_body').replace('{provider}',providerLabel);
       if(isReady){
         _setOnboardingNotice(_t('onboarding_notice_setup_already_ready'),'success');
@@ -970,7 +970,7 @@ async function cancelCodexOAuth(){
   }
   _setCodexOAuthButton(true);
   if(flowDiv){
-    flowDiv.innerHTML=`<div class="onboarding-oauth-card"><div class="onboarding-oauth-icon">⏹</div><div><strong>OAuth login cancelled</strong><p style="margin-top:6px;color:var(--muted);font-size:13px">Start again whenever you're ready.</p></div></div>`;
+    flowDiv.innerHTML=`<div class="onboarding-oauth-card"><div class="onboarding-oauth-icon">⏹</div><div><strong>${_t('oauth_codex_cancelled')||'OAuth login cancelled'}</strong><p style="margin-top:6px;color:var(--muted);font-size:13px">${_t('onboarding_oauth_anthropic_cancelled_detail')||'Start again whenever you\'re ready.'}</p></div></div>`;
   }
 }
 
@@ -1080,7 +1080,7 @@ async function cancelAnthropicOAuth(){
   }
   _setAnthropicOAuthButton(true);
   if(flowDiv){
-    flowDiv.innerHTML=`<div class="onboarding-oauth-card"><div class="onboarding-oauth-icon">⏹</div><div><strong>Claude Code OAuth cancelled</strong><p style="margin-top:6px;color:var(--muted);font-size:13px">Start again whenever you're ready.</p></div></div>`;
+    flowDiv.innerHTML=`<div class="onboarding-oauth-card"><div class="onboarding-oauth-icon">⏹</div><div><strong>${_t('onboarding_oauth_anthropic_cancelled')||'Claude Code OAuth cancelled'}</strong><p style="margin-top:6px;color:var(--muted);font-size:13px">${_t('onboarding_oauth_anthropic_cancelled_detail')||'Start again whenever you\'re ready.'}</p></div></div>`;
   }
 }
 
@@ -1089,7 +1089,7 @@ function _renderAnthropicOAuthTerminal(status,message){
   if(!flowDiv)return;
   const ok=status==='success';
   const icon=ok?'✅':status==='expired'?'⌛':status==='cancelled'?'⏹':'❌';
-  const title=ok?'Claude Code OAuth linked':(status==='expired'?'Claude Code polling expired':(status==='cancelled'?'Claude Code OAuth cancelled':'Claude Code OAuth failed'));
+  const title=ok?(_t('onboarding_oauth_anthropic_linked')||'Claude Code OAuth linked'):(status==='expired'?(_t('onboarding_oauth_anthropic_expired')||'Claude Code polling expired'):(status==='cancelled'?_t('onboarding_oauth_anthropic_cancelled')||'Claude Code OAuth cancelled':(_t('onboarding_oauth_anthropic_failed')||'Claude Code OAuth failed')));
   flowDiv.style.display='block';
   flowDiv.innerHTML=`
     <div class="onboarding-oauth-card ${ok?'onboarding-oauth-ready':''}" ${ok?'':'style="border-color:var(--error,#e55)"'}>
@@ -1113,14 +1113,14 @@ async function _pollAnthropicOAuth(){
     _setAnthropicOAuthButton(true);
     if(status==='success'){
       _renderAnthropicOAuthTerminal('success','Intellect is now linked to Claude Code credentials. Refreshing provider status…');
-      showToast('Claude Code OAuth linked');
+      showToast(_t('onboarding_oauth_anthropic_linked')||'Claude Code OAuth linked');
       try{await loadOnboardingWizard();}catch(e){}
     }else if(status==='expired'){
-      _renderAnthropicOAuthTerminal('expired','Claude Code credentials were not detected before this flow expired. Start a new flow to try again.');
+      _renderAnthropicOAuthTerminal('expired',_t('onboarding_oauth_anthropic_expired_detail')||'Claude Code credentials were not detected before this flow expired. Start a new flow to try again.');
     }else if(status==='cancelled'){
       _renderAnthropicOAuthTerminal('cancelled','The login flow was cancelled.');
     }else{
-      _renderAnthropicOAuthTerminal('error',(resp&&resp.error)||'Claude Code OAuth linking failed. Please try again.');
+      _renderAnthropicOAuthTerminal('error',(resp&&resp.error)||_t('onboarding_oauth_anthropic_error_detail')||'Claude Code OAuth linking failed. Please try again.');
     }
   }catch(e){
     _clearAnthropicOAuthPoll();
@@ -1137,7 +1137,7 @@ async function startAnthropicOAuth(){
   _anthropicOAuthFlowId=null;
   _setAnthropicOAuthButton(false);
   flowDiv.style.display='block';
-  flowDiv.innerHTML=`<div class="onboarding-oauth-card onboarding-oauth-pending"><div class="onboarding-oauth-icon">⏳</div><div><strong>Checking Claude Code credentials…</strong><p>Intellect is checking for existing Claude Code OAuth credentials on this server.</p></div></div>`;
+  flowDiv.innerHTML=`<div class="onboarding-oauth-card onboarding-oauth-pending"><div class="onboarding-oauth-icon">⏳</div><div><strong>${_t('onboarding_oauth_anthropic_checking')||'Checking Claude Code credentials…'}</strong><p>${_t('onboarding_oauth_anthropic_checking_detail')||'Intellect is checking for existing Claude Code OAuth credentials on this server.'}</p></div></div>`;
   try{
     const resp=await api('/api/onboarding/oauth/start',{method:'POST',body:JSON.stringify({provider:'anthropic'})});
     if(resp.error) throw new Error(resp.error);
@@ -1149,7 +1149,7 @@ async function startAnthropicOAuth(){
       _anthropicOAuthFlowId=null;
       _setAnthropicOAuthButton(true);
       _renderAnthropicOAuthTerminal('success','Intellect is now linked to Claude Code credentials. Refreshing provider status…');
-      showToast('Claude Code OAuth linked');
+      showToast(_t('onboarding_oauth_anthropic_linked')||'Claude Code OAuth linked');
       try{await loadOnboardingWizard();}catch(e){}
       return;
     }
@@ -1157,13 +1157,13 @@ async function startAnthropicOAuth(){
       <div class="onboarding-oauth-card onboarding-oauth-pending">
         <div class="onboarding-oauth-icon">🖥️</div>
         <div style="flex:1">
-          <strong>Complete Claude Code login on this host</strong>
+          <strong>${_t('onboarding_oauth_anthropic_polling_title')||'Complete Claude Code login on this host'}</strong>
           <p style="margin-top:6px">${esc(action_required||"Run 'claude setup-token' on the server, then return here. Intellect will detect the credential automatically.")}</p>
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px">
             <code style="display:inline-block;background:rgba(255,255,255,.08);padding:6px 10px;border-radius:8px;user-select:all">claude setup-token</code>
             <button class="sm-btn" type="button" onclick="cancelAnthropicOAuth()">Cancel</button>
           </div>
-          <p style="margin-top:8px;color:var(--muted);font-size:13px">Waiting for Claude Code credentials...</p>
+          <p style="margin-top:8px;color:var(--muted);font-size:13px">${_t('onboarding_oauth_anthropic_polling_waiting')||'Waiting for Claude Code credentials...'}</p>
         </div>
       </div>`;
     _anthropicOAuthPollTimer=setTimeout(_pollAnthropicOAuth,Math.max(1000,Number(resp.poll_interval_seconds||3)*1000));
