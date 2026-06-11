@@ -9120,15 +9120,17 @@ def _session_search_preview(body, query: str, *, max_len: int = 92) -> str:
 
 
 def _handle_sessions_search_fts(handler, parsed, q: str):
-    """Option B — FTS via state.db ``search_messages()`` + JSON hybrid fallback."""
+    """PG FTS via SessionDB.search_messages() (tsvector + pg_trgm) + JSON hybrid fallback."""
     from api.session_visibility import apply_member_scope_to_session_rows
     from api.storage_bridge import open_session_db
+    import time as _time
 
     qs = parse_qs(parsed.query)
     limit = max(1, min(50, int(qs.get("limit", ["20"])[0] or 20)))
     offset = max(0, int(qs.get("offset", ["0"])[0] or 0))
     sort = (qs.get("sort", ["newest"])[0] or "newest").strip() or "newest"
 
+    _start = _time.monotonic()
     scoped = {s.get("session_id"): s for s in apply_member_scope_to_session_rows(all_sessions())}
     results = []
     seen: set[str] = set()
@@ -9149,19 +9151,22 @@ def _handle_sessions_search_fts(handler, parsed, q: str):
                         continue
                     seen.add(sid)
                     item = dict(scoped[sid])
+                    # PG FTS snippet (with >>>highlight<<< markers from ts_headline)
                     snippet = str(hit.get("snippet") or "")
                     if snippet:
-                        item["match_preview"] = _redact_text(snippet.replace(">>>", "").replace("<<<", ""))
-                    item["match_type"] = "fts"
+                        item["match_preview"] = _redact_text(snippet)
+                        item["snippet"] = snippet  # preserved for frontend highlighting
+                    item["match_type"] = "content"
                     item["match_message_id"] = hit.get("id")
                     item["matched_role"] = hit.get("role")
+                    item["rank"] = hit.get("rank")
                     if isinstance(item.get("title"), str):
                         item["title"] = _redact_text(item["title"])
                     results.append(item)
     except Exception:
         pass
 
-    # Hybrid: WebUI-native JSON sessions may lack FTS bodies in state.db.
+    # Hybrid: WebUI-native JSON sessions may lack bodies in state.db.
     if len(results) < limit:
         substring = _handle_sessions_search_substring_rows(
             q,
@@ -9177,7 +9182,14 @@ def _handle_sessions_search_fts(handler, parsed, q: str):
             if len(results) >= limit:
                 break
 
-    return j(handler, {"sessions": results, "query": q, "mode": "fts", "count": len(results)})
+    _took_ms = round((_time.monotonic() - _start) * 1000, 1)
+    return j(handler, {
+        "sessions": results,
+        "query": q,
+        "mode": "fts",
+        "count": len(results),
+        "took_ms": _took_ms,
+    })
 
 
 def _handle_sessions_search_substring_rows(

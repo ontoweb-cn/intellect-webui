@@ -2930,13 +2930,14 @@ function _appendHighlightedText(parent, text, query, highlightClass){
 function _sessionSearchContentPreview(session, query){
   if(!session||!query||_hideSearchPreviewsAfterSelect) return '';
   if(session.match_type!=='content') return '';
-  const preview=String(session.match_preview||'').replace(/\s+/g,' ').trim();
+  // Prefer new PG FTS snippet format; fall back to legacy match_preview
+  const preview=String(session.snippet||session.match_preview||'').replace(/\s+/g,' ').trim();
   return preview||'';
 }
 
 function filterSessions(){
   // Immediate client-side title filter (no flicker)
-  // Debounced content search via API for message text
+  // Debounced content search via PG FTS API (tsvector + pg_trgm)
   const q = ($('sessionSearch').value || '').trim();
   // Show/hide the clear button based on whether the filter has content
   const clearBtn = $('sessionSearchClear');
@@ -2951,11 +2952,34 @@ function filterSessions(){
   _searchDebounceTimer = setTimeout(async () => {
     const requestedQ = q;
     try {
-      const data = await api(`/api/sessions/search?q=${encodeURIComponent(requestedQ)}&mode=fts&content=1&depth=5&limit=20`);
+      const data = await api(`/api/sessions/search?q=${encodeURIComponent(requestedQ)}&limit=20`);
       const currentQ = ($('sessionSearch').value || '').trim();
       if(currentQ!==requestedQ) return;
       const titleIds = new Set(_allSessions.filter(s => _sessionDisplayTitle(s).toLowerCase().includes(q.toLowerCase())).map(s=>s.session_id));
-      _contentSearchResults = (data.sessions||[]).filter(s => (s.match_type === 'content' || s.match_type === 'fts') && !titleIds.has(s.session_id));
+      // New PG FTS format: { results: [{message_id, session_id, snippet, rank, ...}] }
+      // Group message results by session, keeping best rank per session
+      const messageResults = data.results || data.sessions || [];
+      const sessionMap = new Map();
+      for (const r of messageResults) {
+        const sid = r.session_id;
+        if (!sid || titleIds.has(sid)) continue;
+        const existing = sessionMap.get(sid);
+        if (!existing || (r.rank || 0) > (existing.rank || 0)) {
+          sessionMap.set(sid, {
+            session_id: sid,
+            match_type: 'content',
+            snippet: r.snippet || '',
+            rank: r.rank || 0,
+            // Carry source/model for display
+            source: r.source || existing?.source || '',
+            model: r.model || existing?.model || '',
+            message_id: r.message_id,
+            role: r.role,
+            timestamp: r.timestamp,
+          });
+        }
+      }
+      _contentSearchResults = Array.from(sessionMap.values());
       renderSessionListFromCache();
     } catch(e) { /* ignore */ }
   }, 350);
