@@ -10,6 +10,10 @@
 # NEW/CHANGED code only — see scripts/ruff_lint.py and TESTING.md
 # > "Python lint gate (ruff)".
 
+[project]
+name = "intellect-webui"
+requires-python = ">=3.10"
+
 [tool.ruff]
 # Match the Python versions exercised in CI (tests.yml matrix: 3.11–3.13).
 target-version = "py311"

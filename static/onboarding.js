@@ -54,7 +54,7 @@ async function _testOnboardingPgConnection(){
     if(res&&res.ok){
       _setDbProbeState({status:'ok',error:null,detail:res.message||'',serverVersion:res.server_version||''});
     }else{
-      _setDbProbeState({status:'error',error:(res&&res.error)||'connection_failed',detail:(res&&res.message)||'Connection failed',serverVersion:''});
+      _setDbProbeState({status:'error',error:(res&&res.error)||'connection_failed',detail:(res&&res.message)||_t('onboarding_db_connection_error_detail')||'Connection failed',serverVersion:''});
     }
   }catch(e){
     _setDbProbeState({status:'error',error:'connection_failed',detail:(e&&e.message)||String(e),serverVersion:''});
@@ -954,7 +954,7 @@ function _setCodexOAuthButton(enabled){
 async function copyCodexOAuthCode(code){
   try{
     await navigator.clipboard.writeText(code||'');
-    showToast('Code copied');
+    showToast(_t('code_copied_toast')||'Code copied');
   }catch(e){
     showToast(code||'');
   }
@@ -979,7 +979,7 @@ function _renderCodexOAuthTerminal(status,message){
   if(!flowDiv)return;
   const ok=status==='success';
   const icon=ok?'✅':status==='expired'?'⌛':status==='cancelled'?'⏹':'❌';
-  const title=ok?_t('oauth_codex_success'):(status==='expired'?_t('oauth_codex_expired'):(status==='cancelled'?'OAuth login cancelled':_t('oauth_codex_error')));
+  const title=ok?_t('oauth_codex_success'):(status==='expired'?_t('oauth_codex_expired'):(status==='cancelled'?(_t('oauth_codex_cancelled')||'OAuth login cancelled'):_t('oauth_codex_error')));
   flowDiv.innerHTML=`
     <div class="onboarding-oauth-card ${ok?'onboarding-oauth-ready':''}" ${ok?'':'style="border-color:var(--error,#e55)"'}>
       <div class="onboarding-oauth-icon">${icon}</div>
@@ -1067,7 +1067,7 @@ function _clearAnthropicOAuthPoll(){
 
 function _setAnthropicOAuthButton(enabled){
   const btn=$('anthropicOAuthBtn');
-  if(btn){btn.disabled=!enabled;btn.textContent=enabled?'Login with Claude Code':'...';}
+  if(btn){btn.disabled=!enabled;btn.textContent=enabled?(_t('onboarding_oauth_anthropic_button')||'Login with Claude Code'):'...';}
 }
 
 async function cancelAnthropicOAuth(){
