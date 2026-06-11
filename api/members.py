@@ -220,22 +220,25 @@ def local_registration_requires_approval(config: Optional[dict[str, Any]] = None
     return bool(get_registration_config(cfg).get("local_requires_approval", True))
 
 
+import threading
+
 _store_cache = None
 _store_cache_config_fingerprint = None
+_store_cache_lock = threading.Lock()
 
 
 def _store():
-    """Return a cached MembershipStore, invalidating only when config changes.
+    """Return a cached MembershipStore, one per thread to avoid cursor
+    conflicts under ThreadingHTTPServer.
 
     Every call used to create a new MembershipStore → SessionDB →
     PGStorageBackend → connection pool → DDL.  With N concurrent requests
-    this exhausted the PostgreSQL pool (pool_size=5 + max_overflow=10) and
-    caused the parallel CREATE INDEX deadlocks reported in #???.
+    this exhausted the PostgreSQL pool (pool_size=5 + max_overflow=10).
 
-    Now we keep a single store per config, so the connection pool is created
-    once and reused.  The returned wrapper delegates close() to a no-op so
-    existing try/finally callers continue to work without tearing down the
-    shared pool.
+    Now we keep one store per thread, so the pool is shared within the
+    thread but isolated across threads — no cursor conflicts.  The returned
+    wrapper makes close() a no-op so existing try/finally callers don't
+    tear down the thread-local pool.
     """
     global _store_cache, _store_cache_config_fingerprint
     from agent.membership import MembershipStore
@@ -246,14 +249,27 @@ def _store():
         fp = json.dumps(config, sort_keys=True, default=str)
     except Exception:
         fp = None
-    if _store_cache is None or fp != _store_cache_config_fingerprint:
-        if _store_cache is not None:
+
+    # Use thread-local storage so concurrent threads don't share a single
+    # DB connection (which causes psycopg2 "no results to fetch" errors).
+    tid = threading.get_ident()
+    cache = getattr(_store_cache, 'by_thread', None)
+    if cache is None:
+        cache = {}
+        _store_cache = type('ThreadLocalStoreCache', (), {'by_thread': cache, 'fingerprint': fp})()
+        _store_cache_config_fingerprint = fp
+    elif fp != _store_cache_config_fingerprint:
+        # Config changed — close all thread-local stores
+        for t_store in cache.values():
             try:
-                _store_cache.close()
+                t_store.close()
             except Exception:
                 pass
-        _store_cache = MembershipStore(config=config)
+        cache.clear()
         _store_cache_config_fingerprint = fp
+
+    if tid not in cache:
+        cache[tid] = MembershipStore(config=config)
 
     class _NoCloseStore:
         """Wrapper that delegates everything to the cached store except close()."""
@@ -264,7 +280,7 @@ def _store():
         def close(self):
             pass  # shared pool — do not close
 
-    return _NoCloseStore(_store_cache)
+    return _NoCloseStore(cache[tid])
 
 
 def _webui_return_to(path: Optional[str]) -> str:
