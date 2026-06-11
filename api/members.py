@@ -1128,6 +1128,7 @@ def bind_request_member_context(handler, parsed) -> None:
     _tls.project_id = None
     _tls.runtime_context = None
     _tls.session_scope = None
+    _tls.members_db_unavailable = False
     if not agent_membership_available():
         return
     try:
@@ -1141,7 +1142,16 @@ def bind_request_member_context(handler, parsed) -> None:
         return
     mid = resolve_member_id(handler, parsed)
     tid = resolve_team_id(handler, parsed, member_id=mid) if mid else None
-    store = _store()
+    try:
+        store = _store()
+    except Exception:
+        # Database unavailable (e.g. PostgreSQL not running or not yet
+        # configured).  This is expected during first-run before the
+        # onboarding wizard has set up the storage backend.  Set a flag
+        # so check_auth() can open the onboarding window instead of
+        # returning a 500.
+        _tls.members_db_unavailable = True
+        return
     try:
         if tid is None and mid and is_teams_enabled(config):
             try:
@@ -1191,12 +1201,24 @@ def bind_worker_session_scope(scope) -> None:
     _tls.session_scope = scope
 
 
+def is_members_db_unavailable() -> bool:
+    """Return True when members are enabled but the database is unreachable.
+
+    This signals the first-run / onboarding window where the storage backend
+    has not been configured yet.  Callers (notably ``check_auth``) can use
+    this to allow onboarding paths without authentication instead of
+    returning 401 or 500.
+    """
+    return bool(getattr(_tls, "members_db_unavailable", False))
+
+
 def clear_request_member_context() -> None:
     _tls.member_id = None
     _tls.team_id = None
     _tls.project_id = None
     _tls.runtime_context = None
     _tls.session_scope = None
+    _tls.members_db_unavailable = False
 
 
 def get_bound_runtime_context():
@@ -1846,6 +1868,14 @@ def get_status(handler, parsed) -> dict[str, Any]:
         try:
             members_list = store.list_members(enabled_only=True)
             payload["bootstrap_complete"] = len(members_list) > 0
+            # Check if the first owner has been provisioned (has a password).
+            # The automatic bootstrap owner has no password — the onboarding
+            # wizard must still run to set credentials, so the frontend
+            # suppresses the login redirect during the first-run window.
+            payload["owner_provisioned"] = any(
+                m.get("role") == "owner" and m.get("password_hash")
+                for m in (store.list_members(enabled_only=False) or [])
+            )
         finally:
             store.close()
     else:

@@ -289,11 +289,19 @@ async function refreshUserProfileChrome(prefetchedStatus) {
     // to member login if the user also lacks a valid webui session.
     const _webuiAuthenticated = !profile || !profile.auth_enabled || profile.logged_in;
 
-    if (status && status.enabled && !status.actor_member_id && !_webuiAuthenticated) {
+    // During the first-run window (members enabled but no provisioned owner
+    // yet), suppress the login redirect so the onboarding wizard can run.
+    const _firstRunOnboarding = status && status.enabled
+        && status.owner_provisioned === false
+        && !status.actor_member_id;
+
+    if (!_firstRunOnboarding
+        && status && status.enabled && !status.actor_member_id && !_webuiAuthenticated) {
         if (typeof redirectToMemberLogin === 'function') redirectToMemberLogin();
         return;
     }
-    if (profile && profile.mode === 'multi_user' && !profile.member_id && !_webuiAuthenticated) {
+    if (!_firstRunOnboarding
+        && profile && profile.mode === 'multi_user' && !profile.member_id && !_webuiAuthenticated) {
         if (typeof redirectToMemberLogin === 'function') redirectToMemberLogin();
         return;
     }

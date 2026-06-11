@@ -61,6 +61,23 @@ PUBLIC_PATHS = frozenset({
     '/session/manifest.json', '/session/manifest.webmanifest',
 })
 
+# Onboarding endpoints that are accessible without auth during the first-run
+# window (multi-user enabled but no owner exists yet).  Once an owner is
+# created the window closes and normal auth is required.
+_ONBOARDING_PATHS = frozenset({
+    '/api/onboarding/status',
+    '/api/onboarding/database/test',
+    '/api/onboarding/database/init',
+    '/api/onboarding/create-owner',
+    '/api/onboarding/probe',
+    '/api/onboarding/setup',
+    '/api/onboarding/complete',
+    '/api/onboarding/oauth/start',
+    '/api/onboarding/oauth/poll',
+    '/api/onboarding/oauth/cancel',
+    '/api/settings',
+})
+
 COOKIE_NAME = 'intellect_session'
 CSRF_HEADER_NAME = 'X-Intellect-CSRF-Token'
 
@@ -349,8 +366,8 @@ def are_passkeys_enabled() -> bool:
 
 
 def is_auth_enabled() -> bool:
-    """True if password auth or passkey-only auth is configured."""
-    return is_password_auth_enabled() or are_passkeys_enabled()
+    """True if password auth, passkey-only auth, or multi-user member login is configured."""
+    return is_password_auth_enabled() or are_passkeys_enabled() or _multi_user_members_enabled()
 
 
 def verify_password(plain: str) -> bool:
@@ -499,6 +516,90 @@ def _multi_user_members_enabled() -> bool:
         return False
 
 
+# ── First-run onboarding window ────────────────────────────────────────────
+# When multi-user is enabled but no owner exists yet the system is in a
+# "first-run" state.  Onboarding endpoints MUST be accessible without auth so
+# the first owner account can be created.  Once an owner exists the window
+# closes and normal member auth applies everywhere.
+_owner_status_cache: tuple[float, dict] | None = None
+_owner_status_cache_ttl: float = 5.0
+
+
+def _first_run_onboarding_open() -> bool:
+    """Return True during the first-run window (members enabled, no owner)."""
+    if not _multi_user_members_enabled():
+        return False
+    return not _cached_owner_exists()
+
+
+def _cached_owner_exists() -> bool:
+    """Return True if at least one *provisioned* owner exists.
+
+    A "provisioned" owner is one that has a password set.  The automatic
+    bootstrap owner (created by ``run_members_bootstrap()`` when
+    ``members.enabled`` is first turned on) has no password and is NOT
+    counted — the onboarding window stays open so the user can set it up.
+    """
+    global _owner_status_cache
+    now = time.time()
+    if _owner_status_cache and (now - _owner_status_cache[0]) < _owner_status_cache_ttl:
+        return bool(_owner_status_cache[1].get("owner_provisioned"))
+    try:
+        status = _owner_provisioned_status()
+    except Exception:
+        status = {}
+    _owner_status_cache = (now, status)
+    return bool(status.get("owner_provisioned"))
+
+
+def _owner_provisioned_status() -> dict:
+    """Return ``{owner_provisioned: bool, owner_exists: bool, ...}``.
+
+    An owner is *provisioned* when it has a password (vs. the bootstrapped
+    default owner which is created password-less and needs the onboarding
+    wizard to set credentials).
+    """
+    result = {"owner_provisioned": False, "owner_exists": False}
+    try:
+        from agent.membership import MembershipDB
+        from intellect_cli.config import load_config
+
+        store = MembershipDB(config=load_config())
+        try:
+            members = store.list_members(enabled_only=False) or []
+            for m in members:
+                if m.get("role") == "owner":
+                    result["owner_exists"] = True
+                    # A password hash means the owner was set up through
+                    # the onboarding wizard (or CLI) — it's provisioned.
+                    if m.get("password_hash"):
+                        result["owner_provisioned"] = True
+                    break
+        finally:
+            store.close()
+    except Exception:
+        pass
+    return result
+
+
+def _invalidate_owner_cache() -> None:
+    """Clear the cached owner-exists check (call after creating/deleting an owner)."""
+    global _owner_status_cache
+    _owner_status_cache = None
+
+
+def _onboarding_needs_local() -> bool:
+    """Return True when onboarding write endpoints should require local access.
+
+    True when auth is NOT enabled (legacy single-user), OR when the first-run
+    window is open (multi-user enabled but no provisioned owner yet).
+    When auth is fully active (owner provisioned + logged in), returns False.
+    """
+    if not is_auth_enabled():
+        return True
+    return _first_run_onboarding_open()
+
+
 def _members_flag_from_config() -> bool:
     """Best-effort read of members.enabled without requiring agent imports."""
     try:
@@ -621,6 +722,40 @@ def check_auth(handler, parsed) -> bool:
         return True
     if parsed.path.startswith('/api/members/register') or parsed.path == '/api/members/login':
         return True
+    # First-run: members enabled in config but the storage database is not yet
+    # reachable (e.g. PostgreSQL not running, role not created).  bind_request_member_context
+    # sets a thread-local flag when it fails to open the member store.  Treat
+    # this identically to the "no owner exists" window below so the onboarding
+    # wizard can guide the user through database setup.  We check this BEFORE
+    # _first_run_onboarding_open() to avoid a redundant (and doomed) DB connection
+    # attempt inside _cached_owner_exists().
+    try:
+        from api.members import is_members_db_unavailable
+    except ImportError:
+        pass
+    else:
+        if is_members_db_unavailable():
+            if parsed.path in _ONBOARDING_PATHS:
+                return True
+            if parsed.path in ('/',):
+                return True
+            if parsed.path == '/api/members/status':
+                return True
+            # Also allow static assets so the onboarding page renders fully.
+            if parsed.path.startswith('/static/') or parsed.path.startswith('/session/static/'):
+                return True
+    # First-run onboarding window: when multi-user is enabled but no
+    # provisioned owner exists yet, allow the paths the onboarding wizard
+    # needs (API endpoints, settings, root HTML, and /api/members/status
+    # which is called by fetchMembersStatus/refreshMemberChrome during boot).
+    if _first_run_onboarding_open():
+        if parsed.path in _ONBOARDING_PATHS:
+            return True
+        if parsed.path in ('/',):
+            return True
+        if parsed.path == '/api/members/status':
+            return True
+
     # Multi-user: member OAuth / redeem session satisfies the WebUI gate (production).
     if _multi_user_members_enabled():
         try:

@@ -2,8 +2,15 @@
 
 ## [Unreleased]
 
+### Added
+
+- **i18n: 10-language full parity** — 3,555 missing OAuth/members/audit/wiki translation keys filled across all non-English locales; English fallback values ensure no raw key names appear in the UI. New `scripts/patch_i18n_parity.py` for reproducible parity checks.
+- **OAuth device code flow: unified backend** — CLI `members login --oauth <provider> --device` and Copilot auth now route through a single RFC 8628 implementation in the Intellect Agent.
+
 ### Fixed
 
+- **OAuth login bypass** — `is_auth_enabled()` now considers `_multi_user_members_enabled()` so that OAuth-secured deployments require login even without a WebUI password set.
+- **`test_login_locale_parity.py` regex** — Fixed `_i18n_locale_block()` indentation pattern so locale block extraction works with the current file format. All 31 i18n tests pass.
 - **Docker static asset 404** — Production image no longer sets `INTELLECT_WEBUI_STATIC_DIR=webui`; the shell page references `/static/*` and the bundled tree stays under `static/`.
 - **Wiki init in single-user mode** — Wiki panel sent `scope: global` for the personal legacy wiki (`~/wiki`), which incorrectly required admin and targeted `wiki/global/`. Init now uses the legacy path when `members.enabled` is false.
 - **Wiki sidebar missing in single-user mode** — Catalog treated `scope: global` as Organization `wiki/global/` while Insights used legacy `~/wiki`. My Wiki badge now follows the same path resolution as `/api/wiki/status`.

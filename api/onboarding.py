@@ -6,10 +6,11 @@ import json
 import logging
 import os
 import socket
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import quote_plus, urlparse
 
 from api.auth import is_auth_enabled
 from api.config import (
@@ -660,6 +661,550 @@ def _oauth_payload_has_token(payload: dict) -> bool:
     return False
 
 
+# ═══════════════════════════════════════════════════════════════════════════════
+# Database (PostgreSQL) step — connection test, schema init, OAuth seeding
+# ═══════════════════════════════════════════════════════════════════════════════
+
+
+def _onboarding_pg_deps_available() -> bool:
+    """Return True when PostgreSQL driver dependencies are installed."""
+    try:
+        import sqlalchemy  # noqa: F401
+        import psycopg2  # noqa: F401
+
+        return True
+    except ImportError:
+        return False
+
+
+def _build_onboarding_pg_dsn(body: dict) -> str:
+    """Resolve a PostgreSQL DSN from the onboarding request body.
+
+    Accepts either a full *dsn* string or individual host/port/user/password/database
+    fields (the same shape as :func:`api.storage_api.build_dsn_from_body`).
+    """
+    dsn = str(body.get("dsn") or "").strip()
+    if dsn:
+        return dsn
+    host = str(body.get("host") or "localhost").strip()
+    port = int(body.get("port") or 5432)
+    user = str(body.get("user") or "intellect").strip()
+    password = str(body.get("password") or "")
+    database = str(body.get("database") or "intellect").strip()
+    ssl_mode = str(body.get("ssl_mode") or "prefer").strip()
+    auth = quote_plus(user)
+    if password:
+        auth = f"{quote_plus(user)}:{quote_plus(password)}"
+    base = f"postgresql://{auth}@{host}:{port}/{quote_plus(database)}"
+    if ssl_mode and ssl_mode != "prefer":
+        base = f"{base}?sslmode={quote_plus(ssl_mode)}"
+    return base
+
+
+def _get_database_status(cfg: dict | None = None) -> dict:
+    """Build the ``database`` section for :func:`get_onboarding_status`."""
+    if cfg is None:
+        cfg = get_config()
+    storage = cfg.get("storage") if isinstance(cfg.get("storage"), dict) else {}
+    backend = str(storage.get("backend") or "sqlite").lower()
+    pg = storage.get("postgresql") if isinstance(storage.get("postgresql"), dict) else {}
+    dsn = str(pg.get("dsn") or os.getenv("INTELLECT_PG_DSN") or "").strip()
+
+    pg_connected = False
+    if dsn:
+        try:
+            from agent.storage.postgres_backend import PGStorageBackend
+
+            be = PGStorageBackend(dict(cfg))
+            be.initialize()
+            be.fetchone("SELECT 1")
+            be.close()
+            pg_connected = True
+        except Exception:
+            pass
+
+    return {
+        "pg_deps_available": _onboarding_pg_deps_available(),
+        "pg_configured": bool(dsn),
+        "pg_connected": pg_connected,
+        "storage_backend": backend,
+        "defaults": {
+            "host": "localhost",
+            "port": 5432,
+            "database": "intellect",
+            "user": "intellect",
+        },
+    }
+
+
+def test_onboarding_pg_connection(body: dict) -> dict:
+    """Test a PostgreSQL connection with the parameters from *body*.
+
+    Returns ``{ok: True, message: …, server_version: …}`` on success,
+    or ``{ok: False, message: …, error: …}`` on failure.
+    """
+    if not _onboarding_pg_deps_available():
+        return {
+            "ok": False,
+            "message": "PostgreSQL extras not installed. Run: pip install 'intellect-agent[db-postgresql]'",
+            "error": "pg_deps_missing",
+        }
+    dsn = _build_onboarding_pg_dsn(body)
+    if not dsn:
+        return {"ok": False, "message": "DSN or host/database is required", "error": "dsn_required"}
+    try:
+        from agent.storage.postgres_backend import PGStorageBackend
+        from intellect_cli.config import load_config
+
+        cfg = load_config()
+        cfg = dict(cfg)
+        storage = dict(cfg.get("storage") or {})
+        pg = dict(storage.get("postgresql") or {})
+        pg["dsn"] = dsn
+        storage["backend"] = "postgresql"
+        storage["postgresql"] = pg
+        cfg["storage"] = storage
+        backend = PGStorageBackend(cfg)
+        backend.initialize()
+        row = backend.fetchone("SELECT 1 AS ok")
+        version_row = None
+        try:
+            version_row = backend.fetchone("SELECT version() AS server_version")
+        except Exception:
+            pass
+        backend.close()
+        return {
+            "ok": True,
+            "message": "PostgreSQL connection successful",
+            "server_version": (
+                str(version_row.get("server_version") or "")
+                if isinstance(version_row, dict)
+                else ""
+            ),
+            "probe": row,
+        }
+    except Exception as exc:
+        logger.debug("onboarding test-pg failed", exc_info=True)
+        return {"ok": False, "message": f"Connection failed: {exc}", "error": "connection_failed"}
+
+
+def _seed_builtin_oauth_providers(store) -> int:
+    """Import built-in OAuth providers into the database.
+
+    Reads the built-in provider catalog from the agent package and inserts each
+    provider into the ``oauth_providers`` table.  Uses ``ON CONFLICT (id) DO
+    NOTHING`` (or ``INSERT OR IGNORE`` for SQLite) so repeated calls are safe.
+
+    Returns the number of providers actually inserted.
+    """
+    try:
+        from agent.oauth import OAuthEngine  # type: ignore[import-not-found]
+        from intellect_cli.config import load_config  # type: ignore[import-not-found]
+    except ImportError:
+        return 0
+
+    config = load_config()
+    engine = OAuthEngine(config=config, db=store)
+    try:
+        providers = engine.list_providers(usage="", enabled_only=False)
+    except Exception:
+        logger.debug("Failed to list providers from OAuthEngine", exc_info=True)
+        return 0
+
+    inserted = 0
+    now = time.time()
+    for p in providers:
+        if not getattr(p, "is_builtin", False):
+            continue
+        pid = str(getattr(p, "id", "") or "").strip()
+        if not pid:
+            continue
+        name = str(getattr(p, "name", pid) or pid).strip()
+        usage = str(getattr(p, "usage", "login") or "login").strip()
+        auth_flow = str(getattr(p, "auth_flow", "pkce_loopback") or "pkce_loopback").strip()
+        enabled = 1 if getattr(p, "enabled", True) else 0
+        client_id = str(getattr(p, "client_id", "") or "").strip()
+        client_secret_encrypted = str(getattr(p, "client_secret_encrypted", "") or "").strip()
+        authorize_url = str(getattr(p, "authorize_url", "") or "").strip()
+        token_url = str(getattr(p, "token_url", "") or "").strip()
+        userinfo_url = str(getattr(p, "userinfo_url", "") or "").strip()
+        scopes = json.dumps(getattr(p, "scopes", []) or [])
+        oidc_discovery_url = str(getattr(p, "oidc_discovery_url", "") or "").strip()
+        logo_svg = str(getattr(p, "logo_svg", "") or "").strip()
+        logo_type = str(getattr(p, "logo_type", "") or "").strip()
+        display_order = int(getattr(p, "display_order", 0) or 0)
+        description = str(getattr(p, "description", "") or "").strip()
+        claim_sub = str(getattr(p, "claim_sub", "") or "").strip()
+        claim_email = str(getattr(p, "claim_email", "") or "").strip()
+        claim_name = str(getattr(p, "claim_name", "") or "").strip()
+        tenant_config = (
+            json.dumps(p.tenant_config)
+            if isinstance(getattr(p, "tenant_config", None), dict)
+            else "{}"
+        )
+        device_code_url = str(getattr(p, "device_code_url", "") or "").strip()
+        token_storage = str(getattr(p, "token_storage", "") or "").strip()
+
+        try:
+            # Use the store's native connection.
+            conn = getattr(store, "_conn", None)
+            if conn is None and hasattr(store, "conn"):
+                conn = store.conn
+            if conn is None:
+                logger.debug("Cannot seed OAuth providers: store has no connection")
+                return inserted
+
+            from api.storage_bridge import resolve_storage_backend_name
+
+            backend = resolve_storage_backend_name()
+            if backend == "postgresql":
+                conn.execute(
+                    """INSERT INTO oauth_providers
+                       (id, name, usage, auth_flow, enabled, client_id,
+                        client_secret_encrypted, authorize_url, token_url,
+                        userinfo_url, scopes, oidc_discovery_url, is_builtin,
+                        logo_svg, logo_type, display_order, description,
+                        claim_sub, claim_email, claim_name, tenant_config,
+                        device_code_url, token_storage, created_at, updated_at)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 1,
+                               %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                       ON CONFLICT (id) DO NOTHING""",
+                    (
+                        pid, name, usage, auth_flow, enabled, client_id,
+                        client_secret_encrypted, authorize_url, token_url,
+                        userinfo_url, scopes, oidc_discovery_url,
+                        logo_svg, logo_type, display_order, description,
+                        claim_sub, claim_email, claim_name, tenant_config,
+                        device_code_url, token_storage, now, now,
+                    ),
+                )
+            else:
+                # SQLite path
+                conn.execute(
+                    """INSERT OR IGNORE INTO oauth_providers
+                       (id, name, usage, auth_flow, enabled, client_id,
+                        client_secret_encrypted, authorize_url, token_url,
+                        userinfo_url, scopes, oidc_discovery_url, is_builtin,
+                        logo_svg, logo_type, display_order, description,
+                        claim_sub, claim_email, claim_name, tenant_config,
+                        device_code_url, token_storage, created_at, updated_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1,
+                               ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        pid, name, usage, auth_flow, enabled, client_id,
+                        client_secret_encrypted, authorize_url, token_url,
+                        userinfo_url, scopes, oidc_discovery_url,
+                        logo_svg, logo_type, display_order, description,
+                        claim_sub, claim_email, claim_name, tenant_config,
+                        device_code_url, token_storage, now, now,
+                    ),
+                )
+        except Exception:
+            logger.debug("Failed to seed OAuth provider %s", pid, exc_info=True)
+            continue
+        inserted += 1
+
+    if inserted:
+        try:
+            conn.commit()
+        except Exception:
+            logger.debug("Failed to commit seeded OAuth providers", exc_info=True)
+
+    return inserted
+
+
+def _normalize_table_entry(t) -> dict:
+    """Normalize a table entry from ``init_postgresql_schema`` into ``{name: str}``.
+    Accepts both ``{"name": "members"}`` (preferred) and bare ``"members"`` strings.
+    """
+    if isinstance(t, dict):
+        return {"name": t.get("name", "")}
+    if isinstance(t, str):
+        return {"name": t}
+    return {"name": str(t)}
+
+
+def init_onboarding_pg_database(body: dict) -> dict:
+    """Initialize PostgreSQL schema and seed built-in OAuth providers.
+
+    1. Creates tables via ``init_postgresql_schema`` (W2 + OAuth tables).
+    2. Seeds built-in OAuth providers from the agent catalog.
+    3. Persists the PostgreSQL DSN into ``config.yaml`` (via *update_config=True*).
+
+    Returns ``{ok: True, message: …, tables: […], oauth_providers_seeded: N}``
+    or ``{ok: False, error: …}``.
+    """
+    if not _onboarding_pg_deps_available():
+        return {
+            "ok": False,
+            "error": "pg_deps_missing",
+            "message": "PostgreSQL extras not installed. Run: pip install 'intellect-agent[db-postgresql]'",
+        }
+    dsn = _build_onboarding_pg_dsn(body)
+    if not dsn:
+        return {"ok": False, "error": "dsn_required", "message": "DSN or host/database is required"}
+    verify_only = bool(body.get("verify_only"))
+
+    # Schema init — creates tables and, when update_config=True, persists the DSN
+    # into config.yaml (storage.backend + storage.postgresql.dsn).
+    try:
+        from agent.storage.postgres_backend import init_postgresql_schema
+        from intellect_cli.config import load_config
+
+        schema_result = init_postgresql_schema(
+            dsn=dsn,
+            config=load_config(),
+            update_config=True,
+            enable_redis=False,
+            verify_only=verify_only,
+        )
+    except ImportError:
+        return {
+            "ok": False,
+            "error": "agent_import_failed",
+            "message": "intellect-agent package not found",
+        }
+    except Exception as exc:
+        logger.debug("init-pg-schema failed", exc_info=True)
+        return {"ok": False, "error": "schema_init_failed", "message": str(exc)}
+
+    # Bail out on any failure — verify_only failure, or real init failure.
+    if not schema_result.get("ok"):
+        return {
+            "ok": False,
+            "error": "schema_init_failed",
+            "message": schema_result.get("message", "Schema initialization failed"),
+            "schema_result": schema_result,
+        }
+
+    # Reload config so the newly-persisted PG DSN is visible to downstream code
+    # (same pattern as apply_onboarding_setup).
+    try:
+        from intellect_cli.config import reload as _cli_reload
+
+        _cli_reload()
+    except Exception:
+        logger.debug("Failed to reload intellect_cli config after PG init")
+
+    reload_config()
+
+    # Seed built-in OAuth providers.
+    oauth_seeded = 0
+    try:
+        from agent.membership import MembershipStore  # type: ignore[import-not-found]
+
+        store = MembershipStore(config=load_config())
+        try:
+            oauth_seeded = _seed_builtin_oauth_providers(store)
+        finally:
+            store.close()
+    except Exception:
+        logger.debug("OAuth seeding skipped — membership unavailable", exc_info=True)
+
+    tables = schema_result.get("tables") or []
+    return {
+        "ok": True,
+        "message": "PostgreSQL schema initialized and OAuth providers seeded",
+        "tables": [_normalize_table_entry(t) for t in tables] if isinstance(tables, list) else [],
+        "oauth_providers_seeded": oauth_seeded,
+        "schema_result": schema_result,
+    }
+
+
+def _get_owner_status(cfg: dict | None = None) -> dict:
+    """Build the ``owner`` section for :func:`get_onboarding_status`."""
+    owner_exists = False
+    members_enabled = False
+    members_table_exists = False
+    try:
+        from api.members import _store as _member_store
+
+        store = _member_store()
+        try:
+            # Check if the members table exists (SQLite: table exists in schema;
+            # PG: we rely on schema being created by database step).
+            conn = getattr(store, "_conn", None)
+            if conn is None and hasattr(store, "conn"):
+                conn = store.conn
+            if conn is not None:
+                try:
+                    conn.execute("SELECT 1 FROM members LIMIT 1")
+                    members_table_exists = True
+                except Exception:
+                    members_table_exists = False
+            # Check if any owner exists
+            members_list = store.list_members(enabled_only=False)
+            owner_exists = any(
+                m.get("role") == "owner" for m in (members_list or [])
+            )
+            # Check config state
+            from agent.membership import members_enabled as check_members_enabled
+
+            members_enabled = check_members_enabled()
+        finally:
+            store.close()
+    except Exception:
+        logger.debug("owner status probe failed", exc_info=True)
+
+    # Check if the first owner has been provisioned (has a password).
+    # The automatic bootstrap owner has no password — the onboarding
+    # wizard must still run to set credentials.
+    owner_provisioned = False
+    if owner_exists:
+        try:
+            from agent.membership import MembershipDB
+            from intellect_cli.config import load_config
+
+            mdb = MembershipDB(config=load_config())
+            try:
+                for m in (mdb.list_members(enabled_only=False) or []):
+                    if m.get("role") == "owner" and m.get("password_hash"):
+                        owner_provisioned = True
+                        break
+            finally:
+                mdb.close()
+        except Exception:
+            # Can't determine — assume not provisioned so onboarding shows
+            pass
+
+    return {
+        "members_table_exists": members_table_exists,
+        "owner_exists": owner_exists,
+        "owner_provisioned": owner_provisioned,
+        "members_enabled": members_enabled,
+        "min_password_length": 8,
+        "display_name_rules": {
+            "max_length": 128,
+            "pattern_description": (
+                "Letters, numbers, spaces, dots, hyphens, at-signs, apostrophes, "
+                "parentheses, and Unicode script characters (CJK, Devanagari, "
+                "Thai, Hangul, etc.)"
+            ),
+        },
+    }
+
+
+def create_onboarding_owner(body: dict) -> dict:
+    """Create the initial owner (super-user) account during onboarding.
+
+    Accepts ``display_name``, ``password``, and ``password_confirm`` from the
+    wizard form.  Enables the multi-user membership system, creates the first
+    member with role ``owner``, sets the password, and creates member directories.
+
+    Returns ``{ok: True, member_id: …, display_name: …}`` on success.
+    """
+    display_name = str(body.get("display_name") or "").strip()
+    password = str(body.get("password") or "")
+    password_confirm = str(body.get("password_confirm") or "")
+
+    # Validate display_name
+    if not display_name:
+        return {"ok": False, "error": "display_name_required", "message": "Display name is required"}
+    try:
+        from api.members import _validate_display_name
+
+        _validate_display_name(display_name)
+    except ImportError:
+        return {
+            "ok": False,
+            "error": "agent_not_available",
+            "message": "intellect-agent package not found",
+        }
+    except ValueError as exc:
+        return {"ok": False, "error": "invalid_display_name", "message": str(exc)}
+
+    # Validate password
+    from api.members import _MIN_PASSWORD_LENGTH
+
+    if len(password) < _MIN_PASSWORD_LENGTH:
+        return {
+            "ok": False,
+            "error": "password_too_short",
+            "message": f"Password must be at least {_MIN_PASSWORD_LENGTH} characters",
+        }
+    if password != password_confirm:
+        return {"ok": False, "error": "password_mismatch", "message": "Passwords do not match"}
+
+    # ── Create owner in the database FIRST, then enable members ──────────
+    # Order matters: if we write members.enabled=true to config.yaml before
+    # the database operations succeed, a DB connection failure (e.g.
+    # PostgreSQL not running, role not created) leaves the config in a
+    # broken state where every request tries — and fails — to open the
+    # member store.  The rollback path was a best-effort write that could
+    # be skipped by a process kill or catastrophic error.
+    #
+    # Instead, perform ALL database work first.  Only persist
+    # members.enabled=true AFTER the owner row, role, and password are
+    # committed.  If anything fails before that point, config.yaml stays
+    # unchanged and the system remains in the safe first-run onboarding
+    # state.
+    try:
+        from intellect_cli.config import set_config_value
+    except ImportError:
+        return {
+            "ok": False,
+            "error": "agent_not_available",
+            "message": "intellect-agent package not found",
+        }
+
+    from api.members import _store as _member_store
+
+    store = _member_store()
+    try:
+        # Check for duplicates
+        try:
+            if store.get_member_by_login(display_name):
+                return {
+                    "ok": False,
+                    "error": "duplicate_member",
+                    "message": f"Member {display_name!r} already exists",
+                }
+        except Exception:
+            pass  # table may not exist yet — handled below
+
+        mid = store.create_member(
+            display_name=display_name,
+            login_name=display_name,
+            platform="webui",
+        )
+        if not mid:
+            return {
+                "ok": False,
+                "error": "create_failed",
+                "message": "Failed to create member",
+            }
+
+        store.set_member_role(mid, "owner")
+        store.set_member_password(mid, password)
+
+        try:
+            from agent.membership import ensure_member_dirs
+
+            ensure_member_dirs(mid)
+        except Exception:
+            logger.debug("ensure_member_dirs failed", exc_info=True)
+            # Non-fatal — member dirs are lazily created on first chat
+
+        # ── All DB operations succeeded — now safely enable members ────
+        set_config_value("members.enabled", "true")
+        reload_config()
+
+        # Invalidate the auth first-run cache so the onboarding window closes
+        # immediately after the first owner is created.
+        try:
+            from api.auth import _invalidate_owner_cache
+
+            _invalidate_owner_cache()
+        except Exception:
+            pass
+    except Exception as exc:
+        logger.debug("create_onboarding_owner failed", exc_info=True)
+        return {"ok": False, "error": "create_failed", "message": str(exc)}
+    finally:
+        store.close()
+
+    return {"ok": True, "member_id": mid, "display_name": display_name}
+
 
 def _provider_oauth_authenticated(provider: str, intellect_home: "Path") -> bool:
     """Return True if the provider has valid OAuth credentials.
@@ -999,6 +1544,8 @@ def get_onboarding_status() -> dict:
             "config_exists": Path(_get_config_path()).exists(),
             **runtime,
         },
+        "database": _get_database_status(cfg),
+        "owner": _get_owner_status(cfg),
         "setup": _build_setup_catalog(cfg),
         "workspaces": {
             "items": workspaces,

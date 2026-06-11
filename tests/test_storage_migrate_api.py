@@ -130,7 +130,7 @@ def test_init_pg_schema_verify_only(monkeypatch):
         return {"ok": True, "verify_only": True, "schema_initialized": False}
 
     monkeypatch.setattr(
-        "agent.storage.migrate_sqlite_to_pg.init_postgresql_schema",
+        "agent.storage.postgres_backend.init_postgresql_schema",
         _fake_init,
     )
 

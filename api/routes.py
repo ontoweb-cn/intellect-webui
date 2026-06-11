@@ -2661,6 +2661,9 @@ from api.onboarding import (
     get_onboarding_status,
     complete_onboarding,
     probe_provider_endpoint,
+    test_onboarding_pg_connection,
+    init_onboarding_pg_database,
+    create_onboarding_owner,
 )
 from api.oauth import (
     cancel_onboarding_oauth_flow,
@@ -8225,9 +8228,9 @@ def handle_post(handler, parsed) -> bool:
         return j(handler, {"ok": True, "key": key, "value": value})
 
     if parsed.path == "/api/onboarding/oauth/start":
-        from api.auth import is_auth_enabled
+        from api.auth import _onboarding_needs_local, is_auth_enabled
         import os as _os
-        if not is_auth_enabled() and not _os.getenv("INTELLECT_WEBUI_ONBOARDING_OPEN"):
+        if not _os.getenv("INTELLECT_WEBUI_ONBOARDING_OPEN") and _onboarding_needs_local():
             import ipaddress
             try:
                 _xff = handler.headers.get("X-Forwarded-For", "").split(",")[0].strip()
@@ -8285,9 +8288,9 @@ def handle_post(handler, parsed) -> bool:
         # carries the real origin IP — read it first before falling back to the raw socket addr.
         # INTELLECT_WEBUI_ONBOARDING_OPEN=1 lets operators on remote servers explicitly bypass
         # the check when they control network access themselves (e.g. firewall + VPN).
-        from api.auth import is_auth_enabled
+        from api.auth import _onboarding_needs_local, is_auth_enabled
         import os as _os
-        if not is_auth_enabled() and not _os.getenv("INTELLECT_WEBUI_ONBOARDING_OPEN"):
+        if not _os.getenv("INTELLECT_WEBUI_ONBOARDING_OPEN") and _onboarding_needs_local():
             import ipaddress
             try:
                 # Prefer forwarded headers set by reverse proxies
@@ -8311,6 +8314,21 @@ def handle_post(handler, parsed) -> bool:
     if parsed.path == "/api/onboarding/complete":
         return j(handler, complete_onboarding())
 
+    if parsed.path == "/api/onboarding/database/test":
+        try:
+            return j(handler, test_onboarding_pg_connection(body))
+        except Exception as e:
+            return bad(handler, str(e), 500)
+
+    if parsed.path == "/api/onboarding/database/init":
+        try:
+            return j(handler, init_onboarding_pg_database(body))
+        except Exception as e:
+            return bad(handler, str(e), 500)
+
+    if parsed.path == "/api/onboarding/create-owner":
+        return j(handler, create_onboarding_owner(body))
+
     if parsed.path == "/api/onboarding/probe":
         # Probe a self-hosted provider endpoint (#1499).  Validates the
         # configured base URL is reachable + parses /models, returns the
@@ -8318,9 +8336,9 @@ def handle_post(handler, parsed) -> bool:
         # Read-only: no config.yaml or .env writes happen here.  Same local-
         # network gate as /api/onboarding/setup (also writing-adjacent in
         # spirit because it carries an api_key the user typed).
-        from api.auth import is_auth_enabled
+        from api.auth import _onboarding_needs_local, is_auth_enabled
         import os as _os
-        if not is_auth_enabled() and not _os.getenv("INTELLECT_WEBUI_ONBOARDING_OPEN"):
+        if not _os.getenv("INTELLECT_WEBUI_ONBOARDING_OPEN") and _onboarding_needs_local():
             import ipaddress
             try:
                 _xff = handler.headers.get("X-Forwarded-For", "").split(",")[0].strip()

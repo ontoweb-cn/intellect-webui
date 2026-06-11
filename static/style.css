@@ -934,6 +934,20 @@
   .onboarding-oauth-ready .onboarding-oauth-icon{color:var(--accent);}
   .onboarding-oauth-pending{border-color:var(--accent-bg-strong);background:var(--accent-bg);}
   .onboarding-oauth-pending .onboarding-oauth-icon{color:#c9a84c;}
+  /* database step */
+  .onboarding-database-section{display:flex;flex-direction:column;gap:16px;}
+  .onboarding-database-card{padding:16px;border-radius:14px;border:1px solid var(--border);background:rgba(255,255,255,.02);display:flex;flex-direction:column;gap:14px;}
+  .onboarding-database-mode-toggle{display:flex;gap:16px;}
+  .onboarding-radio-label{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--text);cursor:pointer;}
+  .onboarding-radio-label input[type="radio"]{margin:0;}
+  .onboarding-database-fields{display:flex;gap:10px;align-items:flex-end;}
+  .onboarding-database-probe-status{margin:4px 0;}
+  .onboarding-database-probe-status .onboarding-probe-status{font-size:12px;padding:8px 12px;border-radius:8px;}
+  .onboarding-database-probe-status .onboarding-probe-status.testing{background:rgba(124,185,255,.08);color:var(--link);}
+  .onboarding-database-probe-status .onboarding-probe-status.ok{background:rgba(68,214,140,.1);color:var(--accent);}
+  .onboarding-database-probe-status .onboarding-probe-status.error{background:rgba(255,100,100,.1);color:#ff6464;}
+  .onboarding-database-actions{display:flex;gap:8px;}
+  .onboarding-database-footer{margin-top:8px;text-align:center;}
   /* oauth provider panel */
   .oauth-providers-section{margin-top:24px;border-top:1px solid var(--border);padding-top:20px}
   .oauth-provider-card{border:1px solid var(--border);border-radius:12px;margin-bottom:10px;overflow:hidden}
@@ -2078,6 +2092,11 @@
     .onboarding-main{padding:20px 18px 18px;}
     .onboarding-actions{flex-direction:column-reverse;}
     .onboarding-actions .sm-btn{width:100%;min-height:44px;}
+    .onboarding-database-mode-toggle{flex-direction:column;gap:8px;}
+    .onboarding-database-fields{flex-direction:column;gap:8px;}
+    .onboarding-database-fields>*{max-width:none!important;}
+    .onboarding-database-actions{flex-direction:column;}
+    .onboarding-database-actions .sm-btn{width:100%;}
     /* Login page responsive */
     .card{width:90vw;max-width:320px;padding:28px 24px;}
   }

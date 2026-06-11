@@ -202,7 +202,7 @@ def handle_post(handler, parsed, body: dict[str, Any] | None) -> bool:
         enable_redis = bool(payload.get("enable_redis"))
         verify_only = bool(payload.get("verify_only"))
         try:
-            from agent.storage.migrate_sqlite_to_pg import init_postgresql_schema
+            from agent.storage.postgres_backend import init_postgresql_schema
             from intellect_cli.config import load_config
 
             result = init_postgresql_schema(

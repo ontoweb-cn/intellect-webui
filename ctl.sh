@@ -170,11 +170,18 @@ _proc_args() {
 
 _is_owned_webui_pid() {
   local pid="$1" args state_repo="" state_python=""
-  [[ -f "${STATE_FILE}" ]] || return 1
-  _load_state_if_present
-  state_repo="${REPO_ROOT:-}"
-  state_python="${PYTHON_EXE:-}"
-  [[ "${state_repo}" == "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" ]] || return 1
+  if [[ -f "${STATE_FILE}" ]]; then
+    _load_state_if_present
+    state_repo="${REPO_ROOT:-}"
+    state_python="${PYTHON_EXE:-}"
+    [[ "${state_repo}" == "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" ]] || return 1
+  else
+    # Fallback: no state file — use the script's own REPO_ROOT to identify
+    # the process by its command line.  Matches server.py / bootstrap.py /
+    # start.sh launched from this repo directory.
+    state_repo="${REPO_ROOT}"
+    state_python=""
+  fi
   args="$(_proc_args "${pid}")"
   [[ -n "${args}" ]] || return 1
   [[ "${args}" == *"${state_repo}/bootstrap.py"* || "${args}" == *"${state_repo}/server.py"* || "${args}" == *"${state_repo}/start.sh"* || ( -n "${state_python}" && "${args}" == *"${state_python}"* ) ]]

@@ -167,9 +167,9 @@ def _i18n_locale_block(loc: str) -> str:
     """Return the body of a specific top-level locale block in i18n.js."""
     src = I18N_PATH.read_text(encoding="utf-8")
     if "-" in loc:
-        head = re.compile(rf"^  '{re.escape(loc)}':\s*\{{", re.M)
+        head = re.compile(rf"^\s*'{re.escape(loc)}':\s*\{{", re.M)
     else:
-        head = re.compile(rf"^  {re.escape(loc)}:\s*\{{", re.M)
+        head = re.compile(rf"^\s*{re.escape(loc)}:\s*\{{", re.M)
     hm = head.search(src)
     assert hm, f"locale {loc!r} not found in i18n.js"
     body_start = hm.end()
