@@ -94,9 +94,24 @@
   <script>
     if ('serviceWorker' in navigator) {
       window.addEventListener('load', function() {
-        navigator.serviceWorker.register('sw.js?v=__WEBUI_VERSION__').catch(function(err) {
-          console.warn('[pwa] Service worker registration failed:', err);
-        });
+        // Defer by 1s so the network stack is fully settled before
+        // registering.  Avoids AbortError when the page loads during
+        // a server restart or before the prior SW update completes.
+        setTimeout(function() {
+          navigator.serviceWorker.register('sw.js?v=__WEBUI_VERSION__').catch(function(err) {
+            // AbortError is transient — race between page load and SW
+            // lifecycle.  Retry once after a short delay.
+            if (err && err.name === 'AbortError') {
+              setTimeout(function() {
+                navigator.serviceWorker.register('sw.js?v=__WEBUI_VERSION__').catch(function(e2) {
+                  console.warn('[pwa] Service worker registration failed (retry):', e2);
+                });
+              }, 2000);
+            } else {
+              console.warn('[pwa] Service worker registration failed:', err);
+            }
+          });
+        }, 1000);
       });
     }
   </script>
