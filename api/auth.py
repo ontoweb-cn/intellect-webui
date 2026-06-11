@@ -716,6 +716,8 @@ def check_auth(handler, parsed) -> bool:
     # Public paths don't require auth
     if parsed.path in PUBLIC_PATHS or parsed.path.startswith('/static/') or parsed.path.startswith('/session/static/'):
         return True
+    if parsed.path.startswith('/api/health/'):
+        return True
     if parsed.path.startswith('/api/members/oauth/'):
         return True
     if parsed.path == '/api/members/redeem':

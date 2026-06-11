@@ -474,6 +474,15 @@ def _ensure_pg_schema_once() -> bool:
 
     from api.config import STATE_DIR as _state_dir
 
+    _failed_marker = _state_dir / ".pg_schema_init_failed"
+    if _failed_marker.exists():
+        print(
+            "[startup] WARNING: PostgreSQL schema init FAILED on a previous "
+            "startup — the server is running with per-request DDL fallback. "
+            f"Check PostgreSQL connectivity and remove {_failed_marker} to "
+            "silence this warning.", flush=True,
+        )
+
     # Only applicable when PostgreSQL is configured as the storage backend.
     try:
         from intellect_cli.config import load_config as _load_intellect_config
@@ -507,6 +516,11 @@ def _ensure_pg_schema_once() -> bool:
         _dsn = _storage.get("postgresql", {}).get("dsn", "") if isinstance(_storage, dict) else ""
         _t0 = _time.time()
         _init_schema(dsn=_dsn, config=_cfg, update_config=False, verify_only=False)
+        # Clear any failure marker from a previous failed startup
+        try:
+            _failed_marker.unlink(missing_ok=True)
+        except Exception:
+            pass
         _elapsed = _time.time() - _t0
         # Count tables created for visibility
         try:
@@ -527,6 +541,16 @@ def _ensure_pg_schema_once() -> bool:
     except Exception as e:
         print(f"[startup] WARNING: PostgreSQL schema init failed: {e}", flush=True)
         print("[startup] Falling back to per-request DDL (idempotent).", flush=True)
+        # Write a persistent marker so the warning survives restarts.
+        # Remove this marker once PostgreSQL connectivity is restored and
+        # the server completes a successful schema init.
+        try:
+            _state_dir.mkdir(parents=True, exist_ok=True)
+            _failed_marker.write_text(
+                json.dumps({"ts": _time.time(), "error": str(e)})
+            )
+        except Exception:
+            pass
         return True  # not fatal — per-request DDL is idempotent
 
 

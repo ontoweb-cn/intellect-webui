@@ -5164,6 +5164,56 @@ def _run_lifecycle_health() -> dict:
     return payload
 
 
+def _build_db_health_payload() -> dict:
+    """Return PostgreSQL connection-pool and schema health for monitoring."""
+    result = {
+        "backend": "sqlite",
+        "postgresql": None,
+        "connected": False,
+        "schema_version": None,
+        "table_count": 0,
+    }
+    try:
+        from intellect_cli.config import load_config
+        cfg = load_config()
+        storage = cfg.get("storage", {}) if isinstance(cfg, dict) else {}
+        if storage.get("backend") != "postgresql":
+            return result
+        result["backend"] = "postgresql"
+        pg = storage.get("postgresql", {}) if isinstance(storage, dict) else {}
+        dsn = pg.get("dsn", "")
+        if not dsn:
+            result["postgresql"] = {"error": "no dsn configured"}
+            return result
+        import psycopg2
+        conn = psycopg2.connect(dsn, connect_timeout=3)
+        try:
+            cur = conn.cursor()
+            cur.execute("SELECT version FROM schema_version ORDER BY version DESC LIMIT 1")
+            row = cur.fetchone()
+            result["schema_version"] = row[0] if row else None
+            cur.execute(
+                "SELECT count(*) FROM information_schema.tables WHERE table_schema='public'"
+            )
+            result["table_count"] = cur.fetchone()[0]
+            cur.execute(
+                "SELECT count(*) FROM pg_stat_activity WHERE datname=current_database()"
+            )
+            result["active_connections"] = cur.fetchone()[0]
+            cur.execute(
+                "SELECT count(*) FROM pg_stat_activity "
+                "WHERE datname=current_database() AND state='idle in transaction'"
+            )
+            result["idle_in_transaction"] = cur.fetchone()[0]
+            cur.close()
+            result["connected"] = True
+        finally:
+            conn.close()
+    except Exception as e:
+        result["postgresql"] = {"error": str(e)}
+    return result
+
+
 def _deep_health_checks(stream_check: dict | None = None) -> tuple[dict, bool]:
     """Run cheap probes that exercise the state paths used by the UI shell.
 
@@ -5866,6 +5916,9 @@ def handle_get(handler, parsed) -> bool:
 
     if parsed.path == "/api/health/agent":
         return j(handler, build_agent_health_payload())
+
+    if parsed.path == "/api/health/db":
+        return j(handler, _build_db_health_payload())
 
     if parsed.path == "/api/system/health":
         j(handler, build_system_health_payload())
