@@ -503,12 +503,26 @@ def _ensure_pg_schema_once() -> bool:
 
     try:
         from agent.storage.postgres_backend import init_postgresql_schema as _init_schema
-        # Ensure we have a DSN.  The storage config may have been written by
-        # the onboarding wizard; if not, PGStorageBackend.initialize() will
-        # use its own defaults (env vars, etc.).
+        import time as _time
         _dsn = _storage.get("postgresql", {}).get("dsn", "") if isinstance(_storage, dict) else ""
+        _t0 = _time.time()
         _init_schema(dsn=_dsn, config=_cfg, update_config=False, verify_only=False)
-        print("[startup] PostgreSQL schema initialized.", flush=True)
+        _elapsed = _time.time() - _t0
+        # Count tables created for visibility
+        try:
+            import psycopg2
+            _pg_dsn = _dsn or _storage.get("postgresql", {}).get("dsn", "")
+            if _pg_dsn:
+                _pg = psycopg2.connect(_pg_dsn)
+                _cur = _pg.cursor()
+                _cur.execute("SELECT count(*) FROM information_schema.tables WHERE table_schema='public'")
+                _n = _cur.fetchone()[0]
+                _cur.close(); _pg.close()
+                print(f"[startup] PostgreSQL schema initialized ({_n} tables, {_elapsed*1000:.0f}ms).", flush=True)
+            else:
+                print(f"[startup] PostgreSQL schema initialized ({_elapsed*1000:.0f}ms).", flush=True)
+        except Exception:
+            print(f"[startup] PostgreSQL schema initialized ({_elapsed*1000:.0f}ms).", flush=True)
         return True
     except Exception as e:
         print(f"[startup] WARNING: PostgreSQL schema init failed: {e}", flush=True)
