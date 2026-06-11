@@ -460,7 +460,10 @@ function _renderOnboardingBody(){
   if(key==='system'){
     const intellectOk=system.intellect_found&&system.imports_ok;
     const setupOk=!!system.chat_ready;
-    _setOnboardingNotice(system.provider_note|| (setupOk?_t('onboarding_notice_system_ready'):_t('onboarding_notice_system_unavailable')),setupOk?'success':(intellectOk?'info':'warn'));
+    const _note = setupOk ? _t('onboarding_notice_system_ready')
+      : intellectOk ? (system.provider_note && system.provider_note.indexOf('not fully importable')===-1 ? system.provider_note : _t('onboarding_notice_system_unavailable'))
+      : _t('onboarding_notice_agent_missing');
+    _setOnboardingNotice(_note, setupOk?'success':(intellectOk?'info':'warn'));
     body.innerHTML=`
       <div class="onboarding-panel-grid">
         <div class="onboarding-check ${intellectOk?'ok':'warn'}"><strong>${_t('onboarding_check_agent')}</strong><span>${intellectOk?_t('onboarding_check_agent_ready'):_t('onboarding_check_agent_missing')}</span></div>
