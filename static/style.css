@@ -2911,7 +2911,7 @@ main.main > #mainLogs,
 main.main > #mainMembers,
 main.main > #mainTeams,
 main.main > #mainProjects{display:none;}
-main.main:not(.showing-settings):not(.showing-skills):not(.showing-memory):not(.showing-tasks):not(.showing-kanban):not(.showing-workspaces):not(.showing-profiles):not(.showing-wiki):not(.showing-insights):not(.showing-logs):not(.showing-members):not(.showing-teams):not(.showing-projects) > #mainChat{display:flex;}
+main.main:not(.showing-settings):not(.showing-skills):not(.showing-memory):not(.showing-tasks):not(.showing-kanban):not(.showing-todos):not(.showing-workspaces):not(.showing-profiles):not(.showing-wiki):not(.showing-insights):not(.showing-logs):not(.showing-members):not(.showing-teams):not(.showing-projects) > #mainChat{display:flex;}
 main.main.showing-settings > #mainSettings{display:flex;overflow-y:auto;}
 main.main.showing-members > #mainMembers{display:flex;overflow-y:auto;}
 main.main.showing-teams > #mainTeams{display:flex;overflow-y:auto;}
