@@ -170,7 +170,7 @@ def main() -> None:
     print(f"English keys: {len(en_set)}")
 
     # All non-English locales
-    locales = ["it", "ja", "ru", "es", "de", "zh", "pt", "ko", "fr", "tr"]
+    locales = ["it", "ja", "ru", "es", "de", "zh", "zh-Hant", "pt", "ko", "fr", "tr"]
 
     total_missing = 0
     for locale in locales:

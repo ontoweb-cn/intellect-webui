@@ -1818,6 +1818,19 @@ const LOCALES = {
   memory_provider_secret_change: 'Change',
   memory_provider_secret_hide: 'Hide',
   memory_provider_restart_hint: 'Provider changes require an agent restart to take effect.',
+	// Code cell actions
+	code_cell_run: 'Run',
+	code_cell_running: 'Running…',
+	code_cell_clear: 'Clear',
+	code_cell_click_run: 'Click Run to execute',
+	code_cell_exit_code: 'Exit code: ',
+	// Workspace panel
+	workspace_panel_show: 'Show workspace panel',
+	workspace_panel_hide: 'Hide workspace panel',
+	// Login
+	login_cannot_reach: 'Cannot reach server — check your VPN / Tailscale connection.',
+	// Members admin confirmations
+	members_confirm_delete: 'Delete member ',
  },
 
  it: {

@@ -39,7 +39,7 @@ function _renderCodeCell(container, cellData) {
     + '</select>'
     + '<div class="code-cell-actions">'
     + '<button class="sm-btn code-cell-run-btn" onclick="_codeCellRun(this)" '
-    + (isRunning ? 'disabled' : '') + '>' + (isRunning ? 'Running…' : 'Run') + '</button>'
+    + (isRunning ? 'disabled' : '') + '>' + (isRunning ? t('code_cell_running') : t('code_cell_run')) + '</button>'
     + '<button class="sm-btn code-cell-clear-btn" onclick="_codeCellClear(this)">Clear</button>'
     + '</div>'
     + '</div>'
@@ -103,7 +103,7 @@ async function _codeCellRun(btn) {
       if (resp.stdout) parts.push('<pre>' + esc(resp.stdout) + '</pre>');
       if (resp.stderr) parts.push('<pre class="code-cell-stderr">' + esc(resp.stderr) + '</pre>');
       if (!parts.length) parts.push('<pre>(no output)</pre>');
-      const meta = 'Exit code: ' + resp.exit_code
+      const meta = t('code_cell_exit_code') + resp.exit_code
         + ' · ' + (resp.execution_time_ms / 1000).toFixed(2) + 's'
         + (resp.truncated ? ' · output truncated' : '');
       output.innerHTML = parts.join('') + '<div class="code-cell-meta">' + esc(meta) + '</div>';
@@ -114,7 +114,7 @@ async function _codeCellRun(btn) {
   } finally {
     _codeCellRunning = false;
     btn.disabled = false;
-    btn.textContent = 'Run';
+    btn.textContent = t('code_cell_run');
   }
 }
 
@@ -126,6 +126,6 @@ function _codeCellClear(btn) {
   if (editor) editor.value = '';
   if (output) {
     output.className = 'code-cell-output code-cell-output-empty';
-    output.innerHTML = 'Click Run to execute';
+    output.innerHTML = t('code_cell_click_run');
   }
 }

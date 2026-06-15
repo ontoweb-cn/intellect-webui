@@ -429,7 +429,7 @@ document.addEventListener('DOMContentLoaded', function () {
           }
         })
         .catch(function () {
-          showErr('Cannot reach server — check your VPN / Tailscale connection.');
+          showErr(t('login_cannot_reach'));
           setDisabled(true);
           if (retryTimer === null) retryTimer = setInterval(probe, 3000);
         });

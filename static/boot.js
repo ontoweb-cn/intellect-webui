@@ -198,7 +198,7 @@ function syncWorkspacePanelUI(){
   if(toggleBtn){
     toggleBtn.classList.toggle('active',isOpen);
     toggleBtn.setAttribute('aria-pressed',isOpen?'true':'false');
-    _setButtonTooltip(toggleBtn, isOpen?'Hide workspace panel':'Show workspace panel');
+    _setButtonTooltip(toggleBtn, isOpen?t('workspace_panel_hide'):t('workspace_panel_show'));
     toggleBtn.disabled=!canBrowse;
   }
   if(edgeToggleBtn){
