@@ -276,7 +276,7 @@ def _profiles_match(row_profile, active_profile) -> bool:
 
 
 def is_profile_management_enabled() -> bool:
-    """TEMPORARY gate — see intellect_cli.profile_gate and profiles.management_enabled."""
+    """Profile management gate — delegates to agent's profile_gate module (P2-4, 2026-06-15)."""
     try:
         from intellect_cli.profile_gate import is_profile_management_enabled as _enabled
 
