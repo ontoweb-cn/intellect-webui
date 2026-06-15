@@ -701,12 +701,56 @@ def _build_onboarding_pg_dsn(body: dict) -> str:
     return base
 
 
+def _pg_error_is_missing_database(exc: Exception) -> bool:
+    """Return True when *exc* indicates the target database does not exist.
+
+    Detects both the structured psycopg2 SQLSTATE ``3D000``
+    (``INVALID_CATALOG_NAME``) and the human-readable message pattern
+    ``database "X" does not exist`` as a fallback.
+    """
+    try:
+        if hasattr(exc, "pgcode") and getattr(exc, "pgcode") == "3D000":
+            return True
+    except Exception:
+        pass
+    msg = str(exc).lower()
+    return "does not exist" in msg and "database" in msg
+
+
+def _build_onboarding_pg_maintenance_dsn(body: dict) -> str:
+    """Build a DSN targeting the ``postgres`` maintenance database.
+
+    Uses the same host / port / user / password from *body* but replaces
+    the database name with ``postgres``.  Only works with the connection-
+    fields form — raw DSN strings cannot be safely rewritten, so an empty
+    string is returned for DSN mode.
+    """
+    dsn = str(body.get("dsn") or "").strip()
+    if dsn:
+        # Raw DSN strings cannot be safely parsed to swap the database name
+        # in general (libpq DSN is complex).  Return empty to signal that
+        # maintenance-DB probing is unavailable.
+        return ""
+    host = str(body.get("host") or "localhost").strip()
+    port = int(body.get("port") or 5432)
+    user = str(body.get("user") or "intellect").strip()
+    password = str(body.get("password") or "")
+    ssl_mode = str(body.get("ssl_mode") or "prefer").strip()
+    auth = quote_plus(user)
+    if password:
+        auth = f"{quote_plus(user)}:{quote_plus(password)}"
+    base = f"postgresql://{auth}@{host}:{port}/postgres"
+    if ssl_mode and ssl_mode != "prefer":
+        base = f"{base}?sslmode={quote_plus(ssl_mode)}"
+    return base
+
+
 def _get_database_status(cfg: dict | None = None) -> dict:
     """Build the ``database`` section for :func:`get_onboarding_status`."""
     if cfg is None:
         cfg = get_config()
     storage = cfg.get("storage") if isinstance(cfg.get("storage"), dict) else {}
-    backend = str(storage.get("backend") or "sqlite").lower()
+    backend = str(storage.get("backend") or "postgresql").lower()
     pg = storage.get("postgresql") if isinstance(storage.get("postgresql"), dict) else {}
     dsn = str(pg.get("dsn") or os.getenv("INTELLECT_PG_DSN") or "").strip()
 
@@ -785,7 +829,136 @@ def test_onboarding_pg_connection(body: dict) -> dict:
         }
     except Exception as exc:
         logger.debug("onboarding test-pg failed", exc_info=True)
+        # When the error is specifically "database does not exist", probe
+        # the 'postgres' maintenance database to confirm credentials are
+        # correct.  If they are, return a distinct error so the frontend
+        # can offer a "Create Database" button.
+        if _pg_error_is_missing_database(exc):
+            db_name = str(body.get("database") or "intellect").strip()
+            maintenance_dsn = _build_onboarding_pg_maintenance_dsn(body)
+            if maintenance_dsn:
+                try:
+                    import psycopg2
+                    conn = psycopg2.connect(maintenance_dsn, connect_timeout=5)
+                    try:
+                        cur = conn.cursor()
+                        cur.execute("SELECT version()")
+                        ver_row = cur.fetchone()
+                        server_version = str(ver_row[0]) if ver_row else ""
+                        cur.close()
+                    finally:
+                        conn.close()
+                    return {
+                        "ok": False,
+                        "error": "database_not_found",
+                        "message": (
+                            f"Database {db_name!r} does not exist. "
+                            "You can create it."
+                        ),
+                        "can_create": True,
+                        "server_version": server_version,
+                    }
+                except Exception:
+                    # Connection to postgres DB also failed — credentials
+                    # are wrong or the server is unreachable.
+                    pass
         return {"ok": False, "message": f"Connection failed: {exc}", "error": "connection_failed"}
+
+
+def create_onboarding_pg_database(body: dict) -> dict:
+    """Create a PostgreSQL database for the onboarding wizard.
+
+    Connects to the ``postgres`` maintenance database using the supplied
+    credentials and executes ``CREATE DATABASE`` with proper identifier
+    quoting.  Requires ``CREATEDB`` permission on the target server.
+
+    Returns ``{ok: True, message: …}`` on success or
+    ``{ok: False, error: …, message: …}`` on failure.
+    """
+    if not _onboarding_pg_deps_available():
+        return {
+            "ok": False,
+            "error": "pg_deps_missing",
+            "message": (
+                "PostgreSQL extras not installed. "
+                "Run: pip install 'intellect-agent[db-postgresql]'"
+            ),
+        }
+    db_name = str(body.get("database") or "intellect").strip()
+    if not db_name:
+        return {
+            "ok": False,
+            "error": "database_required",
+            "message": "Database name is required",
+        }
+    maintenance_dsn = _build_onboarding_pg_maintenance_dsn(body)
+    if not maintenance_dsn:
+        return {
+            "ok": False,
+            "error": "dsn_required",
+            "message": (
+                "Cannot create database from a raw DSN string. "
+                "Use the connection-fields form instead."
+            ),
+        }
+    try:
+        import psycopg2 as _psycopg2
+        from psycopg2 import extensions, sql as _sql
+    except ImportError:
+        return {
+            "ok": False,
+            "error": "pg_deps_missing",
+            "message": "PostgreSQL extras not installed.",
+        }
+
+    conn = None
+    try:
+        conn = _psycopg2.connect(maintenance_dsn, connect_timeout=5)
+        conn.autocommit = True
+        cur = conn.cursor()
+        try:
+            create_sql = _sql.SQL("CREATE DATABASE {}").format(
+                _sql.Identifier(db_name)
+            )
+            cur.execute(create_sql)
+            cur.close()
+        except _psycopg2.errors.DuplicateDatabase:
+            cur.close()
+            return {
+                "ok": True,
+                "message": f"Database {db_name!r} already exists.",
+            }
+        except _psycopg2.errors.InsufficientPrivilege:
+            cur.close()
+            return {
+                "ok": False,
+                "error": "permission_denied",
+                "message": (
+                    f"User does not have permission to create databases on "
+                    f"this server. The database {db_name!r} must be created "
+                    f"manually."
+                ),
+            }
+        except Exception:
+            cur.close()
+            raise
+        return {
+            "ok": True,
+            "message": f"Database {db_name!r} created successfully.",
+        }
+    except Exception as exc:
+        logger.debug("onboarding create-pg-database failed", exc_info=True)
+        return {
+            "ok": False,
+            "error": "create_failed",
+            "message": f"Failed to create database {db_name!r}: {exc}",
+        }
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
 
 def _seed_builtin_oauth_providers(store) -> int:

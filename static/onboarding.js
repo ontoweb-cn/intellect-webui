@@ -31,6 +31,11 @@ const ONBOARDING={status:null,step:0,steps:['database','system','setup','workspa
 
 // ── Database probe ─────────────────────────────────────────────────────────
 function _setDbProbeState(patch){
+  // Preserve can_create from the previous state when not explicitly
+  // overwritten so the "Create Database" button survives re-renders.
+  if(!('can_create' in patch) && 'can_create' in ONBOARDING.dbProbe){
+    patch.can_create = ONBOARDING.dbProbe.can_create;
+  }
   ONBOARDING.dbProbe={...ONBOARDING.dbProbe,...patch};
   _renderOnboardingBody();
 }
@@ -58,10 +63,10 @@ async function _testOnboardingPgConnection(){
       // click on "Continue" for a confirmed-green connection is friction.
       setTimeout(()=>nextOnboardingStep(),300);
     }else{
-      _setDbProbeState({status:'error',error:(res&&res.error)||'connection_failed',detail:(res&&res.message)||_t('onboarding_db_connection_error_detail')||'Connection failed',serverVersion:''});
+      _setDbProbeState({status:'error',error:(res&&res.error)||'connection_failed',detail:(res&&res.message)||_t('onboarding_db_connection_error_detail')||'Connection failed',serverVersion:'',can_create:!!(res&&res.can_create)});
     }
   }catch(e){
-    _setDbProbeState({status:'error',error:'connection_failed',detail:(e&&e.message)||String(e),serverVersion:''});
+    _setDbProbeState({status:'error',error:'connection_failed',detail:(e&&e.message)||String(e),serverVersion:'',can_create:false});
   }
 }
 
@@ -83,6 +88,44 @@ async function _initOnboardingPgDatabase(){
     return res;
   }catch(e){
     return {ok:false,error:'init_failed',message:(e&&e.message)||String(e)};
+  }
+}
+
+async function _createOnboardingPgDatabase(){
+  const form=ONBOARDING.form;
+  const body={};
+  if(form.dbMode==='dsn'){
+    body.dsn=form.dbDsn.trim();
+  }else{
+    body.host=form.dbHost.trim()||'localhost';
+    body.port=parseInt(form.dbPort)||5432;
+    body.database=form.dbDatabase.trim()||'intellect';
+    body.user=form.dbUser.trim()||'intellect';
+    body.password=form.dbPassword||'';
+    body.ssl_mode=form.dbSslMode||'prefer';
+  }
+  _setDbProbeState({status:'testing',error:null,detail:'',serverVersion:'',can_create:false});
+  try{
+    const res=await api('/api/onboarding/database/create',{method:'POST',body:JSON.stringify(body)});
+    if(res&&res.ok){
+      // Database created — mark the connection as verified (we already
+      // proved the credentials work by connecting to the 'postgres' DB)
+      // and auto-advance.  nextOnboardingStep() will run schema init
+      // (_initOnboardingPgDatabase) and move to the next step — no
+      // extra Test Connection or Continue click needed.
+      _setDbProbeState({status:'ok',error:null,detail:res.message||_t('onboarding_db_created')||'Database created successfully.',serverVersion:''});
+      setTimeout(()=>nextOnboardingStep(),300);
+    }else{
+      _setDbProbeState({
+        status:'error',
+        error:(res&&res.error)||'create_failed',
+        detail:(res&&res.message)||_t('onboarding_db_create_failed')||'Failed to create database',
+        serverVersion:'',
+        can_create:false
+      });
+    }
+  }catch(e){
+    _setDbProbeState({status:'error',error:'create_failed',detail:(e&&e.message)||String(e),serverVersion:'',can_create:false});
   }
 }
 
@@ -359,8 +402,13 @@ function _renderOnboardingBody(){
       notice=(_t('onboarding_db_connection_ok')||'Connected to PostgreSQL')+(probe.serverVersion?': '+probe.serverVersion:'');
       noticeType='success';
     }else if(probe.status==='error'){
-      notice=(_t('onboarding_db_connection_error')||'Connection failed')+': '+((probe.detail)||_t('onboarding_db_unknown_error')||'Unknown error');
-      noticeType='warn';
+      if(probe.error==='database_not_found' && probe.can_create){
+        notice=(_t('onboarding_db_not_found_notice')||'Database does not exist yet. Click "Create Database" to create it and set up the schema.')||(probe.detail||'');
+        noticeType='info';
+      }else{
+        notice=(_t('onboarding_db_connection_error')||'Connection failed')+': '+((probe.detail)||_t('onboarding_db_unknown_error')||'Unknown error');
+        noticeType='warn';
+      }
     }else if(dbConnected){
       notice=_t('onboarding_db_already_connected')||'Already connected to PostgreSQL.';
       noticeType='success';
@@ -446,6 +494,13 @@ function _renderOnboardingBody(){
               <div class="onboarding-probe-status ok">${_t('onboarding_db_test_ok')||'✓ Connection successful'} ${probe.serverVersion?' — '+esc(probe.serverVersion):''}</div>
             `:probe.status==='error'?`
               <div class="onboarding-probe-status error">${_t('onboarding_db_test_error')||'✗ Connection failed'}: ${esc(probe.detail||probe.error||'')}</div>
+              ${probe.error==='database_not_found' && probe.can_create?`
+                <div class="onboarding-database-create-section" style="margin-top:12px;padding:14px;background:var(--panel-bg);border-radius:8px;border:1px solid var(--border-color)">
+                  <p style="margin:0 0 6px"><strong>${_t('onboarding_db_create_prompt')||'The database does not exist yet.'}</strong></p>
+                  <p class="onboarding-copy" style="margin:0 0 12px;color:var(--secondary-text-color)">${_t('onboarding_db_create_desc')||'Click the button below to create it, initialize the schema, and continue — all in one step.'}</p>
+                  <button class="sm-btn primary" id="onboardingDbCreateBtn" onclick="_createOnboardingPgDatabase()" type="button" ${probe.status==='testing'?'disabled':''}>${_t('onboarding_db_create_btn')||'Create Database & Continue'}</button>
+                </div>
+              `:''}
             `:''}
           </div>
           <div class="onboarding-database-actions" style="display:flex;gap:10px">
@@ -767,6 +822,19 @@ async function _finishOnboarding(){
   ONBOARDING.active=false;
   $('onboardingOverlay').style.display='none';
   showToast(_t('onboarding_complete'));
+  // Refresh the model dropdown to pick up the provider + model just written
+  // to config.yaml by _saveOnboardingProviderSetup.  The dropdown was hydrated
+  // during boot BEFORE config.yaml existed, so its active_provider /
+  // default_model are still the boot defaults.  Without this refresh,
+  // window._defaultModel is stale and newSession() below picks the wrong model.
+  if(typeof window._ensureModelDropdownReady==='function'){
+    try{await window._ensureModelDropdownReady();}catch(e){console.warn('model dropdown refresh failed',e);}
+  }
+  // Belt-and-suspenders: set window._defaultModel directly from the form.
+  // If the model catalog refresh above succeeded this is a no-op; if it failed
+  // (e.g. network error) this at least points newSession() at the right model.
+  const chosenModel=(ONBOARDING.form.model||'').trim();
+  if(chosenModel) window._defaultModel=chosenModel;
   await loadWorkspaceList();
   if(typeof renderSessionList==='function') await renderSessionList();
   if(!S.session && typeof newSession==='function'){

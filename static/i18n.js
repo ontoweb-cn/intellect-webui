@@ -1405,6 +1405,15 @@ const LOCALES = {
   onboarding_db_test_required: 'Please test the database connection before continuing.',
   onboarding_db_initializing: 'Initializing database schema…',
   onboarding_db_init_failed: 'Database initialization failed.',
+  onboarding_db_create_btn: 'Create Database & Continue',
+  onboarding_db_creating: 'Creating database…',
+  onboarding_db_created: 'Database "{0}" created successfully.',
+  onboarding_db_create_failed: 'Failed to create database',
+  onboarding_db_not_found_notice:
+    'Database does not exist yet. Click "Create Database & Continue" to create it and set up the schema.',
+  onboarding_db_create_prompt: 'The database does not exist yet.',
+  onboarding_db_create_desc:
+    'Click the button below to create it, initialize the schema, and continue — all in one step.',
   onboarding_back: 'Back',
   onboarding_continue: 'Continue',
   onboarding_skip: 'Skip setup',
@@ -11615,6 +11624,15 @@ path_copied: '\u6587\u4ef6\u8def\u5f84\u5df2\u590d\u5236\u5230\u526a\u8d34\u677f
   onboarding_db_test_required: '请先测试数据库连接再继续。',
   onboarding_db_initializing: '正在初始化数据库结构…',
   onboarding_db_init_failed: '数据库初始化失败。',
+  onboarding_db_create_btn: '创建数据库并继续',
+  onboarding_db_creating: '正在创建数据库…',
+  onboarding_db_created: '数据库 "{0}" 创建成功。',
+  onboarding_db_create_failed: '数据库创建失败',
+  onboarding_db_not_found_notice:
+    '数据库尚未存在。点击「创建数据库并继续」来创建它并完成配置。',
+  onboarding_db_create_prompt: '数据库尚未存在。',
+  onboarding_db_create_desc:
+    '点击下方按钮即可一步完成：创建数据库、初始化表结构和继续配置。',
   onboarding_back: '返回',
   onboarding_continue: '继续',
   onboarding_skip: '跳过设置',
@@ -20819,13 +20837,23 @@ function resolveLocale(lang) {
  * Resolve locale with precedence:
  * 1) primary (typically server setting)
  * 2) fallback (typically localStorage)
- * 3) English
+ * 3) browser / system language (navigator.language)
+ * 4) English
  * @param {string} primary
  * @param {string} fallback
  * @returns {string}
  */
 function resolvePreferredLocale(primary, fallback) {
- return resolveLocale(primary) || resolveLocale(fallback) || 'en';
+ return (
+  resolveLocale(primary)
+  || resolveLocale(fallback)
+  || resolveLocale(
+   typeof navigator !== 'undefined'
+    ? (navigator.language || (Array.isArray(navigator.languages) ? navigator.languages[0] : ''))
+    : ''
+  )
+  || 'en'
+ );
 }
 
 /**

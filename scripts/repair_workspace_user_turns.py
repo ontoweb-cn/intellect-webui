@@ -8,7 +8,7 @@ user bubbles when a display turn and a workspace-prefixed model turn were merged
 as separate messages.
 
 This script cleans those historical artifacts in WebUI sidecar JSON files and,
-when requested, the SQLite session database.
+when requested, the session database (PostgreSQL).
 """
 from __future__ import annotations
 
@@ -17,7 +17,6 @@ import datetime as _dt
 import json
 import re
 import shutil
-import sqlite3
 from pathlib import Path
 from typing import Any
 
@@ -102,8 +101,7 @@ def repair_state_db(state_db: Path, backup_dir: Path | None = None, dry_run: boo
             if extra.exists():
                 _backup_file(extra, backup_dir)
 
-    con = sqlite3.connect(state_db)
-    con.row_factory = sqlite3.Row
+    from intellect_state import SessionDB; con = SessionDB(db_path=state_db)._conn
     updated = 0
     deleted = 0
     affected_sessions: set[str] = set()
@@ -119,12 +117,12 @@ def repair_state_db(state_db: Path, backup_dir: Path | None = None, dry_run: boo
                 updated += 1
                 affected_sessions.add(row["session_id"])
                 if not dry_run:
-                    con.execute("update messages set content = ? where id = ?", (stripped, row["id"]))
+                    con.execute("update messages set content = %s where id = %s", (stripped, row["id"]))
 
         for sid_row in con.execute("select distinct session_id from messages order by session_id").fetchall():
             sid = sid_row["session_id"]
             previous = None
-            for row in con.execute("select id, role, content from messages where session_id = ? order by id", (sid,)).fetchall():
+            for row in con.execute("select id, role, content from messages where session_id = %s order by id", (sid,)).fetchall():
                 if previous and previous["role"] == "user" and row["role"] == "user":
                     if normalized_text(previous["content"]) and normalized_text(previous["content"]) == normalized_text(row["content"]):
                         duplicate_ids.append(row["id"])
@@ -135,14 +133,14 @@ def repair_state_db(state_db: Path, backup_dir: Path | None = None, dry_run: boo
         deleted = len(duplicate_ids)
         if not dry_run:
             for message_id in duplicate_ids:
-                con.execute("delete from messages where id = ?", (message_id,))
+                con.execute("delete from messages where id = %s", (message_id,))
             for sid in sorted(affected_sessions):
-                message_count = con.execute("select count(*) from messages where session_id = ?", (sid,)).fetchone()[0]
+                message_count = con.execute("select count(*) from messages where session_id = %s", (sid,)).fetchone()[0]
                 tool_count = con.execute(
-                    "select count(*) from messages where session_id = ? and role = 'tool'", (sid,)
+                    "select count(*) from messages where session_id = %s and role = 'tool'", (sid,)
                 ).fetchone()[0]
                 con.execute(
-                    "update sessions set message_count = ?, tool_call_count = ? where id = ?",
+                    "update sessions set message_count = %s, tool_call_count = %s where id = %s",
                     (message_count, tool_count, sid),
                 )
             con.commit()
@@ -159,7 +157,7 @@ def repair_state_db(state_db: Path, backup_dir: Path | None = None, dry_run: boo
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sessions-dir", type=Path, help="WebUI sidecar session directory")
-    parser.add_argument("--state-db", type=Path, help="Intellect SQLite state.db path")
+    parser.add_argument("--state-db", type=Path, help="Intellect session database path")
     parser.add_argument("--backup-dir", type=Path, help="Directory for backups before mutation")
     parser.add_argument("--dry-run", action="store_true", help="Report changes without writing")
     args = parser.parse_args()

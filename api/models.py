@@ -2216,15 +2216,9 @@ def _active_state_db_path() -> Path | None:
     """Return on-disk SQLite path for the active profile, or None when backend is PostgreSQL."""
     try:
         from api.storage_bridge import resolve_state_db_path
-
-        return resolve_state_db_path()
-    except Exception:
-        try:
-            from api.profiles import get_active_intellect_home
-            intellect_home = Path(get_active_intellect_home()).expanduser().resolve()
-        except Exception:
-            intellect_home = Path(os.getenv('INTELLECT_HOME', str(HOME / '.intellect'))).expanduser().resolve()
-        return intellect_home / 'state.db'
+    except ImportError:
+        return None
+    return resolve_state_db_path()
 
 
 def _resolve_state_db_profile(profile) -> str | None:
@@ -2333,7 +2327,7 @@ def _state_messages_via_session_db(
                 msgs.append(msg)
         return msgs
     except Exception:
-        logger.debug("PG state.db message read failed", exc_info=True)
+        logger.debug("PG session message read failed", exc_info=True)
         return []
     finally:
         try:
@@ -2695,7 +2689,7 @@ def import_cli_session(
 ):
     """Create a new WebUI session populated with CLI/agent messages.
 
-    Preserve parent_session_id from state.db so imported continuation segments
+    Preserve parent_session_id from the session store so imported continuation segments
     keep their lineage in the WebUI store and sidebar instead of reappearing as
     detached orphan chats.
     """
@@ -2975,8 +2969,13 @@ def _path_stat_cache_key(path):
         return None
 
 
-def _sqlite_file_stat_cache_key(db_path: Path):
-    """Return a cheap invalidation key for a SQLite DB and WAL sidecars."""
+def _sqlite_file_stat_cache_key(db_path: Path | None):
+    """Return a cheap invalidation key for a SQLite DB and WAL sidecars.
+
+    Returns None when db_path is None (PG — no file to stat).
+    """
+    if db_path is None:
+        return None
     return (
         _path_stat_cache_key(db_path),
         _path_stat_cache_key(Path(f"{db_path}-wal")),
@@ -2985,11 +2984,11 @@ def _sqlite_file_stat_cache_key(db_path: Path):
 
 
 def _resolve_cli_sessions_context():
-    # Use the active WebUI profile's INTELLECT_HOME to find state.db.
+    # Use the active WebUI profile's INTELLECT_HOME to find the session store.
     # The active profile is determined by what the user has selected in the UI
     # (stored in the server's runtime config). This means:
-    #   - default profile  -> ~/.intellect/state.db
-    #   - named profile X  -> ~/.intellect/profiles/X/state.db
+    #   - default profile  -> ~/.intellect/state.db (SQLite) or PG
+    #   - named profile X  -> ~/.intellect/profiles/X/state.db (SQLite) or PG
     # We resolve the active profile's home directory rather than just using
     # INTELLECT_HOME (which is the server's launch profile, not necessarily the
     # active one after a profile switch).
@@ -3106,7 +3105,7 @@ def _load_cli_sessions_uncached(
                     pass  # degrade gracefully
         # If a WebUI JSON file exists for this session (e.g. previously
         # imported or renamed in the sidebar), prefer its title over the
-        # state.db title.  This fixes rename-not-persisting for CLI sessions
+        # database title.  This fixes rename-not-persisting for CLI sessions
         # after compression chain extension (#1486).
         try:
             _webui_meta = Session.load_metadata_only(sid)
@@ -3217,7 +3216,7 @@ def _json_loads_if_string(value):
 def get_state_db_session_messages(
     sid, *, stitch_continuations: bool = False, profile=None, member_id: str = None,
 ) -> list:
-    """Read messages for an Intellect session from state.db.
+    """Read messages for an Intellect session from the session store.
 
     When *profile* is supplied, reads from that profile's state.db; otherwise
     falls back to the active profile's state.db.  This generic reader works for
@@ -3240,7 +3239,7 @@ def get_state_db_session_messages(
 
 
 def get_state_db_session_summary(sid, *, profile=None) -> dict:
-    """Return a cheap message count/timestamp summary for one state.db session."""
+    """Return a cheap message count/timestamp summary for one database session."""
     empty = {"message_count": 0, "last_message_at": 0.0}
     if not sid:
         return empty
@@ -3391,9 +3390,9 @@ def _has_visible_duplicate(visible_key: tuple, visible_keys: set[tuple]) -> bool
 
 
 def state_db_delta_after_context(sidecar_context: list, state_messages: list) -> list:
-    """Return only state.db rows that are newer than model-facing context.
+    """Return only database rows that are newer than model-facing context.
 
-    `context_messages` is the authoritative model-facing prefix. state.db may
+    `context_messages` is the authoritative model-facing prefix. database may
     contain a mirrored copy of that prefix with fresh timestamps, especially for
     LCM/continuation sessions. Appending the whole state transcript to a clean
     sidecar context replays old context into the next runtime prompt.
@@ -3446,7 +3445,7 @@ def merge_session_messages_append_only(
     *,
     truncation_watermark=None,
 ) -> list:
-    """Merge sidecar/context and state.db messages without deleting local rows."""
+    """Merge sidecar/context and database messages without deleting local rows."""
     sidecar_messages = list(sidecar_messages or [])
     state_messages = list(state_messages or [])
     watermark_timestamp = _message_timestamp_as_float({"timestamp": truncation_watermark})
@@ -3602,7 +3601,7 @@ def get_cli_session_messages(sid) -> list:
 
 
 def count_conversation_rounds(sid: str, since: float | None = None) -> int:
-    """Count conversation rounds for a session from state.db.
+    """Count conversation rounds for a session from the session store.
 
     A "round" = one user message + one agent reply.  Consecutive user
     messages are merged into a single round so that multi-part questions
@@ -3689,7 +3688,7 @@ CONVERSATION_ROUND_THRESHOLD = 10
 
 
 def delete_cli_session(sid) -> bool:
-    """Delete a CLI session from state.db (messages + session row).
+    """Delete a CLI session from the session store (messages + session row).
     Returns True if deleted, False if not found or error.
     """
     try:

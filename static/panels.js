@@ -6294,7 +6294,7 @@ async function loadSettingsPanel(){
     }
     const resolvedLanguage=(typeof resolvePreferredLocale==='function')
       ? resolvePreferredLocale(settings.language, localStorage.getItem('intellect-lang'))
-      : (settings.language || localStorage.getItem('intellect-lang') || 'en');
+      : (settings.language || localStorage.getItem('intellect-lang') || (typeof navigator!=='undefined'&&(navigator.language||(Array.isArray(navigator.languages)?navigator.languages[0]:''))) || 'en');
     // Keep settings modal and current page strings in sync with the resolved locale.
     if(typeof setLocale==='function'){
       setLocale(resolvedLanguage);

@@ -1,7 +1,7 @@
 """
 Intellect Web UI -- Gateway session watcher.
 
-Background daemon thread that polls state.db every 5 seconds for changes
+Background daemon thread that polls the session store every 5 seconds for changes
 to gateway sessions (telegram, discord, slack, etc.). When changes are
 detected, it pushes notifications to all subscribed SSE clients.
 

@@ -2127,7 +2127,7 @@ def _should_hide_stale_messaging_session(
     """Hide stale Gateway-owned internal rows after an external chat moved on.
 
     Intellect Gateway keeps the external conversation identity in sessions.json.
-    Compression/session-reset can leave old Agent state.db rows behind; those
+    Compression/session-reset can leave old Agent database rows behind; those
     rows are implementation segments, not distinct conversations users chose.
     Only apply this aggressive hiding when Gateway is currently advertising an
     active session for the same messaging source. Without that source-of-truth
@@ -2231,7 +2231,7 @@ def _message_window_for_display(messages, msg_limit=None, msg_before=None) -> tu
     """Return a paginated message window plus its offset in ``messages``.
 
     The normal fast path is a raw tail window. If that window contains no
-    renderable transcript rows because state.db appended hidden tool rows after
+    renderable transcript rows because database appended hidden tool rows after
     the visible assistant tail, shift the window end back to the newest
     renderable row. This preserves the raw index cursor while avoiding the
     WebUI blank-transcript trap.
@@ -2331,7 +2331,7 @@ def _metadata_only_message_summary(sid: str, profile: str | None = None) -> dict
             # Intentional: once the user has truncated this sidecar, metadata
             # polling must keep the sidecar as authoritative.  A full message
             # load can still apply the watermark-aware merge, but the cheap
-            # metadata path should not treat later state.db rows as external
+            # metadata path should not treat later database rows as external
             # growth and resurrect turns the user deliberately cut away.
             return {
                 "message_count": sidecar_count,
@@ -2663,6 +2663,7 @@ from api.onboarding import (
     probe_provider_endpoint,
     test_onboarding_pg_connection,
     init_onboarding_pg_database,
+    create_onboarding_pg_database,
     create_onboarding_owner,
 )
 from api.oauth import (
@@ -5166,8 +5167,10 @@ def _run_lifecycle_health() -> dict:
 
 def _build_db_health_payload() -> dict:
     """Return PostgreSQL connection-pool and schema health for monitoring."""
+    from api.storage_bridge import resolve_storage_backend_name
+    backend = resolve_storage_backend_name()
     result = {
-        "backend": "sqlite",
+        "backend": backend,
         "postgresql": None,
         "connected": False,
         "schema_version": None,
@@ -6085,7 +6088,7 @@ def handle_get(handler, parsed) -> bool:
             elif not is_messaging_session:
                 # Metadata-only callers still need the same append-only
                 # reconciliation contract as full loads so stale/replayed
-                # state.db rows do not make sidebar polling think the
+                # database rows do not make sidebar polling think the
                 # transcript is always newer. Helper threads profile= to
                 # honor #2827's TLS-vs-thread fix.
                 metadata_summary = _metadata_only_message_summary(sid, profile=_session_profile)
@@ -6257,7 +6260,7 @@ def handle_get(handler, parsed) -> bool:
                 raw = _merge_cli_sidebar_metadata(raw, cli_meta)
                 # ``message_count`` in /api/session is the display coordinate
                 # space used for pagination and the header badge. Messaging
-                # state.db metadata can include raw duplicate transport rows that
+                # database metadata can include raw duplicate transport rows that
                 # _merged_session_messages_for_display() intentionally dedupes;
                 # keep the raw count available as ``actual_message_count`` but
                 # do not let it make the frontend expect phantom messages.
@@ -8389,6 +8392,12 @@ def handle_post(handler, parsed) -> bool:
         except Exception as e:
             return bad(handler, str(e), 500)
 
+    if parsed.path == "/api/onboarding/database/create":
+        try:
+            return j(handler, create_onboarding_pg_database(body))
+        except Exception as e:
+            return bad(handler, str(e), 500)
+
     if parsed.path == "/api/onboarding/create-owner":
         return j(handler, create_onboarding_owner(body))
 
@@ -9229,7 +9238,7 @@ def _handle_sessions_search_fts(handler, parsed, q: str):
     except Exception:
         pass
 
-    # Hybrid: WebUI-native JSON sessions may lack bodies in state.db.
+    # Hybrid: WebUI-native JSON sessions may lack bodies in the session store.
     if len(results) < limit:
         substring = _handle_sessions_search_substring_rows(
             q,
@@ -11619,7 +11628,7 @@ def _prepare_chat_start_session_for_stream(
                 team_id=getattr(s, "team_id", None),
             )
     except Exception:
-        logger.debug("state.db session start sync failed", exc_info=True)
+        logger.debug("database session start sync failed", exc_info=True)
 
 
 def _is_hidden_empty_session(s) -> bool:
@@ -12287,7 +12296,7 @@ def _handle_chat_sync(handler, body):
         if s.title == "Untitled":
             s.title = title_from(s.messages, s.title)
         s.save()
-    # Sync to state.db for /insights (opt-in setting)
+    # Sync to the session store for /insights (opt-in setting)
     try:
         if load_settings().get("sync_to_insights"):
             from api.state_sync import sync_session_usage
@@ -14211,7 +14220,7 @@ def _persist_handoff_summary_to_state_db(sid: str, message: dict) -> bool:
                     already_present[0] = True
                     return
             except Exception:
-                logger.debug("Unable to read tail handoff marker from state.db for %s", sid)
+                logger.debug("Unable to read tail handoff marker from the session store for %s", sid)
 
         conn.execute(
             "INSERT INTO messages (session_id, role, content, timestamp) "
@@ -14228,7 +14237,7 @@ def _persist_handoff_summary_to_state_db(sid: str, message: dict) -> bool:
         db._execute_write(_write)
         return not already_present[0]
     except Exception as e:
-        logger.warning("Failed to persist handoff summary marker in state.db for %s: %s", sid, e)
+        logger.warning("Failed to persist handoff summary marker in the session store for %s: %s", sid, e)
         return False
     finally:
         try:

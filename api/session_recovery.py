@@ -30,7 +30,6 @@ import json
 import logging
 import os
 import shutil
-import sqlite3
 import threading
 from pathlib import Path
 
@@ -160,16 +159,22 @@ def _state_db_has_session(session_id: str, state_db_path: Path | None) -> bool:
         except Exception as exc:
             logger.debug("session store tombstone check failed for %s: %s", session_id, exc)
             return True
-    if not state_db_path.exists():
+    if state_db_path is not None and not state_db_path.exists():
         return True
     try:
-        with sqlite3.connect(f"file:{state_db_path}?mode=ro", uri=True) as conn:
-            cur = conn.execute(
-                "select 1 from sqlite_master where type='table' and name='sessions'"
+        from api.storage_bridge import open_session_db, state_storage_available
+
+        if not state_storage_available():
+            return True
+        with open_session_db() as db:
+            if db is None:
+                return True
+            cur = db._conn.execute(
+                "SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'sessions'"
             )
             if cur.fetchone() is None:
                 return True
-            cur = conn.execute("select 1 from sessions where id = ? limit 1", (session_id,))
+            cur = db._conn.execute("SELECT 1 FROM sessions WHERE id = ? LIMIT 1", (session_id,))
             return cur.fetchone() is not None
     except Exception as exc:
         logger.debug("state_db session tombstone check failed for %s: %s", session_id, exc)
@@ -198,7 +203,7 @@ def _orphaned_backup_live_paths(
         if not _state_db_has_session(session_id, state_db_path):
             logger.info(
                 "recover_all_sessions_on_startup: skipped orphan backup %s; "
-                "state.db has no live session row",
+                "session store has no live session row",
                 bak_path.name,
             )
             continue
@@ -222,7 +227,7 @@ def _read_missing_sidecar_rows_from_conn(
     dialect: str | None = None,
 ) -> list[dict]:
     if session_cols is None or message_cols is None:
-        # conn may be raw sqlite3 or SessionDB-backed; table_column_names needs db wrapper
+        # conn may be SessionDB-backed; table_column_names needs db wrapper
         raise ValueError("session_cols and message_cols required")
 
     if dialect is None:
@@ -231,7 +236,7 @@ def _read_missing_sidecar_rows_from_conn(
 
             dialect = infer_connection_dialect(conn)
         except Exception:
-            dialect = "sqlite"
+            dialect = "postgresql"
 
     try:
         from api.storage_bridge import (
@@ -376,21 +381,27 @@ def _read_state_db_missing_sidecar_rows(
     if state_db_path is None or not state_db_path.exists():
         return []
     try:
-        with sqlite3.connect(f"file:{state_db_path}?mode=ro", uri=True) as conn:
-            conn.row_factory = sqlite3.Row
-            session_cols = {
-                row[1] for row in conn.execute("PRAGMA table_info(sessions)").fetchall()
-            }
-            message_cols = {
-                row[1] for row in conn.execute("PRAGMA table_info(messages)").fetchall()
-            }
+        from api.storage_bridge import open_session_db, state_storage_available, table_column_names
+
+        if not state_storage_available():
+            return []
+        with open_session_db() as db:
+            if db is None:
+                return []
+            session_cols = table_column_names(db, "sessions")
+            message_cols = table_column_names(db, "messages")
+            dialect = getattr(getattr(db, "_storage_backend", None), "dialect", None)
+            if dialect is None:
+                from api.storage_bridge import infer_connection_dialect
+
+                dialect = infer_connection_dialect(db._conn)
             return _read_missing_sidecar_rows_from_conn(
-                conn,
+                db._conn,
                 session_dir,
                 include_empty=include_empty,
                 session_cols=session_cols,
                 message_cols=message_cols,
-                dialect="sqlite",
+                dialect=dialect,
             )
     except Exception as exc:
         logger.debug("state_db sidecar reconciliation scan failed for %s: %s", state_db_path, exc)
@@ -463,7 +474,7 @@ def _state_db_row_to_sidecar(row: dict) -> dict:
 
 
 def recover_missing_sidecars_from_state_db(session_dir: Path, state_db_path: Path | None) -> dict:
-    """Materialize missing WebUI JSON sidecars from canonical state.db rows."""
+    """Materialize missing WebUI JSON sidecars from canonical session store rows."""
     rows = _read_state_db_missing_sidecar_rows(session_dir, state_db_path)
     materialized = 0
     details: list[dict] = []
@@ -692,7 +703,7 @@ def repair_safe_session_recovery(session_dir: Path, state_db_path: Path | None =
 
     This mutates only repairable classes already handled by startup recovery:
     shrunken live sidecars and orphan backups that are not tombstoned by a
-    readable state.db. Unsafe audit findings remain for manual review.
+    readable session store. Unsafe audit findings remain for manual review.
     """
     before = audit_session_recovery(session_dir, state_db_path=state_db_path)
     backup_repair = recover_all_sessions_on_startup(
@@ -706,7 +717,7 @@ def repair_safe_session_recovery(session_dir: Path, state_db_path: Path | None =
             from api.models import _write_session_index
             _write_session_index(updates=None)
         except Exception as exc:
-            logger.warning("repair_safe_session_recovery: index rebuild after state.db reconciliation failed: %s", exc)
+            logger.warning("repair_safe_session_recovery: index rebuild after session store reconciliation failed: %s", exc)
     after = audit_session_recovery(session_dir, state_db_path=state_db_path)
     unsafe_remaining = int((after.get("summary") or {}).get("unsafe_to_repair") or 0)
     repairable_remaining = int((after.get("summary") or {}).get("repairable") or 0)

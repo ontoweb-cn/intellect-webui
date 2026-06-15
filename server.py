@@ -173,6 +173,7 @@ from api.updates import WEBUI_VERSION
 
 class QuietHTTPServer(ThreadingHTTPServer):
     """Custom HTTP server that silently handles common network errors."""
+    allow_reuse_address = True
     daemon_threads = True
     request_queue_size = 64
 
@@ -678,7 +679,7 @@ def main() -> None:
 
         if parse_webui_worker_count() > 1:
             print(
-                '[ok] Multi-worker mode: member auth uses state.db member_sessions '
+                '[ok] Multi-worker mode: member auth uses session store member_sessions '
                 '(.member-sessions files are not shared across workers)',
                 flush=True,
             )

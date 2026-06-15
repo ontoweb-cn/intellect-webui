@@ -206,7 +206,7 @@ def _now_iso() -> str:
 
 
 def _persist_model_token_to_db(provider_id: str, token_data: dict[str, Any]) -> None:
-    """Mirror model OAuth tokens into state.db (PR-A4 / W4)."""
+    """Mirror model OAuth tokens into the database (PR-A4 / W4)."""
     access_token = str(token_data.get("access_token") or "").strip()
     if not access_token:
         return
@@ -232,7 +232,7 @@ def _persist_model_token_to_db(provider_id: str, token_data: dict[str, Any]) -> 
 
 
 def _persist_codex_credentials(intellect_home: Path, token_data: dict[str, Any]) -> Path:
-    """Persist Codex OAuth credentials to state.db (PR-A10; auth.json optional)."""
+    """Persist Codex OAuth credentials to the database (PR-A10; auth.json optional)."""
     access_token = str(token_data.get("access_token") or "").strip()
     refresh_token = str(token_data.get("refresh_token") or "").strip()
     if not access_token:
@@ -448,7 +448,7 @@ def _link_anthropic_credentials(intellect_home: Path) -> None:
     ~/.claude/.credentials.json directly — the same thing the CLI's
     ``use_anthropic_claude_code_credentials()`` does.
 
-    Persists tokens to state.db and optionally writes a marker in auth.json.
+    Persists tokens to the database and optionally writes a marker in auth.json.
     """
     _clear_anthropic_env_values(intellect_home)
     cc_creds = _read_claude_code_credentials()
@@ -1062,7 +1062,7 @@ def _resolve_oauth_provider_status(provider_id: str) -> dict[str, Any]:
                 status.update(
                     logged_in=True,
                     source="oauth_tokens",
-                    source_label="state.db",
+                    source_label="database",
                     has_refresh_token=bool(db_st.get("has_refresh_token")),
                 )
                 return status
@@ -1205,7 +1205,7 @@ def list_oauth_providers() -> dict[str, Any]:
 
 
 def _remove_credential_pool_entries(provider_id: str, source_filter: str | None = None) -> bool:
-    """Remove pool entries from state.db and optionally auth.json (A10)."""
+    """Remove pool entries from the database and optionally auth.json (A10)."""
     cleared = False
     try:
         from agent.membership import MembershipStore  # type: ignore[import-not-found]

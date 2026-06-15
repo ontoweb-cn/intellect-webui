@@ -1,10 +1,8 @@
-"""Shared helpers for reading Intellect Agent sessions from the session store."""
+"""Shared helpers for reading Intellect Agent sessions from the session store (PG-only backend)."""
 from __future__ import annotations
 
 import logging
-import sqlite3
 import warnings
-from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -21,28 +19,35 @@ def _warn_deprecated_db_path_api(api_name: str) -> None:
 
 
 class _LegacyPathDbHandle:
-    """Closes a read-only legacy SQLite connection opened by :func:`_conn_from_db_path`."""
+    """Closes a read-only legacy connection opened by :func:`_conn_from_db_path`."""
 
-    __slots__ = ("_conn",)
+    __slots__ = ("_conn", "_db")
 
-    def __init__(self, conn: sqlite3.Connection):
+    def __init__(self, conn: Any, db: Any = None):
         self._conn = conn
+        self._db = db
 
     def close(self) -> None:
-        if self._conn is not None:
+        if self._db is not None:
+            try:
+                self._db.close()
+            except Exception:
+                pass
+            self._db = None
+        elif self._conn is not None:
             self._conn.close()
             self._conn = None
 
 
-def _conn_from_db_path(db_path: Path) -> tuple[_LegacyPathDbHandle, sqlite3.Connection]:
-    """Read-only legacy opener for hand-built SQLite files (tests).
+def _conn_from_db_path(db_path: Path) -> tuple[_LegacyPathDbHandle, Any]:
+    """Read-only legacy opener for test fixtures (PG-only backend).
 
     Prefer :func:`api.storage_bridge.get_session_db` in production — it respects
     ``storage.backend`` and avoids re-running schema init on minimal fixtures.
     """
-    conn = sqlite3.connect(f"file:{db_path.resolve()}?mode=ro", uri=True)
-    conn.row_factory = sqlite3.Row
-    return _LegacyPathDbHandle(conn), conn
+    from intellect_state import SessionDB
+    db = SessionDB()
+    return _LegacyPathDbHandle(db._conn, db), db._conn
 
 
 MESSAGING_SOURCES = {
@@ -249,7 +254,7 @@ def _is_continuation_session(parent: dict | None, child: dict | None) -> bool:
         return False
     ended_at = parent.get('ended_at')
     if ended_at is None:
-        # Older state.db rows/tests may not have ended_at populated. Preserve
+        # Older session store rows/tests may not have ended_at populated. Preserve
         # the historical contract that compression/cli_close parent links are
         # continuations when no boundary timestamp is available.
         return True
@@ -384,7 +389,7 @@ def read_importable_agent_session_rows(
 ) -> list[dict]:
     """Return agent sessions projected as importable conversations.
 
-    Intellect Agent can create rows in ``state.db.sessions`` before a session has
+    Intellect Agent can create rows in the session store before a session has
     any messages, and long conversations can be split into compression-linked
     rows. WebUI cannot import empty rows and should not show compression
     segments as separate conversations, so both the regular ``/api/sessions``
@@ -408,13 +413,12 @@ def read_importable_agent_session_rows(
 
         # Older Intellect Agent versions may not have source tracking. Without a
         # source column we cannot safely distinguish WebUI rows from agent rows.
-        cur.execute("PRAGMA table_info(sessions)")
-        session_cols = {row[1] for row in cur.fetchall()}
-        cur.execute("PRAGMA table_info(messages)")
-        message_cols = {row[1] for row in cur.fetchall()}
+        from api.storage_bridge import table_column_names_from_conn
+        session_cols = table_column_names_from_conn(conn, "sessions")
+        message_cols = table_column_names_from_conn(conn, "messages")
         if 'source' not in session_cols:
             log.warning(
-                "agent session listing skipped: state.db at %s has no 'source' column "
+                "agent session listing skipped: session store at %s has no 'source' column "
                 "(older intellect-agent?). Agent sessions unavailable. "
                 "Upgrade intellect-agent to fix this.",
                 db_path,
@@ -445,7 +449,7 @@ def read_importable_agent_session_rows(
         if exclude_sources:
             excluded = tuple(str(source) for source in exclude_sources if source)
             if excluded:
-                placeholders = ", ".join("?" for _ in excluded)
+                placeholders = ", ".join("%s" for _ in excluded)
                 where_clauses.append(f"s.source NOT IN ({placeholders})")
                 params.extend(excluded)
 
@@ -475,7 +479,7 @@ def read_importable_agent_session_rows(
                 return []
             # The sidebar only needs a small visible window. Bound the expensive
             # messages join to a recent-activity candidate set instead of
-            # aggregating every historical Intellect state.db session before
+            # aggregating every historical Intellect session store session before
             # slicing in Python. The candidate ordering must include the latest
             # message timestamp, not only ``started_at``: long-lived CLI sessions
             # can be resumed days later and should still surface at the top.
@@ -493,7 +497,7 @@ def read_importable_agent_session_rows(
                         s.started_at
                     ) DESC,
                     s.started_at DESC
-                    LIMIT ?
+                    LIMIT %s
                 )
                 {select_sql}
                 FROM sessions s
@@ -570,7 +574,7 @@ def read_importable_agent_session_rows_for_profile(
             candidate_limit = 2000
 
         # Include compression continuations so Python projection can collapse
-        # chains the same way as the legacy sqlite3 sidebar query.
+        # chains the same way as the legacy sidebar query.
         rows = db.list_sessions_rich(
             exclude_sources=exclude,
             limit=candidate_limit,
@@ -681,7 +685,7 @@ def _read_session_lineage_report_with_conn(
                        {ended_expr},
                        {end_reason_expr}
                 FROM sessions s
-                WHERE s.id = ?
+                WHERE s.id = %s
                 """,
                 (row_id,),
             )
@@ -724,7 +728,7 @@ def _read_session_lineage_report_with_conn(
                        {ended_expr},
                        {end_reason_expr}
                 FROM sessions s
-                WHERE s.parent_session_id = ?
+                WHERE s.parent_session_id = %s
                 ORDER BY s.started_at DESC
                 """,
                 (parent['id'],),
@@ -763,7 +767,7 @@ def read_session_lineage_report(db_path: Path, session_id: str | None, max_hops:
     """Return a bounded, read-only lifecycle report for a session lineage.
 
     This helper intentionally reports only facts that can be derived from
-    ``state.db.sessions`` without mutating WebUI JSON, archiving rows, or
+    the session store without mutating WebUI JSON, archiving rows, or
     deleting historical segments. It mirrors the sidebar continuation rules so
     a future UI/PR can explain which rows are hidden compression/cli-close
     segments and which child-session branches remain distinct.
@@ -823,7 +827,7 @@ def read_session_lineage_metadata(
     """Return compression-lineage metadata for known WebUI sidebar sessions.
 
     WebUI sessions are persisted as JSON files, but Intellect Agent also mirrors
-    them into ``state.db.sessions`` for insights/session history. Compression
+    them into the session store for insights/session history. Compression
     and cross-surface continuation create parent chains there. ``/api/sessions``
     needs to surface that lineage to the sidebar so client-side collapse can
     group logical continuations without mutating or deleting any session files.
@@ -853,7 +857,7 @@ def read_session_lineage_metadata(
 
 
 def _conn_execute(conn, sql: str, params: tuple = ()):
-    """Run SQL on sqlite3, PG adapter, or test tracking connections."""
+    """Run SQL on PG adapter or test tracking connections."""
     execute = getattr(conn, "execute", None)
     if execute is not None:
         return execute(sql, params)
@@ -868,13 +872,18 @@ def _session_columns(conn) -> set[str]:
 
         return table_column_names_from_conn(conn, "sessions")
     except Exception:
-        rows = _conn_execute(conn, "PRAGMA table_info(sessions)").fetchall()
+        rows = _conn_execute(
+            conn,
+            "SELECT column_name FROM information_schema.columns "
+            "WHERE table_schema = current_schema() AND table_name = %s",
+            ("sessions",),
+        ).fetchall()
         out: set[str] = set()
         for row in rows:
             if hasattr(row, "keys"):
-                out.add(row["name"])
+                out.add(row["column_name"])
             else:
-                out.add(row[1])
+                out.add(row[0])
         return out
 
 
@@ -896,7 +905,7 @@ def _read_session_lineage_metadata_with_conn(conn, wanted: set[str]) -> dict[str
             to_fetch = set()
             for i in range(0, len(fetch_list), IN_CHUNK):
                 chunk = fetch_list[i:i + IN_CHUNK]
-                placeholders = ','.join('?' * len(chunk))
+                placeholders = ','.join('%s' for _ in range(len(chunk)))
                 result = _conn_execute(
                     conn,
                     f"""

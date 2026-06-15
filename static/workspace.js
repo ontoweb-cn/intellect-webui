@@ -41,6 +41,15 @@ async function api(path,opts={}){
         // rather than showing raw JSON like {"error":"Profile 'x' does not exist."}
         let message=text;
         try{const j=JSON.parse(text);message=j.error||j.message||text;}catch(e){}
+        // 403 CSRF token-mismatch ("Session expired – reload the page") means the
+        // browser's CSRF token is stale (session expired, or signed out/in in another
+        // tab).  Reload the page to get a fresh token — or a login redirect when the
+        // session is genuinely gone.  Only reload when the server explicitly tells us
+        // to; cross-origin mismatches still throw so the caller can surface them.
+        if(res.status===403 && typeof message==='string' && /\breload the page\b/i.test(String(message))){
+          window.location.reload();
+          return;
+        }
         // Attach the raw HTTP context so callers can branch on status (404 stale-session
         // cleanup, 401 redirect, 503 retry, etc.) without re-parsing the message string.
         const err=new Error(message);

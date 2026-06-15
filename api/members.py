@@ -1749,8 +1749,6 @@ def _member_reset_password(handler, parsed, actor: str, member_id: str) -> None:
 
 
 def _member_delete(handler, parsed, actor: str, member_id: str) -> None:
-    import sqlite3
-
     from agent.membership import Action
 
     if actor == (member_id or "").strip().strip("/"):
@@ -1782,7 +1780,7 @@ def _member_delete(handler, parsed, actor: str, member_id: str) -> None:
         json_response(handler, {"ok": True, "member_id": member_id, "status": "deleted"})
     except ValueError as exc:
         bad(handler, str(exc))
-    except sqlite3.IntegrityError as exc:
+    except Exception as exc:
         bad(
             handler,
             f"Cannot delete member: database constraint ({exc}). "

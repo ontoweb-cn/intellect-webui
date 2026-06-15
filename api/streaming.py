@@ -2466,7 +2466,7 @@ def _message_replay_key(msg):
 def _strip_replayed_prefix(existing_messages, candidates):
     """Drop a candidate prefix that is already the suffix of existing_messages.
 
-    Compression/continuation can replay the active tail from state.db after the
+    Compression/continuation can replay the active tail from the session store after the
     previous WebUI context/display already contains it. Prefix-only merge logic
     then treats that replayed tail as a fresh delta and duplicates a whole turn.
     Strip the largest exact suffix/prefix overlap before appending.
@@ -5600,7 +5600,7 @@ def _run_agent_streaming(
                         mark_turn_completed(s.session_id, agent=agent)
                     except Exception:
                         logger.debug("Memory lifecycle mark failed for session %s", s.session_id, exc_info=True)
-            # Sync to state.db for /insights (opt-in setting)
+            # Sync to the session store for /insights (opt-in setting)
             try:
                 from api.config import load_settings as _load_settings
                 if _load_settings().get('sync_to_insights'):

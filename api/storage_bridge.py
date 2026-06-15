@@ -1,12 +1,11 @@
 """
-W1 storage bridge — WebUI state.db access via agent storage factory.
+W1 storage bridge — WebUI database access via agent storage factory (D1: PG-only).
 
 Resolves the active or named profile's INTELLECT_HOME, loads merged
-``storage.*`` config, and opens ``SessionDB`` on the same path the agent
-uses (``storage.sqlite.path`` or default ``state.db``).
+``storage.*`` config, and opens ``SessionDB`` on the PostgreSQL backend.
 
 Callers should use :func:`get_session_db` / :func:`resolve_state_db_path`
-instead of constructing ``SessionDB`` or ``sqlite3.connect`` directly.
+instead of constructing ``SessionDB`` directly.
 """
 
 from __future__ import annotations
@@ -69,7 +68,7 @@ def _scoped_intellect_home(home: Path) -> Iterator[None]:
 
 
 def infer_connection_dialect(conn) -> str:
-    """Best-effort SQL dialect for SessionDB._conn or sqlite3.Connection."""
+    """Best-effort SQL dialect for SessionDB._conn or PG adapter."""
     conn_type = type(conn).__name__
     if conn_type in ("PGConnectionAdapter", "PGCursorAdapter"):
         return "postgresql"
@@ -77,7 +76,7 @@ def infer_connection_dialect(conn) -> str:
     module = type(inner).__module__
     if "psycopg2" in module or "pg8000" in module or "asyncpg" in module:
         return "postgresql"
-    return "sqlite"
+    return "postgresql"   # D1 PG-only; legacy sqlite3 connections are migration-only
 
 
 def _column_name_from_row(row) -> str:
@@ -98,20 +97,17 @@ def table_column_names_from_conn(conn, table: str) -> set[str]:
     dialect = infer_connection_dialect(conn)
     if dialect == "postgresql":
         execute = getattr(conn, "execute", None)
-        if execute is None:
-            cur = conn.cursor()
-            cur.execute(
+        rows = execute(
+            "SELECT column_name FROM information_schema.columns "
+            "WHERE table_schema = current_schema() AND table_name = %s",
+            (safe_table.lower(),),
+        ).fetchall() if execute is not None else (
+            conn.cursor().execute(
                 "SELECT column_name FROM information_schema.columns "
                 "WHERE table_schema = current_schema() AND table_name = %s",
                 (safe_table.lower(),),
-            )
-            rows = cur.fetchall()
-        else:
-            rows = execute(
-                "SELECT column_name FROM information_schema.columns "
-                "WHERE table_schema = current_schema() AND table_name = ?",
-                (safe_table.lower(),),
             ).fetchall()
+        )
         names: set[str] = set()
         for row in rows:
             names.add(_column_name_from_row(row))
@@ -147,7 +143,7 @@ def optional_column_sql(
     columns: set[str],
     fallback: str | None = None,
     *,
-    dialect: str = "sqlite",
+    dialect: str = "postgresql",
 ) -> str:
     if name in columns:
         return name
@@ -175,24 +171,24 @@ def get_storage_manager_for_profile(profile: str | None = None) -> Any | None:
 
 
 def resolve_storage_backend_name(profile: str | None = None) -> str:
-    """Active storage backend for *profile* (``sqlite`` or ``postgresql``)."""
+    """Active storage backend for *profile* — always ``postgresql`` (D1 PG-only)."""
     try:
         from agent.storage.factory import get_storage_backend_name
         from intellect_cli.config import load_config
     except ImportError:
-        return "sqlite"
+        return "postgresql"
 
     try:
         home = resolve_intellect_home(profile)
     except LookupError:
-        return "sqlite"
+        return "postgresql"
 
     try:
         with _scoped_intellect_home(home):
             return get_storage_backend_name(load_config())
     except Exception:
         logger.debug("resolve_storage_backend_name failed", exc_info=True)
-        return "sqlite"
+        return "postgresql"
 
 
 def resolve_state_db_path(profile: str | None = None) -> Path | None:
