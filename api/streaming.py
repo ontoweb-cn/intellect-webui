@@ -3434,6 +3434,183 @@ def _refresh_cached_agent_primary_runtime_snapshot(agent) -> None:
             rt['is_anthropic_oauth'] = getattr(agent, '_is_anthropic_oauth')
 
 
+def _run_agent_streaming_rust(
+    session_id,
+    msg_text,
+    model,
+    model_provider,
+    stream_id,
+    q,
+    member_id=None,
+    member_team_id=None,
+    member_project_id=None,
+    ephemeral=False,
+):
+    """Run agent via Rust backend (intellect-agent-rust), SSE events to *q*."""
+    from api.agent_bridge import RustAgentBridge
+
+    bridge = RustAgentBridge()
+    try:
+        bridge.start()
+    except RuntimeError as e:
+        _write_to_queue(q, {"type": "error", "message": f"Rust agent start failed: {e}"})
+        _write_to_queue(q, {"type": "done", "text": ""})
+        return
+
+    try:
+        # Create session with member context
+        create_params = {
+            "session_id": session_id,
+            "model": model,
+            "source": "webui",
+            "member_context": _build_member_context(member_id, member_team_id, member_project_id),
+        }
+        bridge.get_result("session.create", create_params)
+
+        # Run turn
+        def on_event(raw_event: dict) -> None:
+            sse = _to_sse_event(raw_event)
+            _write_to_queue(q, sse)
+
+        bridge.start_streaming("run_turn",
+            params={
+                "session_id": session_id,
+                "message": msg_text,
+                "member_context": _build_member_context(member_id, member_team_id, member_project_id),
+            },
+            on_event=on_event,
+        )
+    except Exception as e:
+        logger.exception("RustAgentBridge: run_turn failed for stream=%s", stream_id)
+        _write_to_queue(q, {"type": "error", "message": f"Rust agent error: {e}"})
+        _write_to_queue(q, {"type": "done", "text": ""})
+    finally:
+        bridge.stop()
+
+
+def _run_agent_streaming_both(
+    session_id,
+    msg_text,
+    model,
+    model_provider,
+    base_stream_id,
+    py_q,
+    member_id=None,
+    member_team_id=None,
+    member_project_id=None,
+    ephemeral=False,
+):
+    """Run both Python and Rust backends concurrently for comparison.
+
+    Python events go to ``py_stream_id``, Rust events to ``rust_stream_id``.
+    A comparison summary is emitted on *py_q* after both complete.
+    """
+    from api.backend_comparator import (
+        BackendComparator,
+        py_stream_id,
+        rust_stream_id,
+    )
+    from api.agent_bridge import RustAgentBridge
+
+    from api.config import STREAMS
+
+    py_sid = py_stream_id(base_stream_id)
+    rust_sid = rust_stream_id(base_stream_id)
+
+    # Ensure both stream queues exist
+    STREAMS[py_sid] = queue.Queue()
+    STREAMS[rust_sid] = queue.Queue()
+
+    def _start_python(sid, msg, stream_sid) -> None:
+        """Delegate to the Python AIAgent path — re-export existing logic."""
+        # The rest of _run_agent_streaming already handles Python mode.
+        # We invoke the original logic by calling _run_agent_streaming recursively
+        # with the derived stream id.  This is safe because both-mode check
+        # is done at the top of the function and won't recurse.
+        _run_agent_streaming(
+            session_id=sid,
+            msg_text=msg,
+            model=model,
+            workspace="",
+            stream_id=stream_sid,
+            attachments=None,
+            ephemeral=ephemeral,
+            model_provider=model_provider,
+            member_id=member_id,
+            member_team_id=member_team_id,
+            member_project_id=member_project_id,
+        )
+
+    def _start_rust(sid, msg, stream_sid) -> None:
+        """Run Rust backend with its own stream queue."""
+        q = STREAMS.get(stream_sid)
+        if q is None:
+            return
+        _run_agent_streaming_rust(
+            session_id=sid,
+            msg_text=msg,
+            model=model,
+            model_provider=model_provider,
+            stream_id=stream_sid,
+            q=q,
+            member_id=member_id,
+            member_team_id=member_team_id,
+            member_project_id=member_project_id,
+            ephemeral=ephemeral,
+        )
+
+    def _on_py_event(sse_event: dict) -> None:
+        _write_to_queue(py_q, sse_event)
+
+    def _on_rust_event(sse_event: dict) -> None:
+        rust_q = STREAMS.get(rust_sid)
+        if rust_q:
+            _write_to_queue(rust_q, sse_event)
+
+    comparator = BackendComparator()
+    comparator.run_both(
+        session_id=session_id,
+        message=msg_text,
+        base_stream_id=base_stream_id,
+        py_run_func=_start_python,
+        rust_run_func=_start_rust,
+        on_py_event=_on_py_event,
+        on_rust_event=_on_rust_event,
+    )
+
+
+def _build_member_context(member_id, team_id=None, project_id=None) -> dict | None:
+    """Build a member_context dict for Rust JSON-RPC params."""
+    if not member_id:
+        return None
+    ctx = {"member_id": member_id, "role": "member"}
+    if team_id:
+        ctx["team_id"] = team_id
+    if project_id:
+        ctx["project_id"] = project_id
+    return ctx
+
+
+def _to_sse_event(raw: dict) -> dict:
+    """Convert a Rust stdout JSON event to WebUI SSE format.
+
+    Mirrors the conversion in :mod:`api.agent_bridge` but operates on
+    the raw dict instead of JSON string, suitable for direct use in
+    the streaming module.
+    """
+    # Lightweight inline conversion — reuses the bridge module's mapping.
+    from api.agent_bridge import _to_sse_event as _bridge_convert
+    return _bridge_convert(raw)
+
+
+def _write_to_queue(q, event: dict) -> None:
+    """Write a dict as a JSON SSE line to a stream queue."""
+    try:
+        q.put(json.dumps(event) + "\n")
+    except Exception:
+        logger.exception("Failed to write SSE event to queue")
+
+
 def _run_agent_streaming(
     session_id,
     msg_text,
@@ -3468,6 +3645,43 @@ def _run_agent_streaming(
         provider=model_provider,
         ephemeral=bool(ephemeral),
     )
+    # ── Agent backend selection ──────────────────────────────────────────
+    # Route to Rust backend or both-backend comparison when configured.
+    # Early return avoids the ~1800 lines of Python AIAgent setup below.
+    from api.config import agent_backend, is_compare_mode
+
+    _ab = agent_backend()
+    if _ab == "rust":
+        _run_agent_streaming_rust(
+            session_id=session_id,
+            msg_text=msg_text,
+            model=model,
+            model_provider=model_provider,
+            stream_id=stream_id,
+            q=q,
+            member_id=member_id,
+            member_team_id=member_team_id,
+            member_project_id=member_project_id,
+            ephemeral=bool(ephemeral),
+        )
+        return
+
+    if is_compare_mode():
+        _run_agent_streaming_both(
+            session_id=session_id,
+            msg_text=msg_text,
+            model=model,
+            model_provider=model_provider,
+            base_stream_id=stream_id,
+            py_q=q,
+            member_id=member_id,
+            member_team_id=member_team_id,
+            member_project_id=member_project_id,
+            ephemeral=bool(ephemeral),
+        )
+        return
+
+    # ── Python AIAgent path (default) ────────────────────────────────────
     try:
         run_journal = RunJournalWriter(session_id, stream_id)
     except Exception:

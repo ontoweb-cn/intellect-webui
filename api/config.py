@@ -25,6 +25,29 @@ import uuid
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+# ── Agent backend selection ───────────────────────────────────────────────────
+# Controls which AI agent implementation is used for chat turns.
+#   python — (default) existing Python AIAgent via run_agent.py
+#   rust   — intellect-agent-rust binary via RustAgentBridge
+#   both   — run both backends in parallel for comparison/testing
+_AGENT_BACKEND_ENV = "INTELLECT_WEBUI_AGENT_BACKEND"
+_VALID_BACKENDS = frozenset({"python", "rust", "both"})
+
+
+def agent_backend() -> str:
+    """Return the active agent backend mode.
+
+    Reads from the ``INTELLECT_WEBUI_AGENT_BACKEND`` environment variable.
+    Falls back to ``"python"`` when unset or invalid.
+    """
+    raw = os.environ.get(_AGENT_BACKEND_ENV, "python").strip().lower()
+    return raw if raw in _VALID_BACKENDS else "python"
+
+
+def is_compare_mode() -> bool:
+    """Return ``True`` when both backends are active (``both`` mode)."""
+    return agent_backend() == "both"
+
 # ── Basic layout ──────────────────────────────────────────────────────────────
 HOME = Path.home()
 # REPO_ROOT is the directory that contains this file's parent (api/ -> repo root)
