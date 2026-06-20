@@ -1,0 +1,112 @@
+# Rust Agent 后端 TODO
+
+> 对应方案: [docs/plans/rust-agent-backend-plan.md](docs/plans/rust-agent-backend-plan.md)
+> 创建日期: 2026-06-21
+
+---
+
+## P0 — Rust 端 agent_rust.rs binary（intellect-team 侧）
+
+- [ ] 在 `intellect-team/intellect-core/src/bin/` 下创建 `agent_rust.rs`
+  - [ ] 实现 JSON-RPC over stdin/stdout 事件循环
+  - [ ] 实现 `ping` 方法（健康检查 + 版本返回）
+  - [ ] 实现 `session.create` + `session.close`（HashMap 会话管理 + `MemberContext` 注入）
+  - [ ] 实现 `run_turn` 同步模式（等待完整结果后一次返回）
+  - [ ] 实现 `cancel` 方法（`InterruptHandle::cancel()`）
+  - [ ] 实现 `get_usage` 方法（`CostTracker` 数据）
+  - [ ] 实现 RBAC：`session.create` → `check_session_access()`、`run_turn` → `authorize_role(Chat)`
+  - [ ] 实现工具调用时的 `required_action_for_tool()` + `authorize()` RBAC 检查
+  - [ ] 编译验证：`cargo build -p intellect-core --bin intellect-agent-rust`
+  - [ ] 手动测试：`echo '{"id":"1","method":"ping","params":{}}' | ./intellect-agent-rust`
+
+## P1 — Python 端代理层 + both 模式框架（intellect-webui 侧）
+
+- [ ] 创建 `api/agent_bridge.py`
+  - [ ] `RustAgentBridge` 类：子进程生命周期管理（start/stop/restart）
+  - [ ] 同步 RPC 方法 `call(method, params)`
+  - [ ] 流式 RPC 方法 `start_streaming(run_id, method, params, on_event)`
+  - [ ] 事件转换 `_to_sse()`：Rust JSON 事件 → WebUI SSE 格式
+  - [ ] stderr 后台线程读取（日志调试）
+- [ ] 创建 `api/backend_comparator.py`
+  - [ ] `BackendComparator` 类：both 模式下同时启动 Python 和 Rust 后端
+  - [ ] 双后端 stream_id 命名规则：`{stream_id}__py` / `{stream_id}__rust`
+  - [ ] 独立队列写入：Python → `STREAMS[py_stream_id]`，Rust → `STREAMS[rust_stream_id]`
+  - [ ] 单后端失败隔离：一个后端失败不影响另一个
+  - [ ] 对比引擎：最终文本、工具调用序列、usage、延迟的对比逻辑
+  - [ ] 发出 `backend_comparison` SSE 事件供前端 diff 面板消费
+- [ ] 修改 `api/config.py`
+  - [ ] 添加 `agent_backend()` 函数（读取 `INTELLECT_WEBUI_AGENT_BACKEND`，支持 `python`/`rust`/`both`）
+  - [ ] 添加 `is_compare_mode()` 函数（`agent_backend() == "both"`）
+  - [ ] 导入 `RUST_AGENT_BINARY` 环境变量
+  - [ ] 注册 Rust binary 到系统依赖检查（可选）
+- [ ] 修改 `api/streaming.py`
+  - [ ] `_run_agent_streaming()` 中增加 `agent_backend() == "rust"` 分支
+  - [ ] Rust 分支：创建 `RustAgentBridge` + 调 `session.create` + 调 `run_turn` + 写入 `STREAMS[stream_id]`
+  - [ ] `agent_backend() == "both"` 分支：创建 `BackendComparator`，同时调用 Python 和 Rust
+  - [ ] 传入 `member_id`/`member_team_id`/`member_project_id` 到 `member_context`
+
+## P2 — 流式输出完善 + both 模式前端展示
+
+- [ ] Rust 端：`run_turn` 改为流式模式（边处理边输出事件行）
+  - [ ] `StreamEvent::TextDelta` → `{"type":"message.delta","text":"..."}`
+  - [ ] `StreamEvent::ToolCallStart` → `{"type":"tool.start",...}`
+  - [ ] `StreamEvent::ToolCallResult` → `{"type":"tool.complete",...}`
+  - [ ] `StreamEvent::ReasoningDelta` → `{"type":"reasoning.delta",...}`
+  - [ ] `StreamEvent::Done` → `{"type":"message.complete",...}`
+  - [ ] 错误事件 `{"type":"error","code":...,"message":"..."}`
+- [ ] Python 端：验证事件转换覆盖上述所有事件类型
+- [ ] 端到端验证：浏览器中看到打字机效果 + 工具卡片 + reasoning 展示
+- [ ] both 模式前端（修改 `static/sessions.js`）
+  - [ ] `both` 模式检测：识别 `backend_mode`，同时订阅 `stream__py` 和 `stream__rust`
+  - [ ] 两个后端的事件分别写入独立渲染面板（双栏布局）
+  - [ ] 监听 `backend_comparison` SSE 事件，渲染对比摘要
+  - [ ] 单后端失败时显示降级提示
+- [ ] both 模式前端样式（修改 `static/style.css`）
+  - [ ] 双栏布局（Python 左 / Rust 右）
+  - [ ] 差异高亮（文本差异、工具序列差异）
+  - [ ] 响应式适配（窄屏时切换为上下布局）
+
+## P3 — RBAC E2E 测试
+
+- [ ] 修改 `tests/conftest.py`：添加 `rust_bridge` 和 `both_bridge` fixture
+- [ ] 创建 `tests/test_rust_agent_rbac.py`
+  - [ ] `test_owner_access_private_session`
+  - [ ] `test_intruder_denied_private_session`
+  - [ ] `test_viewer_cannot_chat`
+  - [ ] `test_team_member_access_team_session`
+  - [ ] `test_other_team_member_denied`
+  - [ ] `test_member_write_own_member_dir`
+  - [ ] `test_member_write_other_member_dir_denied`
+  - [ ] `test_admin_can_manage_project`
+  - [ ] `test_member_cannot_delete_project`
+
+## P4 — 功能完整性与 both 模式对比测试
+
+- [ ] 创建 `tests/test_rust_agent_base.py`
+  - [ ] 基础对话（单轮）
+  - [ ] 多轮对话（3+ 轮）
+  - [ ] cancel 中断（响应 < 500ms）
+  - [ ] get_usage 正确性
+- [ ] 创建 `tests/test_rust_agent_streaming.py`
+  - [ ] 流式 delta 事件顺序正确
+  - [ ] 工具调用事件完整
+  - [ ] reasoning 事件完整
+- [ ] 创建 `tests/test_rust_agent_comparison.py`
+  - [ ] `test_tool_call_sequence_match` — 工具调用序列完全一致
+  - [ ] `test_event_order_consistency` — 事件类型序列一致
+  - [ ] `test_both_mode_one_fails_gracefully` — 单后端失败降级
+  - [ ] `test_final_semantic_similarity` — LLM-as-judge 语义一致性 ≥ 0.8
+  - [ ] `test_usage_stats_both_backends` — 两个后端 usage 数据完整
+  - [ ] `test_streaming_latency_comparison` — Rust 端首 token 延迟 ≤ Python
+- [ ] 多轮对话历史正确传递
+- [ ] context 压缩触发测试
+- [ ] 错误处理：无效 API key、网络中断、provider 降级
+
+## P5 — 边界与部署
+
+- [ ] Rust binary 可重复启动/停止（子进程 crash 恢复）
+- [ ] 超大对话（100+ 轮）稳定性
+- [ ] 并发会话（多用户同时请求）压力测试
+- [ ] WebUI 可优雅降级：Rust binary 不存在时自动回退 Python
+- [ ] both 模式 API 费用控制：文档说明 both 模式下 API 调用翻倍，建议仅用于测试/验证
+- [ ] 文档：在 `INTELLECT.md` 或 README 中说明环境变量用法（python/rust/both）
