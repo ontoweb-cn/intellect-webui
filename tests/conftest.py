@@ -153,9 +153,148 @@ requires_agent_modules = pytest.mark.skipif(
     reason="intellect-agent Python modules not importable (cron, skills_tool)"
 )
 
+# ── Rust agent binary discovery ────────────────────────────────────────────────
+
+_RUST_AGENT_BINARY_ENV = "RUST_AGENT_BINARY"
+
+
+def _discover_rust_agent_binary():
+    """Find the ``intellect-agent-rust`` binary.
+
+    Order: ``RUST_AGENT_BINARY`` env var → PATH lookup → ``None``.
+    """
+    explicit = os.environ.get(_RUST_AGENT_BINARY_ENV, "").strip()
+    if explicit:
+        return explicit
+    for dir_candidate in os.environ.get("PATH", "").split(os.pathsep):
+        candidate = pathlib.Path(dir_candidate) / "intellect-agent-rust"
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    return None
+
+
+RUST_AGENT_BINARY = _discover_rust_agent_binary()
+RUST_AGENT_AVAILABLE = RUST_AGENT_BINARY is not None
+
+requires_rust_agent = pytest.mark.skipif(
+    not RUST_AGENT_AVAILABLE,
+    reason="intellect-agent-rust binary not available. Set RUST_AGENT_BINARY or add to PATH.",
+)
+
+
+# ── Mock Rust agent responder ──────────────────────────────────────────────────
+# A Python script that speaks the same JSON-RPC over stdio protocol as the real
+# intellect-agent-rust binary.  Used by the ``mock_bridge`` fixture so test files
+# can validate the bridge's protocol handling without needing the compiled binary.
+
+_MOCK_RESPONDER_SCRIPT = r"""\
+import json, sys
+sys.stdout.write(json.dumps({"type":"ready","version":"mock"}) + "\n")
+sys.stdout.flush()
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    try:
+        req = json.loads(line)
+    except json.JSONDecodeError:
+        continue
+    rid = req.get("id", "0")
+    method = req.get("method", "")
+    params = req.get("params", {})
+
+    if method == "ping":
+        resp = {"id": rid, "result": {"ok": True, "version": "mock"}}
+    elif method == "session.create":
+        mc = params.get("member_context", {})
+        role = mc.get("role", "member")
+        if role == "viewer":
+            resp = {"id": rid, "error": {"code": 403, "message": "insufficient_role"}}
+        else:
+            resp = {"id": rid, "result": {"ok": True}}
+    elif method == "run_turn":
+        mc = params.get("member_context", {})
+        role = mc.get("role", "member")
+        if role == "viewer":
+            sys.stdout.write(json.dumps({"type": "error", "code": 403, "message": "insufficient role: viewer < member"}) + "\n")
+            sys.stdout.flush()
+            resp = {"id": rid, "error": {"code": 403, "message": "role 'viewer' may not perform chat"}}
+        else:
+            sys.stdout.write(json.dumps({"type": "message.delta", "text": "Mock response from Rust agent."}) + "\n")
+            sys.stdout.flush()
+            sys.stdout.write(json.dumps({"type": "message.complete", "text": "Mock response from Rust agent.", "usage": {"input": 10, "output": 5}}) + "\n")
+            sys.stdout.flush()
+            resp = {"id": rid, "result": {"ok": True, "session_id": params.get("session_id", "")}}
+    elif method == "session.close":
+        resp = {"id": rid, "result": {"ok": True}}
+    elif method == "cancel":
+        resp = {"id": rid, "result": {"ok": True}}
+    elif method == "get_usage":
+        resp = {"id": rid, "result": {"ok": True, "usage": {"input_tokens": 100, "output_tokens": 50}}}
+    else:
+        resp = {"id": rid, "error": {"code": -32601, "message": f"unknown method: {method}"}}
+
+    sys.stdout.write(json.dumps(resp) + "\n")
+    sys.stdout.flush()
+"""
+
+
+@pytest.fixture
+def mock_bridge(tmp_path, monkeypatch):
+    """Start a RustAgentBridge wired to a mock Python responder subprocess.
+
+    The mock handles basic JSON-RPC methods (ping, session.create/close,
+    run_turn, cancel, get_usage) with synthetic data.  Some RBAC scenarios
+    are simulated: ``viewer`` role is rejected with 403 on both
+    ``session.create`` and ``run_turn``.  Unknown methods return code
+    -32601 (Method not found).
+    """
+    responder = tmp_path / "_mock_responder.py"
+    responder.write_text("#!/usr/bin/env python3\n" + _MOCK_RESPONDER_SCRIPT, encoding="utf-8")
+    responder.chmod(0o755)  # make executable for subprocess.Popen
+    monkeypatch.setenv("RUST_AGENT_BINARY", str(responder))
+
+    from api.agent_bridge import RustAgentBridge
+
+    bridge = RustAgentBridge()
+    bridge.start()
+    yield bridge
+    bridge.stop()
+
+
+@pytest.fixture
+def rust_bridge():
+    """Start a RustAgentBridge connected to the actual ``intellect-agent-rust``.
+
+    Resolves runtime provider credentials (API key, base URL, model) from
+    the WebUI config so the subprocess can authenticate with the LLM
+    provider.  Skips the test when the binary is not available.
+    """
+    if not RUST_AGENT_AVAILABLE:
+        pytest.skip("intellect-agent-rust binary not found on PATH")
+
+    from api.agent_bridge import RustAgentBridge
+
+    extra_env = {}
+    try:
+        from api.streaming import _resolve_runtime_credentials
+        # Use a sensible default model if none is configured
+        import os
+        test_model = os.environ.get("AGENT_MODEL", "openai/gpt-5.4-mini")
+        extra_env = _resolve_runtime_credentials(test_model, None) or {}
+    except Exception:
+        pass
+
+    bridge = RustAgentBridge()
+    bridge.start(extra_env=extra_env or None)
+    yield bridge
+    bridge.stop()
+
+
 def pytest_configure(config):
     config.addinivalue_line("markers", "requires_agent: skip when intellect-agent dir is not found")
     config.addinivalue_line("markers", "requires_agent_modules: skip when intellect-agent Python modules are not importable")
+    config.addinivalue_line("markers", "requires_rust_agent: skip when intellect-agent-rust binary is not found")
 
 
 # ── Disable AWS IMDS probing for the pytest session ────────────────────────

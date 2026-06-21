@@ -23,6 +23,7 @@ import json
 import logging
 import os
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -38,23 +39,26 @@ _STARTUP_TIMEOUT_S = int(os.environ.get("RUST_AGENT_STARTUP_S", "15"))
 _READY_TIMEOUT_S = int(os.environ.get("RUST_AGENT_READY_TIMEOUT_S", "30"))
 
 # SSE event type mapping: Rust stdout JSON type → WebUI SSE type.
+# Frontend (messages.js) expects these exact SSE event types: token,
+# reasonong, tool, tool_complete, done, error.
 _RUST_TO_SSE_TYPE = {
-    "message.delta": "delta",
+    "message.delta": "token",
     "reasoning.delta": "reasoning",
-    "tool.start": "tool_start",
+    "tool.start": "tool",
     "tool.progress": "tool_progress",
-    "tool.complete": "tool_result",
+    "tool.complete": "tool_complete",
     "message.complete": "done",
     "error": "error",
 }
 
 # Field remapping for Rust → SSE conversion.
+# Frontend (messages.js) expects these specific field names for each event type.
 _RUST_TO_SSE_FIELDS = {
     "message.delta": {"text": "text"},
-    "reasoning.delta": {"text": "content"},
-    "tool.start": {"tool_id": "tool_id", "name": "tool", "args": "args"},
-    "tool.progress": {"tool_id": "tool_id", "preview": "preview"},
-    "tool.complete": {"tool_id": "tool_id", "name": "tool", "result": "result", "duration_s": "duration_s"},
+    "reasoning.delta": {"text": "text"},
+    "tool.start": {"tool_id": "tid", "name": "name", "args": "args", "preview": "preview"},
+    "tool.progress": {"tool_id": "tid", "preview": "preview"},
+    "tool.complete": {"tool_id": "tid", "name": "name", "result": "result", "duration_s": "duration"},
     "message.complete": {"text": "text", "usage": "usage"},
     "error": {  # keep all fields, just rename the type
     },
@@ -64,11 +68,17 @@ _RUST_TO_SSE_FIELDS = {
 def _resolve_binary_path() -> str:
     """Resolve the intellect-agent-rust binary path.
 
-    Order: environment override → PATH lookup → default.
+    Order: environment override → sibling target/debug → PATH lookup → default.
     """
     explicit = os.environ.get(_RUST_AGENT_BINARY_ENV, "").strip()
     if explicit:
         return explicit
+
+    # Sibling project target directory (dev workflow: intellect-team/target/debug)
+    _repo = Path(__file__).resolve().parent.parent  # api/ → webui repo root
+    _sibling_target = _repo.parent / "intellect-team" / "target" / "debug" / _DEFAULT_BINARY
+    if _sibling_target.is_file() and os.access(_sibling_target, os.X_OK):
+        return str(_sibling_target)
 
     # Search PATH
     for dir_candidate in os.environ.get("PATH", "").split(os.pathsep):
@@ -101,9 +111,11 @@ def _to_sse_event(raw: dict) -> dict:
             result["code"] = raw["code"]
         return result
 
-    # message.complete: flatten usage sub-object
+    # message.complete: flatten usage sub-object; pass through session.
     if raw_type == "message.complete":
         result["text"] = raw.get("text", "")
+        if "session" in raw:
+            result["session"] = raw["session"]
         usage = raw.get("usage", {})
         if isinstance(usage, dict):
             result["input_tokens"] = usage.get("input", 0)
@@ -143,16 +155,29 @@ class RustAgentBridge:
 
     # ── Lifecycle ──────────────────────────────────────────────────────
 
-    def start(self) -> None:
-        """Launch the Rust subprocess and wait for the ``ready`` event."""
+    def start(self, extra_env: dict[str, str] | None = None) -> None:
+        """Launch the Rust subprocess and wait for the ``ready`` event.
+
+        *extra_env* — additional environment variables merged into the
+        subprocess environment (e.g. resolved API credentials).  These
+        take precedence over inherited env vars but do not affect the
+        parent Python process.
+        """
         if self._proc is not None and self._proc.poll() is None:
             logger.info("RustAgentBridge: already running")
             return
 
         logger.info("RustAgentBridge: starting binary=%s", self._binary)
+        sys.stderr.write(f"[RustAgentBridge] starting binary={self._binary}\n")
+        sys.stderr.flush()
         self._stopped = False
         self._stderr_lines = []
         self._ready.clear()
+
+        # Build subprocess environment: inherit parent + extra overrides.
+        proc_env = os.environ.copy()
+        if extra_env:
+            proc_env.update(extra_env)
 
         try:
             self._proc = subprocess.Popen(
@@ -160,6 +185,7 @@ class RustAgentBridge:
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
+                env=proc_env,
                 text=True,
                 bufsize=1,  # line-buffered
             )
@@ -169,10 +195,15 @@ class RustAgentBridge:
                 "Set %s or ensure it is on PATH.",
                 self._binary, _RUST_AGENT_BINARY_ENV,
             )
-            raise
+            raise RuntimeError(
+                f"intellect-agent-rust binary not found: '{self._binary}'. "
+                f"Set {_RUST_AGENT_BINARY_ENV} or ensure it is on PATH."
+            ) from None
         except OSError as e:
             logger.error("RustAgentBridge: failed to launch %s: %s", self._binary, e)
-            raise
+            raise RuntimeError(
+                f"Failed to launch intellect-agent-rust: {e}"
+            ) from None
 
         # Stderr drainer (best-effort logging)
         stderr_thread = threading.Thread(
@@ -322,6 +353,18 @@ class RustAgentBridge:
                 while True:
                     line = self._read_stdout_line()
                     if line is None:
+                        import sys as _sys
+                        _sys.stderr.write("[RustAgentBridge] stream EOF (subprocess exited?)\n")
+                        _sys.stderr.flush()
+                        # Subprocess died before sending the response line.
+                        # Call on_done so the streaming_done Event unblocks
+                        # and the error path in _run_agent_streaming_rust
+                        # can send terminal events to the frontend.
+                        if on_done:
+                            try:
+                                on_done()
+                            except Exception:
+                                logger.exception("RustAgentBridge: on_done failed on EOF")
                         break
 
                     try:
@@ -334,6 +377,10 @@ class RustAgentBridge:
 
                     # Event line (has "type" key, no "id")
                     if "type" in msg:
+                        logger.debug(
+                            "RustAgentBridge: event from stdout: type=%s",
+                            msg.get("type", "?"),
+                        )
                         try:
                             on_event(msg)
                         except Exception:

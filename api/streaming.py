@@ -3434,6 +3434,96 @@ def _refresh_cached_agent_primary_runtime_snapshot(agent) -> None:
             rt['is_anthropic_oauth'] = getattr(agent, '_is_anthropic_oauth')
 
 
+def _resolve_runtime_credentials(model, model_provider):
+    """Resolve API key and base URL for the given model/provider.
+
+    Uses the same credential resolution pipeline as the Python AIAgent
+    path (``resolve_runtime_provider_with_anthropic_env_lock``) so the
+    Rust subprocess receives identical credentials.
+
+    Falls back to provider-specific environment variables when the
+    Anthropic-specific resolver returns empty (e.g. for DeepSeek,
+    OpenAI, etc.).
+    """
+    resolved = {}
+    try:
+        from intellect_cli.runtime_provider import resolve_runtime_provider
+        from api.oauth import (
+            resolve_runtime_provider_with_anthropic_env_lock,
+        )
+
+        resolved = resolve_runtime_provider_with_anthropic_env_lock(
+            resolve_runtime_provider,
+            model=model,
+            provider=model_provider,
+        )
+    except Exception:
+        logger.debug(
+            "Runtime provider resolution failed for model=%s provider=%s, "
+            "falling back to env vars",
+            model, model_provider, exc_info=True,
+        )
+
+    env = {}
+    # Primary: resolved credentials from the runtime provider pipeline.
+    if resolved.get("api_key"):
+        env["AGENT_API_KEY"] = str(resolved["api_key"])
+    if resolved.get("base_url"):
+        env["AGENT_BASE_URL"] = str(resolved["base_url"])
+    if resolved.get("model"):
+        env["AGENT_MODEL"] = str(resolved["model"])
+
+    # Fallback: map provider-specific env vars → Rust-friendly names.
+    # The Rust binary only reads AGENT_API_KEY / OPENAI_API_KEY.
+    # Provider env vars (DEEPSEEK_API_KEY, etc.) are invisible to it.
+    if not env.get("AGENT_API_KEY"):
+        provider_env_map = {
+            "deepseek": "DEEPSEEK_API_KEY",
+            "openai": "OPENAI_API_KEY",
+            "anthropic": "ANTHROPIC_API_KEY",
+            "google": "GOOGLE_API_KEY",
+            "gemini": "GEMINI_API_KEY",
+            "groq": "GROQ_API_KEY",
+            "xai": "XAI_API_KEY",
+            "mistral": "MISTRAL_API_KEY",
+            "cohere": "COHERE_API_KEY",
+        }
+        provider_key = (
+            str(model_provider or "").strip().lower()
+            if model_provider
+            else ""
+        )
+        # Also try model name prefix (e.g. "deepseek-v4-pro" → "deepseek")
+        model_prefix = str(model or "").split("-")[0].split("/")[0].strip().lower()
+
+        for candidate in (provider_key, model_prefix):
+            if candidate in provider_env_map:
+                env_var = provider_env_map[candidate]
+                api_key = os.environ.get(env_var, "").strip()
+                if api_key:
+                    env["AGENT_API_KEY"] = api_key
+                    break
+
+    if not env.get("AGENT_BASE_URL"):
+        # Provider-specific base URLs.  Only set when the user has
+        # explicitly configured a non-default endpoint.  The Rust binary
+        # knows the correct defaults (e.g. api.deepseek.com for DeepSeek).
+        provider_base_map = {
+            "deepseek": ("DEEPSEEK_BASE_URL",),
+            "openai": ("OPENAI_BASE_URL",),
+        }
+        candidates = provider_base_map.get(
+            str(model_provider or "").strip().lower(), ()
+        )
+        for env_var in candidates:
+            base = os.environ.get(env_var, "").strip()
+            if base:
+                env["AGENT_BASE_URL"] = base
+                break
+
+    return env
+
+
 def _run_agent_streaming_rust(
     session_id,
     msg_text,
@@ -3446,8 +3536,17 @@ def _run_agent_streaming_rust(
     member_project_id=None,
     ephemeral=False,
 ):
-    """Run agent via Rust backend (intellect-agent-rust), SSE events to *q*."""
+    """Run agent via Rust backend (intellect-agent-rust), SSE events to *q*.
+
+    Each turn spawns a fresh Rust subprocess.  Multi-turn conversation
+    history is passed via ``session.create`` ``messages`` so the Rust
+    backend can restore previous context.
+    """
     from api.agent_bridge import RustAgentBridge
+
+    import sys as _sys
+    _sys.stderr.write(f"[rust-stream] _run_agent_streaming_rust START session={session_id} stream={stream_id}\n")
+    _sys.stderr.flush()
 
     bridge = RustAgentBridge()
     try:
@@ -3457,35 +3556,227 @@ def _run_agent_streaming_rust(
         _write_to_queue(q, {"type": "done", "text": ""})
         return
 
+    # ── Run journal ────────────────────────────────────────────────────
+    # Mirrors the Python path (L3854): records every SSE event so the
+    # frontend can replay after reconnect and detect terminal state.
     try:
-        # Create session with member context
-        create_params = {
+        run_journal = RunJournalWriter(session_id, stream_id)
+    except Exception:
+        logger.debug(
+            "Failed to initialize run journal for stream %s", stream_id,
+            exc_info=True,
+        )
+        run_journal = None
+
+    def _put(event_name: str, data: dict) -> None:
+        """Write an SSE event to the queue *and* the run journal."""
+        if run_journal is not None:
+            try:
+                journaled = run_journal.append_sse_event(event_name, data)
+                event_id = (
+                    (journaled or {}).get("event_id")
+                    if isinstance(journaled, dict)
+                    else None
+                )
+                if event_id:
+                    STREAM_LAST_EVENT_ID[stream_id] = event_id
+            except Exception:
+                logger.debug(
+                    "Failed to append run journal event %s for stream %s",
+                    event_name, stream_id, exc_info=True,
+                )
+        _write_to_queue(q, data)
+
+    # Used to block until the reader daemon thread processes the final
+    # response line, so we don't kill the subprocess mid-stream.
+    streaming_done = threading.Event()
+    # Collect the raw message.complete event for session persistence.
+    _completed: dict = {}
+
+    try:
+        mc = _build_member_context(member_id, member_team_id, member_project_id)
+
+        create_params: dict = {
             "session_id": session_id,
             "model": model,
             "source": "webui",
-            "member_context": _build_member_context(member_id, member_team_id, member_project_id),
         }
+        if mc is not None:
+            create_params["member_context"] = mc
+
+        # Pass previous-turn history so multi-turn context survives
+        # across ephemeral Rust processes.
+        if not ephemeral:
+            from api.models import get_session as _get_session
+            s = _get_session(session_id)
+            history = list(s.messages) if s.messages else []
+            if history:
+                create_params["messages"] = history
+
+            # Persist the user message NOW — before streaming starts.
+            # If we wait, the session recovery mechanism (which runs on
+            # any concurrent get_session call) sees an empty session
+            # with run journal events and appends _recovered_from_run_journal
+            # duplicates that corrupt the message order.
+            pending = getattr(s, "pending_user_message", None)
+            if pending:
+                already = any(
+                    isinstance(m, dict) and m.get("role") == "user"
+                    and m.get("content") == pending
+                    for m in s.messages[-8:]
+                )
+                if not already:
+                    s.messages.append(
+                        {"role": "user", "content": pending}
+                    )
+                s.pending_user_message = None
+                s.pending_attachments = []
+                s.pending_started_at = None
+                s.save()
+        else:
+            s = None
+
+        _sys.stderr.write(f"[rust-stream] calling session.create session={session_id}\n")
+        _sys.stderr.flush()
         bridge.get_result("session.create", create_params)
+        _sys.stderr.write(f"[rust-stream] session.create OK, starting run_turn session={session_id}\n")
+        _sys.stderr.flush()
 
-        # Run turn
+        run_turn_params: dict = {
+            "session_id": session_id,
+            "message": msg_text,
+        }
+        if mc is not None:
+            run_turn_params["member_context"] = mc
+
         def on_event(raw_event: dict) -> None:
+            _sys.stderr.write(f"[rust-stream] on_event type={raw_event.get('type')} sess={session_id[:12]}\n")
+            _sys.stderr.flush()
+            if raw_event.get("type") == "message.complete":
+                _completed["raw"] = raw_event
+                # Build done event matching Python path format (L6323):
+                #   put('done', {'session': redact_session_data(raw_session), 'usage': usage})
+                if s is not None:
+                    try:
+                        display = list(s.messages) if s.messages else []
+                        assistant = raw_event.get("text", "")
+                        if assistant:
+                            display = display + [
+                                {"role": "assistant", "content": assistant}
+                            ]
+                        _saved = s.messages
+                        s.messages = display
+                        try:
+                            done_data = {
+                                "session": s.compact() | {"messages": display},
+                                "usage": {
+                                    "input": raw_event.get("usage", {}).get("input", 0),
+                                    "output": raw_event.get("usage", {}).get("output", 0),
+                                },
+                            }
+                        finally:
+                            s.messages = _saved
+                        _put("done", done_data)
+                        return
+                    except Exception:
+                        logger.exception(
+                            "RustAgentBridge: failed to build done event "
+                            "for stream=%s", stream_id,
+                        )
+            # Non-complete events: forward via SSE
             sse = _to_sse_event(raw_event)
-            _write_to_queue(q, sse)
+            logger.debug(
+                "RustAgentBridge: SSE event type=%s -> queue=%s",
+                sse.get("type", "?"), stream_id,
+            )
+            _put(sse.get("type", "message"), sse)
 
-        bridge.start_streaming("run_turn",
-            params={
-                "session_id": session_id,
-                "message": msg_text,
-                "member_context": _build_member_context(member_id, member_team_id, member_project_id),
-            },
+        def on_done() -> None:
+            _sys.stderr.write(f"[rust-stream] on_done called session={session_id[:12]}\n")
+            _sys.stderr.flush()
+            streaming_done.set()
+
+        _sys.stderr.write(f"[rust-stream] calling start_streaming session={session_id[:12]}\n")
+        _sys.stderr.flush()
+        bridge.start_streaming(
+            "run_turn",
+            params=run_turn_params,
             on_event=on_event,
+            on_done=on_done,
         )
+        _sys.stderr.write(f"[rust-stream] start_streaming returned, waiting for streaming_done session={session_id[:12]}\n")
+        _sys.stderr.flush()
+
+        if not streaming_done.wait(timeout=300):
+            _sys.stderr.write(f"[rust-stream] TIMEOUT after 300s session={session_id[:12]}\n")
+            _sys.stderr.flush()
+            logger.warning(
+                "RustAgentBridge: run_turn timed out for stream=%s",
+                stream_id,
+            )
+            # Persist error marker so the session shows a failure message
+            if not ephemeral and s is not None:
+                try:
+                    s.active_stream_id = None
+                    s.messages.append({
+                        "role": "assistant",
+                        "content": "**Rust agent timed out.**\n\nThe backend did not respond within 300 seconds.",
+                        "_error": True,
+                    })
+                    s.save()
+                except Exception:
+                    logger.exception(
+                        "RustAgentBridge: session persistence failed for %s",
+                        session_id,
+                    )
+            _put("error", {"type": "error", "message": "Rust agent timed out"})
+            _put("done", {"type": "done", "text": ""})
+        else:
+            _sys.stderr.write(f"[rust-stream] streaming_done OK session={session_id[:12]}\n")
+            _sys.stderr.flush()
+            # ── Persist turn ────────────────────────────────────────────
+            # User message was already persisted before streaming started.
+            if not ephemeral and s is not None:
+                try:
+                    s.active_stream_id = None
+
+                    if _completed.get("raw"):
+                        assistant_text = _completed["raw"].get("text", "")
+                        if assistant_text:
+                            s.messages.append(
+                                {"role": "assistant", "content": assistant_text}
+                            )
+                    s.save()
+                except Exception:
+                    logger.exception(
+                        "RustAgentBridge: session persistence failed for %s",
+                        session_id,
+                    )
+
+            _put("stream_end", {"type": "stream_end"})
     except Exception as e:
         logger.exception("RustAgentBridge: run_turn failed for stream=%s", stream_id)
-        _write_to_queue(q, {"type": "error", "message": f"Rust agent error: {e}"})
-        _write_to_queue(q, {"type": "done", "text": ""})
+        if not ephemeral and 's' in locals() and s is not None:
+            try:
+                s.active_stream_id = None
+                s.messages.append({
+                    "role": "assistant",
+                    "content": f"**Rust agent error.**\n\n{e}",
+                    "_error": True,
+                })
+                s.save()
+            except Exception:
+                pass
+        _put("error", {"type": "error", "message": f"Rust agent error: {e}"})
+        _put("done", {"type": "done", "text": ""})
     finally:
         bridge.stop()
+        # Clean up run journal side-channel (stage-364)
+        STREAM_LAST_EVENT_ID.pop(stream_id, None)
+        with STREAMS_LOCK:
+            STREAMS.pop(stream_id, None)
+            CANCEL_FLAGS.pop(stream_id, None)
+        unregister_active_run(stream_id)
 
 
 def _run_agent_streaming_both(
@@ -3604,9 +3895,25 @@ def _to_sse_event(raw: dict) -> dict:
 
 
 def _write_to_queue(q, event: dict) -> None:
-    """Write a dict as a JSON SSE line to a stream queue."""
+    """Write a dict as an SSE event to a stream.
+
+    Supports both ``StreamChannel`` (modern SSE broadcast) and legacy
+    ``queue.Queue`` objects.
+
+    .. note::
+
+        ``StreamChannel.put_nowait`` receives the raw Python dict as the
+        ``data`` half of its ``(event_type, data)`` tuple.  The downstream
+        SSE handler (``_sse``) calls ``json.dumps(data)`` internally —
+        pre-serializing here would produce **double-encoded** JSON, causing
+        the browser to see ``\"{\\"...\\"}\"`` strings and field access to
+        return ``undefined``.
+    """
     try:
-        q.put(json.dumps(event) + "\n")
+        if hasattr(q, "put_nowait"):
+            q.put_nowait((event.get("type", "message"), event))
+        else:
+            q.put(json.dumps(event) + "\n")
     except Exception:
         logger.exception("Failed to write SSE event to queue")
 

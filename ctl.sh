@@ -27,6 +27,18 @@ ensure_home() {
 }
 
 _load_repo_dotenv_preserving_env() {
+    _intellect_user_env="${INTELLECT_HOME}/.env"
+    if [[ -f "${_intellect_user_env}" ]]; then
+      set -a
+      source "${_intellect_user_env}"
+      set +a
+    fi
+    _intellect_user_env="${INTELLECT_HOME}/.env"
+    if [[ -f "${_intellect_user_env}" ]]; then
+      set -a
+      source "${_intellect_user_env}"
+      set +a
+    fi
   local env_file="${REPO_ROOT}/.env"
   [[ -f "${env_file}" ]] || return 0
 
@@ -187,6 +199,46 @@ _is_owned_webui_pid() {
   [[ "${args}" == *"${state_repo}/bootstrap.py"* || "${args}" == *"${state_repo}/server.py"* || "${args}" == *"${state_repo}/start.sh"* || ( -n "${state_python}" && "${args}" == *"${state_python}"* ) ]]
 }
 
+# ── Process-tree helpers ────────────────────────────────────────────────
+# Recursively collect all descendants (children, grandchildren, ...) of a PID.
+_descendants() {
+  local ppid="$1"
+  local children
+  children="$(pgrep -P "${ppid}" 2>/dev/null || true)"
+  for child in ${children}; do
+    _descendants "${child}"
+  done
+  printf '%s\n' ${children}
+}
+
+# Kill a process tree: deepest descendants first, then the root PID.
+# Returns the list of PIDs that were signalled (for caller verification).
+_tree_kill() {
+  local pid="$1" signal="${2:-TERM}"
+  local all_pids
+  all_pids="$( { _descendants "${pid}"; printf '%s\n' "${pid}"; } | sort -rn | uniq )"
+  for p in ${all_pids}; do
+    kill -"${signal}" "${p}" >/dev/null 2>&1 || true
+  done
+  printf '%s' "${all_pids}"
+}
+
+# ── Process identification helpers ─────────────────────────────────────
+# Check whether a PID looks like *this* repo's webui server process.
+# Only consults the process command line — no state-file side-effects.
+_is_webui_process() {
+  local pid="$1" args
+  args="$(_proc_args "${pid}")"
+  [[ -n "${args}" ]] || return 1
+  [[ "${args}" == *"${REPO_ROOT}/server.py"* || "${args}" == *"${REPO_ROOT}/bootstrap.py"* ]]
+}
+
+# Find webui server PIDs by scanning process command lines.
+# Fallback used when the PID file is missing or stale.
+_find_webui_pids() {
+  pgrep -f "python.*${REPO_ROOT}/server\.py" 2>/dev/null || true
+}
+
 _current_pid() {
   local pid
   pid="$(_pid_from_file)" || return 1
@@ -207,6 +259,27 @@ _clear_stale_pid() {
 start_cmd() {
   ensure_home
   _load_repo_dotenv_preserving_env
+    _intellect_user_env="${INTELLECT_HOME}/.env"
+    if [[ -f "${_intellect_user_env}" ]]; then
+      set -a
+      source "${_intellect_user_env}"
+      set +a
+    fi
+    _intellect_user_env="${INTELLECT_HOME}/.env"
+    if [[ -f "${_intellect_user_env}" ]]; then
+      set -a
+      source "${_intellect_user_env}"
+      set +a
+    fi
+  # Also load user-level Intellect config (~/.intellect/.env).
+  # Existing env vars always take precedence over both .env files.
+  _intellect_user_env="${INTELLECT_HOME}/.env"
+  if [[ -f "${_intellect_user_env}" ]]; then
+    set -a
+    # shellcheck source=/dev/null
+    source "${_intellect_user_env}"
+    set +a
+  fi
   export INTELLECT_WEBUI_STATE_DIR="${INTELLECT_WEBUI_STATE_DIR:-${DEFAULT_STATE_DIR}}"
   mkdir -p "${INTELLECT_WEBUI_STATE_DIR}"
   _parse_launch_binding "$@"
@@ -247,23 +320,52 @@ start_cmd() {
 
 stop_cmd() {
   ensure_home
-  local pid
-  if ! pid="$(_pid_from_file 2>/dev/null)"; then
+
+  # ── Collect PIDs to stop ──────────────────────────────────────────────
+  local target_pids="" pid
+
+  # Primary: PID file (if the PID is alive and looks like our webui process)
+  if pid="$(_pid_from_file 2>/dev/null)"; then
+    if _is_alive "${pid}"; then
+      if _is_webui_process "${pid}"; then
+        target_pids="${pid}"
+      else
+        echo "[ctl] PID ${pid} from PID file is alive but does not look like a webui process — will still attempt to stop it" >&2
+        target_pids="${pid}"
+      fi
+    fi
+  fi
+
+  # Fallback: scan for webui processes (only if PID file gave us nothing)
+  if [[ -z "${target_pids}" ]]; then
+    target_pids="$(_find_webui_pids)"
+  fi
+
+  if [[ -z "${target_pids//[$'\n']/}" ]]; then
     echo "[ctl] Intellect WebUI is stopped"
     rm -f "${PID_FILE}" "${STATE_FILE}"
     return 0
   fi
 
-  if ! _is_alive "${pid}" || ! _is_owned_webui_pid "${pid}"; then
-    _clear_stale_pid
-    return 0
-  fi
+  # ── Kill: SIGTERM → wait → SIGKILL → verify ────────────────────────
+  local all_killed_pids="" p
+  echo "[ctl] Stopping Intellect WebUI (PID(s): $(echo ${target_pids} | tr '\n' ' '))"
 
-  echo "[ctl] Stopping Intellect WebUI (PID ${pid})"
-  kill "${pid}" >/dev/null 2>&1 || true
+  # Phase 1: SIGTERM each target and its descendants
+  for pid in ${target_pids}; do
+    all_killed_pids+="$(_tree_kill "${pid}" TERM)"$'\n'
+  done
+
+  # Phase 2: wait up to 5s for all to exit
   local i
   for i in {1..50}; do
-    if ! _is_alive "${pid}"; then
+    local alive_count=0
+    for pid in ${target_pids}; do
+      if _is_alive "${pid}"; then
+        (( alive_count++ )) || true
+      fi
+    done
+    if (( alive_count == 0 )); then
       rm -f "${PID_FILE}" "${STATE_FILE}"
       echo "[ctl] Stopped"
       return 0
@@ -271,9 +373,32 @@ stop_cmd() {
     sleep 0.1
   done
 
-  echo "[ctl] Process did not exit after SIGTERM; sending SIGKILL" >&2
-  kill -KILL "${pid}" >/dev/null 2>&1 || true
+  # Phase 3: SIGKILL survivors
+  echo "[ctl] Some processes did not exit after SIGTERM; sending SIGKILL" >&2
+  for pid in ${target_pids}; do
+    if _is_alive "${pid}"; then
+      _tree_kill "${pid}" KILL >/dev/null
+    fi
+  done
+  sleep 0.5
+
+  # Phase 4: verify — did anything survive SIGKILL?
+  local survivors=""
+  for pid in ${target_pids}; do
+    if _is_alive "${pid}"; then
+      survivors+="${pid} "
+    fi
+  done
+
+  if [[ -n "${survivors}" ]]; then
+    echo "[ctl] FATAL: Process(es) survived SIGKILL: ${survivors}" >&2
+    echo "[ctl] These processes may be stuck in uninterruptible I/O (D state)." >&2
+    echo "[ctl] PID and state files left in place for manual recovery." >&2
+    return 1
+  fi
+
   rm -f "${PID_FILE}" "${STATE_FILE}"
+  echo "[ctl] Stopped"
 }
 
 _health_line() {
@@ -372,7 +497,18 @@ fi
 case "${cmd}" in
   start) start_cmd "$@" ;;
   stop) stop_cmd ;;
-  restart) stop_cmd; start_cmd "$@" ;;
+  restart)
+    stop_cmd || { echo "[ctl] ERROR: Stop failed, refusing to start." >&2; exit 1; }
+    # Wait for the TCP port to be released before starting the new process
+    _parse_launch_binding "$@"
+    for _i in {1..20}; do
+      if ! lsof -iTCP:"${CTL_PORT}" -sTCP:LISTEN -t >/dev/null 2>&1; then
+        break
+      fi
+      sleep 0.25
+    done
+    start_cmd "$@"
+    ;;
   status) status_cmd ;;
   logs) logs_cmd "$@" ;;
   -h|--help|help|"") usage ;;
