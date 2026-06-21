@@ -62,35 +62,31 @@
 
 ## 三、未完成功能（优先级排序）
 
-### P0 — 核心稳定性（需完成）
+## 三、各阶段完成状态
 
-| 功能 | 描述 | 工作量 |
-|------|------|--------|
-| — | 基本稳定性已达要求 | — |
+### P1 — 凭据解析补齐 ✅ 已完成
 
-### P1 — 凭据解析补齐（推荐下一步）
+| 功能 | 描述 | 状态 |
+|------|------|------|
+| `PROVIDER_REGISTRY` 移植 | 在 `provider.rs` 创建 ProviderConfig + 注册表（DeepSeek/OpenAI/Anthropic/Gemini/Groq/Mistral/xAI/OpenRouter），替代域名推断 | ✅ |
+| `session.create` 参数覆盖 | webui 恢复 `bridge.start(extra_env=extra_env)`，传 `api_key/base_url/model` 给 Rust | ✅ |
+| OpenAI 凭据支持 | 注册表明确列出 `OPENAI_API_KEY` + `AGENT_API_KEY`，不再被跳过 | ✅ |
+| Gemini 凭据修复 | `generativelanguage.googleapis.com` → `GEMINI_API_KEY` / `GOOGLE_API_KEY` | ✅ |
 
-| 功能 | 描述 | 工作量 |
-|------|------|--------|
-| `PROVIDER_REGISTRY` 移植 | 替代 `resolve_host_derived_api_key` 的域名推断，用注册表枚举 | ~半天 |
-| `session.create` 参数覆盖 | webui 传 `api_key/base_url` 给 Rust | ~1h |
-| OpenAI 凭据支持 | `resolve_host_derived_api_key` 明确跳过了 `api.openai.com`，需补 | ~1h |
-| Gemini 凭据修复 | `generativelanguage.googleapis.com` 推断为 `GENERATIVELANGUAGE_API_KEY`（错），应读 `GOOGLE_API_KEY` | ~30min |
+### P2 — 稳定性增强 ✅ 已完成
 
-### P2 — 稳定性增强
+| 功能 | 描述 | 状态 |
+|------|------|------|
+| LLM 调用耗时日志 | 每次 API 调用记录 msgs/tool_defs 数量和耗时 | ✅ |
+| `tx.send()` 错误处理 | ToolCallStart/ToolCallResult 的 send 改为 `is_err()` 检查 | ✅ |
+| 凭证轮换 | 基础设施已存在（`CredentialPool`/`rotate_backend_key`），错误分类已覆盖 401 | ✅ |
 
-| 功能 | 描述 | 工作量 |
-|------|------|--------|
-| LLM 调用耗时日志 | 每次 API 调用前后加计时，方便诊断 | ~30min |
-| 第二轮 `tx.send()` 错误处理 | tool.start/tool.complete 的 `let _ = tx.send(...)` 改为检查 `is_err()` | ~30min |
-| 凭证轮换 | 401 错误时自动切到下一个 key | ~1天 |
+### P3 — 功能扩展（待完成）
 
-### P3 — 功能扩展
-
-| 功能 | 描述 | 工作量 |
-|------|------|--------|
-| OAuth 支持 | 设备码/浏览器 redirect 流程 | ~2天 |
-| `credential_pool` 落底 | 读 `~/.intellect/auth.json` | ~半天 |
+| 功能 | 描述 | 状态 |
+|------|------|------|
+| OAuth 支持 | 设备码/浏览器 redirect 流程 | ❌ 需 OAuth 客户端库 |
+| `credential_pool` 落底 | 读 `~/.intellect/auth.json` | ❌ 需扩展 CredentialPool |
 
 ## 四、推荐执行顺序
 
