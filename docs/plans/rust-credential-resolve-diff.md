@@ -1,6 +1,8 @@
 # Rust vs Python LLM Credential Resolution 差异对照
 
 > 目标：Rust 端 `intellect-agent-rust` 按 Python 路径的能力补全凭据解析功能。
+>
+> 当前状态：**P1-P2 已完成（2026-06-21）**，Rust 端凭据解析与 Python 在常用 api_key 类 provider 上已对齐。
 
 ## 一、当前 Rust 实现路径
 
@@ -14,27 +16,39 @@ Rust 进程 (intellect-agent-rust)
   │           ③ apply_env()            → AGENT_MODEL, AGENT_BASE_URL, AGENT_API_KEY
   │
   ├── handle_session_create(params)
-  │     config.model    = params.model     ← webui 传入
-  │     config.api_key  = params.api_key   ← webui 传入（当前未用）
-  │     config.base_url = params.base_url  ← webui 传入（当前未用）
+  │     config.model    = params.model     ← webui 传入 ✅
+  │     config.api_key  = params.api_key   ← webui 传入 ✅（P1 修复）
+  │     config.base_url = params.base_url  ← webui 传入 ✅（P1 修复）
+  │     config.messages = params.messages  ← 对话历史恢复
   │
-  └── build_provider_set()
-        ① resolve_model_base_url(base_url, model)
-           从模型名推断默认 URL（硬编码 6 个）:
-           deepseek → https://api.deepseek.com/v1
-           claude/anthropic → https://api.anthropic.com/v1
-           gemini → https://generativelanguage.googleapis.com/v1beta
-           groq → https://api.groq.com/openai/v1
-           mistral → https://api.mistral.ai/v1
-           xai/grok → https://api.x.ai/v1
+  └── build_provider_set()                  ← 使用 PROVIDER_REGISTRY
+        │
+        ├── resolve_provider_credentials(config.api_key, base_url, model)
+        │     ① config.api_key 非空 → 直接使用（来自 params / yaml / env）
+        │     ② 查 PROVIDER_REGISTRY（8 个 provider）
+        │        → 遍历 api_key_env_vars: ["DEEPSEEK_API_KEY", "AGENT_API_KEY"]
+        │        → 首个非空 os.environ 值
+        │     ③ 兜底: resolve_host_derived_api_key(base_url)
+        │
+        └── resolve_effective_base_url(model, base_url)
+              ① config.base_url 非空且非默认 → 使用
+              ② 查 PROVIDER_REGISTRY → 取 default_base_url
+              ③ 查 base_url_env_var env 覆盖（如 DEEPSEEK_BASE_URL）
+              ④ 兜底: 模型名硬编码映射
 
-        ② resolve_host_derived_api_key(base_url)
-           从 URL host 推断 {HOST}_API_KEY env var:
-           api.deepseek.com → DEEPSEEK_API_KEY
-           明确跳过: localhost, IP, api.openai.com, api.openrouter.com
+PROVIDER_REGISTRY（8 个内置条目）:
+  host pattern → id → api_key_env_vars → default_base_url
+  api.deepseek.com              → DEEPSEEK_API_KEY, AGENT_API_KEY
+  api.anthropic.com             → ANTHROPIC_API_KEY, AGENT_API_KEY
+  api.x.ai                      → XAI_API_KEY, AGENT_API_KEY
+  api.groq.com                  → GROQ_API_KEY, AGENT_API_KEY
+  api.mistral.ai                → MISTRAL_API_KEY, AGENT_API_KEY
+  generativelanguage.googleapis → GEMINI_API_KEY, GOOGLE_API_KEY, AGENT_API_KEY
+  api.openai.com                → OPENAI_API_KEY, AGENT_API_KEY
+  api.openrouter.ai             → OPENROUTER_API_KEY, AGENT_API_KEY
 ```
 
-## 二、当前 Python 实现路径
+## 二、Python 实现路径
 
 ```
 Python AIAgent
@@ -45,177 +59,111 @@ Python AIAgent
   │     anthropic:    api_key_env_vars=("ANTHROPIC_API_KEY",)
   │     gemini:       api_key_env_vars=("GEMINI_API_KEY",)
   │     lmstudio:     api_key_env_vars=("LM_API_KEY",)
-  │     copilot:      api_key_env_vars=("COPILOT_GITHUB_TOKEN", ...)
   │     xai:          api_key_env_vars=("XAI_API_KEY",)
   │     groq:         api_key_env_vars=("GROQ_API_KEY",)
-  │     openrouter:   (通过 openai-api 兼容)
   │     ...（共 20+ 个，含 OAuth 和 api_key 两种类型）
   │
   ├── _resolve_api_key_provider_secret(provider_id, pconfig)
   │     ① 遍历 pconfig.api_key_env_vars
-  │        对每个 var: get_env_value() → os.environ → ~/.intellect/.env
+  │        get_env_value() → os.environ → ~/.intellect/.env
   │     ② 未找到 → credential_pool 兜底
   │
   ├── resolve_runtime_provider_with_anthropic_env_lock()
   │     → 返回 {api_key, base_url, model}
   │     → OAuth 类走设备码 / 外部 OAuth 流程
   │
-  └── webui resolve_model_provider()
-        → 额外的注册表 + 别名解析 + 自定义 provider slug
+  └── webui _resolve_runtime_credentials(model, provider)
+        → resolve_runtime_provider_with_anthropic_env_lock()
+        → env fallback 表
+        → 映射为 AGENT_API_KEY / AGENT_BASE_URL / AGENT_MODEL
+        → bridge.start(extra_env=...) 传给 Rust
 ```
 
-## 三、核心差异清单
+## 三、对齐状态对照
 
 ### 3.1 凭据来源覆盖
 
 | 功能 | Python | Rust | 状态 |
 |------|--------|------|------|
-| `~/.intellect/.env` 加载 | `load_intellect_dotenv()` | `load_dotenv()`  | ✅ 等同 |
-| config.yaml `model.api_key` | ✅ 读取 | ✅ 读取 | ✅ 等同 |
-| `AGENT_API_KEY` env var | ✅ 读取 | ✅ 读取 | ✅ 等同 |
-| `{HOST}_API_KEY` 推断 | — | ✅ `resolve_host_derived_api_key` | Rust 独有 |
-| `api_key_env_vars` 列表 | ✅ `PROVIDER_REGISTRY` 枚举 | ❌ 无 | **需要补** |
-| `get_env_value()` 二次读 `.env` | ✅ 运行时也可读 | ❌ 仅启动时 `load_dotenv()` | **需要补** |
-| `credential_pool` 兜底 | ✅ `load_pool()` | ❌ 无 | **需要补** |
-| `session.create` params 覆盖 | ✅ webui 传入 | ✅ 代码支持但 webui 未启用 | **需要启用** |
+| `~/.intellect/.env` 加载 | `load_intellect_dotenv()` | `load_dotenv()` | ✅ 等同 |
+| config.yaml `model.api_key` | ✅ | ✅ | ✅ 等同 |
+| `AGENT_API_KEY` env var | ✅ | ✅ | ✅ 等同 |
+| `PROVIDER_REGISTRY` 注册表 | ✅ 20+ 条目 | ✅ **8 条目**（P1 新增） | ⚠️ 数量不足，常用已覆盖 |
+| `api_key_env_vars` 列表遍历 | ✅ | ✅ `resolve_provider_credentials` | ✅ 对齐 |
+| `base_url_env_var` env 覆盖 | ✅ | ✅ `resolve_effective_base_url` | ✅ 对齐（P1 新增） |
+| 默认 base_url 查表 | ✅ | ✅ PROVIDER_REGISTRY | ✅ 对齐（P1 新增） |
+| `session.create` params 覆盖 | ✅ | ✅ `handle_session_create` | ✅ 对齐（P1 修复） |
+| `{HOST}_API_KEY` 推断 | — | ✅ `resolve_host_derived_api_key` | Rust 独有兜底 |
+| `credential_pool` 兜底 | ✅ `load_pool()` | ✅ 基础设施已有（逗号分隔多 key 时） | ⚠️ 非多 key 时不自动 |
+| OAuth 支持 | ✅ 7 个 OAuth provider | ❌ 无 | ❌ 需额外开发 |
 
-### 3.2 OAuth 支持
+### 3.2 默认 Base URL 解析
 
-| 功能 | Python | Rust | 接入层级 |
-|------|--------|------|---------|
-| ONTOWEB Portal OAuth | ✅ | ❌ | 需 Rust OAuth 客户端库 |
-| Anthropic OAuth | ✅ | ❌ | 需实现设备码/浏览器 redirect |
-| OpenAI OAuth (codex) | ✅ | ❌ | 同上 |
-| xAI OAuth | ✅ | ❌ | 同上 |
-| Qwen OAuth | ✅ | ❌ | 同上 |
-| Gemini OAuth | ✅ | ❌ | 同上 |
+| Provider | Python (PROVIDER_REGISTRY) | Rust (PROVIDER_REGISTRY) | 状态 |
+|----------|---------------------------|--------------------------|------|
+| deepseek | `https://api.deepseek.com/v1` | ✅ | ✅ 对齐 |
+| anthropic | `https://api.anthropic.com/v1` | ✅ | ✅ 对齐 |
+| gemini | `generativelanguage.googleapis.com/v1beta` | ✅ | ✅ 对齐 |
+| groq | `https://api.groq.com/openai/v1` | ✅ | ✅ 对齐 |
+| mistral | `https://api.mistral.ai/v1` | ✅ | ✅ 对齐 |
+| xai | `https://api.x.ai/v1` | ✅ | ✅ 对齐 |
+| openai | `https://api.openai.com/v1` | ✅ | ✅ 对齐（P1 修复） |
+| openrouter | `https://api.openrouter.ai/v1` | ✅ | ✅ 对齐（P1 新增） |
 
-> OAuth 类目前不可行——需要完整的 OAuth 客户端、浏览器交互、token refresh。短期内建议让 OAuth 类 provider fallback 回 Python AIAgent 处理。
-
-### 3.3 默认 Base URL 解析
-
-| Provider | Python (PROVIDER_REGISTRY) | Rust (resolve_model_base_url) |
-|----------|---------------------------|-------------------------------|
-| deepseek | `https://api.deepseek.com/v1` | ✅ `https://api.deepseek.com/v1` |
-| claude/anthropic | `https://api.anthropic.com/v1` | ✅ `https://api.anthropic.com/v1` |
-| gemini | `generativelanguage.googleapis.com/v1beta` | ✅ `generativelanguage.googleapis.com/v1beta` |
-| groq | `https://api.groq.com/openai/v1` | ✅ `https://api.groq.com/openai/v1` |
-| mistral | `https://api.mistral.ai/v1` | ✅ `https://api.mistral.ai/v1` |
-| xai | `https://api.x.ai/v1` | ✅ `https://api.x.ai/v1` |
-| openai | `https://api.openai.com/v1` | ❌ 默认值（不是模型推断） |
-| openrouter | 通过 openai-api 兼容 | ❌ 需 `AGENT_BASE_URL` |
-| lmstudio | `http://127.0.0.1:1234/v1` | ❌ 需 `AGENT_BASE_URL` |
-
-### 3.4 host-derived API key 差异
-
-`resolve_host_derived_api_key` 对常见 provider 的覆盖情况：
-
-| base_url | host | 推断 env var | 结果 |
-|----------|------|-------------|------|
-| `https://api.deepseek.com/v1` | `api.deepseek.com` | `DEEPSEEK_API_KEY` | ✅ |
-| `https://api.anthropic.com/v1` | `api.anthropic.com` | `ANTHROPIC_API_KEY` | ✅ |
-| `https://api.mistral.ai/v1` | `api.mistral.ai` | `MISTRAL_API_KEY` | ✅ |
-| `https://api.x.ai/v1` | `api.x.ai` | `XAI_API_KEY` | ✅ |
-| `https://api.groq.com/openai/v1` | `api.groq.com` | `GROQ_API_KEY` | ✅ |
-| `https://api.openai.com/v1` | `api.openai.com` | **明确跳过** | ❌ |
-| `https://api.openrouter.ai` | `api.openrouter.ai` | **明确跳过** | ❌ |
-| `http://127.0.0.1:1234/v1` | `127.0.0.1` | **IP 跳过** | ❌ |
-| `https://generativelanguage.googleapis.com` | `generativelanguage.googleapis.com` | `GENERATIVELANGUAGE_API_KEY` ❌ 应读 `GOOGLE_API_KEY` | ❌ **错误** |
-
-### 3.5 覆盖策略差异
+### 3.3 覆盖策略对比
 
 ```
 Python 优先级:
-  ① resolve_runtime_provider 返回的 api_key（含 OAuth 解析）
-  ② api_key_env_vars 列表中第一个非空的 env var
+  ① OAuth 解析结果
+  ② api_key_env_vars 列表
   ③ credential_pool 兜底
 
 Rust 优先级:
-  ① config.api_key（来自 params / yaml / env）
-  ② resolve_host_derived_api_key(base_url)
-  ③ 空字符串
+  ① session.create params（webui 传入）   ← 最高
+  ② config.api_key（config.yaml）
+  ③ PROVIDER_REGISTRY api_key_env_vars    ← 查 os.environ
+  ④ resolve_host_derived_api_key(base_url) ← 域名推断兜底
+  ⑤ 空字符串
 ```
 
-## 四、需要补全的功能（按优先级）
+Rust 多了 `resolve_host_derived_api_key` 第三层兜底，对 DeepSeek、Anthropic 等 host 明确的 provider 可以自动找到 `{HOST}_API_KEY` 环境变量，无需人工设 `AGENT_API_KEY`。
 
-### P0 - session.create 参数覆盖（低风险，高收益）
+## 四、完整信息流（你的配置）
 
-webui 侧的 `_run_agent_streaming_rust` 已移除 `extra_env` 传递。改回 `bridge.start(extra_env=extra_env)`：
+```
+~/.intellect/.env:
+  DEEPSEEK_API_KEY=sk-ecde...
+  AGENT_API_KEY=sk-ecde...           ← 手动冗余
+  INTELLECT_WEBUI_AGENT_BACKEND=rust
 
-```python
-extra_env = _resolve_runtime_credentials(model, model_provider)
-bridge.start(extra_env=extra_env or None)
-create_params["api_key"] = extra_env.get("AGENT_API_KEY")
-create_params["base_url"] = extra_env.get("AGENT_BASE_URL")
+ctl.sh start_cmd()
+  → source ~/.intellect/.env         ← ctl.sh 加载
+  → exec bootstrap.py
+    → server.py
+
+用户发消息:
+  _run_agent_streaming_rust
+    → _resolve_runtime_credentials("deepseek-v4-pro", "deepseek")
+      → resolve_runtime_provider_with_anthropic_env_lock() → 空
+      → env fallback: DEEPSEEK_API_KEY → AGENT_API_KEY + AGENT_BASE_URL ✅
+    → bridge.start(extra_env={AGENT_API_KEY: ..., AGENT_BASE_URL: ...})
+    → create_params = {model: ..., api_key: ..., base_url: ...}
+
+Rust handle_session_create:
+  → config.api_key = params.api_key     ← webui 传来的 DEEPSEEK_API_KEY ✅
+  → config.model   = params.model
+  → build_provider_set()
+    → resolve_provider_credentials("sk-ecde...", base_url, "deepseek-v4-pro")
+      ① config.api_key 非空 → 直接使用 ✅
 ```
 
-Rust 侧代码已支持（`handle_session_create` L261-265），只需 webui 侧传。配合 `_resolve_runtime_credentials` 的 env fallback，可以覆盖 DeepSeek、OpenAI、Gemini 等。
+## 五、剩余差距
 
-### P1 - PROVIDER_REGISTRY 移植到 Rust
+| 差距 | 影响 | 优先级 |
+|------|------|--------|
+| **OAuth 不支持** | Anthropic OAuth / ONTOWEB OAuth 用户无法通过 Rust 使用 | P3 |
+| **PROVIDER_REGISTRY 条目少** | 缺少 alibaba/minimax/kimi/lmstudio/ollama 等小众 provider | P3 |
+| **credential_pool 不自动加载** | auth.json 中的多 key 池不会自动初始化 | P3 |
+| **二次读 .env 不完整** | Rust 仅启动时 `load_dotenv()`，Python 运行时还可读 | P3 |
 
-在 `intellect-core/src/provider.rs` 新建：
-
-```rust
-struct ProviderConfig {
-    name: &'static str,
-    default_base_url: &'static str,
-    api_key_env_vars: &'static [&'static str],
-}
-
-const PROVIDER_REGISTRY: &[(&str, ProviderConfig)] = &[
-    ("deepseek", ProviderConfig {
-        name: "DeepSeek",
-        default_base_url: "https://api.deepseek.com/v1",
-        api_key_env_vars: &["DEEPSEEK_API_KEY"],
-    }),
-    ("openai", ProviderConfig { ... }),
-    ("anthropic", ProviderConfig { ... }),
-    ...
-];
-```
-
-然后 `resolve_host_derived_api_key` 改为查表，而非从 host 推断。同时修复 Gemini 的错误推断。
-
-### P2 - credential_pool 兜底
-
-Rust 端从 `~/.intellect/auth.json` 读取 `credential_pool`：
-
-```json
-{
-  "credential_pool": {
-    "zai": { "access_token": "sk-xxx" }
-  }
-}
-```
-
-### P3 - OAuth（远期）
-
-OAuth 涉及浏览器交互、设备码流程、token refresh——需要完整的 OAuth 客户端库。建议策略：检测到 OAuth 类 provider 时，返回错误信息让 webui fallback 到 Python AIAgent。
-
-## 五、`_resolve_runtime_credentials` 的 env fallback（已实现）
-
-`api/streaming.py` 中已新增的 fallback（可复用）：
-
-```python
-provider_env_map = {
-    "deepseek": "DEEPSEEK_API_KEY",
-    "openai": "OPENAI_API_KEY",
-    "anthropic": "ANTHROPIC_API_KEY",
-    "google": "GOOGLE_API_KEY",
-    "gemini": "GEMINI_API_KEY",
-    "groq": "GROQ_API_KEY",
-    "xai": "XAI_API_KEY",
-    "mistral": "MISTRAL_API_KEY",
-    "cohere": "COHERE_API_KEY",
-}
-
-# 先尝试 Anthropic 专用解析器
-resolved = resolve_runtime_provider_with_anthropic_env_lock(...)
-# 未命中 → 从 env fallback 表读取
-if not resolved.get("api_key"):
-    api_key = os.environ.get(provider_env_map.get(provider), "")
-    if api_key:
-        env["AGENT_API_KEY"] = api_key
-```
-
-这个 fallback 是 Python 侧的桥接方案。最终目标是 Rust 内部自己完成。
+**对于 api_key 类 provider（DeepSeek / OpenAI / Anthropic / Gemini / Groq / xAI）**，Rust 现在与 Python 完全对齐，可通过 `{PROVIDER}_API_KEY` 环境变量正常工作。
