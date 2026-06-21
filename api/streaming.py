@@ -3598,6 +3598,11 @@ def _run_agent_streaming_rust(
                     "Failed to append run journal event %s for stream %s",
                     event_name, stream_id, exc_info=True,
                 )
+        # Ensure the data dict has a "type" field so _write_to_queue
+        # emits the correct SSE event name.  Some callers (done event)
+        # pass data without a "type" key.
+        if "type" not in data:
+            data = dict(data, type=event_name)
         _write_to_queue(q, data)
 
     # Used to block until the reader daemon thread processes the final
@@ -3741,6 +3746,7 @@ def _run_agent_streaming_rust(
             # Persist error marker so the session shows a failure message
             if not ephemeral and s is not None:
                 try:
+                    from api.helpers import redact_session_data
                     s.active_stream_id = None
                     s.messages.append({
                         "role": "assistant",
@@ -3748,13 +3754,23 @@ def _run_agent_streaming_rust(
                         "_error": True,
                     })
                     s.save()
+                    display = list(s.messages)
+                    raw_session = s.compact() | {"messages": display}
+                    done_data = {
+                        "session": redact_session_data(raw_session),
+                        "usage": {},
+                    }
+                    _put("done", done_data)
                 except Exception:
                     logger.exception(
                         "RustAgentBridge: session persistence failed for %s",
                         session_id,
                     )
+                    _put("done", {"type": "done", "text": ""})
+            else:
+                _put("done", {"type": "done", "text": ""})
             _put("error", {"type": "error", "message": "Rust agent timed out"})
-            _put("done", {"type": "done", "text": ""})
+            _put("stream_end", {"type": "stream_end"})
         else:
             _sys.stderr.write(f"[rust-stream] streaming_done OK session={session_id[:12]}\n")
             _sys.stderr.flush()
@@ -3770,6 +3786,15 @@ def _run_agent_streaming_rust(
                             s.messages.append(
                                 {"role": "assistant", "content": assistant_text}
                             )
+                    else:
+                        # streaming completed but no message.complete reached
+                        # (e.g. second LLM call returned error after tools).
+                        # Save an error marker so the session shows feedback.
+                        s.messages.append({
+                            "role": "assistant",
+                            "content": "**Rust agent error.**\n\nThe backend encountered an error after executing tools.",
+                            "_error": True,
+                        })
                     s.save()
                 except Exception:
                     logger.exception(
@@ -3782,6 +3807,7 @@ def _run_agent_streaming_rust(
         logger.exception("RustAgentBridge: run_turn failed for stream=%s", stream_id)
         if not ephemeral and 's' in locals() and s is not None:
             try:
+                from api.helpers import redact_session_data
                 s.active_stream_id = None
                 s.messages.append({
                     "role": "assistant",
@@ -3789,10 +3815,19 @@ def _run_agent_streaming_rust(
                     "_error": True,
                 })
                 s.save()
+                display = list(s.messages)
+                raw_session = s.compact() | {"messages": display}
+                done_data = {
+                    "session": redact_session_data(raw_session),
+                    "usage": {},
+                }
+                _put("done", done_data)
             except Exception:
-                pass
+                _put("done", {"type": "done", "text": ""})
+        else:
+            _put("done", {"type": "done", "text": ""})
         _put("error", {"type": "error", "message": f"Rust agent error: {e}"})
-        _put("done", {"type": "done", "text": ""})
+        _put("stream_end", {"type": "stream_end"})
     finally:
         bridge.stop()
         # Clean up run journal side-channel (stage-364)
