@@ -3548,9 +3548,22 @@ def _run_agent_streaming_rust(
     _sys.stderr.write(f"[rust-stream] _run_agent_streaming_rust START session={session_id} stream={stream_id}\n")
     _sys.stderr.flush()
 
+    # Resolve runtime credentials from webui config for the Rust subprocess.
+    # The Rust process also has its own PROVIDER_REGISTRY fallback, but this
+    # ensures webui-side credential resolution (OAuth, credential_pool, etc.)
+    # is available to the Rust backend.
+    try:
+        extra_env = _resolve_runtime_credentials(model, model_provider)
+    except Exception:
+        logger.exception(
+            "_resolve_runtime_credentials failed for model=%s provider=%s",
+            model, model_provider,
+        )
+        extra_env = {}
+
     bridge = RustAgentBridge()
     try:
-        bridge.start()
+        bridge.start(extra_env=extra_env or None)
     except RuntimeError as e:
         _write_to_queue(q, {"type": "error", "message": f"Rust agent start failed: {e}"})
         _write_to_queue(q, {"type": "done", "text": ""})
@@ -3603,6 +3616,17 @@ def _run_agent_streaming_rust(
         }
         if mc is not None:
             create_params["member_context"] = mc
+
+        # Pass resolved credentials to the Rust `session.create` handler.
+        # This takes highest priority in Rust's credential resolution chain
+        # (above config.yaml and PROVIDER_REGISTRY env vars).
+        if extra_env:
+            if "AGENT_API_KEY" in extra_env:
+                create_params["api_key"] = extra_env["AGENT_API_KEY"]
+            if "AGENT_BASE_URL" in extra_env:
+                create_params["base_url"] = extra_env["AGENT_BASE_URL"]
+            if "AGENT_MODEL" in extra_env:
+                create_params["model"] = extra_env["AGENT_MODEL"]
 
         # Pass previous-turn history so multi-turn context survives
         # across ephemeral Rust processes.
