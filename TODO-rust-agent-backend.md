@@ -110,3 +110,40 @@
 - [ ] WebUI 可优雅降级：Rust binary 不存在时自动回退 Python
 - [ ] both 模式 API 费用控制：文档说明 both 模式下 API 调用翻倍，建议仅用于测试/验证
 - [ ] 文档：在 `INTELLECT.md` 或 README 中说明环境变量用法（python/rust/both）
+
+## P6 — i18n 国际化缺口
+
+> 参考: [WebUI i18n 框架分析](../../intellect-team/docs/plans/rust-agent-2nd-llm-hang-analysis.md) (对话 2026-06-22)
+
+### TUI 终端界面 i18n
+
+- [ ] **现状**: `/Users/simon/project/intellect-team/ui-tui/` 使用 TypeScript/React (ink)，所有文本硬编码英文
+- [ ] **WebUI 对照**: `static/i18n.js` 已有 10 语言自定义框架 (`t()` + `data-i18n` DOM 属性)
+- [ ] **方案**: 将 i18n 框架提取到共享包，或 TUI 独立实现翻译层
+- [ ] **范围**: 所有 TUI 组件中的用户可见字符串——菜单、状态栏、提示、错误信息、工具输出标签
+- [ ] 创建 `ui-tui/src/i18n/` 目录，复用 `i18n.js` 的 LOCALES 翻译键结构
+- [ ] TUI 启动时从 `static/i18n.js` 加载语言包，或维护独立翻译文件
+- [ ] 添加 `setLocale()` + `t()` 函数到 TUI 渲染管道
+- [ ] 语言切换通过 WebUI settings API 同步
+
+### thinking.progress 事件 i18n
+
+- [ ] **现状**: Rust agent 发出的 `thinking.progress` 消息为硬编码英文
+  ```
+  "thinking (30s total, 15s since last token)"
+  ```
+- [ ] **问题**: 中文用户看到英文心跳提示，体验不一致
+- [ ] **方案 A (前端翻译)**:
+  - `thinking.progress` 事件携带结构化字段 (`elapsed_s`, `silent_s`) 而非英文消息
+  - `messages.js` 收到事件后调用 `t('thinking_progress', elapsed_s, silent_s)` 生成本地化文本
+  - 优点: 翻译集中在 i18n.js，易于扩展；Rust 端不感知语言
+- [ ] **方案 B (后端翻译)**:
+  - 在 `agent_rust.rs` 中通过 `session.create` 参数传入 `language` 字段
+  - Rust 端根据 language 生成对应语言的消息
+  - 缺点: Rust 端需维护翻译表，增加复杂度
+- [ ] **推荐方案 A**:
+  - [ ] 修改 `provider.rs`: `ThinkingProgress` 携带 `elapsed_s` + `silent_s` 替代 `message: Option<String>`
+  - [ ] 修改 `agent_rust.rs`: `thinking.progress` 事件发送结构化 JSON `{"elapsed_s": N, "silent_s": N}`
+  - [ ] 修改 `messages.js`: `thinking.progress` handler 调用 `t('thinking_progress', ...)` 
+  - [ ] 在 `i18n.js` 的 10 个语言包中添加 `thinking_progress` 翻译键
+- [ ] 同步更新 `agent_bridge.py` 的 `_to_sse_event()` 映射（如需要）
