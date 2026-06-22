@@ -960,6 +960,9 @@ from api.config import (
     save_settings,
     set_intellect_default_model,
     model_with_provider_context,
+    is_remote_mode,
+    remote_agent_url,
+    remote_agent_token,
     get_reasoning_status,
     set_reasoning_display,
     set_reasoning_effort,
@@ -1003,6 +1006,31 @@ def _kanban_unknown_endpoint(handler, parsed, method: str) -> bool:
         ),
         status=404,
     ) or True
+
+
+# ── Remote agent client singleton (reused across synchronous calls) ──────
+_remote_client = None
+_remote_client_lock = threading.Lock()
+
+
+def _get_remote_client():
+    """Return a cached RemoteAgentClient for the configured remote agent.
+
+    Created lazily on first use; cached for the lifetime of the process.
+    Thread-safe.
+    """
+    global _remote_client
+    if _remote_client is not None:
+        return _remote_client
+    with _remote_client_lock:
+        if _remote_client is not None:
+            return _remote_client
+        from api.remote_agent_client import RemoteAgentClient
+        _remote_client = RemoteAgentClient(
+            remote_agent_url(),
+            api_token=remote_agent_token(),
+        )
+        return _remote_client
 
 
 def _clear_stale_stream_state(session) -> bool:
@@ -8800,6 +8828,15 @@ def handle_post(handler, parsed) -> bool:
 
                 from run_agent import AIAgent
 
+                if is_remote_mode():
+                    client = _get_remote_client()
+                    result = client.run_turn_sync(
+                        session_id=f"updates-summary-{uuid.uuid4().hex[:8]}",
+                        message=user_prompt,
+                        system_message=system_prompt,
+                    )
+                    return str(result.get("text") or "").strip()
+
                 agent = AIAgent(
                     model=_main_model,
                     provider=_main_provider,
@@ -13047,6 +13084,15 @@ def _llm_git_commit_message(system_prompt: str, user_prompt: str, session=None) 
 
         from run_agent import AIAgent
 
+        if is_remote_mode():
+            client = _get_remote_client()
+            result = client.run_turn_sync(
+                session_id=f"git-commit-message-{uuid.uuid4().hex[:8]}",
+                message=user_prompt,
+                system_message=system_prompt,
+            )
+            return str(result.get("text") or "").strip()
+
         agent = AIAgent(
             model=_main_model,
             provider=_main_provider,
@@ -14251,23 +14297,37 @@ def _handle_session_compress(handler, body):
         )
         approx_tokens = _estimate_messages_tokens_rough(original_messages)
 
-        agent = _run_agent.AIAgent(
-            model=resolved_model,
-            provider=resolved_provider,
-            base_url=resolved_base_url,
-            api_key=resolved_api_key,
-            # Identify browser-originated sessions as WebUI so Intellect Agent
-            # does not inject CLI-specific terminal/output guidance.
-            platform="webui",
-            quiet_mode=True,
-            enabled_toolsets=_resolve_cli_toolsets(),
-            session_id=sid,
-        )
-        compressed = agent.context_compressor.compress(
-            original_messages,
-            current_tokens=approx_tokens,
-            focus_topic=focus_topic,
-        )
+        if is_remote_mode():
+            client = _get_remote_client()
+            _compress_result = client.compress(
+                session_id=sid,
+                messages=original_messages,
+                current_tokens=approx_tokens,
+                focus_topic=focus_topic,
+                model=resolved_model,
+                provider=resolved_provider,
+                base_url=resolved_base_url,
+                api_key=resolved_api_key,
+            )
+            compressed = _compress_result.get("compressed_messages", [])
+        else:
+            agent = _run_agent.AIAgent(
+                model=resolved_model,
+                provider=resolved_provider,
+                base_url=resolved_base_url,
+                api_key=resolved_api_key,
+                # Identify browser-originated sessions as WebUI so Intellect Agent
+                # does not inject CLI-specific terminal/output guidance.
+                platform="webui",
+                quiet_mode=True,
+                enabled_toolsets=_resolve_cli_toolsets(),
+                session_id=sid,
+            )
+            compressed = agent.context_compressor.compress(
+                original_messages,
+                current_tokens=approx_tokens,
+                focus_topic=focus_topic,
+            )
         new_tokens = _estimate_messages_tokens_rough(compressed)
         summary = _summarize_manual_compression(
             original_messages,
@@ -14889,25 +14949,15 @@ def _handle_handoff_summary(handler, body):
                 "fallback": True,
             })
 
-        agent = _run_agent.AIAgent(
-            model=resolved_model,
-            provider=resolved_provider,
-            base_url=resolved_base_url,
-            api_key=resolved_api_key,
-            platform="webui",
-            quiet_mode=True,
-            enabled_toolsets=[],
-            session_id=sid,
-        )
-
+        # ── Common prompt definitions (used by both remote and local paths) ──
         summary_system_prompt = (
             "You are summarizing an external-channel conversation so a Web UI reader "
             "can quickly catch up after switching contexts.\n\n"
             "Only use the latest messages, and never copy raw transcript lines.\n"
-            "Do not output role labels (no “你:” / “assistant:” / “user:” / “assistant”).\n"
+            "Do not output role labels (no \"你:\" / \"assistant:\" / \"user:\" / \"assistant\").\n"
             "Use direct 2–5 bullet points in the conversation language.\n"
-            "English: speak using “you”.\n"
-            "中文: 使用“你”。\n\n"
+            "English: speak using \"you\".\n"
+            "中文: 使用\"你\"。\n\n"
             "Focus on:\n"
             "- Unfinished tasks or action items\n"
             "- Pending questions that need replies\n"
@@ -14918,34 +14968,79 @@ def _handle_handoff_summary(handler, body):
         )
         summary_user_text = f"Conversation transcript:\n{transcript}"
 
-        try:
-            first_pass = _agent_text_completion(
-                agent,
-                summary_system_prompt,
-                summary_user_text,
-                max_tokens=700,
+        if is_remote_mode():
+            # In remote mode, use run_turn_sync instead of constructing
+            # AIAgent and calling internal methods (_build_api_kwargs, etc.)
+            client = _get_remote_client()
+            try:
+                first_pass = client.run_turn_sync(
+                    session_id=sid,
+                    message=summary_user_text,
+                    system_message=summary_system_prompt,
+                    max_tokens=700,
+                    ephemeral=True,
+                )
+                summary_text = first_pass.get("text") if isinstance(first_pass, dict) else ""
+                if _agent_summary_incomplete(first_pass):
+                    second_pass = client.run_turn_sync(
+                        session_id=sid,
+                        message=summary_user_text,
+                        system_message=summary_system_prompt,
+                        max_tokens=1400,
+                        ephemeral=True,
+                    )
+                    summary_text = second_pass.get("text") if isinstance(second_pass, dict) else ""
+                    if _agent_summary_incomplete(second_pass):
+                        summary_text = _fallback_handoff_summary(msgs)
+                        fallback = True
+                    else:
+                        fallback = False
+                else:
+                    fallback = False
+            except Exception as _remote_exc:
+                logger.warning("Remote handoff summary failed: %s", _remote_exc)
+                summary_text = _fallback_handoff_summary(msgs)
+                fallback = True
+        else:
+            agent = _run_agent.AIAgent(
+                model=resolved_model,
+                provider=resolved_provider,
+                base_url=resolved_base_url,
+                api_key=resolved_api_key,
+                platform="webui",
+                quiet_mode=True,
+                enabled_toolsets=[],
+                session_id=sid,
             )
-            summary_text = first_pass.get("text") if isinstance(first_pass, dict) else ""
-            if _agent_summary_incomplete(first_pass):
-                second_pass = _agent_text_completion(
+
+            try:
+                first_pass = _agent_text_completion(
                     agent,
                     summary_system_prompt,
                     summary_user_text,
-                    max_tokens=1400,
+                    max_tokens=700,
                 )
-                summary_text = second_pass.get("text") if isinstance(second_pass, dict) else ""
-                if _agent_summary_incomplete(second_pass):
-                    summary_text = _fallback_handoff_summary(msgs)
-                    fallback = True
+                summary_text = first_pass.get("text") if isinstance(first_pass, dict) else ""
+                if _agent_summary_incomplete(first_pass):
+                    second_pass = _agent_text_completion(
+                        agent,
+                        summary_system_prompt,
+                        summary_user_text,
+                        max_tokens=1400,
+                    )
+                    summary_text = second_pass.get("text") if isinstance(second_pass, dict) else ""
+                    if _agent_summary_incomplete(second_pass):
+                        summary_text = _fallback_handoff_summary(msgs)
+                        fallback = True
+                    else:
+                        fallback = False
                 else:
                     fallback = False
-            else:
-                fallback = False
-        finally:
-            try:
-                agent.release_clients()
-            except Exception:
-                pass
+            finally:
+                try:
+                    agent.release_clients()
+                except Exception:
+                    pass
         if not summary_text:
             summary_text = _fallback_handoff_summary(msgs)
             fallback = True

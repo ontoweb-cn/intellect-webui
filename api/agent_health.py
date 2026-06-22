@@ -281,6 +281,49 @@ def build_agent_health_payload() -> dict[str, Any]:
         probably not configured with a separate gateway process.
     """
     checked_at = _checked_at()
+
+    # Remote mode: health is determined by whether the remote agent (Gateway)
+    # responds to GET /health.  Skip local gateway_status checks entirely.
+    try:
+        from api.config import is_remote_mode as _is_remote_mode, remote_agent_url as _remote_agent_url
+    except ImportError:
+        _is_remote_mode = lambda: False  # noqa: E731
+        _remote_agent_url = lambda: None  # noqa: E731
+
+    if _is_remote_mode():
+        remote_url = _remote_agent_url()
+        if not remote_url:
+            return {
+                "alive": False,
+                "checked_at": checked_at,
+                "details": {
+                    "state": "remote",
+                    "reason": "INTELLECT_REMOTE_AGENT_URL not set",
+                },
+            }
+        try:
+            from api.remote_agent_client import RemoteAgentClient
+            client = RemoteAgentClient(remote_url)
+            health = client.health_check()
+            return {
+                "alive": health.get("status") == "ok",
+                "checked_at": checked_at,
+                "details": {
+                    "state": "remote",
+                    "remote_health": health,
+                },
+            }
+        except Exception as exc:
+            return {
+                "alive": False,
+                "checked_at": checked_at,
+                "details": {
+                    "state": "remote",
+                    "reason": "health_check_failed",
+                    "error": type(exc).__name__,
+                },
+            }
+
     try:
         gateway_status = _gateway_status_module()
     except Exception as exc:

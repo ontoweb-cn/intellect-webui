@@ -1,0 +1,624 @@
+"""Tests for api/remote_agent_client.py — RemoteAgentClient HTTP/SSE client.
+
+Covers all 11 endpoints, NDJSON streaming, error handling, and the
+RemoteAgentError hierarchy.  Uses Python's built-in http.server for
+real HTTP round-trips (no mocking library needed).
+"""
+from __future__ import annotations
+
+import json
+import threading
+import time
+from http.server import HTTPServer, BaseHTTPRequestHandler
+from pathlib import Path
+from urllib.parse import urlparse
+
+import pytest
+
+# Ensure the api package is importable
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from api.remote_agent_client import (
+    RemoteAgentClient,
+    RemoteAgentError,
+    RemoteAgentTimeoutError,
+    RemoteAgentConnectionError,
+)
+
+
+# ── Mock Agent HTTP Server ────────────────────────────────────────────────────
+
+
+class MockAgentHandler(BaseHTTPRequestHandler):
+    """Handler that simulates a Gateway/remote agent service.
+
+    Responds to the 11-endpoint protocol with configurable canned responses.
+    Subclasses or tests can mutate the class-level ``routes`` dict and
+    ``streaming_response`` list to control behaviour.
+    """
+
+    # Override per-test to control responses
+    routes: dict[str, dict] = {}
+    streaming_response: list[dict] = []
+    simulate_500: bool = False
+    simulate_timeout: bool = False
+    request_log: list[dict] = []
+
+    def _send_json(self, data, status=200):
+        body = json.dumps(data).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _send_ndjson(self, events):
+        """Send NDJSON streaming response.
+
+        Does NOT set Transfer-Encoding: chunked — Python's http.server
+        handles response body writes via wfile directly without explicit
+        chunking.  The urllib client reads line-by-line regardless of
+        transfer encoding.
+        """
+        self.send_response(200)
+        self.send_header("Content-Type", "application/x-ndjson")
+        self.end_headers()
+        for event in events:
+            line = json.dumps(event) + "\n"
+            self.wfile.write(line.encode("utf-8"))
+            self.wfile.flush()
+
+    def _read_body(self):
+        length = int(self.headers.get("Content-Length", 0))
+        if length:
+            raw = self.rfile.read(length)
+            return json.loads(raw)
+        return {}
+
+    def log_message(self, format, *args):
+        # Suppress stderr noise during tests
+        pass
+
+    def do_GET(self):
+        parsed = urlparse(self.path)
+        if self.simulate_500:
+            self._send_json({"error": "internal error"}, 500)
+            return
+
+        if parsed.path == "/health":
+            self._send_json({
+                "status": "ok",
+                "version": "v2026.6.0",
+                "protocol_version": "1",
+                "capabilities": {"streaming": True, "cancel": True},
+            })
+        elif parsed.path == "/version":
+            self._send_json({
+                "version": "v2026.6.0",
+                "git_describe": "v2026.6.0-3-gabc1234",
+                "dirty": False,
+            })
+        else:
+            self._send_json({"error": {"code": -32601, "message": "not found"}}, 404)
+
+    def do_POST(self):
+        parsed = urlparse(self.path)
+        body = self._read_body()
+        self.__class__.request_log.append({
+            "path": parsed.path,
+            "body": body,
+        })
+
+        if self.simulate_500:
+            self._send_json({"error": "internal error"}, 500)
+            return
+
+        if self.simulate_timeout:
+            # Just hang — simulates timeout
+            time.sleep(10)
+            return
+
+        # Check for canned route response first
+        route_key = parsed.path
+        if route_key in self.__class__.routes:
+            self._send_json(self.__class__.routes[route_key])
+            return
+
+        params = body.get("params", {})
+
+        # Default responses for each endpoint
+        if parsed.path == "/v1/agent/session.create":
+            self._send_json({
+                "id": "1",
+                "result": {
+                    "session_id": params.get("session_id", "unknown"),
+                    "created": True,
+                    "message_count": len(params.get("messages", [])),
+                },
+            })
+        elif parsed.path == "/v1/agent/run_turn":
+            # Streaming endpoint
+            self._send_ndjson(self.__class__.streaming_response)
+        elif parsed.path == "/v1/agent/run_turn/sync":
+            self._send_json({
+                "id": "2",
+                "result": {
+                    "text": "This is a synchronous completion result.",
+                    "finish_reason": "stop",
+                    "usage": {"input_tokens": 150, "output_tokens": 50},
+                },
+            })
+        elif parsed.path == "/v1/agent/cancel":
+            self._send_json({
+                "id": "3",
+                "result": {"cancelled": True},
+            })
+        elif parsed.path == "/v1/agent/steer":
+            self._send_json({
+                "id": "4",
+                "result": {"accepted": True, "applied": False, "note": "Will apply at next tool boundary"},
+            })
+        elif parsed.path == "/v1/agent/compress":
+            self._send_json({
+                "id": "5",
+                "result": {
+                    "compressed_messages": [{"role": "user", "content": "Compressed content"}],
+                    "original_tokens": 15000,
+                    "compressed_tokens": 5000,
+                    "reduction_ratio": 0.67,
+                },
+            })
+        elif parsed.path == "/v1/agent/session.close":
+            self._send_json({
+                "id": "6",
+                "result": {"closed": True, "session_id": params.get("session_id", "")},
+            })
+        elif parsed.path == "/v1/agent/session.commit":
+            self._send_json({
+                "id": "7",
+                "result": {"committed": True},
+            })
+        elif parsed.path == "/v1/agent/model.catalog":
+            self._send_json({
+                "id": "8",
+                "result": {
+                    "providers": {
+                        "anthropic": {
+                            "display_name": "Anthropic",
+                            "models": [{"id": "claude-sonnet-4-6", "label": "Claude Sonnet 4.6"}],
+                        },
+                    },
+                },
+            })
+        else:
+            self._send_json({
+                "error": {"code": -32601, "message": f"unknown method: {parsed.path}"},
+            })
+
+
+# ── Fixture ────────────────────────────────────────────────────────────────────
+
+
+@pytest.fixture(scope="function")
+def mock_server():
+    """Start a mock agent HTTP server on a random port, yield the base URL."""
+    # Reset class state for each test
+    MockAgentHandler.routes = {}
+    MockAgentHandler.streaming_response = []
+    MockAgentHandler.simulate_500 = False
+    MockAgentHandler.simulate_timeout = False
+    MockAgentHandler.request_log = []
+
+    server = HTTPServer(("127.0.0.1", 0), MockAgentHandler)
+    server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+    server_thread.start()
+
+    host, port = server.server_address
+    base_url = f"http://{host}:{port}"
+
+    yield base_url
+
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.fixture(scope="function")
+def client(mock_server):
+    """Return a RemoteAgentClient pointed at the mock server."""
+    return RemoteAgentClient(mock_server)
+
+
+# ── Health & Version ──────────────────────────────────────────────────────────
+
+
+def test_health_check(client):
+    result = client.health_check()
+    assert result["status"] == "ok"
+    assert result["version"] == "v2026.6.0"
+    assert "capabilities" in result
+
+
+def test_get_version(client):
+    result = client.get_version()
+    assert result["version"] == "v2026.6.0"
+    assert "git_describe" in result
+
+
+def test_health_check_connection_error():
+    client = RemoteAgentClient("http://127.0.0.1:1")  # nothing listening here
+    with pytest.raises(RemoteAgentConnectionError):
+        client.health_check()
+
+
+def test_health_check_500(client):
+    MockAgentHandler.simulate_500 = True
+    with pytest.raises(RemoteAgentConnectionError):
+        client.health_check()
+
+
+# ── Session Management ────────────────────────────────────────────────────────
+
+
+def test_session_create(client):
+    result = client.session_create(
+        session_id="test-session-1",
+        model="claude-sonnet-4-6",
+        provider="anthropic",
+        base_url=None,
+        api_key="sk-test",
+        messages=[{"role": "user", "content": "Hello"}],
+    )
+    assert result["session_id"] == "test-session-1"
+    assert result["created"] is True
+    assert result["message_count"] == 1
+
+
+def test_session_create_with_all_options(client):
+    result = client.session_create(
+        session_id="s-full",
+        model="gpt-5.4",
+        provider="openai",
+        base_url="https://api.openai.com",
+        api_key="sk-full",
+        platform="webui",
+        enabled_toolsets=["terminal", "file"],
+        fallback_model="gpt-5.4-mini",
+        reasoning_config={"enabled": True, "effort": "high"},
+        max_iterations=50,
+        max_tokens=32000,
+        api_mode="openai",
+        member_context={"member_id": "u1", "role": "owner"},
+    )
+    assert result["session_id"] == "s-full"
+    assert result["created"] is True
+
+
+def test_session_close(client):
+    result = client.session_close("test-session-1")
+    assert result.get("closed") is True
+
+
+def test_session_commit(client):
+    result = client.session_commit("test-session-1")
+    assert result.get("committed") is True
+
+
+# ── Streaming ─────────────────────────────────────────────────────────────────
+
+
+def test_run_turn_streaming(client):
+    """Test the streaming turn with mock NDJSON events."""
+    MockAgentHandler.streaming_response = [
+        {"type": "token", "text": "Hello"},
+        {"type": "token", "text": " world"},
+        {"type": "done", "text": "Hello world", "usage": {"input_tokens": 10, "output_tokens": 2}},
+        {"type": "stream_end"},
+    ]
+
+    events = []
+    done_called = threading.Event()
+
+    def on_event(ev):
+        events.append(ev)
+
+    def on_done():
+        done_called.set()
+
+    client.run_turn_streaming(
+        session_id="test-session-1",
+        message="Hi",
+        on_event=on_event,
+        on_done=on_done,
+    )
+
+    # Wait for streaming to complete (max 5 seconds)
+    assert done_called.wait(timeout=5), "Streaming did not complete within timeout"
+
+    assert len(events) == 4
+    assert events[0]["type"] == "token"
+    assert events[0]["text"] == "Hello"
+    assert events[1]["type"] == "token"
+    assert events[1]["text"] == " world"
+    assert events[2]["type"] == "done"
+    assert events[3]["type"] == "stream_end"
+
+
+def test_run_turn_streaming_with_member_context(client):
+    """Test streaming with member context passed through."""
+    MockAgentHandler.streaming_response = [
+        {"type": "done", "text": "OK"},
+        {"type": "stream_end"},
+    ]
+
+    done_called = threading.Event()
+    client.run_turn_streaming(
+        session_id="s1",
+        message="Hi",
+        member_context={"member_id": "u1", "team_id": "t1"},
+        on_event=lambda ev: None,
+        on_done=lambda: done_called.set(),
+    )
+    assert done_called.wait(timeout=5)
+
+    # Verify member_context was sent in the request
+    run_turn_req = next(
+        (r for r in MockAgentHandler.request_log if r["path"] == "/v1/agent/run_turn"),
+        None,
+    )
+    assert run_turn_req is not None
+    assert run_turn_req["body"]["params"].get("member_context") == {
+        "member_id": "u1",
+        "team_id": "t1",
+    }
+
+
+def test_run_turn_streaming_ephemeral(client):
+    """Test ephemeral streaming."""
+    MockAgentHandler.streaming_response = [
+        {"type": "done", "text": "Ephemeral reply"},
+        {"type": "stream_end"},
+    ]
+
+    done_called = threading.Event()
+    events = []
+
+    client.run_turn_streaming(
+        session_id="ephemeral-session",
+        message="Quick question",
+        ephemeral=True,
+        persist_user_message=False,
+        on_event=lambda ev: events.append(ev),
+        on_done=lambda: done_called.set(),
+    )
+    assert done_called.wait(timeout=5)
+    assert len(events) >= 1
+
+
+# ── Synchronous Completion ────────────────────────────────────────────────────
+
+
+def test_run_turn_sync(client):
+    result = client.run_turn_sync(
+        session_id="sync-test",
+        message="Summarize this",
+        system_message="You are a summarizer.",
+        max_tokens=500,
+    )
+    assert result["text"] == "This is a synchronous completion result."
+    assert result["finish_reason"] == "stop"
+    assert result["usage"]["input_tokens"] == 150
+    assert result["usage"]["output_tokens"] == 50
+
+
+# ── Control ───────────────────────────────────────────────────────────────────
+
+
+def test_cancel(client):
+    result = client.cancel("test-session-1", "User requested stop")
+    assert result["cancelled"] is True
+
+
+def test_steer(client):
+    result = client.steer("test-session-1", "Try a different approach")
+    assert result["accepted"] is True
+
+
+# ── Compression ───────────────────────────────────────────────────────────────
+
+
+def test_compress(client):
+    result = client.compress(
+        session_id="s1",
+        messages=[{"role": "user", "content": "A" * 10000}],
+        current_tokens=15000,
+        focus_topic="Database schema",
+        model="claude-haiku-4-5",
+        provider="anthropic",
+        base_url="https://api.anthropic.com",
+        api_key="sk-test",
+    )
+    assert "compressed_messages" in result
+    assert result["original_tokens"] == 15000
+    assert result["reduction_ratio"] == 0.67
+
+
+# ── Model Catalog ─────────────────────────────────────────────────────────────
+
+
+def test_get_model_catalog(client):
+    result = client.get_model_catalog()
+    assert "providers" in result
+    assert "anthropic" in result["providers"]
+    assert result["providers"]["anthropic"]["models"][0]["id"] == "claude-sonnet-4-6"
+
+
+def test_get_model_catalog_with_filter(client):
+    result = client.get_model_catalog(provider_filter="anthropic")
+    assert "providers" in result
+
+
+# ── Error Handling ────────────────────────────────────────────────────────────
+
+
+def test_connection_refused():
+    """Client to a port with nothing listening should raise connection error."""
+    client = RemoteAgentClient("http://127.0.0.1:1")
+    with pytest.raises(RemoteAgentConnectionError):
+        client.session_create(
+            session_id="s1",
+            model="m",
+            provider="p",
+            base_url=None,
+            api_key=None,
+        )
+
+
+def test_500_retry_exhausted(client):
+    """5xx server errors should be retried, then raise."""
+    MockAgentHandler.simulate_500 = True
+    with pytest.raises(RemoteAgentConnectionError):
+        client.session_create(
+            session_id="s1",
+            model="m",
+            provider="p",
+            base_url=None,
+            api_key=None,
+        )
+
+
+def test_json_rpc_error_response(client):
+    """If the server returns a JSON-RPC error, it should be raised."""
+    MockAgentHandler.routes["/v1/agent/session.create"] = {
+        "error": {"code": -32000, "message": "Invalid model", "data": {"valid": ["m1"]}},
+    }
+    with pytest.raises(RemoteAgentError) as exc_info:
+        client.session_create(
+            session_id="s1",
+            model="bad-model",
+            provider="p",
+            base_url=None,
+            api_key=None,
+        )
+    assert exc_info.value.code == -32000
+    assert "Invalid model" in exc_info.value.message
+
+
+def test_404_unknown_endpoint(client):
+    """A 404 on a non-existent path should raise RemoteAgentError."""
+    with pytest.raises(RemoteAgentError) as exc_info:
+        client._get("/nonexistent")
+    # Either a connection error (500+) or application error (404)
+    assert exc_info.value.code in (-32603, -32601, -32001)
+
+
+# ── Error Hierarchy ───────────────────────────────────────────────────────────
+
+
+def test_remote_agent_error_repr():
+    err = RemoteAgentError(-32000, "Something went wrong", data={"key": "val"})
+    assert err.code == -32000
+    assert err.message == "Something went wrong"
+    assert err.data == {"key": "val"}
+    assert "[-32000] Something went wrong" in str(err)
+
+
+def test_remote_agent_timeout_error():
+    err = RemoteAgentTimeoutError()
+    assert err.code == -32000
+    assert "timed out" in err.message.lower()
+
+
+def test_remote_agent_connection_error():
+    err = RemoteAgentConnectionError("Host unreachable")
+    assert err.code == -32001
+    assert "Host unreachable" in err.message
+
+
+# ── Streaming Edge Cases ──────────────────────────────────────────────────────
+
+
+def test_streaming_with_malformed_line(client):
+    """Malformed JSON lines should be skipped, not crash the reader."""
+    MockAgentHandler.streaming_response = [
+        {"type": "token", "text": "valid"},
+        {"type": "done", "text": "OK"},
+    ]
+
+    done_called = threading.Event()
+    events = []
+
+    # Patch _do_stream_request to inject a malformed line
+    original = client._do_stream_request
+
+    def patched(method, params):
+        for line in original(method, params):
+            # Inject malformed line before yielding valid ones
+            yield "this is not valid json"
+            yield line
+        # Don't double-yield — original already yields all lines
+
+    client._do_stream_request = patched
+
+    client.run_turn_streaming(
+        session_id="s1",
+        message="Hi",
+        on_event=lambda ev: events.append(ev),
+        on_done=lambda: done_called.set(),
+    )
+    assert done_called.wait(timeout=5)
+    # Should still get the valid events (malformed line skipped)
+    assert any(e["type"] == "token" for e in events)
+    assert any(e["type"] == "done" for e in events)
+
+
+def test_streaming_connection_error_triggers_on_done(client):
+    """If the connection drops mid-stream, on_done should still be called."""
+    MockAgentHandler.streaming_response = [
+        {"type": "token", "text": "partial"},
+        # No done event — simulate connection drop
+    ]
+
+    done_called = threading.Event()
+    events = []
+
+    client.run_turn_streaming(
+        session_id="s1",
+        message="Hi",
+        on_event=lambda ev: events.append(ev),
+        on_done=lambda: done_called.set(),
+    )
+    # Should complete (on_done called when stream ends without terminal event)
+    assert done_called.wait(timeout=5)
+    assert len(events) >= 1
+    assert events[0]["type"] == "token"
+
+
+# ── request_log Verification ──────────────────────────────────────────────────
+
+
+def test_request_log_captures_all_calls(client):
+    """Verify that each call sends the correct HTTP request."""
+    client.health_check()
+    client.session_create(
+        session_id="log-test",
+        model="m",
+        provider="p",
+        base_url=None,
+        api_key=None,
+        messages=[{"role": "user", "content": "Hi"}],
+    )
+
+    health_req = next(
+        (r for r in MockAgentHandler.request_log if r["path"] == "/health"),
+        None,
+    )
+    # Health check is a GET, so it may not appear in the POST-only request_log
+    # Check session.create was logged
+    session_req = next(
+        (r for r in MockAgentHandler.request_log if r["path"] == "/v1/agent/session.create"),
+        None,
+    )
+    assert session_req is not None
+    assert session_req["body"]["params"]["session_id"] == "log-test"
+    assert len(session_req["body"]["params"]["messages"]) == 1

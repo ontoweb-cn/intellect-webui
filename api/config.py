@@ -9,6 +9,8 @@ Discovery order for all paths:
   4. Fail loudly with a human-readable fix-it message if required modules are missing
 """
 
+from __future__ import annotations
+
 import collections
 import copy
 import hashlib
@@ -29,9 +31,10 @@ from urllib.parse import parse_qs, urlparse
 # Controls which AI agent implementation is used for chat turns.
 #   python — (default) existing Python AIAgent via run_agent.py
 #   rust   — intellect-agent-rust binary via RustAgentBridge
+#   remote — remote Intellect Agent (Gateway) via HTTP/SSE
 #   both   — run both backends in parallel for comparison/testing
 _AGENT_BACKEND_ENV = "INTELLECT_WEBUI_AGENT_BACKEND"
-_VALID_BACKENDS = frozenset({"python", "rust", "both"})
+_VALID_BACKENDS = frozenset({"python", "rust", "remote", "both"})
 
 
 def agent_backend() -> str:
@@ -47,6 +50,24 @@ def agent_backend() -> str:
 def is_compare_mode() -> bool:
     """Return ``True`` when both backends are active (``both`` mode)."""
     return agent_backend() == "both"
+
+
+def is_remote_mode() -> bool:
+    """Return ``True`` when the remote agent backend is active."""
+    return agent_backend() == "remote"
+
+
+def remote_agent_url() -> str | None:
+    """Return the configured remote agent base URL, or ``None``."""
+    raw = os.environ.get("INTELLECT_REMOTE_AGENT_URL", "").strip()
+    return raw or None
+
+
+def remote_agent_token() -> str | None:
+    """Return the configured remote agent Bearer token, or ``None``."""
+    raw = os.environ.get("INTELLECT_REMOTE_AGENT_TOKEN", "").strip()
+    return raw or None
+
 
 # ── Basic layout ──────────────────────────────────────────────────────────────
 HOME = Path.home()
@@ -288,9 +309,14 @@ def _discover_python(agent_dir: Path) -> str:
     return "python3"
 
 
-# Run discovery
-_AGENT_DIR = _discover_agent_dir()
-PYTHON_EXE = _discover_python(_AGENT_DIR)
+# Run discovery — skip local filesystem search in remote mode (agent runs
+# in a separate process reachable over HTTP).
+if is_remote_mode():
+    _AGENT_DIR = None
+    PYTHON_EXE = "python3"
+else:
+    _AGENT_DIR = _discover_agent_dir()
+    PYTHON_EXE = _discover_python(_AGENT_DIR)
 
 # ── Inject agent dir into sys.path so Intellect modules are importable ──────────
 
@@ -311,6 +337,8 @@ if _AGENT_DIR is not None:
     if str(_AGENT_DIR) not in sys.path:
         sys.path.append(str(_AGENT_DIR))
     _INTELLECT_FOUND = True
+elif is_remote_mode():
+    _INTELLECT_FOUND = True  # remote agent is "found" via HTTP
 else:
     _INTELLECT_FOUND = False
 
@@ -572,7 +600,8 @@ def print_startup_config() -> None:
         "  Intellect Web UI -- startup config",
         "  --------------------------------",
         f"  repo root   : {REPO_ROOT}",
-        f"  agent dir   : {_AGENT_DIR if _AGENT_DIR else 'NOT FOUND'}  {ok if _AGENT_DIR else err}",
+        f"  agent mode  : {agent_backend()}",
+        f"  agent dir   : {_AGENT_DIR if _AGENT_DIR else ('remote: ' + (remote_agent_url() or 'NOT SET'))}  {ok if _INTELLECT_FOUND else err}",
         f"  python      : {PYTHON_EXE}",
         f"  state dir   : {STATE_DIR}",
         f"  workspace   : {DEFAULT_WORKSPACE}",

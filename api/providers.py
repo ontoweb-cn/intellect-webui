@@ -1211,12 +1211,18 @@ def _account_usage_subprocess_env(home: Path, provider: str, api_key: str | None
         env[env_var] = api_key
 
     try:
-        from api.config import _AGENT_DIR
+        from api.config import is_remote_mode as _is_remote_mode
     except Exception:
-        _AGENT_DIR = None
+        _is_remote_mode = lambda: False  # noqa: E731
+
     pythonpath_parts: list[str] = []
-    if _AGENT_DIR:
-        pythonpath_parts.append(str(_AGENT_DIR))
+    if not _is_remote_mode():
+        try:
+            from api.config import _AGENT_DIR
+        except Exception:
+            _AGENT_DIR = None
+        if _AGENT_DIR:
+            pythonpath_parts.append(str(_AGENT_DIR))
     existing_pythonpath = env.get("PYTHONPATH", "")
     if existing_pythonpath:
         pythonpath_parts.append(existing_pythonpath)

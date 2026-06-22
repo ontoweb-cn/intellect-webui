@@ -1,0 +1,682 @@
+"""RemoteAgentClient — HTTP/SSE client for a remote Intellect Agent (Gateway).
+
+Connects to a remote Intellect Agent service (typically the Intellect Gateway)
+over HTTP, providing the same conversational AI capabilities as the in-process
+``AIAgent`` — but over the network.
+
+Protocol: JSON-RPC over HTTP POST for synchronous calls, NDJSON streaming
+(``Content-Type: application/x-ndjson``) for streaming calls.
+
+Usage::
+
+    client = RemoteAgentClient("http://gateway:9190")
+    client.session_create(session_id="s1", model="claude-sonnet-4-6", ...)
+    client.run_turn_streaming(
+        session_id="s1",
+        message="Hello",
+        on_event=lambda ev: print(ev),
+        on_done=lambda: print("done"),
+    )
+    client.close()
+
+Environment variables:
+    INTELLECT_REMOTE_AGENT_URL           — Base URL (required in remote mode)
+    INTELLECT_REMOTE_AGENT_TOKEN         — Bearer token (optional)
+    INTELLECT_REMOTE_AGENT_TIMEOUT       — Default timeout seconds (default: 300)
+    INTELLECT_REMOTE_AGENT_CONNECT_TIMEOUT — TCP connect timeout (default: 10)
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import threading
+import time
+from typing import Any, Callable
+from urllib import request, error as urllib_error
+
+logger = logging.getLogger(__name__)
+
+# ── Constants ──────────────────────────────────────────────────────────────────
+
+_REMOTE_AGENT_URL_ENV = "INTELLECT_REMOTE_AGENT_URL"
+_REMOTE_AGENT_TOKEN_ENV = "INTELLECT_REMOTE_AGENT_TOKEN"
+_DEFAULT_TIMEOUT = int(os.environ.get("INTELLECT_REMOTE_AGENT_TIMEOUT", "300"))
+_DEFAULT_CONNECT_TIMEOUT = int(os.environ.get("INTELLECT_REMOTE_AGENT_CONNECT_TIMEOUT", "10"))
+_MAX_RETRIES = int(os.environ.get("INTELLECT_REMOTE_AGENT_RETRIES", "3"))
+
+# Known SSE event types from Gateway (pass-through — already in WebUI format)
+# The Gateway emits the same event types as the Python/Rust backends:
+# token, reasoning, tool, tool_progress, tool_complete, done, error,
+# stream_end, interim_assistant, clarify, compressing, compressed,
+# approval, metering, goal, goal_continue, status, cancel
+#
+# Since Gateway events are already WebUI-compatible, we pass them through as-is.
+# The _to_sse_event conversion that Rust bridge needs is NOT needed here.
+
+# ── Error classes ──────────────────────────────────────────────────────────────
+
+
+class RemoteAgentError(Exception):
+    """Raised when the remote agent returns an error response."""
+
+    def __init__(self, code: int, message: str, data: Any = None) -> None:
+        self.code = code
+        self.message = message
+        self.data = data
+        super().__init__(f"[{code}] {message}")
+
+
+class RemoteAgentTimeoutError(RemoteAgentError):
+    """Raised when a remote call times out."""
+
+    def __init__(self, message: str = "Remote agent call timed out") -> None:
+        super().__init__(-32000, message)
+
+
+class RemoteAgentConnectionError(RemoteAgentError):
+    """Raised when the remote agent is unreachable."""
+
+    def __init__(self, message: str = "Remote agent unreachable") -> None:
+        super().__init__(-32001, message)
+
+
+# ── Client class ───────────────────────────────────────────────────────────────
+
+
+class RemoteAgentClient:
+    """HTTP client for a remote Intellect Agent service (Gateway).
+
+    Manages HTTP connections, sends JSON-RPC requests, and reads
+    NDJSON streaming responses.  Designed to be used per-turn (stateless
+    HTTP) with an optional persistent connection pool for reuse.
+
+    Thread-safe for synchronous calls.  Streaming calls spawn a daemon
+    reader thread and return immediately; the caller is responsible for
+    synchronisation via *on_event* / *on_done* callbacks.
+    """
+
+    def __init__(
+        self,
+        base_url: str,
+        *,
+        api_token: str | None = None,
+        timeout: float = _DEFAULT_TIMEOUT,
+        connect_timeout: float = _DEFAULT_CONNECT_TIMEOUT,
+    ) -> None:
+        """
+        Args:
+            base_url: Remote agent base URL (e.g. ``http://gateway:9190``).
+            api_token: Optional Bearer token for ``Authorization`` header.
+            timeout: Default timeout for synchronous calls (seconds).
+            connect_timeout: TCP connection timeout (seconds).
+        """
+        self._base_url = str(base_url).rstrip("/")
+        self._api_token = api_token
+        self._timeout = timeout
+        self._connect_timeout = connect_timeout
+        self._seq = 0
+        self._lock = threading.Lock()
+        self._opener = request.OpenerDirector()
+        # Keep-Alive handler for connection reuse
+        self._opener.add_handler(request.HTTPHandler())
+        self._opener.add_handler(request.HTTPSHandler())
+
+    # ── Public API ───────────────────────────────────────────────────────
+
+    # ── Lifecycle ──────────────────────────────────────────────────────
+
+    def health_check(self) -> dict:
+        """GET /health — return status and capabilities dict.
+
+        Returns the parsed JSON response from the remote agent's health
+        endpoint.  Example::
+
+            {"status": "ok", "version": "v2026.6.0", "capabilities": {...}}
+        """
+        return self._get("/health")
+
+    def get_version(self) -> dict:
+        """GET /version — return version info dict.
+
+        Example::
+
+            {"version": "v2026.6.0", "git_describe": "v2026.6.0-3-gabc1234"}
+        """
+        return self._get("/version")
+
+    def close(self) -> None:
+        """Release the HTTP connection pool.
+
+        After calling this, the client should not be reused.  Create a new
+        instance for subsequent requests.
+        """
+        try:
+            self._opener.close()
+        except Exception:
+            pass
+
+    # ── Session management ─────────────────────────────────────────────
+
+    def session_create(
+        self,
+        session_id: str,
+        model: str,
+        provider: str,
+        base_url: str | None,
+        api_key: str | None,
+        *,
+        platform: str = "webui",
+        source: str = "webui",
+        quiet_mode: bool = True,
+        enabled_toolsets: list[str] | None = None,
+        fallback_model: str | None = None,
+        prefill_messages: list[dict] | None = None,
+        reasoning_config: dict | None = None,
+        max_iterations: int | None = None,
+        max_tokens: int | None = None,
+        api_mode: str | None = None,
+        credential_pool: list[dict] | None = None,
+        member_context: dict | None = None,
+        messages: list[dict] | None = None,
+    ) -> dict:
+        """POST /v1/agent/session.create — create or restore an agent session.
+
+        The remote agent creates a runtime session handle.  All durable
+        state lives on the WebUI side; the *messages* list carries full
+        conversation history for multi-turn contexts.
+
+        Returns the ``result`` dict, e.g.:
+        ``{"session_id": "...", "created": true, "message_count": 2}``.
+        """
+        params: dict[str, Any] = {
+            "session_id": session_id,
+            "model": model,
+            "provider": provider,
+            "base_url": base_url,
+            "api_key": api_key,
+            "platform": platform,
+            "source": source,
+            "quiet_mode": quiet_mode,
+        }
+        if enabled_toolsets is not None:
+            params["enabled_toolsets"] = enabled_toolsets
+        if fallback_model is not None:
+            params["fallback_model"] = fallback_model
+        if prefill_messages is not None:
+            params["prefill_messages"] = prefill_messages
+        if reasoning_config is not None:
+            params["reasoning_config"] = reasoning_config
+        if max_iterations is not None:
+            params["max_iterations"] = max_iterations
+        if max_tokens is not None:
+            params["max_tokens"] = max_tokens
+        if api_mode is not None:
+            params["api_mode"] = api_mode
+        if credential_pool is not None:
+            params["credential_pool"] = credential_pool
+        if member_context is not None:
+            params["member_context"] = member_context
+        if messages is not None:
+            params["messages"] = messages
+        return self.get_result("session.create", params)
+
+    def session_close(self, session_id: str) -> dict:
+        """POST /v1/agent/session.close — close a session."""
+        return self.get_result("session.close", {"session_id": session_id})
+
+    def session_commit(self, session_id: str) -> dict:
+        """POST /v1/agent/session.commit — commit session memory."""
+        return self.get_result("session.commit", {"session_id": session_id})
+
+    def session_get_usage(self, session_id: str) -> dict:
+        """POST /v1/agent/session.get_usage — get session token usage."""
+        return self.get_result("session.get_usage", {"session_id": session_id})
+
+    # ── Streaming ──────────────────────────────────────────────────────
+
+    def run_turn_streaming(
+        self,
+        session_id: str,
+        message: str,
+        *,
+        system_message: str | None = None,
+        conversation_history: list[dict] | None = None,
+        task_id: str | None = None,
+        persist_user_message: bool = True,
+        ephemeral: bool = False,
+        member_context: dict | None = None,
+        on_event: Callable[[dict], None],
+        on_done: Callable[[], None],
+    ) -> None:
+        """POST /v1/agent/run_turn — streaming turn with callbacks.
+
+        Sends the request, spawns a daemon reader thread that parses NDJSON
+        event lines from the response body, and calls *on_event* for each.
+        Calls *on_done* when the final JSON-RPC response line arrives (or
+        on error / EOF).
+
+        The caller must supply thread-safe *on_event* and *on_done*.
+        """
+        params: dict[str, Any] = {
+            "session_id": session_id,
+            "message": message,
+            "persist_user_message": persist_user_message,
+            "ephemeral": ephemeral,
+        }
+        if system_message is not None:
+            params["system_message"] = system_message
+        if conversation_history is not None:
+            params["conversation_history"] = conversation_history
+        if task_id is not None:
+            params["task_id"] = task_id
+        if member_context is not None:
+            params["member_context"] = member_context
+
+        self._stream_request("run_turn", params, on_event, on_done)
+
+    # ── Synchronous completion ─────────────────────────────────────────
+
+    def run_turn_sync(
+        self,
+        session_id: str,
+        message: str,
+        *,
+        system_message: str | None = None,
+        conversation_history: list[dict] | None = None,
+        task_id: str | None = None,
+        max_tokens: int = 700,
+        temperature: float = 0.2,
+        timeout: float = 30.0,
+        reasoning_config: dict | None = None,
+        ephemeral: bool = True,
+    ) -> dict:
+        """POST /v1/agent/run_turn/sync — synchronous single-turn completion.
+
+        Returns: ``{"text": "...", "finish_reason": "stop", "usage": {...}}``.
+        """
+        params: dict[str, Any] = {
+            "session_id": session_id,
+            "message": message,
+            "persist_user_message": False,
+            "ephemeral": ephemeral,
+            "max_tokens": max_tokens,
+            "temperature": temperature,
+            "timeout": timeout,
+        }
+        if system_message is not None:
+            params["system_message"] = system_message
+        if conversation_history is not None:
+            params["conversation_history"] = conversation_history
+        if task_id is not None:
+            params["task_id"] = task_id
+        if reasoning_config is not None:
+            params["reasoning_config"] = reasoning_config
+        return self.get_result("run_turn/sync", params, timeout=timeout)
+
+    # ── Control ────────────────────────────────────────────────────────
+
+    def cancel(self, session_id: str, reason: str = "Cancelled by user") -> dict:
+        """POST /v1/agent/cancel — interrupt an active turn.
+
+        Returns: ``{"cancelled": true}``.
+        """
+        return self.get_result("cancel", {
+            "session_id": session_id,
+            "reason": reason,
+        })
+
+    def steer(self, session_id: str, text: str) -> dict:
+        """POST /v1/agent/steer — inject steer text into an active turn.
+
+        Returns: ``{"accepted": true, "applied": false, "note": "..."}``.
+
+        Note: the method name ``steer`` intentionally mirrors ``AIAgent.steer()``
+        so that ``hasattr(agent, 'steer')`` dispatch works for both in-process
+        and remote agents in ``_handle_chat_steer()``.
+        """
+        return self.get_result("steer", {
+            "session_id": session_id,
+            "text": text,
+        })
+
+    # ── Compression ────────────────────────────────────────────────────
+
+    def compress(
+        self,
+        session_id: str,
+        messages: list[dict],
+        current_tokens: int,
+        focus_topic: str,
+        *,
+        model: str,
+        provider: str,
+        base_url: str,
+        api_key: str,
+    ) -> dict:
+        """POST /v1/agent/compress — compress conversation context.
+
+        Returns: ``{"compressed_messages": [...], "original_tokens": ..., "compressed_tokens": ...}``.
+        """
+        return self.get_result("compress", {
+            "session_id": session_id,
+            "messages": messages,
+            "current_tokens": current_tokens,
+            "focus_topic": focus_topic,
+            "model": model,
+            "provider": provider,
+            "base_url": base_url,
+            "api_key": api_key,
+        })
+
+    # ── Model catalog ──────────────────────────────────────────────────
+
+    def get_model_catalog(self, provider_filter: str | None = None) -> dict:
+        """POST /v1/agent/model.catalog — return model listing.
+
+        Args:
+            provider_filter: Optional provider ID to filter results.
+
+        Returns the ``result`` dict with a ``providers`` key.
+        """
+        params: dict[str, Any] = {}
+        if provider_filter:
+            params["provider_filter"] = provider_filter
+        return self.get_result("model.catalog", params)
+
+    # ── Internal: synchronous RPC ───────────────────────────────────────
+
+    def _request(
+        self,
+        method: str,
+        params: dict[str, Any] | None = None,
+        *,
+        timeout: float | None = None,
+    ) -> dict:
+        """Send a JSON-RPC request and return the parsed response dict.
+
+        Raises:
+            RemoteAgentConnectionError: on network failure after retries.
+            RemoteAgentTimeoutError: on timeout.
+            RemoteAgentError: on JSON-RPC error response.
+        """
+        use_timeout = timeout if timeout is not None else self._timeout
+        last_error: Exception | None = None
+
+        for attempt in range(_MAX_RETRIES):
+            try:
+                return self._do_request(method, params, use_timeout)
+            except RemoteAgentTimeoutError:
+                raise  # never retry timeouts
+            except RemoteAgentConnectionError as e:
+                last_error = e
+                if attempt < _MAX_RETRIES - 1:
+                    backoff = 2 ** attempt
+                    logger.debug(
+                        "RemoteAgentClient: retry %d/%d in %ds for %s",
+                        attempt + 1, _MAX_RETRIES, backoff, method,
+                    )
+                    time.sleep(backoff)
+                else:
+                    raise
+            except RemoteAgentError:
+                raise  # application errors are not retried
+
+        # Should not reach here, but defensively re-raise
+        if last_error is not None:
+            raise last_error
+        raise RemoteAgentError(-32603, "Unknown error")
+
+    def _do_request(
+        self,
+        method: str,
+        params: dict[str, Any] | None,
+        timeout: float,
+    ) -> dict:
+        """Single HTTP request attempt (no retry logic)."""
+        url = f"{self._base_url}/v1/agent/{method}"
+        body = json.dumps({
+            "params": params or {},
+        }).encode("utf-8")
+
+        headers: dict[str, str] = {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        }
+        if self._api_token:
+            headers["Authorization"] = f"Bearer {self._api_token}"
+
+        req = request.Request(
+            url,
+            data=body,
+            headers=headers,
+            method="POST",
+        )
+
+        try:
+            with self._opener.open(req, timeout=timeout) as resp:
+                resp_body = resp.read().decode("utf-8", errors="replace")
+        except urllib_error.HTTPError as e:
+            # Try to parse error body for a structured message
+            try:
+                err_body = e.read().decode("utf-8", errors="replace")
+                err_data = json.loads(err_body)
+                err_msg = err_data.get("error", {}).get("message", str(e))
+            except Exception:
+                err_msg = str(e)
+            if e.code in (500, 502, 503, 504):
+                raise RemoteAgentConnectionError(
+                    f"Remote agent server error ({e.code}): {err_msg}"
+                ) from e
+            raise RemoteAgentError(
+                e.code or -32603, err_msg
+            ) from e
+        except urllib_error.URLError as e:
+            raise RemoteAgentConnectionError(
+                f"Cannot reach remote agent at {self._base_url}: {e.reason}"
+            ) from e
+        except (ConnectionError, OSError, TimeoutError) as e:
+            raise RemoteAgentConnectionError(
+                f"Cannot connect to remote agent at {self._base_url}: {e}"
+            ) from e
+
+        try:
+            data = json.loads(resp_body)
+        except json.JSONDecodeError as e:
+            raise RemoteAgentError(
+                -32700,
+                f"Invalid JSON response from remote agent: {resp_body[:200]}"
+            ) from e
+
+        if isinstance(data, dict) and "error" in data:
+            err = data["error"]
+            raise RemoteAgentError(
+                err.get("code", -32603),
+                err.get("message", "Unknown remote error"),
+                err.get("data"),
+            )
+
+        return data
+
+    def _get(self, path: str) -> dict:
+        """GET request to a path on the remote agent."""
+        url = f"{self._base_url}{path}"
+        headers: dict[str, str] = {"Accept": "application/json"}
+        if self._api_token:
+            headers["Authorization"] = f"Bearer {self._api_token}"
+
+        req = request.Request(url, headers=headers, method="GET")
+
+        try:
+            with self._opener.open(req, timeout=self._connect_timeout) as resp:
+                resp_body = resp.read().decode("utf-8", errors="replace")
+        except urllib_error.URLError as e:
+            raise RemoteAgentConnectionError(
+                f"Cannot reach remote agent at {self._base_url}: {e.reason}"
+            ) from e
+        except (ConnectionError, OSError) as e:
+            raise RemoteAgentConnectionError(
+                f"Cannot connect to remote agent: {e}"
+            ) from e
+
+        try:
+            return json.loads(resp_body)
+        except json.JSONDecodeError as e:
+            raise RemoteAgentError(
+                -32700,
+                f"Invalid JSON from {path}: {resp_body[:200]}"
+            ) from e
+
+    def get_result(
+        self,
+        method: str,
+        params: dict[str, Any] | None = None,
+        *,
+        timeout: float | None = None,
+    ) -> dict:
+        """Call method and return just the ``result`` dict.
+
+        Raises ``RemoteAgentError`` on error responses.
+        """
+        resp = self._request(method, params, timeout=timeout)
+        if isinstance(resp, dict) and "result" in resp:
+            result = resp["result"]
+            if isinstance(result, dict):
+                return result
+        # Some endpoints return the data directly (e.g. /health, /version)
+        if isinstance(resp, dict) and "error" not in resp:
+            return resp
+        raise RemoteAgentError(-32603, f"Unexpected response format from {method}")
+
+    # ── Internal: streaming RPC ─────────────────────────────────────────
+
+    def _stream_request(
+        self,
+        method: str,
+        params: dict[str, Any],
+        on_event: Callable[[dict], None],
+        on_done: Callable[[], None],
+    ) -> None:
+        """Send a streaming request and spawn a daemon reader thread.
+
+        The reader parses NDJSON lines from the response body:
+        - Lines with a ``"type"`` key are events → dispatched to *on_event*.
+        - Lines without a ``"type"`` key are the terminal response → *on_done*.
+        - Connection drops, timeouts, or parse errors also trigger *on_done*.
+        """
+
+        def _reader() -> None:
+            try:
+                lines = self._do_stream_request(method, params)
+                for line in lines:
+                    if not line:
+                        continue
+                    try:
+                        msg = json.loads(line)
+                    except json.JSONDecodeError:
+                        logger.debug(
+                            "RemoteAgentClient: unparseable stream line: %.200s", line
+                        )
+                        continue
+
+                    # Event line: has "type" key → dispatch
+                    if "type" in msg:
+                        try:
+                            on_event(msg)
+                        except Exception:
+                            logger.exception(
+                                "RemoteAgentClient: on_event failed for type=%s",
+                                msg.get("type", "?"),
+                            )
+                        continue
+
+                    # Non-event line: terminal response (no "type" key)
+                    try:
+                        on_done()
+                    except Exception:
+                        logger.exception("RemoteAgentClient: on_done failed")
+                    return
+
+                # EOF without terminal response → call on_done anyway
+                try:
+                    on_done()
+                except Exception:
+                    logger.exception("RemoteAgentClient: on_done failed on EOF")
+
+            except RemoteAgentTimeoutError:
+                logger.warning("RemoteAgentClient: streaming timed out for %s", method)
+                try:
+                    on_done()
+                except Exception:
+                    logger.exception("RemoteAgentClient: on_done failed on timeout")
+            except RemoteAgentConnectionError as e:
+                logger.warning("RemoteAgentClient: connection lost during streaming: %s", e)
+                try:
+                    on_done()
+                except Exception:
+                    logger.exception("RemoteAgentClient: on_done failed on connection error")
+            except Exception:
+                logger.exception("RemoteAgentClient: stream reader died")
+                try:
+                    on_done()
+                except Exception:
+                    logger.exception("RemoteAgentClient: on_done failed on exception")
+
+        reader_thread = threading.Thread(
+            target=_reader,
+            name=f"remote-stream-{method}",
+            daemon=True,
+        )
+        reader_thread.start()
+
+    def _do_stream_request(self, method: str, params: dict[str, Any]):
+        """Execute a streaming HTTP POST and yield NDJSON lines.
+
+        Uses a dedicated connection (not the persistent opener) so the
+        streaming response reader can iterate line-by-line without
+        blocking other requests.
+        """
+        url = f"{self._base_url}/v1/agent/{method}"
+        body = json.dumps({
+            "params": params,
+        }).encode("utf-8")
+
+        headers: dict[str, str] = {
+            "Content-Type": "application/json",
+            "Accept": "application/x-ndjson",
+        }
+        if self._api_token:
+            headers["Authorization"] = f"Bearer {self._api_token}"
+
+        req = request.Request(url, data=body, headers=headers, method="POST")
+
+        try:
+            # Use a raw urlopen with a fresh connection for streaming —
+            # the persistent opener's keep-alive pool can interfere with
+            # long-lived streaming responses.
+            resp = request.urlopen(req, timeout=self._timeout)  # nosec B310
+        except urllib_error.HTTPError as e:
+            try:
+                err_body = e.read().decode("utf-8", errors="replace")
+                err_data = json.loads(err_body)
+                err_msg = err_data.get("error", {}).get("message", str(e))
+            except Exception:
+                err_msg = str(e)
+            raise RemoteAgentError(
+                e.code or -32603, f"Streaming request failed: {err_msg}"
+            ) from e
+        except urllib_error.URLError as e:
+            raise RemoteAgentConnectionError(
+                f"Cannot reach remote agent at {self._base_url}: {e.reason}"
+            ) from e
+
+        try:
+            # Read line by line — each line is a JSON object terminated by \n
+            for line_bytes in resp:
+                line = line_bytes.decode("utf-8", errors="replace").rstrip("\n").rstrip("\r")
+                yield line
+        finally:
+            try:
+                resp.close()
+            except Exception:
+                pass
