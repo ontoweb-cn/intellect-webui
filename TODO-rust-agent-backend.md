@@ -128,11 +128,9 @@
 
 ### thinking.progress 事件 i18n
 
-- [ ] **现状**: Rust agent 发出的 `thinking.progress` 消息为硬编码英文
-  ```
-  "thinking (30s total, 15s since last token)"
-  ```
-- [ ] **问题**: 中文用户看到英文心跳提示，体验不一致
+- [x] **现状**: Rust agent 发出的 `thinking.progress` 消息为硬编码英文 ✅ 已修复
+- [x] **方案 A (前端翻译)** ✅ 已实施
+  - 详见 commit `30e1183` (Rust) + `7b2ca0c` (WebUI)
 - [ ] **方案 A (前端翻译)**:
   - `thinking.progress` 事件携带结构化字段 (`elapsed_s`, `silent_s`) 而非英文消息
   - `messages.js` 收到事件后调用 `t('thinking_progress', elapsed_s, silent_s)` 生成本地化文本
@@ -142,8 +140,90 @@
   - Rust 端根据 language 生成对应语言的消息
   - 缺点: Rust 端需维护翻译表，增加复杂度
 - [ ] **推荐方案 A**:
-  - [ ] 修改 `provider.rs`: `ThinkingProgress` 携带 `elapsed_s` + `silent_s` 替代 `message: Option<String>`
-  - [ ] 修改 `agent_rust.rs`: `thinking.progress` 事件发送结构化 JSON `{"elapsed_s": N, "silent_s": N}`
-  - [ ] 修改 `messages.js`: `thinking.progress` handler 调用 `t('thinking_progress', ...)` 
-  - [ ] 在 `i18n.js` 的 10 个语言包中添加 `thinking_progress` 翻译键
-- [ ] 同步更新 `agent_bridge.py` 的 `_to_sse_event()` 映射（如需要）
+  - [x] 修改 `provider.rs`: `ThinkingProgress` 携带 `elapsed_s` + `silent_s` 替代 `message: Option<String>`
+  - [x] 修改 `agent_rust.rs`: `thinking.progress` 事件发送结构化 JSON `{"elapsed_s": N, "silent_s": N}`
+  - [x] 修改 `messages.js`: `thinking.progress` handler 调用 `t('thinking_progress', ...)` 
+  - [x] 在 `i18n.js` 的 10 个语言包中添加 `thinking_progress` 翻译键
+  - [x] 编译验证 + 单元测试通过
+
+## P7 — 打包发布后续问题
+
+> 评估日期: 2026-06-22
+> 来源: Session fcc78cdc0823 延伸分析
+
+### 🔴 阻塞项
+
+- [ ] **WebUI commits 未推送** — 4 个 commit 在本地 (feat/rust-agent-backend)，Gitee SSH 不可达
+  - `7b2ca0c` feat(i18n): localized thinking.progress
+  - `7685edf` docs: add P6 i18n gaps
+  - `8f66b7f` fix(bootstrap): Gitee raw URL
+  - `13e9c0d` feat(frontend): thinking.progress SSE handler
+  - [ ] 方案: 添加 GitHub remote (`git@github.com:ontoweb-cn/intellect-webui.git`) 或排查 Gitee SSH
+
+- [ ] **Release CI 4 个 gated job 缺 secrets**
+  | Job | 需要的 Secret/Var | 用途 |
+  |-----|-------------------|------|
+  | `mirror-gitee` | `GITEE_TOKEN` + `GITEE_REPO` | Gitee Release 二进制镜像 |
+  | `mirror-docker-aliyun` | `ALIYUN_REGISTRY` + credentials | 阿里云容器镜像同步 |
+  | `update-infra` | `INFRA_PAT` + `INFRA_REPO` | K8s ArgoCD 自动部署 |
+  | `notify-webui` | `INFRA_PAT` + `WEBUI_REPO` | WebUI 同版本发布通知 |
+  - [ ] 配置 Gitee token (Settings → 私人令牌, repo 权限)
+  - [ ] 开通阿里云容器 registry (杭州 region)
+  - [ ] 在 GitHub repo Settings → Secrets/Vars 中填入
+
+### 🟡 重要
+
+- [ ] **版本不一致** — Rust workspace `0.6.3` vs Python `0.6.2`
+  - `Cargo.toml`: workspace `version = "0.6.3"`
+  - `pyproject.toml`: `version = "0.6.2"`
+  - `scripts/release.py` 只管理 Python 版本
+  - [ ] 统一版本号或建立同步机制
+  - [ ] `release.py` 增加 `--bump-cargo` 选项同时更新 Cargo.toml
+
+- [ ] **intellect-agent-rust binary 未加入 CI 打包**
+  - CI 只编译 `intellect-core`/`intellect-gateway`/`intellect-tui`
+  - `intellect-agent-rust` JSON-RPC binary 是 WebUI `rust` backend 的核心入口
+  - [ ] `release.yml` 的 `rust-binaries` job 中增加 `-p intellect-agent-rust`
+  - [ ] 确保 binary 放入 `.tar.gz` 打包
+
+- [ ] **二进制平台矩阵窄** — 仅 Linux amd64 + arm64
+  - 缺失: macOS arm64 (Apple Silicon), macOS x86_64, Windows x86_64
+  - macOS 本地编译: `target/debug/intellect-agent-rust` 已可用
+  - [ ] CI 增加 `x86_64-apple-darwin` target (需 macOS runner 或交叉编译)
+  - [ ] CI 增加 `aarch64-apple-darwin` target
+  - [ ] 评估 Windows `x86_64-pc-windows-msvc` target
+
+- [ ] **安装脚本不下载 Rust 二进制**
+  - `install.sh` / `install.ps1` 只从源码 pip install Python 版本
+  - 用户无法通过安装脚本获取 Rust backend
+  - [ ] 增加 `--rust-backend` 选项: 自动检测平台 → 下载对应 binary → 放入 PATH
+  - [ ] `--china-mirror` 时从 Gitee Releases 下载
+  - [ ] 默认从 GitHub/Gitee Releases 获取最新版本
+
+### 🟢 改进
+
+- [ ] **Cargo.lock 未同步** — 依赖版本变更未提交
+  - `git status` 显示 `Cargo.lock` modified
+  - [ ] 提交最新 `Cargo.lock` 确保 CI 编译确定性
+
+- [ ] **无版本化二进制下载 URL**
+  - 当前 GitHub Release 附件需手动页面下载
+  - 缺少固定 URL: `https://releases.example.com/latest/intellect-agent-rust-linux-amd64`
+  - [ ] 利用 GitHub `latest` redirect: `https://github.com/ontoweb-cn/intellect-team/releases/latest/download/intellect-linux-amd64.tar.gz`
+  - [ ] 文档化下载链接
+
+- [ ] **无自动更新机制**
+  - 用户切换 `INTELLECT_WEBUI_AGENT_BACKEND=rust` 需手动下载 binary
+  - [ ] `RustAgentBridge.start()` 启动前自动检测 binary 版本
+  - [ ] 可选: 自动下载最新 binary 到 `~/.intellect/bin/`
+
+- [ ] **intellect-team 有 10+ 个未提交的预修改文件**
+  - `intellect-core/src/commands.rs`, `compressor.rs`, `copilot.rs`, `sanitize.rs`, `lib.rs` 等
+  - `intellect-gateway/src/http_limits.rs`, `teams.rs`, `sms.rs`, `msgraph_webhook.rs`
+  - [ ] Review 后提交或 revert
+
+### 优先级建议
+
+1. **立即**: P7 阻塞项 — WebUI push + CI secrets 配置
+2. **本周**: P7 重要项 — 版本同步 + binary 打包 + 安装脚本
+3. **下个迭代**: P7 改进项 — 平台扩展 + 自动更新
