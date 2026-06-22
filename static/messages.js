@@ -1579,9 +1579,24 @@ function attachLiveStream(activeSid, streamId, uploaded=[], options={}){
     source.addEventListener('thinking.progress',e=>{
       if(_terminalStateReached||_streamFinalized) return;
       const d=JSON.parse(e.data);
-      if(d.message&&window._showThinking!==false){
-        if(typeof updateThinking==='function') updateThinking(d.message);
-        else appendThinking(d.message);
+      if(window._showThinking===false) return;
+      // Construct a localized progress message from structured fields.
+      // Falls back gracefully if t() is unavailable or key is missing.
+      const elapsed=Math.round(d.elapsed_s||0);
+      const silent=Math.round(d.silent_s||0);
+      let msg='';
+      if(silent>0){
+        msg=(typeof t==='function'
+          ?t('thinking_progress_silent',elapsed,silent)
+          :'')||`thinking (${elapsed}s total, ${silent}s since last token)`;
+      }else if(elapsed>0){
+        msg=(typeof t==='function'
+          ?t('thinking_progress',elapsed)
+          :'')||`thinking (${elapsed}s total)`;
+      }
+      if(msg){
+        if(typeof updateThinking==='function') updateThinking(msg);
+        else appendThinking(msg);
       }
     });
 
