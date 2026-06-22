@@ -1952,8 +1952,27 @@ def _repair_stale_pending(session) -> bool:
 
 def _enforce_request_session_access(session, sid) -> None:
     try:
-        from api.session_visibility import enforce_session_access
+        from api.session_visibility import (
+            enforce_session_access,
+            ensure_session_owner,
+            resolve_effective_session_scope,
+        )
 
+        # Migration: sessions created before agent discovery have no
+        # member_id.  If the current request has a member context, stamp
+        # the session so member-isolation checks don't reject it.
+        if not getattr(session, "member_id", None):
+            scope = resolve_effective_session_scope()
+            if scope is not None and getattr(scope, "actor_member_id", None):
+                ensure_session_owner(session)
+                # Persist the stamp so follow-up loads don't re-handle
+                try:
+                    session.save(touch_updated_at=False)
+                except Exception:
+                    logger.debug(
+                        "Failed to persist member_id stamp on session %s", sid,
+                        exc_info=True,
+                    )
         enforce_session_access(session, sid)
     except ImportError:
         pass

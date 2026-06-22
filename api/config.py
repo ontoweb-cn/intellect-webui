@@ -174,19 +174,33 @@ def _env_mb_bytes(name: str, default_mb: int) -> int:
 
 
 # ── Intellect agent directory discovery ─────────────────────────────────────────
-def _discover_agent_dir() -> Path:
+_AGENT_DIR_NAMES = ("intellect-agent", "intellect-team")
+
+
+def _candidate_agent_dirs(parent: Path) -> list[Path]:
+    """Return all known agent directory names inside *parent*.
+
+    Currently yields ``intellect-agent`` and ``intellect-team`` so the
+    discovery logic works regardless of which name the repo was cloned with.
+    """
+    return [parent / name for name in _AGENT_DIR_NAMES]
+
+
+def _discover_agent_dir() -> Path | None:
     """
     Locate the intellect-agent checkout using a multi-strategy search.
 
     Priority:
-      1. INTELLECT_WEBUI_AGENT_DIR env var  -- explicit override always wins
-      2. INTELLECT_HOME / intellect-agent      -- e.g. ~/.intellect/intellect-agent
-      3. Sibling of this repo            -- ../intellect-agent
-      4. Parent of this repo             -- ../../intellect-agent (nested layout)
-      5. Common install paths            -- ~/.intellect/intellect-agent (again as fallback)
-      6. HOME / intellect-agent             -- ~/intellect-agent (simple flat layout)
+      1. ``INTELLECT_WEBUI_AGENT_DIR`` env var  -- explicit override always wins
+      2. ``INTELLECT_HOME / {intellect-agent,intellect-team}``
+      3. Sibling of this repo             -- ``../{intellect-agent,intellect-team}``
+      4. Parent is the agent repo itself (detected via ``run_agent.py``)
+      5. ``~/.intellect / {intellect-agent,intellect-team}``
+      6. ``~/ {intellect-agent,intellect-team}``
+      7. XDG data home                    -- ``~/.local/share/{intellect-agent,intellect-team}``
+      8. System-wide install paths        -- ``/opt/{...}``, ``/usr/local/{...}``
     """
-    candidates = []
+    candidates: list[Path] = []
 
     # 1. Explicit env var
     if os.getenv("INTELLECT_WEBUI_AGENT_DIR"):
@@ -194,30 +208,31 @@ def _discover_agent_dir() -> Path:
             Path(os.getenv("INTELLECT_WEBUI_AGENT_DIR")).expanduser().resolve()
         )
 
-    # 2. INTELLECT_HOME / intellect-agent
+    # 2. INTELLECT_HOME / {intellect-agent, intellect-team}
     intellect_home = os.getenv("INTELLECT_HOME", str(HOME / ".intellect"))
-    candidates.append(Path(intellect_home).expanduser() / "intellect-agent")
+    base = Path(intellect_home).expanduser()
+    candidates.extend(_candidate_agent_dirs(base))
 
-    # 3. Sibling: <repo-root>/../intellect-agent
-    candidates.append(REPO_ROOT.parent / "intellect-agent")
+    # 3. Sibling: <repo-root>/../{intellect-agent, intellect-team}
+    candidates.extend(_candidate_agent_dirs(REPO_ROOT.parent))
 
-    # 4. Parent is the agent repo itself (repo cloned inside intellect-agent/)
+    # 4. Parent is the agent repo itself (repo cloned inside intellect-agent/ or intellect-team/)
     if (REPO_ROOT.parent / "run_agent.py").exists():
         candidates.append(REPO_ROOT.parent)
 
-    # 5. ~/.intellect/intellect-agent (explicit common path)
-    candidates.append(HOME / ".intellect" / "intellect-agent")
+    # 5. ~/.intellect/{intellect-agent, intellect-team}
+    candidates.extend(_candidate_agent_dirs(HOME / ".intellect"))
 
-    # 6. ~/intellect-agent
-    candidates.append(HOME / "intellect-agent")
+    # 6. ~/{intellect-agent, intellect-team}
+    candidates.extend(_candidate_agent_dirs(HOME))
 
-    # 7. XDG_DATA_HOME / intellect-agent  (e.g. ~/.local/share/intellect-agent)
+    # 7. XDG_DATA_HOME/{intellect-agent, intellect-team}
     xdg_data = Path(os.getenv("XDG_DATA_HOME", str(HOME / ".local" / "share")))
-    candidates.append(xdg_data.expanduser() / "intellect-agent")
+    candidates.extend(_candidate_agent_dirs(xdg_data.expanduser()))
 
-    # 8. System-wide install paths (e.g. /opt/intellect-agent, /usr/local/intellect-agent)
+    # 8. System-wide install paths
     for sys_prefix in ("/opt", "/usr/local", "/usr/local/share"):
-        candidates.append(Path(sys_prefix) / "intellect-agent")
+        candidates.extend(_candidate_agent_dirs(Path(sys_prefix)))
 
     for path in candidates:
         if path.exists() and (path / "run_agent.py").exists():

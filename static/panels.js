@@ -5899,16 +5899,16 @@ function _toggleTabVisibilityChip(panel){
 }
 
 function switchSettingsSection(name){
-  const section=(name==='appearance'||name==='preferences'||name==='providers'||name==='oauth-providers'||name==='plugins'||name==='system')?name:'conversation';
+  const section=(name==='appearance'||name==='preferences'||name==='providers'||name==='oauth-providers'||name==='plugins'||name==='rag'||name==='system')?name:'conversation';
   _settingsSection=section;
   _currentSettingsSection=section;
-  const map={conversation:'Conversation',appearance:'Appearance',preferences:'Preferences',providers:'Providers','oauth-providers':'OauthProviders',plugins:'Plugins',system:'System'};
+  const map={conversation:'Conversation',appearance:'Appearance',preferences:'Preferences',providers:'Providers','oauth-providers':'OauthProviders',plugins:'Plugins',rag:'Rag',system:'System'};
   // Sidebar menu items
   document.querySelectorAll('#settingsMenu .side-menu-item').forEach(it=>{
     it.classList.toggle('active', it.dataset.settingsSection===section);
   });
   // Panes in main
-  ['conversation','appearance','preferences','providers','oauth-providers','plugins','system'].forEach(key=>{
+  ['conversation','appearance','preferences','providers','oauth-providers','plugins','rag','system'].forEach(key=>{
     const pane=$('settingsPane'+map[key]);
     if(pane) pane.classList.toggle('active', key===section);
   });
@@ -5919,6 +5919,7 @@ function switchSettingsSection(name){
   if(section==='providers') loadProvidersPanel();
   if(section==='oauth-providers') loadOAuthProvidersPanel();
   if(section==='plugins') loadPluginsPanel();
+  if(section==='rag') loadRagPanel();
 }
 
 function _syncIntellectPanelSessionActions(){

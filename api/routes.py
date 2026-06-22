@@ -5335,6 +5335,7 @@ def _handle_health(handler, parsed):
         "sessions": len(SESSIONS),
         "active_streams": int(stream_check.get("active_streams") or 0),
         "active_runs": int(run_check.get("active_runs") or 0),
+        "agent_backend": os.environ.get("INTELLECT_WEBUI_AGENT_BACKEND", "python"),
         "runs": run_check.get("runs", []),
         "last_run_finished_at": run_check.get("last_run_finished_at"),
         "uptime_seconds": round(time.time() - SERVER_START_TIME, 1),
@@ -7013,6 +7014,18 @@ def handle_get(handler, parsed) -> bool:
         provider_name = parsed.path[len("/api/memory/providers/"):]
         if provider_name and "/" not in provider_name:
             return _handle_memory_provider_get(handler, provider_name)
+
+    # ── RAG Provider API (GET) ──
+    if parsed.path == "/api/rag/providers":
+        return _handle_rag_providers_list(handler)
+
+    if parsed.path.startswith("/api/rag/providers/"):
+        provider_name = parsed.path[len("/api/rag/providers/"):]
+        if provider_name and "/" not in provider_name:
+            return _handle_rag_provider_get(handler, provider_name)
+
+    if parsed.path == "/api/rag/agent-config":
+        return _handle_rag_agent_config_get(handler)
 
     return False  # 404
 
@@ -8933,6 +8946,18 @@ def handle_post(handler, parsed) -> bool:
         provider_name = parsed.path[len("/api/memory/providers/"):]
         if provider_name and "/" not in provider_name:
             return _handle_memory_provider_save(handler, body, provider_name)
+
+    # ── RAG Provider API (POST) ──
+    if parsed.path == "/api/rag/providers":
+        return _handle_rag_provider_set_active(handler, body)
+
+    if parsed.path.startswith("/api/rag/providers/"):
+        provider_name = parsed.path[len("/api/rag/providers/"):]
+        if provider_name and "/" not in provider_name:
+            return _handle_rag_provider_save(handler, body, provider_name)
+
+    if parsed.path == "/api/rag/agent-config":
+        return _handle_rag_agent_config_save(handler, body)
 
     return False  # 404
 
@@ -11359,6 +11384,284 @@ def _handle_memory_provider_save(handler, body, provider_name):
         return j(handler, {"error": f"Failed to update config: {e}"}, status=500)
 
     return j(handler, {"ok": True, "provider": provider_name})
+
+
+# ── RAG Provider API helpers ────────────────────────────────────────────────
+
+
+def _handle_rag_providers_list(handler):
+    """List available RAG providers and current active provider."""
+    try:
+        from plugins.rag import discover_rag_providers
+        from intellect_cli.config import load_config
+    except ImportError:
+        return j(handler, {
+            "providers": [],
+            "active_provider": None,
+            "rag_enabled": False,
+            "error": "intellect-agent not found",
+        })
+
+    try:
+        config = load_config()
+    except Exception:
+        config = {}
+
+    rag_config = config.get("rag", {}) if config else {}
+    active_provider = rag_config.get("provider", "") or None
+    rag_enabled = bool(rag_config.get("enabled", False))
+
+    try:
+        discovered = discover_rag_providers()
+    except Exception:
+        discovered = []
+
+    providers = []
+    for name, desc, available in discovered:
+        providers.append({
+            "name": name,
+            "description": desc,
+            "is_available": available,
+            "is_active": bool(active_provider and name == active_provider and rag_enabled),
+        })
+
+    return j(handler, {
+        "providers": providers,
+        "active_provider": active_provider,
+        "rag_enabled": rag_enabled,
+    })
+
+
+def _handle_rag_provider_get(handler, provider_name):
+    """Get a specific RAG provider's config schema and current values."""
+    try:
+        from plugins.rag import load_rag_provider
+        from api.profiles import get_active_intellect_home
+    except ImportError:
+        return j(handler, {"error": "intellect-agent not found"}, status=503)
+
+    provider = load_rag_provider(provider_name)
+    if not provider:
+        return j(handler, {"error": f"Provider '{provider_name}' not found"}, status=404)
+
+    # Get config schema from the provider instance
+    try:
+        schema = provider.get_config_schema() if hasattr(provider, 'get_config_schema') else []
+    except Exception as e:
+        logger.exception("Failed to get config schema for %s", provider_name)
+        return j(handler, {"error": str(e)}, status=500)
+
+    try:
+        from api.profiles import get_active_intellect_home
+        intellect_home = str(get_active_intellect_home())
+    except Exception:
+        from pathlib import Path
+        intellect_home = str(Path.home() / ".intellect")
+
+    # Read current config values from provider's config file
+    values = {}
+    env_values = {}
+    try:
+        if provider_name == "lightrag":
+            from plugins.rag.lightrag.config import load_config as lr_load_config
+            import os
+            lr_config = lr_load_config(intellect_home)
+            for field in schema:
+                key = field.get("key", "")
+                if not key:
+                    continue
+                secret = field.get("secret", False)
+                if secret:
+                    env_var = "LIGHTRAG_API_KEY" if key == "server.api_key" else key.replace(".", "_").upper()
+                    env_val = os.environ.get(env_var) or os.environ.get("LIGHTRAG_SERVER_API_KEY") if key == "server.api_key" else os.environ.get(env_var)
+                    env_values[key] = "(set)" if env_val else None
+                else:
+                    # Walk nested keys: "server.base_url" → lr_config["server"]["base_url"]
+                    parts = key.split(".")
+                    cur = lr_config
+                    for p in parts:
+                        if isinstance(cur, dict) and p in cur:
+                            cur = cur[p]
+                        else:
+                            cur = field.get("default")
+                            break
+                    values[key] = cur
+    except Exception as e:
+        logger.warning("Failed to read LightRAG config values: %s", e)
+        for field in schema:
+            key = field.get("key", "")
+            if key and "default" in field:
+                values[key] = field["default"]
+
+    return j(handler, {
+        "name": provider_name,
+        "schema": schema,
+        "values": values,
+        "env_values": env_values,
+    })
+
+
+def _handle_rag_provider_set_active(handler, body):
+    """Enable or disable a RAG provider in config.yaml."""
+    if not body:
+        return j(handler, {"error": "request body is required"}, status=400)
+
+    provider = (body.get("provider") or "").strip()
+    enabled = bool(body.get("enabled", True))
+
+    if not provider:
+        return j(handler, {"error": "provider is required"}, status=400)
+
+    try:
+        config_path = _get_config_path()
+        with _cfg_lock:
+            config_data = _load_yaml_config_file(config_path)
+            if "rag" not in config_data or not isinstance(config_data.get("rag"), dict):
+                config_data["rag"] = {}
+            config_data["rag"]["enabled"] = enabled
+            config_data["rag"]["provider"] = provider if enabled else ""
+            _save_yaml_config_file(config_path, config_data)
+        reload_config()
+        return j(handler, {
+            "ok": True,
+            "rag_enabled": enabled,
+            "active_provider": provider if enabled else None,
+        })
+    except Exception as e:
+        logger.exception("Failed to set RAG provider active state")
+        return j(handler, {"error": str(e)}, status=500)
+
+
+def _handle_rag_provider_save(handler, body, provider_name):
+    """Save RAG provider configuration (non-secret fields) and secrets."""
+    try:
+        from plugins.rag import load_rag_provider
+        from api.profiles import get_active_intellect_home
+    except ImportError:
+        return j(handler, {"error": "intellect-agent not found"}, status=503)
+
+    if not body:
+        return j(handler, {"error": "request body is required"}, status=400)
+
+    provider = load_rag_provider(provider_name)
+    if not provider:
+        return j(handler, {"error": f"Provider '{provider_name}' not found"}, status=404)
+
+    fields = body.get("fields", {}) or {}
+    secrets = body.get("secrets", {}) or {}
+
+    try:
+        from api.profiles import get_active_intellect_home
+        intellect_home = str(get_active_intellect_home())
+    except Exception:
+        from pathlib import Path
+        intellect_home = str(Path.home() / ".intellect")
+
+    # Save non-secret config via provider's own save mechanism
+    try:
+        if provider_name == "lightrag" and fields:
+            from plugins.rag.lightrag.config import load_config as lr_load_config, save_config as lr_save_config
+            current = lr_load_config(intellect_home)
+            _deep_merge_dict(current, fields)
+            lr_save_config(current, intellect_home)
+    except Exception as e:
+        logger.exception("Failed to save LightRAG plugin config")
+        return j(handler, {"error": f"Failed to save config: {e}"}, status=500)
+
+    # Write secrets to environment
+    try:
+        from intellect_cli.config import save_env_value
+        for env_var, value in secrets.items():
+            if value:
+                save_env_value(env_var, str(value))
+    except Exception as e:
+        logger.exception("Failed to save env values for RAG provider")
+        return j(handler, {"error": f"Failed to save secrets: {e}"}, status=500)
+
+    return j(handler, {"ok": True, "provider": provider_name})
+
+
+def _handle_rag_agent_config_get(handler):
+    """Get agent-level RAG config from config.yaml (rag.* and auxiliary.lightrag.*)."""
+    try:
+        from intellect_cli.config import load_config
+    except ImportError:
+        return j(handler, {"error": "intellect-agent not found"}, status=503)
+
+    try:
+        config = load_config()
+    except Exception:
+        config = {}
+
+    if config is None:
+        config = {}
+
+    rag = config.get("rag", {}) or {}
+    aux = config.get("auxiliary", {}) or {}
+    aux_lightrag = aux.get("lightrag", {}) or {}
+
+    return j(handler, {
+        "rag": {
+            "enabled": rag.get("enabled", True),
+            "provider": rag.get("provider", ""),
+            "prefetch_policy": rag.get("prefetch_policy", "hybrid"),
+            "prefetch_min_chars": rag.get("prefetch_min_chars", 40),
+            "prefetch_keywords": rag.get("prefetch_keywords", []),
+            "prefetch_mode": rag.get("prefetch_mode", "hybrid"),
+            "max_prefetch_tokens": rag.get("max_prefetch_tokens", 2000),
+        },
+        "auxiliary_lightrag": {
+            "provider": aux_lightrag.get("provider", "auto"),
+            "model": aux_lightrag.get("model", ""),
+            "base_url": aux_lightrag.get("base_url", ""),
+            "api_key": aux_lightrag.get("api_key", ""),
+            "timeout": aux_lightrag.get("timeout", 60),
+            "extra_body": aux_lightrag.get("extra_body", {}),
+        },
+    })
+
+
+def _handle_rag_agent_config_save(handler, body):
+    """Save agent-level RAG config to config.yaml (rag.* and auxiliary.lightrag.*)."""
+    if not body:
+        return j(handler, {"error": "request body is required"}, status=400)
+
+    try:
+        config_path = _get_config_path()
+        with _cfg_lock:
+            config_data = _load_yaml_config_file(config_path)
+
+            # Merge rag section (skip provider — managed by enable/disable endpoint)
+            if "rag" in body and isinstance(body["rag"], dict):
+                if "rag" not in config_data or not isinstance(config_data.get("rag"), dict):
+                    config_data["rag"] = {}
+                rag_update = {k: v for k, v in body["rag"].items()
+                              if k != "provider" and k != "enabled"}
+                config_data["rag"].update(rag_update)
+
+            # Merge auxiliary.lightrag section
+            if "auxiliary_lightrag" in body and isinstance(body["auxiliary_lightrag"], dict):
+                if "auxiliary" not in config_data or not isinstance(config_data.get("auxiliary"), dict):
+                    config_data["auxiliary"] = {}
+                if "lightrag" not in config_data["auxiliary"] or not isinstance(config_data["auxiliary"].get("lightrag"), dict):
+                    config_data["auxiliary"]["lightrag"] = {}
+                config_data["auxiliary"]["lightrag"].update(body["auxiliary_lightrag"])
+
+            _save_yaml_config_file(config_path, config_data)
+        reload_config()
+        return j(handler, {"ok": True})
+    except Exception as e:
+        logger.exception("Failed to save RAG agent config")
+        return j(handler, {"error": str(e)}, status=500)
+
+
+def _deep_merge_dict(base: dict, overlay: dict) -> None:
+    """Recursively merge overlay into base in place."""
+    for key, val in overlay.items():
+        if key in base and isinstance(base[key], dict) and isinstance(val, dict):
+            _deep_merge_dict(base[key], val)
+        else:
+            base[key] = val
 
 
 # ── POST route helpers ────────────────────────────────────────────────────────

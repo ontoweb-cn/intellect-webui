@@ -1237,12 +1237,17 @@ def bind_request_member_context(handler, parsed) -> None:
         try:
             from agent.session_visibility import SessionListScope, resolve_session_list_scope
 
-            _tls.session_scope = resolve_session_list_scope(
-                config=config,
-                store=store,
-                actor_member_id=mid,
-                active_team_id=tid,
-            )
+            if mid:
+                _tls.session_scope = resolve_session_list_scope(
+                    config=config,
+                    store=store,
+                    actor_member_id=mid,
+                    active_team_id=tid,
+                )
+            else:
+                # Password-only auth: no member context.
+                # Use unrestricted so non-OAuth deployments work.
+                _tls.session_scope = SessionListScope(unrestricted=True)
         except ImportError:
             pass
     finally:

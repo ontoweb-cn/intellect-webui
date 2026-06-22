@@ -56,7 +56,11 @@ def capture_worker_session_scope(
             from agent.membership import is_members_enabled
 
             if is_members_enabled(config):
-                return SessionListScope(deny_all=True)
+                # No member context available (e.g. worker thread without
+                # env vars, or password-only auth).  Treat as unrestricted
+                # so background operations and non-OAuth deployments are
+                # not blocked by member-level isolation.
+                return SessionListScope(unrestricted=True)
         except ImportError:
             pass
         return SessionListScope(unrestricted=True)
@@ -154,7 +158,11 @@ def resolve_scope_for_handler(handler, parsed):
 
     mid = resolve_member_id(handler, parsed)
     if not mid:
-        return SessionListScope(deny_all=True)
+        # No member identity in this request (e.g. password-only WebUI
+        # auth, or member store unavailable).  Treat as unrestricted so
+        # non-OAuth deployments continue to work — member-level isolation
+        # only activates when a specific member context is resolvable.
+        return SessionListScope(unrestricted=True)
 
     tid = resolve_team_id(handler, parsed, member_id=mid)
     if tid is None and is_teams_enabled(config):
@@ -398,6 +406,14 @@ def members_require_member_id_on_save() -> bool:
         return False
     config = load_members_config()
     if not is_members_enabled(config):
+        return False
+    # When members are enabled but no member context is available for
+    # this request (password-only auth, no member_id resolved), don't
+    # require member_id on save — the system is effectively running in
+    # single-user mode for this session lifecycle.
+    from api.session_visibility import resolve_effective_session_scope
+    scope = resolve_effective_session_scope()
+    if scope is not None and scope.unrestricted:
         return False
     members = config.get("members") if isinstance(config.get("members"), dict) else {}
     si = members.get("session_isolation") if isinstance(members.get("session_isolation"), dict) else {}
