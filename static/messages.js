@@ -1576,6 +1576,15 @@ function attachLiveStream(activeSid, streamId, uploaded=[], options={}){
       _scheduleRender();
     });
 
+    source.addEventListener('thinking.progress',e=>{
+      if(_terminalStateReached||_streamFinalized) return;
+      const d=JSON.parse(e.data);
+      if(d.message&&window._showThinking!==false){
+        if(typeof updateThinking==='function') updateThinking(d.message);
+        else appendThinking(d.message);
+      }
+    });
+
     source.addEventListener('tool',e=>{
       const d=JSON.parse(e.data);
       if(d.name==='clarify') return;
