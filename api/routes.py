@@ -13443,7 +13443,7 @@ def _handle_file_reveal(handler, body):
         if system == "Darwin":
             subprocess.Popen(["open", "-R", str(target)])
         elif system == "Windows":
-            subprocess.Popen(["explorer.exe", "/select," + str(target)])
+            subprocess.Popen(["explorer.exe", "/select," + str(target)])  # nosec: list args w/o shell; target pre-validated by safe_resolve (no injection vector)
         else:
             # Linux / other — open parent directory
             subprocess.Popen(["xdg-open", str(target.parent)])

@@ -9,6 +9,15 @@ import tempfile
 from pathlib import Path
 
 from api.config import MAX_UPLOAD_BYTES, STATE_DIR
+
+# Suffixes the STT endpoint will accept for temporary files.
+# Restricting this prevents accidental or malicious use of non-audio
+# suffixes that could confuse the transcription tool or leak info.
+_STT_ALLOWED_SUFFIXES: frozenset[str] = frozenset({
+    '.webm', '.mp3', '.wav', '.ogg', '.flac', '.m4a', '.opus',
+    '.aac', '.wma', '.mp4', '.avi', '.mov', '.mkv', '.weba',
+    '.oga', '.spx', '.amr', '.3gp', '.caf', '.aiff', '.aif',
+})
 from api.helpers import j, bad
 from api.models import get_session
 from api.workspace import safe_resolve_ws
@@ -295,6 +304,8 @@ def handle_transcribe(handler):
             return j(handler, {'error': 'No filename in upload'}, status=400)
         safe_name = _sanitize_upload_name(filename)
         suffix = Path(safe_name).suffix or '.webm'
+        if suffix not in _STT_ALLOWED_SUFFIXES:
+            return j(handler, {'error': f'Audio format {suffix} is not supported'}, status=400)
         with tempfile.NamedTemporaryFile(prefix='webui-stt-', suffix=suffix, delete=False) as tmp:
             temp_path = tmp.name
             tmp.write(file_bytes)

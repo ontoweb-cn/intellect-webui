@@ -227,8 +227,8 @@ def _persist_model_token_to_db(provider_id: str, token_data: dict[str, Any]) -> 
             )
         finally:
             store.close()
-    except Exception:
-        logger.debug("Failed to persist %s token to oauth_tokens", provider_id, exc_info=True)
+    except Exception as _exc:
+        logger.debug("Failed to persist %s token to oauth_tokens: %s", provider_id, _exc)
 
 
 def _persist_codex_credentials(intellect_home: Path, token_data: dict[str, Any]) -> Path:

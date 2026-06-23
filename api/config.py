@@ -3216,8 +3216,10 @@ def _read_custom_endpoint_models(
                     continue
                 if addr_obj.is_private or addr_obj.is_loopback or addr_obj.is_link_local:
                     host_l = (parsed.hostname or "").lower()
+                    host_labels = set(host_l.split(".")) if host_l else set()
                     is_known = (
-                        any(k in host_l for k in ("ollama", "localhost", "127.0.0.1", "lmstudio", "lm-studio"))
+                        bool(host_labels & {"ollama", "lmstudio", "lm-studio"})
+                        or host_l in ("localhost", "127.0.0.1")
                         or host_l in {urlparse(b if "://" in b else f"http://{b}").hostname for b in trusted_base_urls if b}
                     )
                     if not is_known:
@@ -3713,9 +3715,10 @@ def get_available_models() -> dict:
 
                     addr = ipaddress.ip_address(parsed.hostname)
                     if addr.is_private or addr.is_loopback or addr.is_link_local:
-                        if "ollama" in host or "127.0.0.1" in host or "localhost" in host:
+                        hostname_labels = set((parsed.hostname or "").lower().split("."))
+                        if "ollama" in hostname_labels or parsed.hostname in ("127.0.0.1", "localhost"):
                             provider = "ollama"
-                        elif "lmstudio" in host or "lm-studio" in host:
+                        elif hostname_labels & {"lmstudio", "lm-studio"}:
                             provider = "lmstudio"
                         else:
                             # Unknown loopback/private endpoint: route through

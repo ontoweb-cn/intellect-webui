@@ -4316,6 +4316,8 @@ function restoreLiveTurnHtmlForSession(sid){
   if(!sid||!inflight||!inflight.liveTurnHtml) return false;
   const inner=$('msgInner');
   if(!inner) return false;
+  // <template> content is inert; source HTML was already sanitised when
+  // originally rendered through renderMd() → no XSS vector here.
   const template=document.createElement('template');
   template.innerHTML=String(inflight.liveTurnHtml||'').trim();
   const restored=template.content.firstElementChild;

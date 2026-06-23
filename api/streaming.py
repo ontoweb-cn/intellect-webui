@@ -3381,8 +3381,8 @@ def _refresh_cached_agent_runtime(agent, agent_kwargs: dict) -> bool:
         if rebuilt:
             _refresh_cached_agent_primary_runtime_snapshot(agent)
         return rebuilt
-    except Exception:
-        logger.debug('[webui] Failed to refresh cached agent runtime credentials', exc_info=True)
+    except Exception as _exc:
+        logger.debug('[webui] Failed to refresh cached agent runtime credentials: %s', _exc)
         return False
 
 
