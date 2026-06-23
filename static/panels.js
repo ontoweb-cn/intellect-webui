@@ -255,7 +255,7 @@ async function switchPanel(name, opts = {}) {
   // showing-<name> class on <main>; no class means chat (the default).
   const mainEl = document.querySelector('main.main');
   if (mainEl) {
-    ['settings','skills','memory','tasks','kanban','todos','workspaces','profiles','members','teams','projects','wiki','insights','logs'].forEach(p => {
+    ['settings','skills','memory','tasks','kanban','todos','workspaces','profiles','members','teams','projects','wiki','insights','logs','plugins'].forEach(p => {
       mainEl.classList.toggle('showing-' + p, nextPanel === p);
     });
   }
@@ -292,6 +292,7 @@ async function switchPanel(name, opts = {}) {
   if (nextPanel === 'logs') await loadLogs();
   _syncLogsAutoRefresh();
   if (typeof _syncSystemHealthMonitorVisibility === 'function') _syncSystemHealthMonitorVisibility();
+  if (nextPanel === 'plugins' && typeof loadPluginsManage === 'function') await loadPluginsManage();
   if (nextPanel === 'settings') {
     switchSettingsSection(_currentSettingsSection);
     loadSettingsPanel();
@@ -5918,7 +5919,6 @@ function switchSettingsSection(name){
   // Lazy-load integration panels when their tabs are opened
   if(section==='providers') loadProvidersPanel();
   if(section==='oauth-providers') loadOAuthProvidersPanel();
-  if(section==='plugins') loadPluginsPanel();
 }
 
 function _syncIntellectPanelSessionActions(){
@@ -6516,7 +6516,6 @@ async function loadSettingsPanel(){
     }
     _syncIntellectPanelSessionActions();
     loadProvidersPanel(); // load provider cards in background
-    loadPluginsPanel(); // load plugin/hook visibility in background
     switchSettingsSection(_settingsSection);
   }catch(e){
     showToast(t('settings_load_failed')+e.message);

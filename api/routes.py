@@ -5946,6 +5946,11 @@ def handle_get(handler, parsed) -> bool:
     # ── Plugins/hooks visibility (read-only, no callback/source internals) ──
     if parsed.path == "/api/plugins":
         return _handle_plugins(handler, parsed)
+    # ── Plugin manager (read/write, full lifecycle) — spec/webui-plugin-manager.md ──
+    if parsed.path.startswith("/api/plugins/manage/"):
+        from api import plugins_manage
+        if plugins_manage.handle_get(handler, parsed):
+            return True
     if parsed.path == "/api/provider/quota":
         query = parse_qs(parsed.query)
         provider_id = (query.get("provider", [""])[0] or None)
@@ -7099,6 +7104,14 @@ def handle_post(handler, parsed) -> bool:
         from api import storage_api
 
         if storage_api.handle_post(handler, parsed, body):
+            if diag:
+                diag.finish()
+            return True
+
+    # ── Plugin manager (read/write, full lifecycle) — spec/webui-plugin-manager.md ──
+    if parsed.path.startswith("/api/plugins/manage/"):
+        from api import plugins_manage
+        if plugins_manage.handle_post(handler, parsed):
             if diag:
                 diag.finish()
             return True
