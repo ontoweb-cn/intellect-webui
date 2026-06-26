@@ -921,10 +921,31 @@
     const form = $('pluginConfigForm');
     if (!form) return;
     const config = _collectFormValues(form);
+    // T094: save with reload=false.  The previous default (reload=true)
+    // triggered PluginManager.discover_and_load(force=True) which rescans
+    // and re-imports ALL plugins — easily exceeding server.py's 30s
+    // socket timeout (verified: KG save at 2026-06-22T13:45:43Z returned
+    // 500 after 30153ms, traceback "cannot read from timed out object").
+    // Although _write_config_yaml runs before the reload and would have
+    // persisted the entries, the 500 response made the frontend show an
+    // error toast and skip refetching, leaving stale defaults visible.
+    // Worse, on some paths the request body read itself times out, so
+    // the handler never reaches set_plugin_config and entries stays {}.
+    //
+    // Plugins that need config to take effect at runtime:
+    //   - knowledge-graph: already reads load_config() live per call
+    //     (see tools.py:556, hooks.py:130, 316) → no reload needed.
+    //   - discord / google_chat: read os.getenv() at adapter init;
+    //     they require an agent restart regardless of reload.
+    //   - graphiti / mem0 (MemoryProvider): don't read entries at all;
+    //     reload has no effect on their config.
+    // So forcing reload on save helps no plugin and breaks all of them.
+    // Users who want to force a hot reload can click the existing
+    // "Reload" button (window.reloadPlugin).
     try {
       await _api(`/api/plugins/manage/${encodeURIComponent(key)}/config`, {
         method: 'POST',
-        body: JSON.stringify({ config, reload: true }),
+        body: JSON.stringify({ config, reload: false }),
       });
       _toast(_tt('plugins_config_saved', 'Plugin configuration saved'), 'success');
     } catch (e) {

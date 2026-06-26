@@ -8877,31 +8877,66 @@ def handle_post(handler, parsed) -> bool:
                 {"error": "Too many attempts. Try again in a minute."},
                 status=429,
             )
-        if not verify_password(password):
+
+        # T095: members-mode password verification.  When members are enabled
+        # AND a member_id is provided, the password must be verified against
+        # THAT member's stored hash (MembershipStore.verify_member_password),
+        # not against the global settings.json password_hash.  The previous
+        # code unconditionally called ``verify_password(password)`` (global
+        # check), which returns False when settings.json's password_hash is
+        # null — a common state in members-only deployments where each member
+        # has their own password but no global password is configured.  This
+        # made every member login fail with 401 "Invalid password" even when
+        # the member's stored hash was correct, leaving the WebUI completely
+        # unusable (save-config, plugin management, etc. all returned 401).
+        #
+        # The member_id passed here is the display_name the user typed in the
+        # login form (e.g. "admin"); _resolve_or_create_member resolves it to
+        # the internal hex member_id.  For password verification we must use
+        # the resolved internal id, since password_hash is indexed by that.
+        members_active = (
+            member_id_raw
+            and agent_membership_available()
+            and is_members_enabled(load_members_config())
+        )
+        resolved_mid: str | None = None
+        if members_active:
+            if not is_loopback_client(handler):
+                return bad(handler, "Local member login is only available on localhost", status=403)
+            from api.members import _resolve_or_create_member, _store
+
+            store = _store()
+            try:
+                # Resolve display_name → internal member_id.  Don't create
+                # a new member here — that path was only valid when auth was
+                # disabled entirely.  With per-member passwords, creating a
+                # member on the fly with no password would let anyone in.
+                row = store.get_member_by_login(member_id_raw)
+                if not row:
+                    _record_login_attempt(client_ip)
+                    return bad(handler, "Invalid member or password", 401)
+                if row.get("enabled") != 1:
+                    return bad(handler, "Member is not active", 403)
+                resolved_mid = row["id"]
+                if not store.verify_member_password(resolved_mid, password):
+                    _record_login_attempt(client_ip)
+                    return bad(handler, "Invalid member or password", 401)
+            except ValueError as exc:
+                return bad(handler, str(exc), 400)
+            finally:
+                store.close()
+        elif not verify_password(password):
+            # Global-password fallback (single-user mode, or members disabled).
             _record_login_attempt(client_ip)
             return bad(handler, "Invalid password", 401)
 
         cookies = [webui_auth_cookie_line(handler, create_session())]
         payload: dict = {"ok": True}
 
-        if member_id_raw:
-            if not agent_membership_available() or not is_members_enabled(load_members_config()):
-                return bad(handler, "Members feature is disabled", status=404)
-            if not is_loopback_client(handler):
-                return bad(handler, "Local member login is only available on localhost", status=403)
-            display_name = member_id_raw  # field named "member_id" for backward compat
-            from api.members import _resolve_or_create_member, _store
-
-            store = _store()
-            try:
-                mid = _resolve_or_create_member(store, display_name)
-            except ValueError as exc:
-                return bad(handler, str(exc), 400)
-            finally:
-                store.close()
-            cookies.extend(member_session_cookie_lines(mid))
-            payload["member_id"] = mid
-            payload["display_name"] = display_name
+        if resolved_mid:
+            cookies.extend(member_session_cookie_lines(resolved_mid))
+            payload["member_id"] = resolved_mid
+            payload["display_name"] = member_id_raw
 
         j_with_cookies(handler, payload, cookies=cookies)
         return True
