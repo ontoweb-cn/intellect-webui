@@ -472,6 +472,10 @@
         <button class="filter-chip" data-filter="backend" onclick="filterPluginsByCategory('backend')" data-i18n="plugins_filter_backend">Backend</button>
         <button class="filter-chip" data-filter="model-provider" onclick="filterPluginsByCategory('model-provider')" data-i18n="plugins_filter_model_provider">Model Provider</button>
       </div>
+      <div class="plugins-bulk-actions" id="pluginsBulkActions">
+        <button class="plugin-main-action-btn primary" id="pluginsBulkEnableBtn" onclick="bulkTogglePlugins('enable')" data-i18n="plugins_bulk_enable" title="Enable all plugins in current filter">全部启用</button>
+        <button class="plugin-main-action-btn" id="pluginsBulkDisableBtn" onclick="bulkTogglePlugins('disable')" data-i18n="plugins_bulk_disable" title="Disable all plugins in current filter">全部禁用</button>
+      </div>
       <div class="plugins-tree" id="pluginsTree" style="display:none"></div>
       <div class="plugins-list" id="pluginsManageList">
         <div class="plugins-list-placeholder" data-i18n="loading">Loading...</div>
@@ -1413,7 +1417,9 @@
                 <div class="settings-section-title" data-i18n="providers_section_title">Providers</div>
                 <div class="settings-section-meta" data-i18n="providers_section_meta">Manage API keys for AI providers. Changes take effect immediately.</div>
               </div>
+              <button class="sm-btn" id="customProviderAddBtn" onclick="showCustomProviderAddForm()" style="padding:6px 12px;white-space:nowrap" data-i18n="custom_providers_add">+ Add Local Provider</button>
             </div>
+            <div id="customProviderForm" style="display:none;margin-top:8px;padding:12px;border:1px solid var(--border);border-radius:6px;background:var(--surface)"></div>
             <div id="providersList" style="display:flex;flex-direction:column;margin-top:4px">
               <!-- Populated dynamically by loadProvidersPanel() -->
             </div>

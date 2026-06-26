@@ -106,14 +106,13 @@
   }
 
   /**
-   * Render the cached plugin list, applying current filter + search.
+   * Return the subset of _pluginsCache matching the current filter +
+   * search + tree path. Shared by _renderPluginList (renders cards) and
+   * bulkTogglePlugins (collects keys for the bulk endpoint) so the bulk
+   * action always applies to exactly what the user sees.
    */
-  function _renderPluginList() {
-    const list = $('pluginsManageList');
-    const empty = $('pluginsManageEmpty');
-    if (!list) return;
-
-    const filtered = _pluginsCache.filter((p) => {
+  function _getFilteredPlugins() {
+    return _pluginsCache.filter((p) => {
       // Tree path filter
       if (_currentTreePath) {
         const pluginPath = _getPluginTreePath(p);
@@ -143,6 +142,17 @@
       }
       return true;
     });
+  }
+
+  /**
+   * Render the cached plugin list, applying current filter + search.
+   */
+  function _renderPluginList() {
+    const list = $('pluginsManageList');
+    const empty = $('pluginsManageEmpty');
+    if (!list) return;
+
+    const filtered = _getFilteredPlugins();
 
     if (!filtered.length) {
       list.innerHTML = '';
@@ -986,6 +996,64 @@
       await loadPluginsManage();
     } catch (e) {
       _toast(_tt('error_prefix', 'Error: ') + (e.message || e), 'error');
+    }
+  };
+
+  // Bulk enable/disable: applies to the currently filtered subset.
+  // Sends one POST /bulk request instead of N single toggles, so the
+  // backend does a single discover_and_load(force=True) and avoids N×30s
+  // socket timeouts. Skips plugins already in the target state to keep
+  // the operation idempotent and the toast count meaningful.
+  window.bulkTogglePlugins = async function (action) {
+    const filtered = _getFilteredPlugins();
+    if (!filtered.length) {
+      _toast(_tt('plugins_bulk_empty', 'No plugins in current filter'), 'info');
+      return;
+    }
+    const targetEnabled = action === 'enable';
+    const keys = filtered
+      .filter((p) => Boolean(p.enabled) !== targetEnabled)
+      .map((p) => p.key || p.name)
+      .filter(Boolean);
+    if (!keys.length) {
+      _toast(
+        _tt('plugins_bulk_noop', `All filtered plugins are already ${targetEnabled ? 'enabled' : 'disabled'}`),
+        'info'
+      );
+      return;
+    }
+    const verb = targetEnabled
+      ? _tt('plugins_bulk_enable', '全部启用')
+      : _tt('plugins_bulk_disable', '全部禁用');
+    if (typeof showConfirmDialog === 'function') {
+      const ok = await showConfirmDialog({
+        title: verb,
+        message: _tt('plugins_bulk_confirm_msg', `${verb}: ${keys.length} plugin(s)?`).replace('${verb}', verb).replace('${n}', keys.length),
+        confirmLabel: verb,
+        danger: !targetEnabled,
+      });
+      if (!ok) return;
+    }
+    const enableBtn = $('pluginsBulkEnableBtn');
+    const disableBtn = $('pluginsBulkDisableBtn');
+    if (enableBtn) enableBtn.disabled = true;
+    if (disableBtn) disableBtn.disabled = true;
+    try {
+      const res = await _api('/api/plugins/manage/bulk', {
+        method: 'POST',
+        body: JSON.stringify({ keys, action }),
+      });
+      const appliedCount = (res && res.count) || keys.length;
+      _toast(
+        _tt('plugins_bulk_done', `${verb}: ${appliedCount} plugin(s) updated`).replace('${verb}', verb).replace('${n}', appliedCount),
+        'success'
+      );
+      await loadPluginsManage();
+    } catch (e) {
+      _toast(_tt('error_prefix', 'Error: ') + (e.message || e), 'error');
+    } finally {
+      if (enableBtn) enableBtn.disabled = false;
+      if (disableBtn) disableBtn.disabled = false;
     }
   };
 

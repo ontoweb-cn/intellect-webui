@@ -2019,12 +2019,20 @@ def get_providers() -> dict[str, Any]:
             if cp_api_key.startswith("${") and cp_api_key.endswith("}"):
                 env_var = cp_api_key[2:-1]
                 cp_has_key = bool(os.getenv(env_var, "").strip())
+            # T099 F2: 本地 provider（如 LMStudio/Ollama）通常不需要 api_key，
+            # 仅凭 base_url 存在即可视为 "configured"，避免 UI 误报 "Not configured"。
+            cp_base_url = str(cp.get("base_url") or cp.get("api") or "").strip()
+            if not cp_has_key and cp_base_url:
+                cp_has_key = True
             providers.append({
                 "id": cp_id,
                 "display_name": cp_name,
+                "base_url": cp_base_url,
                 "has_key": cp_has_key,
                 "configurable": False,  # custom providers managed via config.yaml
                 "is_custom": True,
+                # key_source='config_yaml' 让前端显示 "Configured" 标签
+                # （无论是否带 api_key，本地服务有 base_url 就算已配置）
                 "key_source": "config_yaml" if cp_has_key else "none",
                 "models": cp_models,
                 "models_total": len(cp_models),
@@ -2227,3 +2235,155 @@ def _clean_provider_key_from_config(provider_id: str) -> None:
             reload_config()
     except Exception:
         logger.exception("Failed to clean provider key from config.yaml for %s", provider_id)
+
+
+# T099 F2: 本地（OpenAI 兼容）provider 增删 — 写入 config.yaml:custom_providers
+# 用于在 WebUI 系统设置中管理 LMStudio 等本地推理服务条目。
+
+_CUSTOM_PROVIDER_REQUIRED_FIELDS = ("name", "base_url")
+
+
+def save_custom_provider(name: str, base_url: str,
+                          api_key: str | None = None,
+                          models: list[str] | None = None) -> dict[str, Any]:
+    """Add or update an entry in ``config.yaml:custom_providers``.
+
+    If an entry with the same slugified name already exists, it is updated
+    in place; otherwise a new entry is appended.  Writes are guarded by
+    ``_cfg_lock`` and followed by ``reload_config()`` so the change is
+    visible to the next ``/api/models`` call immediately.
+
+    Returns a status dict with the operation result.
+    """
+    name = (name or "").strip()
+    base_url = (base_url or "").strip()
+    if not name or not base_url:
+        return {"ok": False, "error": "name and base_url are required"}
+
+    api_key = (api_key or "").strip() or None
+    if models is not None and not isinstance(models, list):
+        return {"ok": False, "error": "models must be a list of strings"}
+
+    from api.config import _cfg_lock, _get_config_path, _save_yaml_config_file, reload_config
+
+    try:
+        import api.config as _config
+        config_path = _config._get_config_path()
+    except Exception as exc:
+        return {"ok": False, "error": f"config path resolve failed: {exc}"}
+
+    if not config_path.exists():
+        return {"ok": False, "error": "config.yaml not found"}
+
+    try:
+        import yaml as _yaml
+
+        changed = False
+        with _cfg_lock:
+            raw = config_path.read_text(encoding="utf-8")
+            cfg = _yaml.safe_load(raw)
+            if not isinstance(cfg, dict):
+                cfg = {}
+
+            custom_providers = cfg.get("custom_providers", [])
+            if not isinstance(custom_providers, list):
+                custom_providers = []
+
+            # Find existing entry by name (case-insensitive slug match)
+            target_idx = None
+            for i, cp in enumerate(custom_providers):
+                if isinstance(cp, dict) and _custom_provider_name_matches(name, cp.get("name")):
+                    target_idx = i
+                    break
+
+            entry: dict[str, Any] = {"name": name, "base_url": base_url}
+            if api_key:
+                entry["api_key"] = api_key
+            if models:
+                entry["models"] = [str(m) for m in models]
+
+            if target_idx is None:
+                custom_providers.append(entry)
+            else:
+                # Preserve unknown fields from the existing entry
+                old = custom_providers[target_idx] if isinstance(custom_providers[target_idx], dict) else {}
+                merged = {**old, **entry}
+                custom_providers[target_idx] = merged
+
+            cfg["custom_providers"] = custom_providers
+            _save_yaml_config_file(config_path, cfg)
+            changed = True
+
+        if changed:
+            reload_config()
+        # Bust /api/models cache so the new provider shows up immediately.
+        try:
+            from api.config import invalidate_models_cache
+            invalidate_models_cache()
+        except Exception:
+            pass
+
+        return {"ok": True, "provider": _custom_provider_slug_from_name(name)}
+    except Exception as exc:
+        logger.exception("Failed to save custom provider %s", name)
+        return {"ok": False, "error": str(exc)}
+
+
+def delete_custom_provider(name: str) -> dict[str, Any]:
+    """Remove an entry from ``config.yaml:custom_providers`` by name.
+
+    Matches case-insensitively via ``_custom_provider_slug_from_name``.
+    Returns ``ok=True`` even if no entry matched (idempotent).
+    """
+    name = (name or "").strip()
+    if not name:
+        return {"ok": False, "error": "name is required"}
+
+    from api.config import _cfg_lock, _save_yaml_config_file, reload_config
+
+    try:
+        import api.config as _config
+        config_path = _config._get_config_path()
+    except Exception as exc:
+        return {"ok": False, "error": f"config path resolve failed: {exc}"}
+
+    if not config_path.exists():
+        return {"ok": True, "removed": False}  # nothing to remove
+
+    try:
+        import yaml as _yaml
+
+        removed = False
+        with _cfg_lock:
+            raw = config_path.read_text(encoding="utf-8")
+            cfg = _yaml.safe_load(raw)
+            if not isinstance(cfg, dict):
+                return {"ok": True, "removed": False}
+
+            custom_providers = cfg.get("custom_providers", [])
+            if not isinstance(custom_providers, list):
+                return {"ok": True, "removed": False}
+
+            new_list = []
+            for cp in custom_providers:
+                if isinstance(cp, dict) and _custom_provider_name_matches(name, cp.get("name")):
+                    removed = True
+                    continue
+                new_list.append(cp)
+
+            if removed:
+                cfg["custom_providers"] = new_list
+                _save_yaml_config_file(config_path, cfg)
+
+        if removed:
+            reload_config()
+            try:
+                from api.config import invalidate_models_cache
+                invalidate_models_cache()
+            except Exception:
+                pass
+
+        return {"ok": True, "removed": removed}
+    except Exception as exc:
+        logger.exception("Failed to delete custom provider %s", name)
+        return {"ok": False, "error": str(exc)}

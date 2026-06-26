@@ -6893,6 +6893,63 @@ function _buildProviderQuotaCard(status){
   return card;
 }
 
+// T099 F2: 添加本地（OpenAI 兼容）provider 表单 — LMStudio 等
+function showCustomProviderAddForm(){
+  const wrap=$('customProviderForm');
+  if(!wrap) return;
+  wrap.style.display='';
+  wrap.innerHTML=`
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+      <div style="font-weight:600">${esc(t('custom_providers_add_title')||'Add Local Provider (OpenAI-compatible)')}</div>
+      <button type="button" class="sm-btn" onclick="document.getElementById('customProviderForm').style.display='none'" style="padding:4px 10px">×</button>
+    </div>
+    <div class="provider-card-field">
+      <label class="provider-card-label">${esc(t('custom_providers_name')||'Name')}</label>
+      <input id="cpName" type="text" class="provider-card-input" placeholder="lmstudio">
+    </div>
+    <div class="provider-card-field" style="margin-top:8px">
+      <label class="provider-card-label">${esc(t('custom_providers_base_url')||'Base URL')}</label>
+      <input id="cpBaseUrl" type="text" class="provider-card-input" placeholder="http://192.168.2.193:1234/v1">
+    </div>
+    <div class="provider-card-field" style="margin-top:8px">
+      <label class="provider-card-label">${esc(t('custom_providers_api_key')||'API Key (optional)')}</label>
+      <input id="cpApiKey" type="password" class="provider-card-input" placeholder="lm-studio">
+    </div>
+    <div class="provider-card-field" style="margin-top:8px">
+      <label class="provider-card-label">${esc(t('custom_providers_models')||'Models (optional, comma-separated; leave empty to auto-detect via /v1/models)')}</label>
+      <input id="cpModels" type="text" class="provider-card-input" placeholder="deepseek/deepseek-r1-0528-qwen3-8b">
+    </div>
+    <div style="margin-top:10px">
+      <button id="cpSaveBtn" type="button" class="sm-btn">${esc(t('custom_providers_save')||'Save')}</button>
+    </div>
+  `;
+  const saveBtn=$('cpSaveBtn');
+  saveBtn.addEventListener('click', async ()=>{
+    const nm=($('cpName').value||'').trim();
+    const bu=($('cpBaseUrl').value||'').trim();
+    const kk=($('cpApiKey').value||'').trim();
+    // T099 F2: 用户指定 models 列表时，后端会跳过 live probe 直接用此列表。
+    // 这对 LMStudio 这种 /v1/models 返回所有已安装模型（含未加载）的服务特别有用 ——
+    // 用户可只列出已加载的模型，避免 UI 显示无法切换的选项。
+    const ms=($('cpModels').value||'').trim();
+    const modelsList = ms ? ms.split(',').map(s=>s.trim()).filter(Boolean) : null;
+    if(!nm||!bu){ showToast(t('custom_providers_err_name_url')||'name and base_url required'); return; }
+    saveBtn.disabled=true;
+    try{
+      const r=await api('/api/providers/custom',{method:'POST',body:JSON.stringify({name:nm,base_url:bu,api_key:kk||undefined,models:modelsList})});
+      if(r&&r.ok){
+        showToast(t('custom_providers_saved')||'Provider saved');
+        wrap.style.display='none';
+        _providersPanelLoaded=false;
+        await loadProvidersPanel(true);
+      } else {
+        showToast((r&&r.error)||'save failed');
+      }
+    }catch(e){ showToast(e.message||String(e)); }
+    saveBtn.disabled=false;
+  });
+}
+
 function _buildProviderCard(p){
   const card=document.createElement('div');
   card.className='provider-card';
@@ -7115,12 +7172,128 @@ function _buildProviderCard(p){
       });
     }
   }else{
-    const hint=document.createElement('div');
-    hint.className='provider-card-hint';
-    hint.textContent=p.is_custom
-      ? 'Custom provider loaded from config.yaml / intellect model. Edit it from the CLI or config file.'
-      : 'Provider is managed outside the WebUI.';
-    body.appendChild(hint);
+    if(p.is_custom){
+      // T099 F2: custom providers get an inline edit + delete form
+      const formWrap=document.createElement('div');
+      formWrap.className='provider-card-field';
+
+      const nameLabel=document.createElement('label');
+      nameLabel.className='provider-card-label';
+      nameLabel.textContent=t('custom_providers_name')||'Name';
+      formWrap.appendChild(nameLabel);
+      const nameInput=document.createElement('input');
+      nameInput.type='text';
+      nameInput.className='provider-card-input';
+      nameInput.value=p.display_name||'';
+      nameInput.placeholder='lmstudio';
+      formWrap.appendChild(nameInput);
+
+      const urlLabel=document.createElement('label');
+      urlLabel.className='provider-card-label';
+      urlLabel.style.marginTop='8px';
+      urlLabel.textContent=t('custom_providers_base_url')||'Base URL';
+      formWrap.appendChild(urlLabel);
+      const urlInput=document.createElement('input');
+      urlInput.type='text';
+      urlInput.className='provider-card-input';
+      urlInput.value=p.base_url||'';
+      urlInput.placeholder='http://localhost:1234/v1';
+      formWrap.appendChild(urlInput);
+
+      const keyLabel=document.createElement('label');
+      keyLabel.className='provider-card-label';
+      keyLabel.style.marginTop='8px';
+      keyLabel.textContent=t('custom_providers_api_key')||'API Key (optional)';
+      formWrap.appendChild(keyLabel);
+      const keyInput=document.createElement('input');
+      keyInput.type='password';
+      keyInput.className='provider-card-input';
+      keyInput.value='';
+      keyInput.placeholder=p.has_key?(t('custom_providers_key_placeholder_replace')||'enter to replace'):(t('custom_providers_key_placeholder_new')||'lm-studio');
+      formWrap.appendChild(keyInput);
+
+      // T099 F2: models 列表 — 留空则走 live probe；填了则只显示这些模型
+      // （LMStudio /v1/models 会返回所有已安装模型，包含未加载的，这里让用户精确控制）
+      const modelsLabel=document.createElement('label');
+      modelsLabel.className='provider-card-label';
+      modelsLabel.style.marginTop='8px';
+      modelsLabel.textContent=t('custom_providers_models')||'Models (optional, comma-separated)';
+      formWrap.appendChild(modelsLabel);
+      const modelsInput=document.createElement('input');
+      modelsInput.type='text';
+      modelsInput.className='provider-card-input';
+      const existingModels = Array.isArray(p.models) ? p.models.map(m=>m.id||m.label||m).filter(Boolean).join(',') : '';
+      modelsInput.value = existingModels;
+      modelsInput.placeholder='deepseek/deepseek-r1-0528-qwen3-8b';
+      formWrap.appendChild(modelsInput);
+
+      // 如果未配置 models，显示后端 live probe 的数量提示
+      if(!existingModels && p.models_total>0){
+        const probeHint=document.createElement('div');
+        probeHint.style.cssText='font-size:11px;color:var(--muted);margin-top:4px';
+        probeHint.textContent = `${p.models_total} models detected via /v1/models (including unloaded)`;
+        formWrap.appendChild(probeHint);
+      }
+
+      body.appendChild(formWrap);
+
+      const btnRow=document.createElement('div');
+      btnRow.style.cssText='display:flex;gap:8px;margin-top:10px;flex-wrap:wrap';
+      const saveBtn=document.createElement('button');
+      saveBtn.type='button';
+      saveBtn.className='sm-btn';
+      saveBtn.textContent=t('custom_providers_save')||'Save';
+      const delBtn=document.createElement('button');
+      delBtn.type='button';
+      delBtn.className='sm-btn';
+      delBtn.style.cssText='background:var(--error);color:#fff';
+      delBtn.textContent=t('custom_providers_delete')||'Delete';
+      btnRow.appendChild(saveBtn);
+      btnRow.appendChild(delBtn);
+      body.appendChild(btnRow);
+
+      saveBtn.addEventListener('click', async ()=>{
+        const nm=nameInput.value.trim();
+        const bu=urlInput.value.trim();
+        const kk=keyInput.value.trim();
+        const ms=modelsInput.value.trim();
+        const modelsList = ms ? ms.split(',').map(s=>s.trim()).filter(Boolean) : null;
+        if(!nm||!bu){ showToast(t('custom_providers_err_name_url')||'name and base_url required'); return; }
+        saveBtn.disabled=true;
+        try{
+          const r=await api('/api/providers/custom',{method:'POST',body:JSON.stringify({name:nm,base_url:bu,api_key:kk||undefined,models:modelsList})});
+          if(r&&r.ok){
+            showToast(t('custom_providers_saved')||'Provider saved');
+            _providersPanelLoaded=false;
+            await loadProvidersPanel(true);
+          } else {
+            showToast((r&&r.error)||'save failed');
+          }
+        }catch(e){ showToast(e.message||String(e)); }
+        saveBtn.disabled=false;
+      });
+
+      delBtn.addEventListener('click', async ()=>{
+        if(!confirm(t('custom_providers_confirm_delete')||'Delete this provider?')) return;
+        delBtn.disabled=true;
+        try{
+          const r=await api('/api/providers/custom/delete',{method:'POST',body:JSON.stringify({name:p.display_name})});
+          if(r&&r.ok){
+            showToast(t('custom_providers_deleted')||'Provider deleted');
+            _providersPanelLoaded=false;
+            await loadProvidersPanel(true);
+          } else {
+            showToast((r&&r.error)||'delete failed');
+          }
+        }catch(e){ showToast(e.message||String(e)); }
+        delBtn.disabled=false;
+      });
+    } else {
+      const hint=document.createElement('div');
+      hint.className='provider-card-hint';
+      hint.textContent='Provider is managed outside the WebUI.';
+      body.appendChild(hint);
+    }
   }
 
   // Model list — show when provider has known models

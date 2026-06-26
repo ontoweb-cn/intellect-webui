@@ -2655,7 +2655,7 @@ from api.run_journal import (
     read_run_events,
     stale_interrupted_event,
 )
-from api.providers import get_providers, get_provider_quota, get_provider_cost_history, set_provider_key, remove_provider_key
+from api.providers import get_providers, get_provider_quota, get_provider_cost_history, set_provider_key, remove_provider_key, save_custom_provider, delete_custom_provider
 from api.onboarding import (
     apply_onboarding_setup,
     get_onboarding_status,
@@ -7338,6 +7338,30 @@ def handle_post(handler, parsed) -> bool:
         if not provider_id:
             return bad(handler, "provider is required")
         result = remove_provider_key(provider_id)
+        if not result.get("ok"):
+            return bad(handler, result.get("error", "Unknown error"))
+        return j(handler, result)
+
+    # T099 F2: 本地（OpenAI 兼容）provider 增删 — 用于 LMStudio 等本地推理服务
+    if parsed.path == "/api/providers/custom":
+        name = (body.get("name") or "").strip()
+        base_url = (body.get("base_url") or "").strip()
+        api_key = body.get("api_key")
+        models = body.get("models")
+        if not name or not base_url:
+            return bad(handler, "name and base_url are required")
+        result = save_custom_provider(name, base_url,
+                                       api_key=api_key,
+                                       models=models if isinstance(models, list) else None)
+        if not result.get("ok"):
+            return bad(handler, result.get("error", "Unknown error"))
+        return j(handler, result)
+
+    if parsed.path == "/api/providers/custom/delete":
+        name = (body.get("name") or "").strip()
+        if not name:
+            return bad(handler, "name is required")
+        result = delete_custom_provider(name)
         if not result.get("ok"):
             return bad(handler, result.get("error", "Unknown error"))
         return j(handler, result)

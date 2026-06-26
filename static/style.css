@@ -4889,6 +4889,18 @@ main.main.showing-logs > #mainLogs{display:flex;}
   background:var(--accent);border-color:var(--accent);color:#fff;
 }
 
+/* Bulk actions (enable/disable all in current filter) */
+.plugins-bulk-actions{
+  display:flex;gap:6px;padding:6px 12px;border-bottom:1px solid var(--border);
+  background:var(--sidebar);
+}
+.plugins-bulk-actions .plugin-main-action-btn{
+  flex:1;font-size:12px;padding:5px 10px;border-radius:6px;
+}
+.plugins-bulk-actions .plugin-main-action-btn:disabled{
+  opacity:.55;cursor:not-allowed;
+}
+
 /* View tabs (List / Tree) */
 .plugins-view-tabs{
   display:flex;gap:2px;padding:6px 12px;border-bottom:1px solid var(--border);

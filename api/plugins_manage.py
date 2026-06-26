@@ -250,6 +250,7 @@ def _split_path(path: str):
         /api/plugins/manage/<key>/reload         → ("<key>", "reload")
         /api/plugins/manage/<key>/uninstall      → ("<key>", "uninstall")
         /api/plugins/manage/market/install       → (None, "market/install")
+        /api/plugins/manage/bulk                 → (None, "bulk")
 
     Keys may contain slashes (e.g. ``rag/lightrag``); we match known action
     suffixes from the end of the path so the key can be multi-segment.
@@ -258,7 +259,7 @@ def _split_path(path: str):
         return None, None
     rest = path[len(_PREFIX):]
     # Special top-level actions (no key)
-    if rest in {"list", "market", "install"}:
+    if rest in {"list", "market", "install", "bulk"}:
         return None, rest
     if rest == "market/install":
         return None, "market/install"
@@ -313,6 +314,11 @@ def handle_post(handler, parsed) -> bool:
             return _handle_install(handler, parsed)
         if action == "market/install" and key is None:
             return _handle_market_install(handler, parsed)
+        if action == "bulk" and key is None:
+            denied = _require_admin(handler)
+            if denied:
+                return denied
+            return _handle_bulk(handler, parsed)
         if action in {"enable", "disable", "reload", "uninstall"} and key:
             # All mutating key-scoped actions require admin.
             denied = _require_admin(handler)
@@ -456,6 +462,74 @@ def _handle_reload(handler, key: str) -> bool:
     result = mgr.reload_plugin(key)
     _invalidate_agent_cache()
     return _ok(handler, result)
+
+
+def _handle_bulk(handler, parsed) -> bool:
+    """POST /api/plugins/manage/bulk — batch enable/disable plugins.
+
+    Body: ``{"keys": ["<key>", ...], "action": "enable"|"disable"}``.
+
+    Updates ``plugins.enabled``/``plugins.disabled`` in config.yaml in one
+    write, then triggers a single ``discover_and_load(force=True)``. This
+    avoids N×30s socket timeouts when toggling many plugins one-by-one
+    (each toggle previously triggered its own force reload).
+
+    Keys not currently discovered are skipped (reported in ``skipped``),
+    not treated as errors — the bulk operation should be idempotent for
+    the rest of the set.
+    """
+    body = read_body(handler)
+    keys = body.get("keys") or []
+    action = body.get("action")
+    if action not in {"enable", "disable"}:
+        return _error(
+            handler,
+            "BAD_REQUEST",
+            "Field 'action' must be 'enable' or 'disable'",
+            status=400,
+        )
+    if not isinstance(keys, list) or not keys:
+        return _error(
+            handler,
+            "BAD_REQUEST",
+            "Field 'keys' must be a non-empty list of plugin keys",
+            status=400,
+        )
+
+    from intellect_cli import plugins_cmd
+
+    mgr = _get_manager()
+    enabled_set = plugins_cmd._get_enabled_set()
+    disabled_set = plugins_cmd._get_disabled_set()
+
+    applied: list[str] = []
+    skipped: list[dict] = []
+    for key in keys:
+        loaded = mgr._find_loaded(key)
+        if loaded is None:
+            skipped.append({"key": key, "reason": "not_found"})
+            continue
+        reg_key = mgr._config_plugin_key(loaded.manifest)
+        if action == "enable":
+            enabled_set.add(reg_key)
+            disabled_set.discard(reg_key)
+        else:
+            enabled_set.discard(reg_key)
+            disabled_set.add(reg_key)
+        applied.append(reg_key)
+
+    # Persist both sets in two writes, then a single force reload.
+    plugins_cmd._save_enabled_set(enabled_set)
+    plugins_cmd._save_disabled_set(disabled_set)
+    mgr.discover_and_load(force=True)
+    _invalidate_agent_cache()
+
+    return _ok(handler, {
+        "action": action,
+        "applied": applied,
+        "skipped": skipped,
+        "count": len(applied),
+    })
 
 
 def _handle_uninstall(handler, key: str, parsed) -> bool:
