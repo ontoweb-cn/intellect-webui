@@ -1,0 +1,390 @@
+/* Ontology Editor v2 — three-pane layout + sidebar catalog + visualization */
+
+/* ===== Sidebar (#panelOntology) ===== */
+#panelOntology .panel-head-sub { padding: 0 12px 6px; }
+
+.onto-sidebar-body {
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1;
+  overflow-y: auto;
+  font-size: 12px;
+}
+
+.onto-status-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: 4px;
+  background: var(--input-bg, #1a1a1a);
+  border: 1px solid var(--border);
+  cursor: pointer;
+}
+.onto-status-dot {
+  width: 8px; height: 8px; border-radius: 50%;
+  background: #3a9;
+  box-shadow: 0 0 4px rgba(58, 170, 89, 0.6);
+}
+.onto-status-dot.error { background: #c33; box-shadow: 0 0 4px rgba(204, 51, 51, 0.6); }
+.onto-status-text { flex: 1; color: var(--text); }
+.onto-status-detail { font-size: 10px; color: var(--muted); }
+
+.onto-scope-select,
+.onto-search-input {
+  width: 100%;
+  background: var(--input-bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 4px 8px;
+  font-size: 12px;
+  box-sizing: border-box;
+}
+.onto-search-input { padding-left: 26px; background-position: 6px center; background-repeat: no-repeat; }
+
+.onto-graph-tree {
+  flex: 1;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg);
+  padding: 4px 0;
+  min-height: 80px;
+}
+.onto-graph-group {
+  margin: 2px 0;
+}
+.onto-graph-group-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  cursor: pointer;
+  user-select: none;
+  font-weight: 600;
+  color: var(--text);
+}
+.onto-graph-group-head:hover { background: var(--hover-bg, rgba(255,255,255,0.05)); }
+.onto-graph-group-head .caret { width: 10px; display: inline-block; text-align: center; color: var(--muted); }
+.onto-graph-group-head .icon { font-size: 13px; }
+.onto-graph-group-head .count { color: var(--muted); font-weight: 400; margin-left: auto; }
+.onto-graph-group-head .readonly-flag { color: #c80; font-size: 10px; }
+.onto-graph-group-body { padding-left: 18px; }
+.onto-graph-leaf {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px 2px 4px;
+  cursor: pointer;
+  color: var(--text);
+  border-left: 2px solid transparent;
+}
+.onto-graph-leaf:hover { background: var(--hover-bg, rgba(255,255,255,0.05)); }
+.onto-graph-leaf.selected {
+  background: var(--accent-bg, rgba(64, 140, 255, 0.15));
+  border-left-color: var(--accent, #408cff);
+}
+.onto-graph-leaf .leaf-icon { font-size: 11px; opacity: 0.7; }
+.onto-graph-leaf .leaf-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.onto-graph-leaf .leaf-count { color: var(--muted); font-size: 10px; }
+.onto-graph-empty { padding: 12px 8px; color: var(--muted); text-align: center; font-style: italic; }
+
+.onto-sidebar-actions { display: flex; gap: 4px; flex-wrap: wrap; }
+.onto-sidebar-actions button {
+  flex: 1;
+  min-width: 60px;
+  padding: 4px 8px;
+  font-size: 11px;
+  border: 1px solid var(--border);
+  background: var(--input-bg);
+  color: var(--text);
+  border-radius: 4px;
+  cursor: pointer;
+}
+.onto-sidebar-actions button:hover { background: var(--hover-bg, rgba(255,255,255,0.08)); }
+.onto-sidebar-actions button.primary { background: var(--accent, #408cff); color: #fff; border-color: var(--accent); }
+
+/* Context menu */
+.onto-ctx-menu {
+  position: fixed;
+  z-index: 10000;
+  min-width: 160px;
+  background: var(--bg, #1e1e1e);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  box-shadow: 0 4px 12px rgba(0,0,0,0.4);
+  padding: 4px 0;
+  font-size: 12px;
+}
+.onto-ctx-menu-item {
+  padding: 6px 14px;
+  cursor: pointer;
+  color: var(--text);
+}
+.onto-ctx-menu-item:hover { background: var(--hover-bg, rgba(255,255,255,0.08)); }
+.onto-ctx-menu-item.danger { color: #f66; }
+.onto-ctx-menu-item.disabled { color: var(--muted); cursor: not-allowed; }
+.onto-ctx-menu-divider { height: 1px; background: var(--border); margin: 4px 0; }
+
+/* ===== Main workspace (#ontologyContent) ===== */
+.ontology-tabbar {
+  display: flex;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+  padding: 0 8px;
+}
+.ontology-tab {
+  padding: 8px 14px;
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid transparent;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 13px;
+}
+.ontology-tab:hover { color: var(--text); }
+.ontology-tab.active {
+  color: var(--text);
+  border-bottom-color: var(--accent, #408cff);
+  font-weight: 600;
+}
+
+/* Three-pane workspace (30% / 50% / 20%) */
+.ontology-workspace {
+  display: grid;
+  grid-template-columns: 30% 1fr 22%;
+  grid-template-rows: 100%;
+  flex: 1;
+  gap: 1px;
+  background: var(--border);
+  min-height: 0;
+}
+.ontology-workspace > .panel {
+  background: var(--bg);
+  overflow: auto;
+  padding: 10px;
+  min-width: 0;
+}
+
+/* Mid-pane view switcher */
+.onto-mid-tabs {
+  display: flex;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 8px;
+  gap: 2px;
+}
+.onto-mid-tabs button {
+  padding: 4px 12px;
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid transparent;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 12px;
+}
+.onto-mid-tabs button:hover { color: var(--text); }
+.onto-mid-tabs button.active {
+  color: var(--text);
+  border-bottom-color: var(--accent, #408cff);
+}
+
+/* Tree navigation (left pane of workspace) */
+.onto-tree {
+  font-size: 12px;
+  user-select: none;
+}
+.onto-tree-node {
+  padding: 2px 4px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 3px;
+}
+.onto-tree-node:hover { background: var(--hover-bg, rgba(255,255,255,0.05)); }
+.onto-tree-node.selected {
+  background: var(--accent-bg, rgba(64, 140, 255, 0.15));
+  color: var(--text);
+}
+.onto-tree-node .caret { width: 12px; color: var(--muted); }
+.onto-tree-node .label { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.onto-tree-children { padding-left: 14px; }
+
+/* Editor form (mid pane, property view) */
+.onto-editor-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 10px;
+}
+.onto-editor-field > label {
+  font-size: 11px;
+  color: var(--muted);
+  font-weight: 600;
+}
+.onto-editor-field input,
+.onto-editor-field select,
+.onto-editor-field textarea {
+  background: var(--input-bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 4px 8px;
+  font-size: 12px;
+  font-family: inherit;
+}
+.onto-editor-field textarea { min-height: 50px; resize: vertical; }
+.onto-editor-field .uri-readonly {
+  background: var(--hover-bg, rgba(255,255,255,0.03));
+  color: var(--muted);
+  font-family: monospace;
+  font-size: 11px;
+}
+.onto-editor-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 8px;
+}
+.onto-editor-actions button {
+  padding: 4px 12px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: var(--input-bg);
+  color: var(--text);
+  cursor: pointer;
+  font-size: 12px;
+}
+.onto-editor-actions button.primary {
+  background: var(--accent, #408cff);
+  color: #fff;
+  border-color: var(--accent);
+}
+.onto-editor-actions button.danger {
+  background: #c33; color: #fff; border-color: #c33;
+}
+
+.onto-section {
+  margin-top: 12px;
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+}
+.onto-section-title {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--muted);
+  text-transform: uppercase;
+  margin-bottom: 6px;
+}
+
+/* Annotation panel (right pane) */
+.onto-anno-list { display: flex; flex-direction: column; gap: 6px; }
+.onto-anno-item {
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--input-bg);
+  font-size: 11px;
+}
+.onto-anno-item .pred { color: var(--muted); font-family: monospace; font-size: 10px; }
+.onto-anno-item .val { color: var(--text); margin-top: 2px; word-break: break-word; }
+.onto-anno-item .actions { margin-top: 4px; display: flex; gap: 6px; }
+.onto-anno-item .actions button {
+  background: transparent; border: none; color: var(--muted); cursor: pointer;
+  font-size: 10px; padding: 0;
+}
+.onto-anno-item .actions button:hover { color: var(--text); }
+.onto-anno-item .actions button.danger:hover { color: #f66; }
+
+.onto-comment-item {
+  padding: 6px 8px;
+  border-left: 2px solid var(--accent, #408cff);
+  background: var(--input-bg);
+  margin-bottom: 6px;
+  font-size: 11px;
+}
+.onto-comment-item .meta {
+  color: var(--muted); font-size: 10px; margin-bottom: 2px;
+}
+.onto-comment-item .body { color: var(--text); word-break: break-word; }
+
+.onto-add-btn {
+  display: block;
+  width: 100%;
+  padding: 4px;
+  margin-top: 6px;
+  background: transparent;
+  border: 1px dashed var(--border);
+  color: var(--muted);
+  cursor: pointer;
+  border-radius: 4px;
+  font-size: 11px;
+}
+.onto-add-btn:hover { color: var(--text); border-color: var(--accent, #408cff); }
+
+/* Visualization container (mid pane, vis view) */
+.onto-vis-container {
+  width: 100%;
+  min-height: 300px;
+  flex: 1;
+  background: var(--input-bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  position: relative;
+}
+.onto-vis-toolbar {
+  display: flex;
+  gap: 6px;
+  padding: 4px 6px;
+  border-bottom: 1px solid var(--border);
+  font-size: 11px;
+  align-items: center;
+}
+.onto-vis-toolbar button {
+  padding: 2px 8px;
+  background: transparent;
+  border: 1px solid var(--border);
+  color: var(--text);
+  border-radius: 3px;
+  cursor: pointer;
+  font-size: 11px;
+}
+.onto-vis-toolbar button:hover { background: var(--hover-bg, rgba(255,255,255,0.08)); }
+.onto-vis-toolbar .limit-label { color: var(--muted); margin-left: auto; }
+.onto-vis-empty { padding: 24px; text-align: center; color: var(--muted); font-style: italic; }
+
+/* List/table styles (legacy v1 compat) */
+.ontology-list-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+.ontology-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.ontology-table th, .ontology-table td { padding: 4px 6px; text-align: left; border-bottom: 1px solid var(--border); }
+.ontology-table th { color: var(--muted); font-weight: 600; }
+.ontology-error { padding: 12px; color: #f66; }
+.ontology-empty { padding: 12px; color: var(--muted); font-style: italic; }
+
+/* Dialog */
+.ontology-dialog-overlay {
+  position: fixed; inset: 0; background: rgba(0,0,0,0.5);
+  display: flex; align-items: center; justify-content: center; z-index: 9000;
+}
+.ontology-dialog {
+  background: var(--bg); border: 1px solid var(--border); border-radius: 6px;
+  min-width: 400px; max-width: 600px; max-height: 80vh; overflow-y: auto;
+  padding: 14px;
+}
+.ontology-dialog-title { font-size: 14px; font-weight: 600; margin-bottom: 10px; }
+.ontology-dialog-field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
+.ontology-dialog-field > span { font-size: 11px; color: var(--muted); }
+.ontology-dialog-field input, .ontology-dialog-field select, .ontology-dialog-field textarea {
+  background: var(--input-bg); color: var(--text);
+  border: 1px solid var(--border); border-radius: 4px; padding: 4px 8px; font-size: 12px;
+}
+.ontology-dialog-actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 10px; }
+.ontology-dialog-actions button {
+  padding: 4px 12px; border-radius: 4px; cursor: pointer; font-size: 12px;
+  border: 1px solid var(--border); background: var(--input-bg); color: var(--text);
+}
+.ontology-dialog-actions button.primary {
+  background: var(--accent, #408cff); color: #fff; border-color: var(--accent);
+}

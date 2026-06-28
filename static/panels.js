@@ -40,7 +40,7 @@ let _logsSeverityFilter = 'all';
 const APP_TITLEBAR_KEYS = {
   chat: 'tab_chat', tasks: 'tab_tasks', skills: 'tab_skills',
   memory: 'tab_memory', workspaces: 'tab_workspaces',
-  profiles: 'tab_profiles', members: 'tab_members', teams: 'tab_teams', projects: 'tab_projects', todos: 'tab_todos', wiki: 'tab_wiki', insights: 'tab_insights', logs: 'tab_logs', settings: 'tab_settings',
+  profiles: 'tab_profiles', members: 'tab_members', teams: 'tab_teams', projects: 'tab_projects', todos: 'tab_todos', wiki: 'tab_wiki', ontology: 'tab_ontology', insights: 'tab_insights', logs: 'tab_logs', settings: 'tab_settings',
 };
 
 /**
@@ -241,6 +241,9 @@ async function switchPanel(name, opts = {}) {
   if (prevPanel === 'wiki' && nextPanel !== 'wiki') {
     if (typeof _wikiStopBuildPoll === 'function') _wikiStopBuildPoll();
   }
+  if (prevPanel === 'ontology' && nextPanel !== 'ontology') {
+    if (typeof _ontologyStopHealthPoll === 'function') _ontologyStopHealthPoll();
+  }
   if (_currentPanel !== 'chat') _lastUsedPanel = _currentPanel;
   _currentPanel = nextPanel;
   // Update nav tabs (rail + mobile sidebar-nav share data-panel)
@@ -255,7 +258,7 @@ async function switchPanel(name, opts = {}) {
   // showing-<name> class on <main>; no class means chat (the default).
   const mainEl = document.querySelector('main.main');
   if (mainEl) {
-    ['settings','skills','memory','tasks','kanban','todos','workspaces','profiles','members','teams','projects','wiki','insights','logs','plugins'].forEach(p => {
+    ['settings','skills','memory','tasks','kanban','todos','workspaces','profiles','members','teams','projects','wiki','ontology','insights','logs','plugins'].forEach(p => {
       mainEl.classList.toggle('showing-' + p, nextPanel === p);
     });
   }
@@ -288,6 +291,7 @@ async function switchPanel(name, opts = {}) {
   }
   if (nextPanel === 'todos') loadTodos();
   if (nextPanel === 'wiki' && typeof loadWikiPanel === 'function') await loadWikiPanel();
+  if (nextPanel === 'ontology' && typeof loadOntologyPanel === 'function') await loadOntologyPanel();
   if (nextPanel === 'insights') await loadInsights();
   if (nextPanel === 'logs') await loadLogs();
   _syncLogsAutoRefresh();

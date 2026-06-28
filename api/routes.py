@@ -5893,6 +5893,12 @@ def handle_get(handler, parsed) -> bool:
         if result is False:
             return _kanban_unknown_endpoint(handler, parsed, "GET")
         return True
+    # Ontology Editor API (spec: ontology-editor/spec.md)
+    if parsed.path.startswith("/api/ontology/"):
+        from api import ontology
+        if ontology.handle_get(handler, parsed):
+            return True
+
     if parsed.path == "/api/wiki/status":
         return _handle_llm_wiki_status(handler, parsed)
     if parsed.path == "/api/wiki/catalog":
@@ -7091,6 +7097,17 @@ def handle_post(handler, parsed) -> bool:
             diag.stage("read_client_event_body")
         return _handle_client_event_log(handler, _read_client_event_payload(handler))
 
+    # Ontology Editor multipart import needs the raw rfile; skip the JSON
+    # pre-read so _handle_import can stream the multipart body itself.
+    if parsed.path == "/api/ontology/import" and handler.command == "POST":
+        content_type = handler.headers.get("Content-Type", "")
+        if "multipart/form-data" in content_type:
+            from api import ontology
+            if ontology.handle_post(handler, parsed):
+                if diag:
+                    diag.finish()
+                return True
+
     if diag:
         diag.stage("read_body")
     try:
@@ -8094,6 +8111,12 @@ def handle_post(handler, parsed) -> bool:
         return _handle_memory_write(handler, body)
 
     # ── Vault Build (POST) ──
+    # Ontology Editor API (spec: ontology-editor/spec.md)
+    if parsed.path.startswith("/api/ontology/"):
+        from api import ontology
+        if ontology.handle_post(handler, parsed):
+            return True
+
     if parsed.path == "/api/wiki/build":
         return _handle_vault_build(handler, body)
     if parsed.path == "/api/wiki/init":
@@ -9047,6 +9070,11 @@ def handle_delete(handler, parsed) -> bool:
     """Handle all DELETE routes. Returns True if handled, False for 404."""
     if not _check_csrf(handler):
         return j(handler, {"error": _csrf_rejection_error(handler)}, status=403)
+    # Ontology Editor API (spec: ontology-editor/spec.md)
+    if parsed.path.startswith("/api/ontology/"):
+        from api import ontology
+        if ontology.handle_post(handler, parsed):
+            return True
     if parsed.path.startswith("/api/oauth/providers/"):
         from api import oauth_providers as oauth_p_api
         return oauth_p_api.handle_delete(handler, parsed)
