@@ -236,11 +236,9 @@
       _renderSidebar(health); // fallback to v1 sidebar if new module not loaded
     }
 
-    // v3: 主工作区顶部新增副标题栏，显示「命名图名称 + 资源命名规范前缀」
-    // 移除标题下重复的 "ontology" 副标题行；SPARQL 合并进 Graph Overview tab
-    var subtitle = _renderSubtitle();
+    // v3: 更新 main-view-title 为当前命名图名称（替换静态的 "Ontology"），去掉重复副标题栏
+    _updateMainViewTitle();
     container.innerHTML =
-      '<div class="ontology-subtitle" id="ontologySubtitle">' + subtitle + '</div>' +
       '<div class="ontology-tabbar">' +
         '<button class="ontology-tab' + (_currentTab === 'classes' ? ' active' : '') + '" onclick="_ontologySwitchTab(\'classes\')">' + _esc(_t('ontology_tab_classes', 'Classes')) + '</button>' +
         '<button class="ontology-tab' + (_currentTab === 'properties' ? ' active' : '') + '" onclick="_ontologySwitchTab(\'properties\')">' + _esc(_t('ontology_tab_properties', 'Properties')) + '</button>' +
@@ -251,7 +249,7 @@
         '<div style="padding:12px;color:var(--muted);font-size:12px">' + _esc(_t('ontology_loading', 'Loading...')) + '</div>' +
       '</div>';
     await _loadNamespaces();
-    _refreshSubtitle();
+    _updateMainViewTitle();
     _loadTabContent();
   }
 
@@ -262,18 +260,13 @@
     return base;
   }
 
-  // v3: 渲染副标题栏内容
-  function _renderSubtitle() {
-    var ns = _currentNamespace || '';
-    var prefix = _computeNamingPrefix();
-    return '<span class="ontology-subtitle-ns">📁 ' + _esc(ns || '-') + '</span>' +
-      '<span class="ontology-subtitle-sep">·</span>' +
-      '<span class="ontology-subtitle-prefix">命名规范: ' + _esc(prefix) + '</span>';
-  }
-
-  function _refreshSubtitle() {
-    var el = document.getElementById('ontologySubtitle');
-    if (el) el.innerHTML = _renderSubtitle();
+  // v3: 更新 main-view-title 为当前命名图名称
+  function _updateMainViewTitle() {
+    var titleEl = document.querySelector('#mainOntology .main-view-title');
+    if (titleEl) {
+      var ns = _currentNamespace || '';
+      titleEl.textContent = ns || 'Ontology';
+    }
   }
 
   // ── Sidebar (catalog): graph DB status + scope/namespace/topic selectors ─
@@ -363,7 +356,7 @@
     var btns = document.querySelectorAll('.ontology-tab');
     var idx = ['classes', 'properties', 'individuals', 'graph-overview'].indexOf(tab);
     if (idx >= 0 && btns[idx]) btns[idx].classList.add('active');
-    _refreshSubtitle();
+    _updateMainViewTitle();
     _loadTabContent();
   };
 
@@ -791,20 +784,20 @@
   window._ontologyOnScopeChange = function () {
     var sel = document.getElementById('ontologyScopeSelect');
     _currentScope = sel ? sel.value : 'global';
-    _loadNamespaces().then(function () { _refreshSubtitle(); _loadTabContent(); });
+    _loadNamespaces().then(function () { _updateMainViewTitle(); _loadTabContent(); });
   };
 
   window._ontologyOnNsChange = function () {
     var sel = document.getElementById('ontologyNsSelect');
     _currentNamespace = sel ? sel.value : 'schema-kg';
-    _refreshSubtitle();
+    _updateMainViewTitle();
     _loadTabContent();
   };
 
   window._ontologyOnTopicChange = function () {
     var inp = document.getElementById('ontologyTopicInput');
     _currentTopic = inp ? inp.value.trim() : '';
-    _refreshSubtitle();
+    _updateMainViewTitle();
     _loadTabContent();
   };
 
