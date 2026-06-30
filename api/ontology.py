@@ -457,11 +457,18 @@ def _sparql_select_graph(store, graph_uri: str, sparql: str) -> List[Dict[str, A
     解决方式：直接拿到 ``SPARQLUpdateStore`` 实例，构造一个 **不限定上下文**
     的 ``rdflib.Graph``，让 SPARQL 中的 ``GRAPH <{graph_uri}>`` 子句自身负责
     路由到正确的命名图。这与 GraphDB REST endpoint 的语义一致。
+
+    对于 MemoryStore（本地存储），直接使用 store.query() 执行查询。
     """
-    from rdflib import Graph
     rdflib_store = store._get_store()
-    g = Graph(store=rdflib_store)  # 不传 identifier → 默认图（不限定上下文）
-    qres = g.query(sparql)
+    # 检查是否是本地 Dataset（MemoryStore），如果是直接查询
+    if hasattr(rdflib_store, 'query') and not hasattr(rdflib_store, 'endpoint'):
+        qres = rdflib_store.query(sparql)
+    else:
+        # SPARQLUpdateStore（远程端点），构造不限定上下文的 Graph
+        from rdflib import Graph
+        g = Graph(store=rdflib_store)
+        qres = g.query(sparql)
     rows: List[Dict[str, Any]] = []
     rtype = getattr(qres, "type", "SELECT")
     if rtype == "SELECT":
