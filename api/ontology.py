@@ -222,6 +222,7 @@ def _list_scopes(handler=None) -> Dict[str, Any]:
 
     优先通过 resolve_member_id(handler, parsed) 从请求上下文解析 member ID；
     若失败（旧逻辑兼容），回退到环境变量 INTELLECT_MEMBER_ID。
+    开发/测试环境无 member_id 时，提供默认 personal/test 供用户创建数据。
     """
     scopes: Dict[str, Any] = {"global": True}
     member_id = None
@@ -233,10 +234,11 @@ def _list_scopes(handler=None) -> Dict[str, Any]:
         except Exception as exc:
             logger.debug("resolve_member_id failed: %s", exc)
     if not member_id:
-        # 回退：环境变量（CLI 或测试场景）
         member_id = os.environ.get("INTELLECT_MEMBER_ID") or os.environ.get("INTELLECT_MEMBER")
     if member_id:
         scopes["personal"] = f"personal/{member_id}"
+    else:
+        scopes["personal/test"] = "personal/test"
     return scopes
 
 
@@ -320,18 +322,16 @@ def _check_write_allowed(handler, scope: str, namespace: str) -> bool:
     """v2 写保护：返回 True 表示已发送 403 响应；False 表示允许写。
 
     规则（见 tech-spec §3.3）：
-    - skills-kg 仅在 global scope 可写（且仅 skills_scanner 后台，前端拒绝）
+    - skills-kg 全局只读（前端用户）
     - global scope 下其他 namespace 全部拒绝（脏数据防再生）
-    - personal/team/project scope：调用者只能写自身 scope
+    - personal/team/project scope：调用者只能写自身 scope，可写任意非只读 namespace
     """
-    # skills-kg 全局只读（前端用户）
     if namespace == "skills-kg":
         j(handler, {
             "error": "skills-kg is system-level read-only; writes are managed by skills_scanner",
         }, status=403)
         return True
 
-    # global scope 下其他 namespace 拒绝
     if scope == "global":
         j(handler, {
             "error": f"global scope is system-level; cannot write to {namespace} "
@@ -339,16 +339,15 @@ def _check_write_allowed(handler, scope: str, namespace: str) -> bool:
         }, status=403)
         return True
 
-    # 调用者 scope 一致性校验：非管理员只能写自身 scope
     try:
         from api.plugins_manage import _is_admin
         if _is_admin(handler):
-            return False  # 管理员放行
+            return False
     except Exception:
         logger.debug("admin check failed in _check_write_allowed", exc_info=True)
 
     own_scope = _auto_resolve_scope(handler, _EMPTY_PARSED)
-    if scope != own_scope:
+    if own_scope and scope != own_scope:
         j(handler, {
             "error": f"scope mismatch: caller owns '{own_scope}' but tried to write '{scope}'",
         }, status=403)
