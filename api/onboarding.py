@@ -1153,6 +1153,42 @@ def _normalize_table_entry(t) -> dict:
     return {"name": str(t)}
 
 
+def _is_pg_permission_denied(exc_or_msg) -> bool:
+    """Return True when the error indicates PG15+ 'permission denied for schema public'.
+
+    Checks both the English error string (covers all locales in psycopg2's
+    ``pgerror`` field which is always server-native, plus common wrapper
+    messages) and the psycopg2 error code ``42501`` (insufficient_privilege)
+    when available.
+    """
+    # psycopg2 raises ProgrammingError with pgcode set to '42501' for
+    # insufficient privilege — locale-independent.
+    try:
+        import psycopg2  # type: ignore[import-not-found]
+        if isinstance(exc_or_msg, psycopg2.errors.InsufficientPrivilege):
+            return True
+    except Exception:
+        pass
+    # Fallback: substring match (covers wrapped exceptions and non-psycopg2 drivers).
+    text = str(getattr(exc_or_msg, "pgerror", None) or exc_or_msg or "").lower()
+    return "permission denied for schema public" in text
+
+
+def _pg_permission_denied_response(body: dict) -> dict:
+    """Build the standard error response for PG15+ public-schema permission denial."""
+    db_name = str(body.get("database") or "intellect").strip()
+    user = str(body.get("user") or "intellect").strip()
+    return {
+        "ok": False,
+        "error": "public_schema_no_create",
+        "message": (
+            f"Permission denied for schema public in database {db_name!r}. "
+            f"PostgreSQL 15+ requires explicit CREATE permission. "
+            f"Run as superuser: GRANT CREATE ON SCHEMA public TO {user}"
+        ),
+    }
+
+
 def init_onboarding_pg_database(body: dict) -> dict:
     """Initialize PostgreSQL schema and seed built-in OAuth providers.
 
@@ -1195,14 +1231,20 @@ def init_onboarding_pg_database(body: dict) -> dict:
         }
     except Exception as exc:
         logger.debug("init-pg-schema failed", exc_info=True)
+        if _is_pg_permission_denied(exc):
+            return _pg_permission_denied_response(body)
         return {"ok": False, "error": "schema_init_failed", "message": str(exc)}
 
     # Bail out on any failure — verify_only failure, or real init failure.
     if not schema_result.get("ok"):
+        msg = schema_result.get("message", "Schema initialization failed")
+        agent_err = str(schema_result.get("error") or "")
+        if agent_err == "public_schema_no_create" or _is_pg_permission_denied(msg):
+            return _pg_permission_denied_response(body)
         return {
             "ok": False,
             "error": "schema_init_failed",
-            "message": schema_result.get("message", "Schema initialization failed"),
+            "message": msg,
             "schema_result": schema_result,
         }
 
@@ -1217,6 +1259,12 @@ def init_onboarding_pg_database(body: dict) -> dict:
 
     reload_config()
     _invalidate_db_status_cache()
+    try:
+        from api.auth import _invalidate_storage_config_cache
+
+        _invalidate_storage_config_cache()
+    except Exception:
+        pass
     _invalidate_owner_status_cache()
 
     # Seed built-in OAuth providers.
