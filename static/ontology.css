@@ -130,7 +130,14 @@
 .onto-ctx-menu-divider { height: 1px; background: var(--border); margin: 4px 0; }
 
 /* ===== Main workspace (#ontologyContent) ===== */
+#ontologyContent {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
 .ontology-header {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -188,10 +195,16 @@
 }
 
 .ontology-tabbar {
+  flex-shrink: 0;
   display: flex;
   border-bottom: 1px solid var(--border);
   background: var(--bg);
   padding: 0 8px;
+}
+.ontology-tab-content {
+  flex: 1;
+  overflow-y: auto;
+  min-height: 0;
 }
 .ontology-tab {
   padding: 8px 14px;
