@@ -101,15 +101,6 @@
     if (!_container) return;
     _container.innerHTML =
       '<div class="onto-go-container">' +
-        // 顶部工具栏：limit + 快速查询 + 高级查询切换
-        '<div class="onto-go-toolbar">' +
-          '<label class="onto-go-limit">节点上限: <input type="number" id="ontoGoLimit" value="' + _limit + '" min="10" max="500" style="width:60px"></label>' +
-          '<button class="btn-sm btn-primary" onclick="OntologyGraphOverview.refresh()">加载</button>' +
-          '<span class="onto-go-sep">|</span>' +
-          '<input id="ontoGoQuickSearch" placeholder="快速查询（关键字匹配节点）" style="flex:1;min-width:180px" onkeyup="OntologyGraphOverview.onQuickSearch(event)">' +
-          '<button class="btn-sm" onclick="OntologyGraphOverview.toggleAdvancedSearch()">高级 SPARQL</button>' +
-          '<button class="btn-sm" onclick="OntologyGraphOverview.resetVis()">重置布局</button>' +
-        '</div>' +
         // 高级 SPARQL 区（默认隐藏）
         '<div class="onto-go-advanced" id="ontoGoAdvanced" style="display:none">' +
           '<textarea id="ontoGoSparql" placeholder="SELECT ?s ?p ?o WHERE { ?s ?p ?o } LIMIT 100" style="width:100%;height:80px;font-family:monospace;font-size:12px"></textarea>' +
@@ -132,6 +123,22 @@
         '<div class="onto-go-status" id="ontoGoStatus">加载中...</div>' +
       '</div>';
     _injectStyles();
+    _renderHeaderActions();
+  }
+
+  function _renderHeaderActions() {
+    var headerEl = document.querySelector('.ontology-header');
+    if (!headerEl) return;
+    var actionsEl = document.createElement('div');
+    actionsEl.className = 'ontology-header-actions';
+    actionsEl.innerHTML =
+      '<label>节点上限: <input type="number" id="ontoGoLimit" value="' + _limit + '" min="10" max="500" style="width:60px"></label>' +
+      '<button class="primary" onclick="OntologyGraphOverview.refresh()">加载</button>' +
+      '<span class="sep">|</span>' +
+      '<input id="ontoGoQuickSearch" placeholder="快速查询（关键字匹配节点）" style="flex:1;min-width:180px" onkeyup="OntologyGraphOverview.onQuickSearch(event)">' +
+      '<button onclick="OntologyGraphOverview.toggleAdvancedSearch()">高级 SPARQL</button>' +
+      '<button onclick="OntologyGraphOverview.resetVis()">重置布局</button>';
+    headerEl.appendChild(actionsEl);
   }
 
   // ── 数据加载 ─────────────────────────────────────────────────────────────
