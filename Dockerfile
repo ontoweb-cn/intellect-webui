@@ -63,7 +63,7 @@ RUN groupadd -g 1024 intellectwebui \
     && chmod 1777 /app /uv_cache /workspace
 
 # Copy the entrypoint script
-COPY --chmod=555 intellect-webui/docker_init.bash /intellectwebui_init.bash
+COPY --chmod=555 docker_init.bash /intellectwebui_init.bash
 
 RUN touch /.within_container
 
@@ -86,7 +86,7 @@ RUN if [ -n "${HTTP_PROXY}" ]; then \
 # Frontend assets ship under static/ and index.html references that prefix.
 # Keep api/config.py's default INTELLECT_WEBUI_STATIC_DIR=static so /static/*
 # resolves in-container; Nuitka onefile builds may override to webui separately.
-COPY --chown=root:root intellect-webui/ /apptoo
+COPY --chown=root:root . /apptoo
 
 # ── Pre-install all Python dependencies at BUILD TIME ──────────────────────
 # This makes docker run start instantly without internet/PyPI/proxy access.
