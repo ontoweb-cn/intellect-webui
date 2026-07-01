@@ -1477,7 +1477,7 @@ def _handle_list_graphs(handler, parsed) -> bool:
 def _handle_create_graph(handler, parsed) -> bool:
     """POST /api/ontology/graphs
 
-    Body: {namespace, sub_scope?, template: "empty"|"basic_owl"}
+    Body: {namespace, sub_scope?, template: "empty"|"basic_owl", scope?}
 
     新建命名图：写入一条占位三元组（template=basic_owl 时插入 owl:Ontology 声明），
     确保 /graphs 列表能看到它。empty 模板仅创建图（插入并立即删除占位）。
@@ -1493,8 +1493,12 @@ def _handle_create_graph(handler, parsed) -> bool:
     sub_scope = body.get("sub_scope") or body.get("topic")
     if sub_scope and namespace not in ("schema-kg", "document-kg"):
         return bad(handler, f"namespace '{namespace}' does not support sub_scope", 400) and True
-    # v2: scope 与写保护
-    scope = resolve_scope_ontology(handler, parsed)
+    # v2: scope 与写保护，优先从请求体中读取 scope
+    body_scope = body.get("scope", "").strip()
+    if body_scope:
+        scope = body_scope
+    else:
+        scope = resolve_scope_ontology(handler, parsed)
     if _check_write_allowed(handler, scope, namespace):
         return True
 
