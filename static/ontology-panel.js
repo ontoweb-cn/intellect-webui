@@ -240,9 +240,7 @@
     // 移除标题下重复的 "ontology" 副标题行；SPARQL 合并进 Graph Overview tab
     var subtitle = _renderSubtitle();
     container.innerHTML =
-      '<div class="ontology-header">' +
-        '<div class="ontology-subtitle" id="ontologySubtitle">' + subtitle + '</div>' +
-      '</div>' +
+      '<div class="ontology-subtitle" id="ontologySubtitle">' + subtitle + '</div>' +
       '<div class="ontology-tabbar">' +
         '<button class="ontology-tab' + (_currentTab === 'classes' ? ' active' : '') + '" onclick="_ontologySwitchTab(\'classes\')">' + _esc(_t('ontology_tab_classes', 'Classes')) + '</button>' +
         '<button class="ontology-tab' + (_currentTab === 'properties' ? ' active' : '') + '" onclick="_ontologySwitchTab(\'properties\')">' + _esc(_t('ontology_tab_properties', 'Properties')) + '</button>' +

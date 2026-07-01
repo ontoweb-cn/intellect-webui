@@ -130,25 +130,10 @@
 .onto-ctx-menu-divider { height: 1px; background: var(--border); margin: 4px 0; }
 
 /* ===== Main workspace (#ontologyContent) ===== */
-#ontologyContent {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  min-height: 0;
-}
-.ontology-header {
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
+.ontology-subtitle {
   padding: 8px 12px;
   border-bottom: 1px solid var(--border);
   background: var(--bg);
-  gap: 16px;
-  flex-wrap: wrap;
-}
-.ontology-subtitle {
-  flex: 1;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -170,32 +155,8 @@
   white-space: nowrap;
   max-width: 50%;
 }
-.ontology-header-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12px;
-}
-.ontology-header-actions input,
-.ontology-header-actions button {
-  font-size: 12px;
-  padding: 4px 8px;
-  background: var(--input-bg);
-  color: var(--text);
-  border: 1px solid var(--border);
-  border-radius: 4px;
-}
-.ontology-header-actions button.primary {
-  background: var(--accent, #408cff);
-  color: #fff;
-  border-color: var(--accent);
-}
-.ontology-header-actions .sep {
-  color: var(--muted);
-}
 
 .ontology-tabbar {
-  flex-shrink: 0;
   display: flex;
   border-bottom: 1px solid var(--border);
   background: var(--bg);
@@ -204,7 +165,6 @@
 .ontology-tab-content {
   flex: 1;
   overflow-y: auto;
-  min-height: 0;
 }
 .ontology-tab {
   padding: 8px 14px;
@@ -231,14 +191,12 @@
   gap: 1px;
   background: var(--border);
   min-height: 0;
-  width: 100%;
 }
 .ontology-workspace > .panel {
   background: var(--bg);
   overflow: auto;
   padding: 10px;
   min-width: 0;
-  text-align: left;
 }
 
 /* Mid-pane view switcher */

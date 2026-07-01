@@ -738,10 +738,9 @@
     var style = document.createElement('style');
     style.id = '_ontologyEditorV3Styles';
     style.textContent = [
-      '.ontology-workspace-v3 { display: grid; grid-template-columns: 30% 70%; gap: 0; height: 100%; min-height: 0; width: 100%; }',
-      '.ontology-workspace-v3 #ontoLeftPane { border-right: 1px solid var(--border); overflow-y: auto; padding: 8px; }',
-      '.ontology-workspace-v3 #ontoMidPane { overflow-y: auto; padding: 8px; }',
-      '.ontology-workspace-v3 .panel { text-align: left; }',
+      '.ontology-workspace-v3 { display: grid; grid-template-columns: 30% 70%; gap: 0; height: 100%; }',
+      '.ontology-workspace-v3 #ontoLeftPane { border-right: 1px solid var(--border); overflow-y: auto; }',
+      '.ontology-workspace-v3 #ontoMidPane { overflow-y: auto; }',
       '.onto-mid-tabs { display: flex; align-items: center; gap: 4px; border-bottom: 1px solid var(--border); padding: 4px 8px; }',
       '.onto-mid-tabs button { background: none; border: none; border-bottom: 2px solid transparent; padding: 6px 12px; cursor: pointer; color: var(--muted); font-size: 12px; }',
       '.onto-mid-tabs button.active { color: var(--text); border-bottom-color: var(--accent); }',
