@@ -1050,10 +1050,15 @@ def _handle_sparql_query(handler, parsed=None) -> bool:
     # 与 SPARQL 自身的 GRAPH 子句上下文叠加，导致结果为空。直接用底层 rdflib store
     # 构造无 identifier 的 Graph，让 SPARQL 中的 GRAPH 子句自行路由。
     # 见 _sparql_select_graph 的详细注释。
-    from rdflib import Graph as _RDFLibGraph
     rdflib_store = store._get_store()
-    g = _RDFLibGraph(store=rdflib_store)  # 默认图，不限定上下文
-    qres = g.query(query)
+    # 对于本地 Dataset（MemoryStore），直接使用 query 方法
+    if hasattr(rdflib_store, 'query') and not hasattr(rdflib_store, 'endpoint'):
+        qres = rdflib_store.query(query)
+    else:
+        # SPARQLUpdateStore（远程端点），构造不限定上下文的 Graph
+        from rdflib import Graph as _RDFLibGraph
+        g = _RDFLibGraph(store=rdflib_store)
+        qres = g.query(query)
     rows: List[Dict[str, Any]] = []
     rtype = getattr(qres, "type", "SELECT")
     if rtype == "SELECT":
