@@ -397,7 +397,7 @@ class Handler(BaseHTTPRequestHandler):
             drain_body(self)
             j(self, {'error': 'Session not found'}, status=404)
             return
-        except Exception:
+        except Exception as e:
             from api.helpers import drain_body
             drain_body(self)
             print(f'[webui] ERROR {self.command} {self.path}\n' + traceback.format_exc(), flush=True)

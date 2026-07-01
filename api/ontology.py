@@ -1436,8 +1436,6 @@ def _handle_list_graphs(handler, parsed) -> bool:
     scope_mod = mods["scope"]
     KG_BASE = scope_mod.KG_BASE
 
-    # 查询所有以 {KG_BASE}/{scope}/ 开头的 graph URI 及其 triple 计数
-    # 用 REGEX 过滤 graph 名，避免全库扫描后客户端再筛选
     sparql = (
         "SELECT ?g (COUNT(*) AS ?cnt) WHERE {"
         f" GRAPH ?g {{ ?s ?p ?o }} "
