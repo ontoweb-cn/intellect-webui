@@ -191,6 +191,11 @@
     var cx = _width / 2, cy = _height / 2;
     var maxRadius = Math.min(_width, _height) * 0.42;
     nodes.forEach(function (n, i) {
+      if (n.fx !== null || n.fy !== null) {
+        n.x = n.fx;
+        n.y = n.fy;
+        return;
+      }
       if (i === 0) { n.x = cx; n.y = cy; return; }
       // 按度数分层：高度数靠中心
       var ring = Math.floor(i / 20) + 1;
@@ -198,7 +203,6 @@
       var radius = (ring / Math.ceil(nodes.length / 20)) * maxRadius;
       n.x = cx + Math.cos(angle) * radius;
       n.y = cy + Math.sin(angle) * radius;
-      n.fx = null; n.fy = null;
     });
 
     // 边
