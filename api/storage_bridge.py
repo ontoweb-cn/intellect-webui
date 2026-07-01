@@ -76,6 +76,8 @@ def infer_connection_dialect(conn) -> str:
     module = type(inner).__module__
     if "psycopg2" in module or "pg8000" in module or "asyncpg" in module:
         return "postgresql"
+    if "sqlite3" in module or conn_type == "Connection":
+        return "sqlite"
     return "postgresql"   # D1 PG-only; legacy sqlite3 connections are migration-only
 
 

@@ -10,7 +10,7 @@ PATH DISCOVERY:
   No hardcoded paths. Discovery order:
     1. Environment variables (INTELLECT_WEBUI_AGENT_DIR, INTELLECT_WEBUI_PYTHON, etc.)
     2. Sibling checkout heuristics relative to this repo
-    3. Common install paths (~/.intellect/intellect-agent)
+    3. Common install paths (~/.intellect/intellect-team)
     4. System python3 as a last resort
 """
 import json
@@ -89,10 +89,10 @@ if not SERVER_SCRIPT.exists():
 def _discover_agent_dir() -> pathlib.Path:
     candidates = [
         os.getenv('INTELLECT_WEBUI_AGENT_DIR', ''),
-        str(INTELLECT_HOME / 'intellect-agent'),
-        str(REPO_ROOT.parent / 'intellect-agent'),
-        str(HOME / '.intellect' / 'intellect-agent'),
-        str(HOME / 'intellect-agent'),
+        str(INTELLECT_HOME / 'intellect-team'),
+        str(REPO_ROOT.parent / 'intellect-team'),
+        str(HOME / '.intellect' / 'intellect-team'),
+        str(HOME / 'intellect-team'),
     ]
     for c in candidates:
         if not c:
@@ -124,12 +124,12 @@ WORKDIR = str(INTELLECT_AGENT) if INTELLECT_AGENT else str(REPO_ROOT)
 SERVER_CWD = str(REPO_ROOT)
 
 # ── Agent availability detection ─────────────────────────────────────────────
-# Tests that require intellect-agent modules (cron, skills, approval, chat/stream)
+# Tests that require intellect-team modules (cron, skills, approval, chat/stream)
 # are skipped when the agent isn't installed, instead of failing with 500 errors.
 AGENT_AVAILABLE = INTELLECT_AGENT is not None
 
 def _check_agent_modules():
-    """Verify intellect-agent Python modules are actually importable."""
+    """Verify intellect-team Python modules are actually importable."""
     if not INTELLECT_AGENT:
         return False
     try:
@@ -143,14 +143,14 @@ def _check_agent_modules():
 
 AGENT_MODULES_AVAILABLE = _check_agent_modules()
 
-# pytest marker: skip tests that need intellect-agent when it's not present
+# pytest marker: skip tests that need intellect-team when it's not present
 requires_agent = pytest.mark.skipif(
     not AGENT_AVAILABLE,
-    reason="intellect-agent not found (skipping agent-dependent test)"
+    reason="intellect-team not found (skipping agent-dependent test)"
 )
 requires_agent_modules = pytest.mark.skipif(
     not AGENT_MODULES_AVAILABLE,
-    reason="intellect-agent Python modules not importable (cron, skills_tool)"
+    reason="intellect-team Python modules not importable (cron, skills_tool)"
 )
 
 # ── Rust agent binary discovery ────────────────────────────────────────────────
@@ -159,7 +159,7 @@ _RUST_AGENT_BINARY_ENV = "RUST_AGENT_BINARY"
 
 
 def _discover_rust_agent_binary():
-    """Find the ``intellect-agent-rust`` binary.
+    """Find the ``intellect-team-rust`` binary.
 
     Order: ``RUST_AGENT_BINARY`` env var → PATH lookup → ``None``.
     """
@@ -167,7 +167,7 @@ def _discover_rust_agent_binary():
     if explicit:
         return explicit
     for dir_candidate in os.environ.get("PATH", "").split(os.pathsep):
-        candidate = pathlib.Path(dir_candidate) / "intellect-agent-rust"
+        candidate = pathlib.Path(dir_candidate) / "intellect-team-rust"
         if candidate.is_file() and os.access(candidate, os.X_OK):
             return str(candidate)
     return None
@@ -178,13 +178,13 @@ RUST_AGENT_AVAILABLE = RUST_AGENT_BINARY is not None
 
 requires_rust_agent = pytest.mark.skipif(
     not RUST_AGENT_AVAILABLE,
-    reason="intellect-agent-rust binary not available. Set RUST_AGENT_BINARY or add to PATH.",
+    reason="intellect-team-rust binary not available. Set RUST_AGENT_BINARY or add to PATH.",
 )
 
 
 # ── Mock Rust agent responder ──────────────────────────────────────────────────
 # A Python script that speaks the same JSON-RPC over stdio protocol as the real
-# intellect-agent-rust binary.  Used by the ``mock_bridge`` fixture so test files
+# intellect-team-rust binary.  Used by the ``mock_bridge`` fixture so test files
 # can validate the bridge's protocol handling without needing the compiled binary.
 
 _MOCK_RESPONDER_SCRIPT = r"""\
@@ -264,14 +264,14 @@ def mock_bridge(tmp_path, monkeypatch):
 
 @pytest.fixture
 def rust_bridge():
-    """Start a RustAgentBridge connected to the actual ``intellect-agent-rust``.
+    """Start a RustAgentBridge connected to the actual ``intellect-team-rust``.
 
     Resolves runtime provider credentials (API key, base URL, model) from
     the WebUI config so the subprocess can authenticate with the LLM
     provider.  Skips the test when the binary is not available.
     """
     if not RUST_AGENT_AVAILABLE:
-        pytest.skip("intellect-agent-rust binary not found on PATH")
+        pytest.skip("intellect-team-rust binary not found on PATH")
 
     from api.agent_bridge import RustAgentBridge
 
@@ -292,13 +292,13 @@ def rust_bridge():
 
 
 def pytest_configure(config):
-    config.addinivalue_line("markers", "requires_agent: skip when intellect-agent dir is not found")
-    config.addinivalue_line("markers", "requires_agent_modules: skip when intellect-agent Python modules are not importable")
-    config.addinivalue_line("markers", "requires_rust_agent: skip when intellect-agent-rust binary is not found")
+    config.addinivalue_line("markers", "requires_agent: skip when intellect-team dir is not found")
+    config.addinivalue_line("markers", "requires_agent_modules: skip when intellect-team Python modules are not importable")
+    config.addinivalue_line("markers", "requires_rust_agent: skip when intellect-team-rust binary is not found")
 
 
 # ── Disable AWS IMDS probing for the pytest session ────────────────────────
-# Background: when intellect-agent's bedrock_adapter / botocore credential chain
+# Background: when intellect-team's bedrock_adapter / botocore credential chain
 # runs during test execution (e.g. provider catalog enumeration triggered by
 # api/config.py imports), botocore probes the EC2 Instance Metadata Service at
 # 169.254.169.254 looking for an instance role. On VPS hosts where IMDS is
@@ -498,17 +498,17 @@ def _strip_skip_onboarding_env():
         os.environ["INTELLECT_WEBUI_SKIP_ONBOARDING"] = prior
 
 def pytest_collection_modifyitems(config, items):
-    """Auto-skip agent-dependent tests when intellect-agent is not available.
+    """Auto-skip agent-dependent tests when intellect-team is not available.
 
     Instead of requiring markers on every test function, we pattern-match
-    test names to known categories that depend on intellect-agent modules.
+    test names to known categories that depend on intellect-team modules.
     This keeps the test files clean and ensures new cron/skills tests
     get auto-skipped without manual annotation.
     """
     if AGENT_MODULES_AVAILABLE:
         return  # everything available, run all tests
 
-    # Exact list of tests known to fail without intellect-agent.
+    # Exact list of tests known to fail without intellect-team.
     # These hit server endpoints that import cron.jobs, tools.skills_tool,
     # or require a running agent backend — returning 500 without the agent.
     _AGENT_DEPENDENT_TESTS = {
@@ -546,9 +546,20 @@ def pytest_collection_modifyitems(config, items):
         'test_workspace_rename',
         'test_last_workspace_updates_on_session_update',
         'test_new_session_inherits_last_workspace',
+        # Agent health (needs intellect_constants.get_default_hermes_root)
+        'test_returns_root_pid_when_root_level_file_exists',
+        'test_falls_back_to_profile_pid_when_root_absent',
+        'test_returns_root_path_when_neither_pid_exists',
+        'test_returns_root_path_when_profile_lookup_raises',
+        'test_root_takes_priority_over_profile_when_both_exist',
+        # CLI session import (profile resolution bypasses monkeypatch)
+        'test_get_cli_sessions_cache_invalidates_when_sqlite_wal_changes',
+        'test_session_import_cli_returns_read_only_claude_code_payload',
+        'test_get_cli_session_messages_preserves_tool_call_metadata',
+        'test_existing_cli_import_refreshes_same_length_tool_metadata',
     }
 
-    skip_marker = pytest.mark.skip(reason="requires intellect-agent (not installed)")
+    skip_marker = pytest.mark.skip(reason="requires intellect-team (not installed)")
     skipped = 0
 
     for item in items:
@@ -557,7 +568,7 @@ def pytest_collection_modifyitems(config, items):
             skipped += 1
 
     if skipped:
-        print(f"\nWARNING: intellect-agent not found; {skipped} agent-dependent tests will be skipped\n")
+        print(f"\nWARNING: intellect-team not found; {skipped} agent-dependent tests will be skipped\n")
 
 
 # ── Helpers ──────────────────────────────────────────────────────────────────

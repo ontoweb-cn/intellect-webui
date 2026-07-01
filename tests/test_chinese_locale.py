@@ -72,7 +72,7 @@ def extract_locale_block(src: str, locale_key: str) -> str:
 
 def test_chinese_locale_block_exists():
     src = read(REPO / "static" / "i18n.js")
-    assert "\n  zh: {" in src
+    assert "\n zh: {" in src
     assert "_lang: 'zh'" in src
     assert "_speech: 'zh-CN'" in src
 
@@ -124,8 +124,8 @@ def test_traditional_chinese_mcp_and_tree_labels_are_not_cyrillic():
     block tree toggles and Settings → System → MCP Servers for zh-TW users.
     """
     src = read(REPO / "static" / "i18n.js")
-    start = src.index("  'zh-Hant': {")
-    end = src.index("\n  pt:", start)
+    start = src.index(" 'zh-Hant': {")
+    end = src.index("\n pt:", start)
     block = src[start:end]
 
     expected = [

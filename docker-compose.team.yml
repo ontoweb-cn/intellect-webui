@@ -17,7 +17,6 @@
 # After first boot: complete provider onboarding in the UI, then Members bootstrap
 # (Settings → Members & OAuth) or `intellect members bootstrap` against the same volume.
 #
-# Community / single-user SQLite: use docker-compose.yml instead.
 # See docs/editions.md and docs/docker.md.
 
 services:

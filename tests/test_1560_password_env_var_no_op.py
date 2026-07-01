@@ -302,11 +302,11 @@ EXPECTED_LOCALES = ("en", "it", "ja", "ru", "es", "de", "zh", "zh-Hant", "pt", "
 def _locale_block(locale_key: str) -> str:
     """Return the slice of i18n.js between `<key>: {` and the next top-level
     locale opener (or end-of-file). Good enough for substring assertions."""
-    # Locale openers look like `  en: {` or `  'zh-Hant': {` (two-space indent).
+    # Locale openers look like ` en: {` or ` 'zh-Hant': {` (single-space indent).
     if "-" in locale_key:
-        opener = f"  '{locale_key}':"
+        opener = f" '{locale_key}':"
     else:
-        opener = f"  {locale_key}:"
+        opener = f" {locale_key}:"
     start = I18N_JS.index(opener)
     # Find the next locale opener, scanning all known locales.
     rest = I18N_JS[start + len(opener):]
@@ -314,7 +314,7 @@ def _locale_block(locale_key: str) -> str:
     for other in EXPECTED_LOCALES:
         if other == locale_key:
             continue
-        cand_opener = f"  '{other}':" if "-" in other else f"  {other}:"
+        cand_opener = f" '{other}':" if "-" in other else f" {other}:"
         idx = rest.find(cand_opener)
         if idx >= 0:
             next_starts.append(idx)

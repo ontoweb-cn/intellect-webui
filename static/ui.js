@@ -3382,6 +3382,9 @@ function _getExplicitBusyCommandAction(text){
 }
 
 function getComposerPrimaryAction(){
+  // While a new session is being created on the server, disable the send button
+  // so the user doesn't fire a message into a session that doesn't exist yet.
+  if(typeof _newSessionInFlight!=='undefined'&&_newSessionInFlight) return 'disabled';
   const msg=$('msg');
   const hasContent=_composerHasContent();
   const locked=!!(msg&&msg.disabled);

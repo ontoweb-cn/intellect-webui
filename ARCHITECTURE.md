@@ -53,7 +53,7 @@ for a maintained feature matrix (WebUI-only / shared / dashboard-only).
     bootstrap.py           One-shot launcher: optional agent install, deps, health wait, browser open.
     start.sh               Thin wrapper around bootstrap.py for shell-based startup.
     Dockerfile             python:3.12-slim container image (~89 lines)
-    docker-compose.yml     Compose config with named volume and optional auth (~57 lines)
+    docker-compose.team.yml Team Edition compose config (PG + Redis + members)
     .dockerignore          Excludes .git, tests/, .env* from Docker builds
     api/
       __init__.py          Package marker

@@ -1,7 +1,7 @@
 FROM python:3.12-slim
 
 LABEL maintainer="ontoweb"
-LABEL description="Intellect Web UI — browser interface for Intellect Agent"
+LABEL description="Intellect Web UI — browser interface"
 
 # Proxy support for building behind HTTP proxy.
 # Pass via --build-arg: docker build --build-arg HTTP_PROXY=http://proxy:port ...
@@ -82,14 +82,6 @@ RUN if [ -n "${HTTP_PROXY}" ]; then \
     fi; \
     curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin sh
 
-# Copy intellect-agent source code into the image.
-# The init script auto-discovers the agent at /opt/intellect.
-COPY --chown=root:root intellect-agent/ /opt/intellect
-# Ensure agent source is readable by the runtime user (intellectwebui, uid 1024).
-# Without this, rsync inside docker_init.bash fails with Permission denied
-# when staging the agent source for `uv pip install`.
-RUN chmod -R a+rX /opt/intellect
-
 # Copy intellect-webui source code.
 # Frontend assets ship under static/ and index.html references that prefix.
 # Keep api/config.py's default INTELLECT_WEBUI_STATIC_DIR=static so /static/*
@@ -109,8 +101,6 @@ RUN if [ -n "${HTTP_PROXY}" ]; then \
     VIRTUAL_ENV=/app/venv \
     uv pip install \
         --requirement /apptoo/requirements.txt \
-        '/opt/intellect[all]' \
-        'hindsight-client>=0.4.22' \
     && touch /app/venv/.deps_installed \
     && chown -R intellectwebui:intellectwebui /app/venv
 

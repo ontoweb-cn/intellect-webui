@@ -68,7 +68,7 @@ What makes it different from other agentic tools:
   the results back into its own memory
 - **Self-hosted** — your conversations, your memory, your hardware
 
-**vs. the field** *(landscape is actively shifting — see [INTELLECT.md](INTELLECT.md) for the full breakdown)*:
+**vs. the field** *(landscape is actively shifting — see [why-intellect.md](docs/why-intellect.md) for the full breakdown)*:
 
 | | OpenClaw | Claude Code | Codex CLI | OpenCode | Intellect |
 |---|---|---|---|---|---|
@@ -89,7 +89,7 @@ with memory, cron, and messaging. The key differences: Intellect writes and save
 automatically as a core behavior (OpenClaw's skill system centers on a community marketplace);
 Intellect is more stable across updates (OpenClaw has documented release regressions and ClawHub
 has had security incidents involving malicious skills); and Intellect runs natively in the Python
-ecosystem. See [INTELLECT.md](INTELLECT.md) for the full side-by-side.
+ecosystem. See [why-intellect.md](docs/why-intellect.md) for the full side-by-side.
 
 ---
 
@@ -143,54 +143,22 @@ If an AI assistant is helping with install, reinstall, bootstrap, provider setup
 
 **Pre-built images** (amd64 + arm64) are published to GHCR on every release.
 
-For a comprehensive setup guide covering both compose files, common failure modes, and bind-mount migration, see [`docs/docker.md`](docs/docker.md). The README covers the 5-minute happy path.
+For a comprehensive setup guide, common failure modes, and troubleshooting, see [`docs/docker.md`](docs/docker.md). The README covers the quickstart path.
 
-### 5-minute quickstart (single container)
+### Team Edition quickstart
 
-The simplest setup: one WebUI container that runs the agent in-process.
+For **self-hosted multi-user** deployments (Team Edition) with PostgreSQL, Redis, and members:
 
 ```bash
 git clone https://gitee.com/ontoweb/intellect-webui
 cd intellect-webui
-cp .env.docker.example .env
-# Edit .env if your host UID isn't 1000 (e.g. macOS where UIDs start at 501)
-docker compose up -d
+cp .env.docker.team.example .env
+# Edit: POSTGRES_PASSWORD, INTELLECT_AGENT_SRC, UID/GID on macOS
+docker compose -f docker-compose.team.yml up -d
 # Open http://localhost:9119
 ```
 
-The container auto-detects your UID/GID from the mounted `~/.intellect` volume so files written by the agent stay readable by you on the host.
-
-To enable password protection (required if you expose the port outside `127.0.0.1`):
-
-```bash
-echo "INTELLECT_WEBUI_PASSWORD=change-me-to-something-strong" >> .env
-docker compose up -d --force-recreate
-```
-
-### Team Edition (PostgreSQL + Redis + members)
-
-For **self-hosted multi-user** deployments (Team Edition), use the Team compose stack:
-
-```bash
-cp .env.docker.team.example .env
-# Set POSTGRES_PASSWORD and INTELLECT_AGENT_SRC=/path/to/intellect-agent
-docker compose -f docker-compose.team.yml up -d
-```
-
-Then open http://localhost:9119, finish provider onboarding, and run **Members bootstrap** in Settings. See [`docs/editions.md`](docs/editions.md).
-
-### Manual `docker run` (no compose)
-
-```bash
-docker pull ghcr.io/ontoweb/intellect-webui:latest
-docker run -d \
-  -e WANTED_UID=$(id -u) -e WANTED_GID=$(id -g) \
-  -v ~/.intellect:/home/intellectwebui/.intellect \
-  -e INTELLECT_WEBUI_STATE_DIR=/home/intellectwebui/.intellect/webui \
-  -v ~/workspace:/workspace \
-  -p 127.0.0.1:9119:9119 \
-  ghcr.io/ontoweb/intellect-webui:latest
-```
+Then finish provider onboarding, and run **Members bootstrap** in Settings. See [`docs/editions.md`](docs/editions.md).
 
 ### Build locally
 
@@ -205,21 +173,6 @@ docker run -d \
   intellect-webui
 ```
 
-### Multi-container setups
-
-If you want the agent and WebUI in separate containers (for isolation, or because you're already running an agent gateway elsewhere):
-
-```bash
-# Agent + WebUI — open http://localhost:9119
-docker compose -f docker-compose.two-container.yml up -d
-```
-
-For the agent monitoring dashboard, run `intellect dashboard` in the agent container or on the host — see [`docs/webui-vs-dashboard.md`](docs/webui-vs-dashboard.md).
-
-Both compose files use **named Docker volumes** by default, which solves the UID/GID problem by construction. If you need bind mounts to share an existing host directory, see [`docs/docker.md`](docs/docker.md) for the full migration recipe.
-
-> **Known limitation (#681)**: in the two-container setup, tools triggered from the WebUI run in the **WebUI container**, not the agent container. If you need git/node/etc. on the WebUI's filesystem, either use the single-container setup, extend the WebUI Dockerfile, or use the community [all-in-one image](https://github.com/sunnysktsang/intellect-suite).
-
 ### Common failure modes
 
 | Symptom | Likely cause | Fix |
@@ -227,14 +180,11 @@ Both compose files use **named Docker volumes** by default, which solves the UID
 | `PermissionError` at startup | UID mismatch on bind mount | Set `UID=$(id -u)` in `.env` |
 | `.env: permission denied` (#1389) | `fix_credential_permissions()` enforced 0600 | Set `INTELLECT_SKIP_CHMOD=1` in `.env` |
 | Workspace appears empty | UID mismatch on `/workspace` mount | Set `UID=$(id -u)` in `.env` |
-| `git: command not found` in chat | Two-container architectural limit (#681) | Use single-container or extend Dockerfile |
-| WebUI can't find agent source | `intellect-agent-src` volume misconfigured | Use the named volumes from compose files as-is |
-| Podman shared `.intellect` fails | Podman 3.4 `keep-id` limitation | Use Podman 4+ or single-container |
 
 For the deep dive on each of these, see [`docs/docker.md`](docs/docker.md).
 
 > **Note:** By default, Docker Compose binds to `127.0.0.1` (localhost only).
-> To expose on a network, change the port to `"9119:9119"` in `docker-compose.yml`
+> To expose on a network, change the port mapping to `"9119:9119"` in the compose file
 > and set `INTELLECT_WEBUI_PASSWORD` to enable authentication.
 
 ---
@@ -346,7 +296,7 @@ protects the UI at the application level. You can add it to your home screen
 for an app-like experience.
 
 > **Tip:** If using Docker, set `INTELLECT_WEBUI_HOST=0.0.0.0` in your
-> `docker-compose.yml` environment (already the default) and set
+> compose environment (already the default) and set
 > `INTELLECT_WEBUI_PASSWORD`.
 
 ---
@@ -538,7 +488,7 @@ tests/
   conftest.py           Isolated test server/state fixtures
   488 test files         5303 tests collected
 Dockerfile              python:3.12-slim container image
-docker-compose.yml      Compose with named volume and optional auth
+docker-compose.team.yml Team Edition compose config (PG + Redis + members)
 .github/workflows/      CI: multi-arch Docker build + GitHub Release on tag
 ```
 
@@ -549,7 +499,7 @@ State lives outside the repo at `~/.intellect/webui/` by default
 
 ## Docs
 
-- `INTELLECT.md` -- why Intellect, mental model, and detailed comparison to Claude Code / Codex / OpenCode / Cursor
+- `docs/why-intellect.md` -- why Intellect, mental model, and detailed comparison to Claude Code / Codex / OpenCode / Cursor
 - `ROADMAP.md` -- feature roadmap and sprint history
 - `ARCHITECTURE.md` -- system design, all API endpoints, implementation notes
 - `TESTING.md` -- manual browser test plan and automated coverage reference

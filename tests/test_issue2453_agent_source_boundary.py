@@ -43,25 +43,3 @@ def test_agent_source_boundary_rfc_inventories_import_coupling():
         assert api_phrase in src, f"RFC must name replacement contract: {api_phrase}"
 
 
-def test_docker_startup_warns_when_agent_source_mount_is_writable():
-    """Mutable WebUI-side agent source mounts should be visibly discouraged.
-
-    The compose default is read-only, but custom bind mounts can still make the
-    WebUI's agent source path writable. The entrypoint should warn instead of
-    silently accepting a weakened boundary.
-    """
-    src = (REPO / "docker_init.bash").read_text(encoding="utf-8")
-
-    assert "agent source mount is writable" in src
-    assert "read-only mount" in src
-    assert "$_agent_src" in src
-    assert "-w \"$_agent_src\"" in src
-
-
-def test_docker_docs_link_source_boundary_inventory():
-    """Docker docs should link the #2453 inventory from the boundary section."""
-    src = (REPO / "docs" / "docker.md").read_text(encoding="utf-8")
-
-    assert "agent-source-boundary.md" in src
-    assert "source/API boundary inventory" in src
-    assert "#2453" in src

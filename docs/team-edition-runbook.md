@@ -117,7 +117,7 @@ If startup fails, read container logs for `WebUI multi-worker startup blocked`.
 |----------|--------|
 | **PG migration bad** | Restore `state.db.pre-pg-migrate.*` backup; set `storage.backend: sqlite` in config |
 | **Team Docker wipe** | `docker compose -f docker-compose.team.yml down -v` (destroys DB volumes) |
-| **Back to Community** | `intellect setup --edition community`; use `docker-compose.yml` |
+| **Back to Community** | `intellect setup --edition community` |
 
 ---
 

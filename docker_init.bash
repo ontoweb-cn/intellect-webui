@@ -60,13 +60,11 @@ it=$itdir/intellectwebui_user_uid
 if [ -z "${WANTED_UID+x}" ]; then
   if [ -f $it ]; then WANTED_UID=$(cat $it); fi
 fi
-# Auto-detect from mounted volumes if still unset (#569, #668).
+# Auto-detect from mounted volumes if still unset (#569).
 # On macOS, host UIDs start at 501. Using the wrong UID means the container
 # user cannot read the bind-mounted files, making the workspace appear empty.
-# In two-container setups (intellect-agent + intellect-webui), the shared intellect-home
-# volume may be owned by the agent container's UID — detect from there first.
 if [ -z "${WANTED_UID+x}" ] || [ "${WANTED_UID}" = "1024" ]; then
-  # Priority 1: intellect-home shared volume — covers two-container Zeabur/Compose setups (#668)
+  # Priority 1: intellect-home shared volume
   for _probe_dir in "/home/intellectwebui/.intellect" "$INTELLECT_HOME" "/opt/data"; do
     if [ -d "$_probe_dir" ]; then
       _detected_uid=$(stat -c '%u' "$_probe_dir" 2>/dev/null || echo "")
@@ -79,7 +77,7 @@ if [ -z "${WANTED_UID+x}" ] || [ "${WANTED_UID}" = "1024" ]; then
   done
 fi
 if [ -z "${WANTED_UID+x}" ] || [ "${WANTED_UID}" = "1024" ]; then
-  # Priority 2: /workspace bind-mount — the standard single-container mount point
+  # Priority 2: /workspace bind-mount
   if [ -d "/workspace" ]; then
     _detected_uid=$(stat -c '%u' "/workspace" 2>/dev/null || echo "")
     if [ -n "$_detected_uid" ] && [ "$_detected_uid" != "0" ]; then
@@ -96,7 +94,7 @@ it=$itdir/intellectwebui_user_gid
 if [ -z "${WANTED_GID+x}" ]; then
   if [ -f $it ]; then WANTED_GID=$(cat $it); fi
 fi
-# Auto-detect GID from mounted volumes to match (#569, #668)
+# Auto-detect GID from mounted volumes to match (#569)
 if [ -z "${WANTED_GID+x}" ] || [ "${WANTED_GID}" = "1024" ]; then
   # Priority 1: intellect-home shared volume
   for _probe_dir in "/home/intellectwebui/.intellect" "$INTELLECT_HOME" "/opt/data"; do
@@ -182,21 +180,7 @@ load_env() {
 }
 
 chown_home_intellectwebui() {
-  # macOS Docker bind mounts can expose intellect-agent git object packs as
-  # read-only host files. The runtime only needs to read those existing objects;
-  # requiring chown on them makes startup fail before WebUI can run (#2237).
-  #
-  # Multi-container compose (#2470) additionally mounts the entire
-  # intellect-agent-src volume read-only on the WebUI side because the WebUI only
-  # reads it for `uv pip install`. On a :ro mount, chown returns EROFS for any
-  # file inside the subtree, which would propagate to `set -e` and kill startup
-  # before the WebUI can run. Either way, the WebUI never writes to the agent
-  # source — prune the entire intellect-agent path from the chown walk so a
-  # read-only or partially-read-only mount doesn't break the rest of the home
-  # ownership alignment.
-  find /home/intellectwebui \
-    -path "/home/intellectwebui/.intellect/intellect-agent" -prune \
-    -o -exec chown -h "${WANTED_UID}:${WANTED_GID}" {} +
+  chown -R "${WANTED_UID}:${WANTED_GID}" /home/intellectwebui
 }
 
 # The production image does not ship sudo. The entrypoint starts as root only
@@ -357,19 +341,6 @@ echo "";echo "== Activating intellect webui's virtual environment"
 source /app/venv/bin/activate || error_exit "Failed to activate intellectwebui virtual environment"
 test -x /app/venv/bin/python3
 
-ensure_hindsight_client_docker_dependency() {
-  # Keep this outside the .deps_installed fast-restart guard so existing
-  # two-container Docker venvs self-heal after this dependency was added.
-  _hindsight_client_requirement="hindsight-client>=0.4.22"
-  echo ""; echo "== Checking Hindsight memory provider dependency"
-  if uv pip show hindsight-client >/dev/null 2>&1; then
-    echo "-- hindsight-client already installed"
-  else
-    echo "-- Installing ${_hindsight_client_requirement} for Hindsight memory provider support"
-    uv pip install "${_hindsight_client_requirement}" --trusted-host pypi.org --trusted-host files.pythonhosted.org || error_exit "Failed to install hindsight-client"
-  fi
-}
-
 if [ -f /app/venv/.deps_installed ]; then
   echo ""; echo "== Dependencies already installed — skipping (fast restart)"
 else
@@ -377,54 +348,8 @@ else
   uv pip install -r requirements.txt --trusted-host pypi.org --trusted-host files.pythonhosted.org
   uv pip install -U pip setuptools --trusted-host pypi.org --trusted-host files.pythonhosted.org
   test -x /app/venv/bin/pip
-
-  echo ""; echo "== Adding intellect-agent's pyproject.toml base dependencies to the virtual environment"
-  _agent_paths=(
-    "/home/intellectwebui/.intellect/intellect-agent"
-    "/opt/intellect"
-  )
-  _agent_src=""
-  for _p in "${_agent_paths[@]}"; do
-    if [ -d "$_p" ] && [ -f "$_p/pyproject.toml" ]; then
-      _agent_src="$_p"
-      break
-    fi
-  done
-  if [ -n "$_agent_src" ]; then
-    # Stage agent source into a writable dir before `uv pip install`. The
-    # two-container compose mounts intellect-agent-src :ro on the WebUI; setuptools
-    # egg_info touches the source tree and would EROFS on a read-only mount (#2470).
-    _stage_src=$(mktemp -d /tmp/intellectwebui-agent-src-XXXXXX) || error_exit "Failed to create agent source staging directory"
-    if command -v rsync &>/dev/null; then
-      rsync -a \
-        --exclude='*.egg-info' \
-        --exclude='build' \
-        --exclude='dist' \
-        --exclude='__pycache__' \
-        "$_agent_src"/ "$_stage_src"/ || error_exit "Failed to stage intellect-agent source for install"
-    else
-      cp -a "$_agent_src"/. "$_stage_src"/ || error_exit "Failed to stage intellect-agent source for install"
-      rm -rf "$_stage_src"/*.egg-info "$_stage_src"/build "$_stage_src"/dist 2>/dev/null || true
-    fi
-    uv pip install "$_stage_src[all]" --trusted-host pypi.org --trusted-host files.pythonhosted.org || error_exit "Failed to install intellect-agent's requirements"
-    rm -rf "$_stage_src"
-  else
-    echo ""
-    echo "!! WARNING: intellect-agent source not found."
-    echo "!!   Looked in: ${_agent_paths[0]}"
-    echo "!!              ${_agent_paths[1]}"
-    echo "!! The WebUI will start with reduced functionality (no model auto-detection,"
-    echo "!! no personality routing, no CLI session imports)."
-    echo "!! To fix: mount the agent source volume into the container:"
-    echo "!!   -v /path/to/intellect-agent:/home/intellectwebui/.intellect/intellect-agent"
-    echo "!! Or see the two-container compose example:"
-    echo "!!   https://github.com/ontoweb/intellect-webui/blob/master/docker-compose.two-container.yml"
-    echo ""
-  fi
   touch /app/venv/.deps_installed
 fi
-
-ensure_hindsight_client_docker_dependency
 
 echo ""; echo "== Running intellect-webui"
 cd /app; python server.py || error_exit "intellect-webui failed or exited with an error"

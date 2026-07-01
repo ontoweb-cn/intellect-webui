@@ -158,7 +158,7 @@ def test_get_cli_sessions_cache_invalidates_when_sqlite_wal_changes(monkeypatch,
             }
         ]
 
-    monkeypatch.setattr(models, "read_importable_agent_session_rows", fake_rows)
+    monkeypatch.setattr(models, "read_importable_agent_session_rows_for_profile", fake_rows)
 
     first = models.get_cli_sessions()
     Path(f"{db_path}-wal").write_text("new wal contents", encoding="utf-8")

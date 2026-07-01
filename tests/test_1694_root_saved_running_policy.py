@@ -18,7 +18,7 @@ BOOT_JS = (REPO / "static" / "boot.js").read_text(encoding="utf-8")
 
 
 def _boot_saved_session_block() -> str:
-    marker = "const urlSession="
+    marker = "let urlSession="
     start = BOOT_JS.find(marker)
     assert start > 0, "boot saved-session restore block not found"
     end_marker = "// no saved session"
@@ -30,12 +30,12 @@ def _boot_saved_session_block() -> str:
 def test_root_boot_distinguishes_url_session_from_localstorage_saved_session():
     """Root restore and explicit URL restore must be separate decisions."""
     block = _boot_saved_session_block()
-    assert "const savedLocal=" in block, (
+    assert "savedLocal=" in block, (
         "boot must keep the localStorage session separate from urlSession so "
         "root `/` policy can differ from explicit `/session/<sid>` reload"
     )
     compact = block.replace(" ", "")
-    assert "constsaved=urlSession||savedLocal" in compact, (
+    assert "saved=urlSession||savedLocal" in compact, (
         "boot should still prefer explicit URL sessions over saved localStorage sessions"
     )
 

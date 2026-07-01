@@ -452,6 +452,15 @@ def _preferred_agent_display_name() -> str:
     return name or 'Intellect'
 
 
+def _preferred_agent_display_name_for_session(session) -> str:
+    """Return the agent display name, preferring session-level overrides."""
+    try:
+        name = str(getattr(session, 'agent_name', '') or '').strip()
+    except Exception:
+        name = ''
+    return name or _preferred_agent_display_name()
+
+
 def _cancelled_turn_hint(agent_name: str | None = None) -> str:
     name = str(agent_name or _preferred_agent_display_name()).strip() or 'Intellect'
     return f'The run was cancelled by the user before {name} finished. No provider failure occurred.'

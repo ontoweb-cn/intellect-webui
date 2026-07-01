@@ -50,16 +50,20 @@ def test_html_exts_defined_in_workspace_js():
 
 
 def test_sandbox_allows_scripts_only():
-    """iframe sandbox must not include allow-same-origin (XSS risk)."""
+    """HTML preview iframe sandbox must not include allow-same-origin (XSS risk).
+
+    Other iframes (e.g. wiki vault) may legitimately use allow-same-origin;
+    this test only checks the previewHtmlIframe element.
+    """
     content = _get_index_html()
-    # Find the sandbox attribute value
     import re
-    sandboxes = re.findall(r'sandbox="([^"]*)"', content)
-    preview_sandboxes = [s for s in sandboxes if "allow" in s]
-    for sb in preview_sandboxes:
-        assert "allow-same-origin" not in sb, (
-            "HTML preview iframe must not have allow-same-origin (would expose parent cookies)"
-        )
+    # Find the previewHtmlIframe element and extract its sandbox attribute.
+    m = re.search(r'id="previewHtmlIframe"[^>]*sandbox="([^"]*)"', content)
+    assert m, "previewHtmlIframe with sandbox attribute not found"
+    sb = m.group(1)
+    assert "allow-same-origin" not in sb, (
+        "HTML preview iframe must not have allow-same-origin (would expose parent cookies)"
+    )
 
 
 def test_mime_map_includes_html_and_htm():
