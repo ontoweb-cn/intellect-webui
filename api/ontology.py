@@ -1036,6 +1036,7 @@ def _handle_sparql_query(handler, parsed=None) -> bool:
     scope = body.get("scope", "global")
     namespace = body.get("namespace", "schema-kg")
     query = body.get("query", "").strip()
+    topic = body.get("topic")
 
     if not query:
         return bad(handler, "query is required", 400) and True
@@ -1045,6 +1046,17 @@ def _handle_sparql_query(handler, parsed=None) -> bool:
         return bad(handler, err, 400) and True
 
     store = _get_store()
+    # 如果指定了 topic，且查询中没有 GRAPH 子句，则自动添加 GRAPH 子句
+    if topic and not query.strip().upper().startswith("CONSTRUCT") and not query.strip().upper().startswith("DESCRIBE"):
+        graph_uri = _get_graph_uri(namespace, scope, topic)
+        import re as _re
+        if not _re.search(r'\bGRAPH\s+<', query, _re.IGNORECASE):
+            query = query.replace('WHERE {', f'WHERE {{ GRAPH <{graph_uri}> {{')
+            if query.endswith('}'):
+                query = query[:-1] + '}}'
+            else:
+                query = query + '}}'
+
     # SPARQL 查询只读，skills-kg 也允许查询
     # 注意：不能用 store.query() — 它构造 Graph(identifier=URIRef(graph_uri)) 会
     # 与 SPARQL 自身的 GRAPH 子句上下文叠加，导致结果为空。直接用底层 rdflib store
@@ -1059,23 +1071,48 @@ def _handle_sparql_query(handler, parsed=None) -> bool:
         from rdflib import Graph as _RDFLibGraph
         g = _RDFLibGraph(store=rdflib_store)
         qres = g.query(query)
-    rows: List[Dict[str, Any]] = []
+    from rdflib import URIRef, BNode, Literal
     rtype = getattr(qres, "type", "SELECT")
     if rtype == "SELECT":
         var_names = list(qres.vars) if hasattr(qres, "vars") and qres.vars else []
-        for i, row in enumerate(qres):
-            row_dict = {}
+        bindings = []
+        for row in qres:
+            binding = {}
             for name in var_names:
                 val = row[name]
-                row_dict[str(name)] = str(val) if val is not None else None
-            rows.append({"row": i, "data": row_dict})
+                if val is None:
+                    continue
+                if isinstance(val, URIRef):
+                    binding[str(name)] = {"type": "uri", "value": str(val)}
+                elif isinstance(val, BNode):
+                    binding[str(name)] = {"type": "bnode", "value": str(val)}
+                elif isinstance(val, Literal):
+                    lang = getattr(val, "language", None)
+                    dtype = getattr(val, "datatype", None)
+                    result = {"type": "literal", "value": str(val)}
+                    if lang:
+                        result["xml:lang"] = lang
+                    elif dtype:
+                        result["datatype"] = str(dtype)
+                    binding[str(name)] = result
+                else:
+                    binding[str(name)] = {"type": "literal", "value": str(val)}
+            bindings.append(binding)
+        j(handler, {"head": {"vars": [str(v) for v in var_names]}, "results": {"bindings": bindings}})
     elif rtype == "ASK":
-        rows.append({"row": 0, "data": {"result": bool(getattr(qres, "askAnswer", False))}})
+        j(handler, {"head": {}, "boolean": bool(getattr(qres, "askAnswer", False))})
     elif rtype in ("CONSTRUCT", "DESCRIBE"):
-        for i, triple in enumerate(qres):
+        triples = []
+        for triple in qres:
             s, p, o = triple
-            rows.append({"row": i, "data": {"s": str(s), "p": str(p), "o": str(o)}})
-    j(handler, {"rows": rows, "count": len(rows)})
+            s_type = "uri" if isinstance(s, URIRef) else "bnode"
+            o_type = "uri" if isinstance(o, URIRef) else "bnode" if isinstance(o, BNode) else "literal"
+            triples.append({
+                "s": {"type": s_type, "value": str(s)},
+                "p": {"type": "uri", "value": str(p)},
+                "o": {"type": o_type, "value": str(o)},
+            })
+        j(handler, {"head": {}, "results": {"bindings": triples}})
     return True
 
 
