@@ -1,0 +1,194 @@
+# Intellect WebUI — Mode 2: SSE (Remote Agent) Deployment
+#
+# Architecture:
+#   intellect-webui connects to intellect-team Gateway via HTTP/SSE.
+#   No shared filesystem needed — each service has its own PVC.
+#   The Gateway runs the agent; WebUI is a pure frontend/proxy.
+#
+# Prerequisites:
+#   - intellect-team Gateway deployed and accessible at
+#     http://intellect-gateway.intellect.svc:9190
+#   - intellect-team Gateway exposes HTTP/SSE on port 9190
+#
+# Apply:
+#   kubectl apply -f webui-sse-deployment.yaml
+
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: intellect-webui
+  namespace: intellect
+  labels:
+    app: intellect-webui
+    component: webui
+    deployment-mode: sse
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: intellect-webui
+      deployment-mode: sse
+  template:
+    metadata:
+      labels:
+        app: intellect-webui
+        component: webui
+        deployment-mode: sse
+    spec:
+      securityContext:
+        runAsUser: 1024
+        runAsGroup: 1024
+        fsGroup: 1024
+
+      containers:
+        - name: webui
+          image: crpi-okdl7kgk1p2exqcm.cn-hangzhou.personal.cr.aliyuncs.com/ontoweb/intellect-webui:latest
+          imagePullPolicy: IfNotPresent
+
+          ports:
+            - containerPort: 9119
+              name: http
+              protocol: TCP
+
+          env:
+            # ── Backend mode ──────────────────────────────────────────────
+            - name: INTELLECT_WEBUI_AGENT_BACKEND
+              value: "remote"
+
+            # ── Remote Gateway connection ─────────────────────────────────
+            # intellect-team Gateway HTTP/SSE endpoint.
+            # Format: http://<service>.<namespace>.svc:<port>
+            - name: INTELLECT_REMOTE_AGENT_URL
+              value: "http://intellect-gateway.intellect.svc:9190"
+
+            # Optional bearer token for Gateway authentication
+            - name: INTELLECT_REMOTE_AGENT_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: webui-secrets
+                  key: REMOTE_AGENT_TOKEN
+                  optional: true
+
+            # ── Core paths (from ConfigMap) ───────────────────────────────
+            - name: INTELLECT_HOME
+              value: /opt/data
+            - name: INTELLECT_WEBUI_STATE_DIR
+              valueFrom:
+                configMapKeyRef:
+                  name: intellect-webui-config
+                  key: INTELLECT_WEBUI_STATE_DIR
+            - name: INTELLECT_WEBUI_DEFAULT_WORKSPACE
+              valueFrom:
+                configMapKeyRef:
+                  name: intellect-webui-config
+                  key: INTELLECT_WEBUI_DEFAULT_WORKSPACE
+
+            # ── UID/GID ──────────────────────────────────────────────────
+            - name: WANTED_UID
+              value: "1024"
+            - name: WANTED_GID
+              value: "1024"
+
+            # ── Server binding ────────────────────────────────────────────
+            - name: INTELLECT_WEBUI_HOST
+              valueFrom:
+                configMapKeyRef:
+                  name: intellect-webui-config
+                  key: WEBUI_HOST
+            - name: INTELLECT_WEBUI_PORT
+              valueFrom:
+                configMapKeyRef:
+                  name: intellect-webui-config
+                  key: WEBUI_PORT
+
+            # ── Optional: WebUI password ──────────────────────────────────
+            # - name: INTELLECT_WEBUI_PASSWORD
+            #   valueFrom:
+            #     secretKeyRef:
+            #       name: webui-secrets
+            #       key: WEBUI_PASSWORD
+
+          volumeMounts:
+            # WebUI-only state (sessions, config, cache)
+            - name: webui-data
+              mountPath: /opt/data
+            # Workspace for file browsing
+            - name: workspace
+              mountPath: /workspace
+
+          resources:
+            requests:
+              memory: "256Mi"
+              cpu: "250m"
+            limits:
+              memory: "1Gi"
+              cpu: "1000m"
+
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 9119
+            initialDelaySeconds: 30
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3
+
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 9119
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+
+      volumes:
+        # WebUI-only PVC — NOT shared with intellect-team
+        - name: webui-data
+          persistentVolumeClaim:
+            claimName: intellect-webui-data
+        # Workspace — CHANGE this hostPath to your actual project directory,
+        # or replace with a PVC for production use.
+        - name: workspace
+          hostPath:
+            path: /home/YOUR_USER/project  # ← CHANGE ME
+            type: DirectoryOrCreate
+
+      terminationGracePeriodSeconds: 30
+---
+# WebUI-only PVC for SSE mode
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: intellect-webui-data
+  namespace: intellect
+  labels:
+    app: intellect-webui
+    component: webui-storage
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 5Gi
+  # storageClassName: local-path
+---
+# Service — exposes WebUI within the cluster
+apiVersion: v1
+kind: Service
+metadata:
+  name: intellect-webui
+  namespace: intellect
+  labels:
+    app: intellect-webui
+    component: webui
+spec:
+  type: ClusterIP
+  ports:
+    - port: 9119
+      targetPort: 9119
+      protocol: TCP
+      name: http
+  selector:
+    app: intellect-webui
+    deployment-mode: sse

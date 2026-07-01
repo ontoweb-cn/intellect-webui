@@ -1,0 +1,87 @@
+# Intellect WebUI — Binary-based Docker image
+#
+# This Dockerfile packages a PRE-COMPILED Nuitka onefile binary (server.bin)
+# instead of building from Python source. It produces a smaller image that
+# starts faster and has no Python/pip dependency at runtime.
+#
+# Prerequisites:
+#   ./build.sh --onefile --clean   # produces server.bin
+#
+# Build (from project root):
+#   docker build -f deploy/Dockerfile.binary -t intellect-webui:latest .
+#
+# The entrypoint (docker_init_binary.bash) handles UID/GID alignment and
+# execs the Nuitka binary directly — no Python venv or pip install needed.
+
+FROM debian:bookworm-slim
+
+LABEL maintainer="ontoweb"
+LABEL description="Intellect WebUI — binary build (Nuitka onefile)"
+
+# Proxy support — pass via --build-arg; NOT baked into the image.
+ARG HTTP_PROXY
+ARG HTTPS_PROXY
+ARG NO_PROXY
+
+# ── System dependencies ──────────────────────────────────────────────────────
+# Minimal runtime deps — no compiler toolchain, no pip, no uv.
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN if [ "A${HTTP_PROXY:-}" != "A" ]; then \
+        printf 'Acquire::http::Proxy "%s";\n' "$HTTP_PROXY" > /etc/apt/apt.conf.d/01proxy; \
+    fi \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        curl \
+        locales \
+    && localedef -i en_US -c -f UTF-8 -A /usr/share/locale/locale.alias en_US.UTF-8 \
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/* /etc/apt/apt.conf.d/01proxy
+
+ENV LANG=en_US.utf8
+ENV LC_ALL=C
+
+# ── Application layout ───────────────────────────────────────────────────────
+WORKDIR /apptoo
+
+# Unprivileged runtime user (matches existing Dockerfile UID 1024).
+RUN groupadd -g 1024 intellectwebui \
+    && useradd -u 1024 -d /home/intellectwebui -g intellectwebui -G users -s /bin/bash -m intellectwebui \
+    && mkdir -p /app /workspace \
+    && chown -R intellectwebui:intellectwebui /home/intellectwebui /app /workspace \
+    && chmod 0755 /home/intellectwebui \
+    && chmod 1777 /app /workspace
+
+# ── Binary entrypoint ────────────────────────────────────────────────────────
+# Lightweight entrypoint for binary mode — handles UID/GID alignment
+# and execs server.bin directly, skipping venv/pip setup.
+COPY deploy/docker_init_binary.bash /intellectwebui_init.bash
+RUN chmod 555 /intellectwebui_init.bash
+RUN touch /.within_container
+
+# ── Pre-compiled binary + static assets ──────────────────────────────────────
+# server.bin is the Nuitka onefile binary produced by build.sh.
+# static/ contains frontend assets (JS/CSS/images) referenced by index.html.
+COPY server.bin /apptoo/server.bin
+RUN chmod +x /apptoo/server.bin
+COPY static/ /apptoo/static/
+
+# ── Version tag ──────────────────────────────────────────────────────────────
+ARG INTELLECT_VERSION=unknown
+RUN mkdir -p /apptoo/api \
+    && echo "__version__ = '${INTELLECT_VERSION}'" > /apptoo/api/_version.py
+
+# ── Runtime configuration ────────────────────────────────────────────────────
+ENV INTELLECT_WEBUI_STATE_DIR=/home/intellectwebui/.intellect/webui
+ENV INTELLECT_WEBUI_HOST=0.0.0.0
+ENV INTELLECT_WEBUI_PORT=9119
+
+EXPOSE 9119
+
+HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=2 \
+  CMD sh -c 'curl -fsS "http://localhost:${INTELLECT_WEBUI_PORT:-9119}/health" || exit 1'
+
+# Entrypoint runs as root for UID/GID alignment, then drops to intellectwebui.
+USER root
+CMD ["/intellectwebui_init.bash"]

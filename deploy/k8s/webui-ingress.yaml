@@ -1,0 +1,49 @@
+# Intellect WebUI — Ingress
+#
+# Exposes the WebUI via nginx-ingress with TLS.
+# Adapt the hostname and TLS secret to your environment.
+#
+# Prerequisites:
+#   - nginx-ingress controller installed
+#   - cert-manager installed (for automatic TLS via Let's Encrypt)
+#   - DNS A record pointing to the ingress controller's external IP
+#
+# Apply:
+#   kubectl apply -f webui-ingress.yaml
+
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: intellect-webui
+  namespace: intellect
+  labels:
+    app: intellect-webui
+    component: webui
+  annotations:
+    nginx.ingress.kubernetes.io/rewrite-target: /
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    # SSE support: HTTP/1.1 upstream (required for chunked transfer encoding),
+    # disable proxy buffering, long timeouts for streaming responses.
+    nginx.ingress.kubernetes.io/proxy-http-version: "1.1"
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "600"
+    # cert-manager automatic TLS
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts:
+        - intellect.example.com
+      secretName: intellect-webui-tls
+  rules:
+    - host: intellect.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: intellect-webui
+                port:
+                  number: 9119

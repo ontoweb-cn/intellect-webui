@@ -1,0 +1,28 @@
+# Intellect WebUI — ConfigMap
+#
+# Shared configuration for both deployment modes.
+# Mode-specific overrides are applied via environment variables in each Deployment.
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: intellect-webui-config
+  namespace: intellect
+  labels:
+    app: intellect-webui
+    component: webui
+data:
+  # WebUI server binding
+  WEBUI_HOST: "0.0.0.0"
+  WEBUI_PORT: "9119"
+
+  # State directory inside the container
+  INTELLECT_WEBUI_STATE_DIR: "/opt/data/webui"
+
+  # Default workspace
+  INTELLECT_WEBUI_DEFAULT_WORKSPACE: "/workspace"
+
+  # Agent backend mode — overridden per Deployment:
+  #   "python" (default) for shared-directory mode
+  #   "remote" for SSE mode
+  # AGENT_BACKEND: "python"
