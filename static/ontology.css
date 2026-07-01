@@ -231,12 +231,14 @@
   gap: 1px;
   background: var(--border);
   min-height: 0;
+  width: 100%;
 }
 .ontology-workspace > .panel {
   background: var(--bg);
   overflow: auto;
   padding: 10px;
   min-width: 0;
+  text-align: left;
 }
 
 /* Mid-pane view switcher */
