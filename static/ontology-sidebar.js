@@ -49,13 +49,11 @@
   async function _api(path, opts) {
     opts = opts || {};
     var fetchOpts = { method: opts.method || 'GET', headers: {} };
-    if (opts.body !== undefined) {
-      if (opts.formData) {
-        fetchOpts.body = opts.formData; // multipart; do not set Content-Type
-      } else {
-        fetchOpts.headers['Content-Type'] = 'application/json';
-        fetchOpts.body = JSON.stringify(opts.body);
-      }
+    if (opts.formData !== undefined) {
+      fetchOpts.body = opts.formData;
+    } else if (opts.body !== undefined) {
+      fetchOpts.headers['Content-Type'] = 'application/json';
+      fetchOpts.body = JSON.stringify(opts.body);
     }
     var r = await fetch(path, fetchOpts);
     var data;
