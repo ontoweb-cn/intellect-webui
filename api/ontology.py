@@ -1177,6 +1177,7 @@ def _handle_import(handler, parsed) -> bool:
             return v if v is not None else default
 
         namespace = _field("namespace", "schema-kg")
+        scope = _field("scope", "")
         topic = _field("sub_scope") or _field("topic") or None
         mode = _field("mode", "merge") or "merge"
         fmt_hint = _field("format", "")
@@ -1191,6 +1192,7 @@ def _handle_import(handler, parsed) -> bool:
         # JSON 模式（兼容 v1）
         body = read_body(handler)
         namespace = body.get("namespace", "schema-kg")
+        scope = body.get("scope", "")
         topic = body.get("topic") or body.get("sub_scope")
         mode = body.get("mode", "merge") or "merge"
         fmt_hint = body.get("format", "turtle")
@@ -1202,7 +1204,9 @@ def _handle_import(handler, parsed) -> bool:
     if err:
         return bad(handler, err, 400) and True
     # v2: scope 与写保护
-    scope = resolve_scope_ontology(handler, parsed)
+    # 如果表单中传递了 scope，则使用表单中的值
+    if not scope:
+        scope = resolve_scope_ontology(handler, parsed)
     if _check_write_allowed(handler, scope, namespace):
         return True
 
