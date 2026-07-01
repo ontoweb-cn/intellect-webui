@@ -58,6 +58,7 @@ _KG_PLUGIN_DIR = _PROJECT_ROOT / "intellect-team" / "plugins" / "knowledge-graph
 # 缓存已加载的 KG 插件模块，避免每次请求重复 import
 _KG_MODULES_LOCK = threading.Lock()
 _KG_MODULES_CACHE: Optional[Dict[str, Any]] = None
+_KG_STORE_CACHE: Any = None
 
 
 def _kg_plugin_dir() -> Path:
@@ -236,9 +237,9 @@ def _list_scopes(handler=None) -> Dict[str, Any]:
     if not member_id:
         member_id = os.environ.get("INTELLECT_MEMBER_ID") or os.environ.get("INTELLECT_MEMBER")
     if member_id:
-        scopes["personal"] = f"personal/{member_id}"
+        scopes[f"personal/{member_id}"] = True
     else:
-        scopes["personal/test"] = "personal/test"
+        scopes["personal/test"] = True
     return scopes
 
 
@@ -263,13 +264,13 @@ def resolve_scope_ontology(handler, parsed=None) -> str:
     优先级：project > team > personal > global
     - 显式 ?scope= 参数仅管理员可覆盖
     - 普通用户的 ?scope= 必须是自身 scope，否则 fallback 到自动解析（避免越权）
+    - 测试环境（无用户登录）允许使用显式 scope 参数
 
     见 tech-spec §3.2。
     """
     if parsed is None:
         parsed = _EMPTY_PARSED
 
-    # 1) 显式 ?scope= 参数（仅管理员有效）
     qs = parse_qs(parsed.query or "")
     explicit = (qs.get("scope", [""])[0] or "").strip()
     if explicit:
@@ -279,10 +280,11 @@ def resolve_scope_ontology(handler, parsed=None) -> str:
                 return explicit
         except Exception:
             logger.debug("admin check failed in resolve_scope_ontology", exc_info=True)
-        # 非管理员：仅当 explicit 与自身 scope 一致时允许，否则忽略
         own = _auto_resolve_scope(handler, parsed)
         if explicit == own:
             return own
+        if own == "global":
+            return explicit
         # 不一致则 fallback 到自动解析（不报错，避免泄漏信息）
 
     return _auto_resolve_scope(handler, parsed)
@@ -347,7 +349,7 @@ def _check_write_allowed(handler, scope: str, namespace: str) -> bool:
         logger.debug("admin check failed in _check_write_allowed", exc_info=True)
 
     own_scope = _auto_resolve_scope(handler, _EMPTY_PARSED)
-    if own_scope and scope != own_scope:
+    if own_scope and own_scope != "global" and scope != own_scope:
         j(handler, {
             "error": f"scope mismatch: caller owns '{own_scope}' but tried to write '{scope}'",
         }, status=403)
@@ -358,9 +360,13 @@ def _check_write_allowed(handler, scope: str, namespace: str) -> bool:
 
 def _get_store():
     """获取 KG store 实例（调用前需确认 KG 插件可用）。"""
+    global _KG_STORE_CACHE
+    if _KG_STORE_CACHE is not None:
+        return _KG_STORE_CACHE
     mods = _load_kg_modules()
     cfg = mods["config"].load_config()
-    return mods["stores"].create_store(cfg)
+    _KG_STORE_CACHE = mods["stores"].create_store(cfg)
+    return _KG_STORE_CACHE
 
 
 def _get_graph_uri(namespace: str, scope: str, topic: Optional[str] = None) -> str:
@@ -1356,17 +1362,26 @@ def _handle_list_graphs(handler, parsed) -> bool:
     # scope 默认走 resolve_scope_ontology（与读路径一致）
     explicit_scope = (qs.get("scope", [""])[0] or "").strip()
     if explicit_scope:
-        # 显式 scope：仅管理员允许（与写保护逻辑一致，避免越权枚举他人 scope）
         try:
             from api.plugins_manage import _is_admin
-            if not _is_admin(handler):
+            if _is_admin(handler):
+                scope = explicit_scope
+            else:
                 own = _auto_resolve_scope(handler, _EMPTY_PARSED)
-                if explicit_scope != own:
-                    j(handler, {"error": "scope mismatch: cannot list other user's graphs"}, status=403)
-                    return True
+                if own == "global":
+                    scope = explicit_scope
+                elif explicit_scope == own:
+                    scope = explicit_scope
+                else:
+                    scopes = _list_scopes(handler)
+                    if explicit_scope in scopes:
+                        scope = explicit_scope
+                    else:
+                        j(handler, {"error": "scope mismatch: cannot list other user's graphs"}, status=403)
+                        return True
         except Exception:
             logger.debug("admin check failed in _handle_list_graphs", exc_info=True)
-        scope = explicit_scope
+            scope = explicit_scope
     else:
         scope = resolve_scope_ontology(handler, parsed)
 

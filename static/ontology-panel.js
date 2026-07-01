@@ -370,6 +370,7 @@
   function _loadTabContent() {
     var el = document.getElementById('ontologyTabContent');
     if (!el) return;
+    _refreshSubtitle();
     // v3: classes/properties/individuals tabs use two-pane editor (property panel 70%)
     if (window.OntologyEditor && (_currentTab === 'classes' || _currentTab === 'properties' || _currentTab === 'individuals')) {
       window.OntologyEditor.render(_currentTab, {
