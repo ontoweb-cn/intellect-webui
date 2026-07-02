@@ -89,7 +89,10 @@
   // ── Public API: render ───────────────────────────────────────────────────
   function render(containerEl, state) {
     _container = containerEl;
-    if (state) Object.assign(_state, state);
+    if (state) {
+      Object.assign(_state, state);
+      console.log('OntologyGraphOverview.render() - state updated:', JSON.stringify(_state));
+    }
     _selectedNode = null;
     _selectedEdge = null;
     _highlightUris = {};
@@ -106,6 +109,10 @@
           '<label class="onto-go-limit">节点上限: <input type="number" id="ontoGoLimit" value="' + _limit + '" min="10" max="500" style="width:60px"></label>' +
           '<button class="btn-sm btn-primary" onclick="OntologyGraphOverview.refresh()">加载</button>' +
           '<span class="onto-go-sep">|</span>' +
+          '<button class="btn-sm btn-success" onclick="OntologyGraphOverview.showCreateForm()">+ 创建</button>' +
+          '<button class="btn-sm" onclick="OntologyGraphOverview.toggleHierarchyView()">层次视图</button>' +
+          '<button class="btn-sm" onclick="OntologyGraphOverview.showExportForm()">导出</button>' +
+          '<button class="btn-sm" onclick="OntologyGraphOverview.showImportForm()">导入</button>' +
           '<input id="ontoGoQuickSearch" placeholder="快速查询（关键字匹配节点）" style="flex:1;min-width:180px" onkeyup="OntologyGraphOverview.onQuickSearch(event)">' +
           '<button class="btn-sm" onclick="OntologyGraphOverview.toggleAdvancedSearch()">高级 SPARQL</button>' +
           '<button class="btn-sm" onclick="OntologyGraphOverview.resetVis()">重置布局</button>' +
@@ -165,6 +172,7 @@
     _width = canvas.clientWidth || 800;
     _height = canvas.clientHeight || 400;
     canvas.innerHTML = '';
+    canvas._dragHandlersAttached = false;
     var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     svg.setAttribute('width', '100%');
     svg.setAttribute('height', '100%');
@@ -172,6 +180,7 @@
     svg.style.background = 'transparent';
     canvas.appendChild(svg);
     _svg = svg;
+    _ensureGlobalDragHandlers();
 
     var nodes = _graphData.nodes || [];
     var links = _graphData.links || [];
@@ -217,6 +226,8 @@
       line.setAttribute('stroke-width', '1');
       line.setAttribute('opacity', '0.5');
       line.setAttribute('cursor', 'pointer');
+      line.setAttribute('data-source', l.source);
+      line.setAttribute('data-target', l.target);
       var lineTitle = document.createElementNS('http://www.w3.org/2000/svg', 'title');
       lineTitle.textContent = l.predicate || l.label || '';
       line.appendChild(lineTitle);
@@ -285,40 +296,84 @@
     return COLORS[n.type] || COLORS.other;
   }
 
-  // v3: 节点拖动
-  function _attachDragHandlers(g, node) {
-    var dragStart = null;
-    var dragging = false;
+  // v3: 节点拖动 - 使用全局拖拽状态
+  var _dragState = null;
 
-    function _getSvgPoint(evt) {
-      var pt = _svg.createSVGPoint();
-      pt.x = evt.clientX; pt.y = evt.clientY;
-      var ctm = _svg.getScreenCTM();
-      if (!ctm) return { x: evt.clientX, y: evt.clientY };
-      return pt.matrixTransform(ctm.inverse());
+  function _getSvgPoint(evt) {
+    var svgEl = _svg || document.querySelector('#ontoGoCanvas svg');
+    if (!svgEl) return { x: evt.clientX, y: evt.clientY };
+    var pt = svgEl.createSVGPoint();
+    pt.x = evt.clientX; pt.y = evt.clientY;
+    var ctm = svgEl.getScreenCTM();
+    if (!ctm) return { x: evt.clientX, y: evt.clientY };
+    return pt.matrixTransform(ctm.inverse());
+  }
+
+  function _onMouseMove(e) {
+    if (!_dragState) return;
+    var cur = _getSvgPoint(e);
+    var dx = cur.x - _dragState.startPoint.x;
+    var dy = cur.y - _dragState.startPoint.y;
+    if (!_dragState.dragging && (Math.abs(dx) > 3 || Math.abs(dy) > 3)) _dragState.dragging = true;
+    if (_dragState.dragging) {
+      _dragState.node._wasDragged = true;
+      _dragState.node.fx = _dragState.startX + dx;
+      _dragState.node.fy = _dragState.startY + dy;
+      _dragState.node.x = _dragState.node.fx;
+      _dragState.node.y = _dragState.node.fy;
+      _updateNodePosition(_dragState.g, _dragState.node);
+      _updateLinks();
     }
+  }
+
+  function _onMouseUp(e) {
+    if (_dragState) {
+      _dragState = null;
+    }
+  }
+
+  function _attachDragHandlers(g, node) {
     g.addEventListener('mousedown', function (e) {
       if (e.button !== 0) return;
       e.stopPropagation();
-      dragStart = _getSvgPoint(e);
-      dragging = false;
+      _dragState = {
+        g: g,
+        node: node,
+        startPoint: _getSvgPoint(e),
+        startX: node.x,
+        startY: node.y,
+        dragging: false
+      };
       node._wasDragged = false;
     });
-    document.addEventListener('mousemove', function (e) {
-      if (!dragStart) return;
-      var cur = _getSvgPoint(e);
-      var dx = cur.x - dragStart.x;
-      var dy = cur.y - dragStart.y;
-      if (!dragging && (Math.abs(dx) > 3 || Math.abs(dy) > 3)) dragging = true;
-      if (dragging) {
-        node._wasDragged = true;
-        node.fx = cur.x; node.fy = cur.y;
-        node.x = cur.x; node.y = cur.y;
-        _redrawAll();
-      }
-    });
-    document.addEventListener('mouseup', function () {
-      if (dragStart) { dragStart = null; setTimeout(function () { dragging = false; }, 0); }
+  }
+
+  function _ensureGlobalDragHandlers() {
+    var canvas = document.getElementById('ontoGoCanvas');
+    if (!canvas) return;
+    if (canvas._dragHandlersAttached) return;
+    document.addEventListener('mousemove', _onMouseMove);
+    document.addEventListener('mouseup', _onMouseUp);
+    canvas._dragHandlersAttached = true;
+  }
+
+  function _updateNodePosition(g, node) {
+    g.setAttribute('transform', 'translate(' + node.x + ',' + node.y + ')');
+  }
+
+  function _updateLinks() {
+    if (!_svg) return;
+    var linkEls = _svg.querySelectorAll('line');
+    linkEls.forEach(function (line) {
+      var sourceUri = line.getAttribute('data-source');
+      var targetUri = line.getAttribute('data-target');
+      var s = _nodeMap[sourceUri];
+      var t = _nodeMap[targetUri];
+      if (!s || !t) return;
+      line.setAttribute('x1', s.x);
+      line.setAttribute('y1', s.y);
+      line.setAttribute('x2', t.x);
+      line.setAttribute('y2', t.y);
     });
   }
 
@@ -354,26 +409,37 @@
 
   function _renderNodeProps(node) {
     var html = '<div class="onto-go-props">';
-    html += '<div class="onto-section-title">NODE</div>';
-    html += '<div class="onto-go-prop"><span class="k">URI</span><span class="v" title="' + _esc(node.uri) + '">' + _esc(node.uri) + '</span></div>';
+    html += '<div class="onto-section-title" style="display:flex;justify-content:space-between;align-items:center">';
+    html += '<span>NODE</span>';
+    html += '<button class="onto-edit-btn" onclick="OntologyGraphOverview.editNode(\'' + _escAttr(node.uri) + '\')">✏ 编辑</button>';
+    html += '</div>';
+    html += '<div class="onto-go-prop"><span class="k">URI</span><span class="v uri-readonly" title="' + _esc(node.uri) + '">' + _esc(node.uri) + '</span></div>';
     html += '<div class="onto-go-prop"><span class="k">Label</span><span class="v">' + _esc(node.label || '(none)') + '</span></div>';
     html += '<div class="onto-go-prop"><span class="k">Type</span><span class="v">' + _esc(node.type || 'other') + '</span></div>';
     html += '<div class="onto-go-prop"><span class="k">Comment</span><span class="v">' + _esc(node.comment || '(none)') + '</span></div>';
     html += '<div class="onto-go-prop"><span class="k">Degree</span><span class="v">' + _esc(node.degree || 0) + '</span></div>';
     html += '<div id="ontoGoNodeDetails" style="margin-top:8px"><div class="ontology-empty-mini">加载详细属性...</div></div>';
+    html += '<div class="onto-go-actions" style="margin-top:10px">';
+    html += '<button class="onto-delete-btn" onclick="OntologyGraphOverview.deleteNode(\'' + _escAttr(node.uri) + '\')">🗑 删除节点</button>';
+    html += '</div>';
     html += '</div>';
     return html;
   }
 
   function _renderEdgeProps(edge) {
     var html = '<div class="onto-go-props">';
-    html += '<div class="onto-section-title">EDGE</div>';
+    html += '<div class="onto-section-title" style="display:flex;justify-content:space-between;align-items:center">';
+    html += '<span>EDGE</span>';
+    html += '<button class="onto-edit-btn" onclick="OntologyGraphOverview.editEdge(\'' + _escAttr(edge.predicate) + '\')">✏ 编辑</button>';
+    html += '</div>';
     html += '<div class="onto-go-prop"><span class="k">Predicate</span><span class="v" title="' + _esc(edge.predicate) + '">' + _esc(edge.predicate) + '</span></div>';
     html += '<div class="onto-go-prop"><span class="k">Label</span><span class="v">' + _esc(edge.label || '(none)') + '</span></div>';
     html += '<div class="onto-go-prop"><span class="k">Source</span><span class="v" title="' + _esc(edge.source) + '">' + _esc(_shortUri(edge.source)) + '</span></div>';
     html += '<div class="onto-go-prop"><span class="k">Target</span><span class="v" title="' + _esc(edge.target) + '">' + _esc(_shortUri(edge.target)) + '</span></div>';
-    // 边的额外属性：subpropertyof/domain/range（需要查询，此处仅显示已知）
     html += '<div id="ontoGoEdgeDetails" style="margin-top:8px"><div class="ontology-empty-mini">点击边以查看其作为谓词的三元组列表...</div></div>';
+    html += '<div class="onto-go-actions" style="margin-top:10px">';
+    html += '<button class="onto-delete-btn" onclick="OntologyGraphOverview.deleteEdgeTriple(\'' + _escAttr(edge.source) + '\', \'' + _escAttr(edge.predicate) + '\', \'' + _escAttr(edge.target) + '\')">🗑 删除三元组</button>';
+    html += '</div>';
     html += '</div>';
     return html;
   }
@@ -577,6 +643,531 @@
     }
   }
 
+  // ── 编辑操作 ─────────────────────────────────────────────────────────────
+  function editNode(uri) {
+    var node = _nodeMap[uri];
+    if (!node) return;
+    var el = document.getElementById('ontoGoSide');
+    if (!el) return;
+    var html = '<div class="onto-go-props">';
+    html += '<div class="onto-section-title">编辑节点</div>';
+    html += '<div class="onto-go-prop"><span class="k">URI</span><input type="text" value="' + _escAttr(node.uri) + '" readonly style="flex:1"></div>';
+    html += '<div class="onto-go-prop"><span class="k">Type</span><span class="v">' + _esc(node.type || 'other') + '</span></div>';
+    html += '<div class="onto-go-prop"><span class="k">Label</span><input type="text" id="editNodeLabel" value="' + _escAttr(node.label || '') + '" style="flex:1"></div>';
+    html += '<div class="onto-go-prop"><span class="k">Comment</span><textarea id="editNodeComment" style="flex:1;height:60px">' + _esc(node.comment || '') + '</textarea></div>';
+    if (node.type === 'class') {
+      html += '<div class="onto-go-prop"><span class="k">Parent</span><input type="text" id="editNodeParent" value="' + _escAttr(node.parent || '') + '" placeholder="rdfs:Class" style="flex:1"></div>';
+    } else if (node.type === 'property') {
+      html += '<div class="onto-go-prop"><span class="k">Domain</span><input type="text" id="editNodeDomain" value="' + _escAttr(node.domain || '') + '" style="flex:1"></div>';
+      html += '<div class="onto-go-prop"><span class="k">Range</span><input type="text" id="editNodeRange" value="' + _escAttr(node.range || '') + '" style="flex:1"></div>';
+    }
+    if (node.type === 'individual') {
+      html += '<div style="margin-top:10px;padding-top:8px;border-top:1px solid var(--border)">';
+      html += '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">';
+      html += '<span style="font-size:11px;color:var(--muted)">属性值</span>';
+      html += '<button class="btn-sm btn-success" onclick="OntologyGraphOverview.showAddPropertyValueForm(\'' + _escAttr(uri) + '\')">+ 添加</button>';
+      html += '</div>';
+      html += '<div id="editNodeProperties">加载中...</div>';
+      html += '</div>';
+    }
+    html += '<div class="onto-go-actions" style="margin-top:10px;display:flex;gap:6px">';
+    html += '<button class="btn-sm btn-primary" onclick="OntologyGraphOverview.saveNode(\'' + _escAttr(uri) + '\')">保存</button>';
+    html += '<button class="btn-sm" onclick="OntologyGraphOverview.cancelEdit()">取消</button>';
+    html += '</div>';
+    html += '</div>';
+    el.innerHTML = html;
+    if (node.type === 'individual') {
+      _loadIndividualProperties(uri);
+    }
+  }
+
+  async function _loadIndividualProperties(uri) {
+    var el = document.getElementById('editNodeProperties');
+    if (!el) return;
+    try {
+      var url = '/api/ontology/individuals/' + encodeURIComponent(uri) + '/properties?scope=' + encodeURIComponent(_state.scope || 'personal/test') + '&namespace=' + encodeURIComponent(_state.namespace || 'schema-kg');
+      var data = await _api(url);
+      var properties = data.properties || [];
+      if (properties.length === 0) {
+        el.innerHTML = '<div class="ontology-empty-mini">暂无属性值</div>';
+        return;
+      }
+      var html = '';
+      properties.forEach(function (prop) {
+        html += '<div class="onto-go-prop" style="grid-template-columns:1fr auto">';
+        html += '<div>';
+        html += '<span style="color:var(--accent)">' + _esc(_shortUri(prop.predicate)) + '</span>';
+        html += ' = ';
+        html += prop.is_literal ? '<span style="color:#8a8">' + _esc(prop.value) + '</span>' : '<span style="color:#4af">' + _esc(_shortUri(prop.value)) + '</span>';
+        html += '</div>';
+        html += '<button class="btn-sm btn-danger" onclick="OntologyGraphOverview.removePropertyValue(\'' + _escAttr(uri) + '\', \'' + _escAttr(prop.predicate) + '\', \'' + _escAttr(prop.value) + '\', ' + prop.is_literal + ')">删除</button>';
+        html += '</div>';
+      });
+      el.innerHTML = html;
+    } catch (e) {
+      el.innerHTML = '<div class="ontology-empty-mini">加载失败: ' + _esc(e.message) + '</div>';
+    }
+  }
+
+  function showAddPropertyValueForm(uri) {
+    var el = document.getElementById('editNodeProperties');
+    if (!el) return;
+    var html = '<div class="onto-go-prop" style="grid-template-columns:1fr">';
+    html += '<div style="display:flex;gap:4px;margin-bottom:4px">';
+    html += '<input type="text" id="addPropPredicate" placeholder="属性 URI 或名称" style="flex:1">';
+    html += '<input type="text" id="addPropValue" placeholder="属性值" style="flex:1">';
+    html += '<select id="addPropValueType" style="width:100px">';
+    html += '<option value="literal">文本</option>';
+    html += '<option value="uri">URI</option>';
+    html += '</select>';
+    html += '</div>';
+    html += '<div style="display:flex;gap:4px">';
+    html += '<button class="btn-sm btn-primary" onclick="OntologyGraphOverview.addPropertyValue(\'' + _escAttr(uri) + '\')">添加</button>';
+    html += '<button class="btn-sm" onclick="OntologyGraphOverview._loadIndividualProperties(\'' + _escAttr(uri) + '\')">取消</button>';
+    html += '</div>';
+    html += '</div>';
+    el.innerHTML = html;
+  }
+
+  async function addPropertyValue(uri) {
+    var predicateEl = document.getElementById('addPropPredicate');
+    var valueEl = document.getElementById('addPropValue');
+    var typeEl = document.getElementById('addPropValueType');
+
+    var predicate = predicateEl ? predicateEl.value.trim() : '';
+    var value = valueEl ? valueEl.value.trim() : '';
+    var isLiteral = typeEl ? typeEl.value === 'literal' : true;
+
+    if (!predicate || !value) { alert('请输入属性和值'); return; }
+
+    if (!predicate.startsWith('http://')) {
+      predicate = 'http://intellect.local/kg/' + (_state.scope || 'personal/test') + '/' + (_state.namespace || 'schema-kg') + '/' + predicate;
+    }
+
+    try {
+      var endpoint = '/api/ontology/individuals/' + encodeURIComponent(uri) + '/properties?scope=' + encodeURIComponent(_state.scope || 'personal/test') + '&namespace=' + encodeURIComponent(_state.namespace || 'schema-kg');
+      await _api(endpoint, { method: 'POST', body: {
+        predicate: predicate,
+        value: value,
+        is_literal: isLiteral,
+      } });
+      _loadIndividualProperties(uri);
+    } catch (e) { alert(e.message); }
+  }
+
+  async function removePropertyValue(uri, predicate, value, isLiteral) {
+    if (!confirm('确定要删除属性值吗？')) return;
+    try {
+      var endpoint = '/api/ontology/individuals/' + encodeURIComponent(uri) + '/properties?scope=' + encodeURIComponent(_state.scope || 'personal/test') + '&namespace=' + encodeURIComponent(_state.namespace || 'schema-kg');
+      await _api(endpoint, { method: 'DELETE', body: {
+        predicate: predicate,
+        value: value,
+        is_literal: isLiteral,
+      } });
+      _loadIndividualProperties(uri);
+    } catch (e) { alert(e.message); }
+  }
+
+  async function saveNode(uri) {
+    var node = _nodeMap[uri];
+    if (!node) return;
+    var labelEl = document.getElementById('editNodeLabel');
+    var commentEl = document.getElementById('editNodeComment');
+    var parentEl = document.getElementById('editNodeParent');
+    var domainEl = document.getElementById('editNodeDomain');
+    var rangeEl = document.getElementById('editNodeRange');
+
+    var body = {
+      namespace: _state.namespace || 'schema-kg',
+      topic: _state.sub_scope || undefined,
+      uri: uri,
+      label: labelEl ? labelEl.value.trim() : '',
+      comment: commentEl ? commentEl.value.trim() : '',
+    };
+    if (parentEl) body.parent = parentEl.value.trim();
+    if (domainEl) body.domain = domainEl.value.trim();
+    if (rangeEl) body.range = rangeEl.value.trim();
+
+    try {
+      var endpoint = node.type === 'class' ? '/api/ontology/classes' : (node.type === 'property' ? '/api/ontology/properties' : '/api/ontology/individuals');
+      endpoint += '?scope=' + encodeURIComponent(_state.scope || 'personal/test');
+      await _api(endpoint, { method: 'POST', body: body });
+      _selectNode(_nodeMap[uri]);
+      refresh();
+    } catch (e) { alert(e.message); }
+  }
+
+  function deleteNode(uri) {
+    if (!confirm('确定要删除节点 ' + _shortUri(uri) + ' 吗？')) return;
+    var node = _nodeMap[uri];
+    if (!node) return;
+    var endpoint = node.type === 'class' ? '/api/ontology/classes' : (node.type === 'property' ? '/api/ontology/properties' : '/api/ontology/individuals');
+    _api(endpoint + '/' + encodeURIComponent(uri) + '?scope=' + encodeURIComponent(_state.scope || 'personal/test') + '&namespace=' + encodeURIComponent(_state.namespace || 'schema-kg'), { method: 'DELETE' })
+      .then(function () {
+        _selectedNode = null;
+        refresh();
+      })
+      .catch(function (e) { alert(e.message); });
+  }
+
+  function editEdge(predicateUri) {
+    var el = document.getElementById('ontoGoSide');
+    if (!el) return;
+    var html = '<div class="onto-go-props">';
+    html += '<div class="onto-section-title">编辑谓词属性</div>';
+    html += '<div class="onto-go-prop"><span class="k">Predicate</span><input type="text" value="' + _escAttr(predicateUri) + '" readonly style="flex:1"></div>';
+    html += '<div class="onto-go-prop"><span class="k">Label</span><input type="text" id="editEdgeLabel" placeholder="输入 label" style="flex:1"></div>';
+    html += '<div class="onto-go-prop"><span class="k">Comment</span><textarea id="editEdgeComment" placeholder="输入 comment" style="flex:1;height:60px"></textarea></div>';
+    html += '<div class="onto-go-actions" style="margin-top:10px;display:flex;gap:6px">';
+    html += '<button class="btn-sm btn-primary" onclick="OntologyGraphOverview.saveEdge(\'' + _escAttr(predicateUri) + '\')">保存</button>';
+    html += '<button class="btn-sm" onclick="OntologyGraphOverview.cancelEdit()">取消</button>';
+    html += '</div>';
+    html += '</div>';
+    el.innerHTML = html;
+  }
+
+  async function saveEdge(predicateUri) {
+    var labelEl = document.getElementById('editEdgeLabel');
+    var commentEl = document.getElementById('editEdgeComment');
+    var label = labelEl ? labelEl.value.trim() : '';
+    var comment = commentEl ? commentEl.value.trim() : '';
+
+    if (!label && !comment) { alert('请输入 label 或 comment'); return; }
+
+    try {
+      var endpoint = '/api/ontology/properties?scope=' + encodeURIComponent(_state.scope || 'personal/test');
+      await _api(endpoint, { method: 'POST', body: {
+        namespace: _state.namespace || 'schema-kg',
+        topic: _state.sub_scope || undefined,
+        uri: predicateUri,
+        label: label,
+        comment: comment,
+      } });
+      refresh();
+    } catch (e) { alert(e.message); }
+  }
+
+  function deleteEdgeTriple(source, predicate, target) {
+    if (!confirm('确定要删除三元组 ' + _shortUri(source) + ' → ' + _shortUri(predicate) + ' → ' + _shortUri(target) + ' 吗？')) return;
+    var del = 'DELETE WHERE { GRAPH ?g { <' + source + '> <' + predicate + '> <' + target + '> } }';
+    var endpoint = '/api/ontology/sparql/update?scope=' + encodeURIComponent(_state.scope || 'personal/test');
+    _api(endpoint, { method: 'POST', body: {
+      update: del,
+      namespace: _state.namespace || 'schema-kg',
+      topic: _state.sub_scope || undefined,
+    } })
+      .then(function () {
+        _selectedEdge = null;
+        refresh();
+      })
+      .catch(function (e) { alert(e.message); });
+  }
+
+  // ── 创建新实体 ─────────────────────────────────────────────────────────────
+  function showCreateForm() {
+    var el = document.getElementById('ontoGoSide');
+    if (!el) return;
+    var html = '<div class="onto-go-props">';
+    html += '<div class="onto-section-title">创建新实体</div>';
+    html += '<div class="onto-go-prop"><span class="k">类型</span>';
+    html += '<select id="createType" onchange="OntologyGraphOverview.onCreateTypeChange()" style="flex:1">';
+    html += '<option value="class">类 (Class)</option>';
+    html += '<option value="property">属性 (Property)</option>';
+    html += '<option value="individual">个体 (Individual)</option>';
+    html += '</select></div>';
+    html += '<div class="onto-go-prop"><span class="k">名称</span><input type="text" id="createName" placeholder="输入实体名称" style="flex:1"></div>';
+    html += '<div class="onto-go-prop"><span class="k">Label</span><input type="text" id="createLabel" placeholder="输入显示标签" style="flex:1"></div>';
+    html += '<div class="onto-go-prop"><span class="k">Comment</span><textarea id="createComment" placeholder="输入注释" style="flex:1;height:60px"></textarea></div>';
+    html += '<div id="createExtraFields" style="display:none"></div>';
+    html += '<div class="onto-go-actions" style="margin-top:10px;display:flex;gap:6px">';
+    html += '<button class="btn-sm btn-primary" onclick="OntologyGraphOverview.createEntity()">创建</button>';
+    html += '<button class="btn-sm" onclick="OntologyGraphOverview.cancelEdit()">取消</button>';
+    html += '</div>';
+    html += '</div>';
+    el.innerHTML = html;
+    _renderCreateExtraFields('class');
+  }
+
+  function onCreateTypeChange() {
+    var typeEl = document.getElementById('createType');
+    var type = typeEl ? typeEl.value : 'class';
+    _renderCreateExtraFields(type);
+  }
+
+  function _renderCreateExtraFields(type) {
+    var el = document.getElementById('createExtraFields');
+    if (!el) return;
+    var html = '';
+    if (type === 'class') {
+      html += '<div class="onto-go-prop"><span class="k">Parent</span><input type="text" id="createParent" placeholder="rdfs:Class" style="flex:1"></div>';
+    } else if (type === 'property') {
+      html += '<div class="onto-go-prop"><span class="k">Domain</span><input type="text" id="createDomain" placeholder="域" style="flex:1"></div>';
+      html += '<div class="onto-go-prop"><span class="k">Range</span><input type="text" id="createRange" placeholder="范围" style="flex:1"></div>';
+      html += '<div class="onto-go-prop"><span class="k">属性类型</span>';
+      html += '<select id="createPropertyType" style="flex:1">';
+      html += '<option value="object">对象属性 (ObjectProperty)</option>';
+      html += '<option value="data">数据属性 (DatatypeProperty)</option>';
+      html += '</select></div>';
+    } else if (type === 'individual') {
+      html += '<div class="onto-go-prop"><span class="k">类型</span><input type="text" id="createIndividualType" placeholder="所属类，如 Person" style="flex:1"></div>';
+    }
+    el.innerHTML = html;
+    el.style.display = 'block';
+  }
+
+  async function createEntity() {
+    var typeEl = document.getElementById('createType');
+    var nameEl = document.getElementById('createName');
+    var labelEl = document.getElementById('createLabel');
+    var commentEl = document.getElementById('createComment');
+
+    var type = typeEl ? typeEl.value : 'class';
+    var name = nameEl ? nameEl.value.trim() : '';
+    var label = labelEl ? labelEl.value.trim() : '';
+    var comment = commentEl ? commentEl.value.trim() : '';
+
+    if (!name) { alert('请输入实体名称'); return; }
+
+    var baseUri = _state.naming_prefix || 'http://intellect.local/kg/' + (_state.scope || 'personal/test') + '/' + (_state.namespace || 'schema-kg');
+    var uri = baseUri + '/' + name;
+
+    var body = {
+      uri: uri,
+      label: label || name,
+      comment: comment,
+    };
+
+    if (type === 'class') {
+      var parentEl = document.getElementById('createParent');
+      if (parentEl) body.parent = parentEl.value.trim() || 'http://www.w3.org/2000/01/rdf-schema#Class';
+    } else if (type === 'property') {
+      var domainEl = document.getElementById('createDomain');
+      var rangeEl = document.getElementById('createRange');
+      if (domainEl) body.domain = domainEl.value.trim();
+      if (rangeEl) body.range = rangeEl.value.trim();
+      var propTypeEl = document.getElementById('createPropertyType');
+      if (propTypeEl) body.property_type = propTypeEl.value;
+    } else if (type === 'individual') {
+      var indTypeEl = document.getElementById('createIndividualType');
+      if (indTypeEl) body.type = indTypeEl.value.trim();
+    }
+
+    try {
+      var endpoint = type === 'class' ? '/api/ontology/classes' : (type === 'property' ? '/api/ontology/properties' : '/api/ontology/individuals');
+      endpoint += '?scope=' + encodeURIComponent(_state.scope || 'personal/test');
+      await _api(endpoint, { method: 'POST', body: body });
+      refresh();
+    } catch (e) { alert(e.message); }
+  }
+
+  // ── 类层次结构视图 ─────────────────────────────────────────────────────────
+  var _hierarchyView = false;
+
+  function toggleHierarchyView() {
+    _hierarchyView = !_hierarchyView;
+    if (_hierarchyView) {
+      _renderHierarchyView();
+    } else {
+      _renderShell();
+      _loadGraphOverview();
+    }
+  }
+
+  async function _renderHierarchyView() {
+    var canvas = document.getElementById('ontoGoCanvas');
+    if (!canvas) return;
+    canvas.innerHTML = '<div class="ontology-loading">加载层次结构...</div>';
+    try {
+      var url = '/api/ontology/classes?scope=' + encodeURIComponent(_state.scope || 'personal/test') + '&namespace=' + encodeURIComponent(_state.namespace || 'schema-kg');
+      var data = await _api(url);
+      var classes = data.classes || [];
+      var tree = _buildClassTree(classes);
+      canvas.innerHTML = '<div class="onto-hierarchy">' + _renderHierarchyTree(tree) + '</div>';
+    } catch (e) {
+      canvas.innerHTML = '<div class="ontology-error">' + _esc(e.message) + '</div>';
+    }
+  }
+
+  function _buildClassTree(classes) {
+    var nodeMap = {};
+    var roots = [];
+    classes.forEach(function (c) {
+      nodeMap[c.uri] = { uri: c.uri, label: c.label || _shortUri(c.uri), children: [], data: c };
+    });
+    classes.forEach(function (c) {
+      var node = nodeMap[c.uri];
+      var parentUri = c.parent || 'http://www.w3.org/2000/01/rdf-schema#Class';
+      if (nodeMap[parentUri]) {
+        nodeMap[parentUri].children.push(node);
+      } else {
+        roots.push(node);
+      }
+    });
+    return roots;
+  }
+
+  function _renderHierarchyTree(nodes, depth) {
+    if (!depth) depth = 0;
+    if (!nodes || nodes.length === 0) return '';
+    var html = '<ul class="onto-hierarchy-list" style="padding-left:' + (depth * 16) + 'px">';
+    nodes.forEach(function (node) {
+      var hasChildren = node.children && node.children.length > 0;
+      html += '<li class="onto-hierarchy-item">';
+      html += '<div class="onto-hierarchy-node" style="padding-left:' + (depth * 8) + 'px" onclick="OntologyGraphOverview._selectHierarchyNode(\'' + _escAttr(node.uri) + '\')">';
+      if (hasChildren) {
+        html += '<span class="onto-hierarchy-expand" onclick="event.stopPropagation(); OntologyGraphOverview._toggleHierarchyExpand(this)">▶</span>';
+      } else {
+        html += '<span class="onto-hierarchy-placeholder">·</span>';
+      }
+      html += '<span class="onto-hierarchy-label" style="color:#e44">' + _esc(node.label) + '</span>';
+      html += '</div>';
+      if (hasChildren) {
+        html += '<div class="onto-hierarchy-children">' + _renderHierarchyTree(node.children, depth + 1) + '</div>';
+      }
+      html += '</li>';
+    });
+    html += '</ul>';
+    return html;
+  }
+
+  function _selectHierarchyNode(uri) {
+    var node = _nodeMap[uri];
+    if (node) {
+      _selectNode(node);
+    } else {
+      alert('节点不在当前视图中');
+    }
+  }
+
+  function _toggleHierarchyExpand(el) {
+    var parent = el.parentNode;
+    var children = parent.nextElementSibling;
+    if (children && children.classList.contains('onto-hierarchy-children')) {
+      if (children.style.display === 'none') {
+        children.style.display = 'block';
+        el.textContent = '▼';
+      } else {
+        children.style.display = 'none';
+        el.textContent = '▶';
+      }
+    }
+  }
+
+  // ── 导入/导出 ─────────────────────────────────────────────────────────────
+  function showExportForm() {
+    var el = document.getElementById('ontoGoSide');
+    if (!el) return;
+    var html = '<div class="onto-go-props">';
+    html += '<div class="onto-section-title">导出本体</div>';
+    html += '<div class="onto-go-prop"><span class="k">格式</span>';
+    html += '<select id="exportFormat" style="flex:1">';
+    html += '<option value="turtle">Turtle</option>';
+    html += '<option value="xml">RDF/XML</option>';
+    html += '<option value="json-ld">JSON-LD</option>';
+    html += '<option value="n3">N3</option>';
+    html += '</select></div>';
+    html += '<div class="onto-go-actions" style="margin-top:10px;display:flex;gap:6px">';
+    html += '<button class="btn-sm btn-primary" onclick="OntologyGraphOverview.exportOntology()">下载文件</button>';
+    html += '<button class="btn-sm btn-primary" onclick="OntologyGraphOverview.exportOntology(false)">复制内容</button>';
+    html += '<button class="btn-sm" onclick="OntologyGraphOverview.cancelEdit()">取消</button>';
+    html += '</div>';
+    html += '</div>';
+    el.innerHTML = html;
+  }
+
+  async function exportOntology(download) {
+    if (download === undefined) download = true;
+    var formatEl = document.getElementById('exportFormat');
+    var format = formatEl ? formatEl.value : 'turtle';
+    var url = '/api/ontology/export?scope=' + encodeURIComponent(_state.scope || 'personal/test') +
+      '&namespace=' + encodeURIComponent(_state.namespace || 'schema-kg') +
+      '&format=' + encodeURIComponent(format);
+    if (download) url += '&download=1';
+    try {
+      var r = await fetch(url);
+      if (!r.ok) {
+        var data = await r.json();
+        throw new Error(data.error || '导出失败');
+      }
+      var content = await r.text();
+      if (download) {
+        var blob = new Blob([content], { type: 'text/plain' });
+        var a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = (_state.namespace || 'ontology') + '.' + format;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+      } else {
+        navigator.clipboard.writeText(content).then(function () {
+          alert('已复制到剪贴板');
+        });
+      }
+    } catch (e) { alert(e.message); }
+  }
+
+  function showImportForm() {
+    var el = document.getElementById('ontoGoSide');
+    if (!el) return;
+    var html = '<div class="onto-go-props">';
+    html += '<div class="onto-section-title">导入本体</div>';
+    html += '<div class="onto-go-prop"><span class="k">文件</span><input type="file" id="importFile" accept=".owl,.rdf,.ttl,.n3,.jsonld,.json" style="flex:1"></div>';
+    html += '<div class="onto-go-prop"><span class="k">模式</span>';
+    html += '<select id="importMode" style="flex:1">';
+    html += '<option value="merge">合并（追加）</option>';
+    html += '<option value="replace">替换（清空后写入）</option>';
+    html += '</select></div>';
+    html += '<div class="onto-go-prop"><span class="k">或粘贴内容</span><textarea id="importContent" placeholder="粘贴 RDF/Turtle/OWL 内容..." style="flex:1;height:100px"></textarea></div>';
+    html += '<div class="onto-go-actions" style="margin-top:10px;display:flex;gap:6px">';
+    html += '<button class="btn-sm btn-primary" onclick="OntologyGraphOverview.importOntology()">导入</button>';
+    html += '<button class="btn-sm" onclick="OntologyGraphOverview.cancelEdit()">取消</button>';
+    html += '</div>';
+    html += '</div>';
+    el.innerHTML = html;
+  }
+
+  async function importOntology() {
+    var fileEl = document.getElementById('importFile');
+    var contentEl = document.getElementById('importContent');
+    var modeEl = document.getElementById('importMode');
+    var mode = modeEl ? modeEl.value : 'merge';
+
+    var file = fileEl ? fileEl.files[0] : null;
+    var content = contentEl ? contentEl.value.trim() : '';
+
+    if (!file && !content) {
+      alert('请选择文件或粘贴内容');
+      return;
+    }
+
+    var url = '/api/ontology/import?scope=' + encodeURIComponent(_state.scope || 'personal/test') +
+      '&namespace=' + encodeURIComponent(_state.namespace || 'schema-kg') +
+      '&mode=' + encodeURIComponent(mode);
+
+    try {
+      var options = { method: 'POST' };
+      if (file) {
+        var formData = new FormData();
+        formData.append('file', file);
+        options.body = formData;
+      } else {
+        options.headers = { 'Content-Type': 'application/json' };
+        options.body = JSON.stringify({ content: content });
+      }
+      await _api(url, options);
+      alert('导入成功');
+      refresh();
+    } catch (e) { alert(e.message); }
+  }
+
+  function cancelEdit() {
+    if (_selectedNode) {
+      _renderSidePanel();
+    } else if (_selectedEdge) {
+      _renderSidePanel();
+    }
+  }
+
   // ── 其他操作 ─────────────────────────────────────────────────────────────
   function refresh() {
     var limitEl = document.getElementById('ontoGoLimit');
@@ -617,6 +1208,21 @@
       '.onto-go-triple .s, .onto-go-triple .o { font-family:monospace; word-break:break-all; color:var(--text); }',
       '.onto-go-triple .p { color:var(--muted); text-align:center; }',
       '.ontology-empty-mini { font-size:11px; color:var(--muted); padding:4px 0; }',
+      '.onto-edit-btn { background:var(--accent); color:#fff; border:none; border-radius:4px; padding:3px 8px; font-size:10px; cursor:pointer; }',
+      '.onto-edit-btn:hover { opacity:0.8; }',
+      '.onto-delete-btn { background:#c44; color:#fff; border:none; border-radius:4px; padding:4px 10px; font-size:10px; cursor:pointer; }',
+      '.onto-delete-btn:hover { background:#a33; }',
+      '.onto-go-actions { display:flex; gap:6px; }',
+      '.onto-hierarchy { padding:16px; font-size:13px; }',
+      '.onto-hierarchy-list { list-style:none; margin:0; padding:0; }',
+      '.onto-hierarchy-item { margin:2px 0; }',
+      '.onto-hierarchy-node { display:flex; align-items:center; gap:6px; padding:4px 8px; border-radius:4px; cursor:pointer; }',
+      '.onto-hierarchy-node:hover { background:var(--accent); color:#fff; }',
+      '.onto-hierarchy-node:hover .onto-hierarchy-label { color:#fff; }',
+      '.onto-hierarchy-expand { font-size:10px; color:var(--muted); cursor:pointer; }',
+      '.onto-hierarchy-placeholder { font-size:10px; color:var(--muted); }',
+      '.onto-hierarchy-label { font-family:monospace; }',
+      '.onto-hierarchy-children { display:block; }',
     ].join('\n');
     document.head.appendChild(style);
   }
@@ -630,6 +1236,27 @@
     toggleAdvancedSearch: toggleAdvancedSearch,
     runSparql: runSparql,
     clickResultUri: clickResultUri,
+    editNode: editNode,
+    saveNode: saveNode,
+    deleteNode: deleteNode,
+    editEdge: editEdge,
+    saveEdge: saveEdge,
+    deleteEdgeTriple: deleteEdgeTriple,
+    cancelEdit: cancelEdit,
+    showCreateForm: showCreateForm,
+    onCreateTypeChange: onCreateTypeChange,
+    createEntity: createEntity,
+    showAddPropertyValueForm: showAddPropertyValueForm,
+    addPropertyValue: addPropertyValue,
+    removePropertyValue: removePropertyValue,
+    _loadIndividualProperties: _loadIndividualProperties,
+    toggleHierarchyView: toggleHierarchyView,
+    _selectHierarchyNode: _selectHierarchyNode,
+    _toggleHierarchyExpand: _toggleHierarchyExpand,
+    showExportForm: showExportForm,
+    exportOntology: exportOntology,
+    showImportForm: showImportForm,
+    importOntology: importOntology,
     // Test/debug exposure
     getState: function () {
       return {

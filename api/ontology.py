@@ -513,6 +513,9 @@ def handle_get(handler, parsed) -> bool:
             return _handle_get_properties(handler, parsed)
         if path == "/api/ontology/individuals":
             return _handle_get_individuals(handler, parsed)
+        if path.startswith("/api/ontology/individuals/") and "/properties" in path:
+            print(f"HANDLE_GET: _handle_get_individual_properties, path={parsed.path}")
+            return _handle_get_individual_properties(handler, parsed)
         if path == "/api/ontology/export":
             return _handle_export(handler, parsed)
         if path == "/api/ontology/annotations":
@@ -551,6 +554,10 @@ def handle_post(handler, parsed) -> bool:
             return _handle_delete_property(handler, parsed)
         if path == "/api/ontology/individuals" and method == "POST":
             return _handle_upsert_individual(handler, parsed)
+        if path.startswith("/api/ontology/individuals/") and "/properties" in path and method == "POST":
+            return _handle_add_individual_property(handler, parsed)
+        if path.startswith("/api/ontology/individuals/") and "/properties" in path and method == "DELETE":
+            return _handle_remove_individual_property(handler, parsed)
         if path.startswith("/api/ontology/individuals/") and method == "POST":
             return _handle_upsert_individual(handler, parsed)
         if path.startswith("/api/ontology/individuals/") and method == "DELETE":
@@ -1027,6 +1034,146 @@ def _handle_delete_individual(handler, parsed) -> bool:
     return True
 
 
+def _handle_get_individual_properties(handler, parsed) -> bool:
+    if _require_kg_ready(handler):
+        return True
+    qs = parse_qs(parsed.query or "")
+    namespace = (qs.get("namespace", ["business-kg"])[0] or "business-kg").strip()
+    err = _validate_namespace(namespace)
+    if err:
+        return bad(handler, err, 400) and True
+
+    scope = resolve_scope_ontology(handler, parsed)
+    topic = (qs.get("topic", [""])[0] or "").strip() or None
+
+    path_part = parsed.path.split("/api/ontology/individuals/", 1)[1]
+    uri = path_part.split("/properties", 1)[0]
+    uri = unquote(uri)
+    if _validate_uri_or_bad(handler, uri, "uri"):
+        return True
+
+    store = _get_store()
+    graph_uri = _get_graph_uri(namespace, scope, topic)
+
+    query = f"""
+        SELECT ?p ?o
+        WHERE {{
+            GRAPH <{graph_uri}> {{
+                <{uri}> ?p ?o .
+                FILTER(?p != <http://www.w3.org/1999/02/22-rdf-syntax-ns#type>)
+                FILTER(?p != <http://www.w3.org/2000/01/rdf-schema#label>)
+                FILTER(?p != <http://www.w3.org/2000/01/rdf-schema#comment>)
+            }}
+        }}
+    """
+
+    from rdflib import Literal, URIRef
+    rows = _sparql_select_graph(store, graph_uri, query)
+    properties = []
+    for row in rows:
+        data = row.get("data", {})
+        p = str(data.get("p")) if data.get("p") else ""
+        o = data.get("o")
+        if isinstance(o, Literal):
+            properties.append({
+                "predicate": p,
+                "value": str(o),
+                "is_literal": True,
+            })
+        else:
+            properties.append({
+                "predicate": p,
+                "value": str(o),
+                "is_literal": False,
+            })
+
+    j(handler, {"ok": True, "properties": properties})
+    return True
+
+
+def _handle_add_individual_property(handler, parsed) -> bool:
+    if _require_kg_ready(handler):
+        return True
+    qs = parse_qs(parsed.query or "")
+    namespace = (qs.get("namespace", ["business-kg"])[0] or "business-kg").strip()
+    err = _validate_namespace(namespace)
+    if err:
+        return bad(handler, err, 400) and True
+
+    scope = resolve_scope_ontology(handler, parsed)
+    if _check_write_allowed(handler, scope, namespace):
+        return True
+
+    topic = (qs.get("topic", [""])[0] or "").strip() or None
+    body = read_body(handler)
+
+    path_part = parsed.path.split("/api/ontology/individuals/", 1)[1]
+    uri = path_part.split("/properties", 1)[0]
+    uri = unquote(uri)
+    if _validate_uri_or_bad(handler, uri, "uri"):
+        return True
+
+    predicate = body.get("predicate", "").strip()
+    value = body.get("value", "").strip()
+    is_literal = body.get("is_literal", True)
+
+    if not predicate or not value:
+        return bad(handler, "predicate and value are required", 400) and True
+
+    store = _get_store()
+    graph_uri = _get_graph_uri(namespace, scope, topic)
+
+    from rdflib import URIRef
+    object_val = f'"{_sparql_escape(value)}"' if is_literal else f"<{value}>"
+    triples = f"<{uri}> <{predicate}> {object_val} ."
+    _sparql_update(store, f"INSERT DATA {{ GRAPH <{graph_uri}> {{ {triples} }} }}")
+
+    j(handler, {"ok": True})
+    return True
+
+
+def _handle_remove_individual_property(handler, parsed) -> bool:
+    if _require_kg_ready(handler):
+        return True
+    qs = parse_qs(parsed.query or "")
+    namespace = (qs.get("namespace", ["business-kg"])[0] or "business-kg").strip()
+    err = _validate_namespace(namespace)
+    if err:
+        return bad(handler, err, 400) and True
+
+    scope = resolve_scope_ontology(handler, parsed)
+    if _check_write_allowed(handler, scope, namespace):
+        return True
+
+    topic = (qs.get("topic", [""])[0] or "").strip() or None
+    body = read_body(handler)
+
+    path_part = parsed.path.split("/api/ontology/individuals/", 1)[1]
+    uri = path_part.split("/properties", 1)[0]
+    uri = unquote(uri)
+    if _validate_uri_or_bad(handler, uri, "uri"):
+        return True
+
+    predicate = body.get("predicate", "").strip()
+    value = body.get("value", "").strip()
+    is_literal = body.get("is_literal", True)
+
+    if not predicate or not value:
+        return bad(handler, "predicate and value are required", 400) and True
+
+    store = _get_store()
+    graph_uri = _get_graph_uri(namespace, scope, topic)
+
+    if is_literal:
+        delete_q = f'DELETE DATA {{ GRAPH <{graph_uri}> {{ <{uri}> <{predicate}> "{_sparql_escape(value)}" . }} }}'
+    else:
+        delete_q = f'DELETE DATA {{ GRAPH <{graph_uri}> {{ <{uri}> <{predicate}> <{value}> . }} }}'
+
+    _sparql_update(store, delete_q)
+    j(handler, {"ok": True})
+    return True
+
+
 # ── SPARQL ───────────────────────────────────────────────────────────────────
 
 def _handle_sparql_query(handler, parsed=None) -> bool:
@@ -1356,9 +1503,36 @@ def _handle_export(handler, parsed) -> bool:
         graph_uri = _get_graph_uri(namespace, scope, topic)
 
     store = _get_store()
-    from rdflib import Graph, URIRef
-    g = Graph(store=store._get_store(), identifier=URIRef(graph_uri))
     rdf_format = _RDF_FORMAT_MAP.get(fmt.lower(), "turtle")
+    
+    from rdflib import Graph, URIRef, Literal
+    from rdflib.namespace import RDF, RDFS, OWL
+    
+    query = f"""
+        SELECT ?s ?p ?o ?o_type
+        WHERE {{
+            GRAPH <{graph_uri}> {{
+                ?s ?p ?o .
+                BIND(IF(isURI(?o), 'uri', IF(isLiteral(?o), 'literal', 'blank')) AS ?o_type)
+            }}
+        }}
+    """
+    rows = _sparql_select_graph(store, graph_uri, query)
+    
+    g = Graph()
+    for row in rows:
+        data_row = row.get("data", row)
+        s = URIRef(data_row.get("s"))
+        p = URIRef(data_row.get("p"))
+        o_val = data_row.get("o")
+        
+        if o_val and (o_val.startswith("http://") or o_val.startswith("https://")):
+            o = URIRef(o_val)
+        else:
+            o = Literal(o_val)
+        
+        g.add((s, p, o))
+    
     data = g.serialize(format=rdf_format)
     if isinstance(data, str):
         data_bytes = data.encode("utf-8")
