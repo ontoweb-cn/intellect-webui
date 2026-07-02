@@ -105,11 +105,6 @@ def restore_skill_home_modules(snapshot: dict[str, dict[str, object]]) -> None:
                 logger.debug("Failed to restore %s.%s", module_name, attr)
 
 
-def _unwrap_profile_home_to_base(home: Path) -> Path:
-    """Return the base Intellect home when *home* is already a named profile dir."""
-    if home.parent.name == 'profiles':
-        return home.parent.parent
-    return home
 
 
 def _resolve_base_intellect_home() -> Path:
@@ -119,46 +114,21 @@ def _resolve_base_intellect_home() -> Path:
     profile's* home and changes on every profile switch.  The base dir must
     always point to the top-level .intellect regardless of which profile is active.
 
-    Resolution order:
-      1. INTELLECT_BASE_HOME env var (set explicitly, highest priority)
-      2. INTELLECT_HOME env var — but only if it does NOT look like a profile subdir
-         (i.e. its parent is not named 'profiles').  This handles test isolation
-         where INTELLECT_HOME is set to an isolated test state dir.
-      3. ~/.intellect (always-correct default)
+    Delegates to :func:`api.intellect_home.get_default_intellect_root` which
+    handles INTELLECT_BASE_HOME, INTELLECT_HOME, and platform-default resolution
+    in a single zero-dependency place.
 
-    The bug this prevents: if INTELLECT_HOME has already been mutated to
-    /home/user/.intellect/profiles/webui (by init_profile_state at startup),
-    reading it here would make _DEFAULT_INTELLECT_HOME point to that subdir,
-    causing switch_profile('webui') to look for
-    /home/user/.intellect/profiles/webui/profiles/webui — which doesn't exist.
-
-    INTELLECT_BASE_HOME normally points at the base home already, but isolated
-    single-profile WebUI deployments can provide /base/profiles/<name> there as
-    well.  Normalize both env vars through the same helper so active-profile
-    and per-request resolution share one base-root contract (#749).
+    A broad ``except Exception`` guard preserves the original defensive posture:
+    if anything goes wrong during resolution (e.g. OSError on a broken NFS home),
+    fall back to the always-safe ``Path.home() / '.intellect'`` rather than
+    crashing the import.
     """
-    # Explicit override for tests or unusual setups
-    base_override = os.getenv('INTELLECT_BASE_HOME', '').strip()
-    if base_override:
-        return _unwrap_profile_home_to_base(Path(base_override).expanduser())
+    from api.intellect_home import get_default_intellect_root
 
-    intellect_home = os.getenv('INTELLECT_HOME', '').strip()
-    if intellect_home:
-        p = Path(intellect_home).expanduser()
-        # If INTELLECT_HOME points to a profiles/ subdir, walk up two levels to the base
-        return _unwrap_profile_home_to_base(p)
-
-    # Platform default. On Windows this includes the #2905 migration-safety
-    # fallback (prefer the populated legacy %USERPROFILE%\.intellect over an
-    # empty %LOCALAPPDATA%\intellect). Delegate to config so the base-home
-    # resolution used for the active-profile pointer can never drift from the
-    # one STATE_DIR is derived from.
     try:
-        from api.config import _platform_default_intellect_home
-        return _platform_default_intellect_home()
+        return get_default_intellect_root()
     except Exception:
-        # Defensive: never let a config import problem break profile resolution.
-        return Path.home() / '.intellect'
+        return Path.home() / ".intellect"
 
 _DEFAULT_INTELLECT_HOME = _resolve_base_intellect_home()
 

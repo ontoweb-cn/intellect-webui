@@ -884,7 +884,8 @@ def _get_profile_home(profile) -> Path:
         from api.profiles import get_intellect_home_for_profile
         return Path(get_intellect_home_for_profile(profile))
     except ImportError:
-        return Path(os.environ.get('INTELLECT_HOME') or '~/.intellect').expanduser()
+        from api.intellect_home import get_intellect_home as _gih
+        return _gih()
 
 
 _INTERRUPTED_RECOVERED_WORDING = (
@@ -3011,11 +3012,8 @@ def _resolve_cli_sessions_context():
     # We resolve the active profile's home directory rather than just using
     # INTELLECT_HOME (which is the server's launch profile, not necessarily the
     # active one after a profile switch).
-    try:
-        from api.profiles import get_active_intellect_home
-        intellect_home = Path(get_active_intellect_home()).expanduser().resolve()
-    except Exception:
-        intellect_home = Path(os.getenv('INTELLECT_HOME', str(HOME / '.intellect'))).expanduser().resolve()
+    from api.intellect_home import resolve_active_intellect_home
+    intellect_home = resolve_active_intellect_home().expanduser().resolve()
 
     try:
         from api.profiles import get_active_profile_name

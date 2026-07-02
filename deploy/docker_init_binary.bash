@@ -55,7 +55,7 @@ if [ "$(id -u)" -eq 0 ]; then
   usermod  -o -u "$WANTED_UID" intellectwebui 2>/dev/null || true
 
   # Ensure key directories are owned by the runtime user
-  for d in /home/intellectwebui /app /workspace "${INTELLECT_WEBUI_STATE_DIR:-/home/intellectwebui/.intellect/webui}"; do
+  for d in /home/intellectwebui /app /workspace "${INTELLECT_WEBUI_STATE_DIR:-${INTELLECT_HOME:-/home/intellectwebui/.intellect}/webui}"; do
     if [ -d "$d" ]; then
       chown -R intellectwebui:intellectwebui "$d" 2>/dev/null || true
     fi
@@ -76,7 +76,7 @@ if [ ! -f /app/server.bin ] && [ -d /apptoo ]; then
 fi
 
 # Ensure state directory exists
-INTELLECT_WEBUI_STATE_DIR="${INTELLECT_WEBUI_STATE_DIR:-/home/intellectwebui/.intellect/webui}"
+INTELLECT_WEBUI_STATE_DIR="${INTELLECT_WEBUI_STATE_DIR:-${INTELLECT_HOME:-/home/intellectwebui/.intellect}/webui}"
 if [ ! -d "$INTELLECT_WEBUI_STATE_DIR" ]; then
   mkdir -p "$INTELLECT_WEBUI_STATE_DIR" || error_exit "Failed to create state dir: $INTELLECT_WEBUI_STATE_DIR"
 fi

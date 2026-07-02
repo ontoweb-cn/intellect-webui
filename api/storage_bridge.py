@@ -31,15 +31,9 @@ def resolve_intellect_home(profile: str | None = None) -> Path:
     DB (#2762).
     """
     if profile is None:
-        try:
-            from api.profiles import get_active_intellect_home
+        from api.intellect_home import resolve_active_intellect_home
 
-            return Path(get_active_intellect_home()).expanduser().resolve()
-        except Exception:
-            logger.debug("active profile home resolution failed, using env")
-            return Path(
-                os.getenv("INTELLECT_HOME", str(Path.home() / ".intellect"))
-            ).expanduser().resolve()
+        return resolve_active_intellect_home().expanduser().resolve()
 
     from api.profiles import (
         _PROFILE_ID_RE,

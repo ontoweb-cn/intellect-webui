@@ -231,12 +231,9 @@ _UNSUPPORTED_PROVIDER_NOTE = (
 
 
 def _get_active_intellect_home() -> Path:
-    try:
-        from api.profiles import get_active_intellect_home
+    from api.intellect_home import resolve_active_intellect_home
 
-        return get_active_intellect_home()
-    except ImportError:
-        return Path.home() / ".intellect"
+    return resolve_active_intellect_home()
 
 
 def _load_env_file(env_path: Path) -> dict[str, str]:

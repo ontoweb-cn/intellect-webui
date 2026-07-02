@@ -143,7 +143,8 @@ def _active_skills_dir() -> Path:
 
             return Path(SKILLS_DIR)
         except Exception:
-            return Path(os.getenv("INTELLECT_HOME", str(Path.home() / ".intellect"))).expanduser() / "skills"
+            from api.intellect_home import get_intellect_home as _gih
+            return _gih() / "skills"
 
 
 def _skill_path_within(base_dir: Path, candidate: Path) -> bool:
@@ -493,11 +494,8 @@ def _safe_first(*values):
 
 
 def _gateway_session_metadata_path():
-    try:
-        from api.profiles import get_active_intellect_home
-        intellect_home = Path(get_active_intellect_home()).expanduser().resolve()
-    except Exception:
-        intellect_home = Path(os.getenv("INTELLECT_HOME", str(Path.home() / ".intellect"))).expanduser().resolve()
+    from api.intellect_home import resolve_active_intellect_home
+    intellect_home = resolve_active_intellect_home().expanduser().resolve()
     return intellect_home / "sessions" / "sessions.json"
 
 
@@ -3337,12 +3335,9 @@ def _handle_logs(handler, parsed) -> bool:
         return bad(handler, "Unknown log file", status=400)
 
     tail = _normalize_logs_tail(query.get("tail", [None])[0])
-    try:
-        from api.profiles import get_active_intellect_home
+    from api.intellect_home import resolve_active_intellect_home
 
-        intellect_home = Path(get_active_intellect_home()).expanduser()
-    except Exception:
-        intellect_home = Path(os.environ.get("INTELLECT_HOME") or (Path.home() / ".intellect")).expanduser()
+    intellect_home = resolve_active_intellect_home().expanduser()
 
     log_dir = intellect_home / "logs"
     log_path = log_dir / filename
@@ -3390,11 +3385,8 @@ _LLM_WIKI_PAGE_DIRS = ("entities", "concepts", "comparisons", "queries")
 
 
 def _llm_wiki_active_intellect_home() -> Path:
-    try:
-        from api.profiles import get_active_intellect_home
-        return Path(get_active_intellect_home()).expanduser()
-    except Exception:
-        return Path(os.getenv("INTELLECT_HOME", str(Path.home() / ".intellect"))).expanduser()
+    from api.intellect_home import resolve_active_intellect_home
+    return resolve_active_intellect_home().expanduser()
 
 
 def _llm_wiki_env_file_path(intellect_home: Path) -> str | None:
@@ -4845,11 +4837,8 @@ _CANVAS_DIR = "canvas"
 
 def _canvas_find_file(handler) -> Path | None:
     """Resolve the canvas save file for the active profile."""
-    try:
-        from api.profiles import get_active_intellect_home
-        d = Path(get_active_intellect_home()) / _CANVAS_DIR
-    except Exception:
-        d = Path(os.getenv("INTELLECT_HOME", str(Path.home() / ".intellect"))) / _CANVAS_DIR
+    from api.intellect_home import resolve_active_intellect_home
+    d = resolve_active_intellect_home() / _CANVAS_DIR
     d.mkdir(parents=True, exist_ok=True)
     return d / "canvas.json"
 
@@ -9999,8 +9988,11 @@ def _handle_media(handler, parsed):
     """
     import os as _os
     from api.auth import is_auth_enabled, parse_cookie, verify_session
+    from api.intellect_home import get_intellect_home as _gih_media
+    from api.intellect_home import get_default_intellect_root as _gdir_media
     _HOME = Path(_os.path.expanduser("~"))
-    _INTELLECT_HOME = Path(_os.getenv("INTELLECT_HOME", str(_HOME / ".intellect"))).expanduser()
+    _INTELLECT_HOME = _gih_media()
+    _DEFAULT_ROOT = _gdir_media()
 
     # Auth check
     if is_auth_enabled():
@@ -10031,7 +10023,7 @@ def _handle_media(handler, parsed):
     allowed_roots = [
         _INTELLECT_HOME.resolve(),
         Path("/tmp").resolve(),
-        (_HOME / ".intellect").resolve(),
+        _DEFAULT_ROOT.resolve(),
     ]
     # Also allow the active workspace directory (where screenshots land)
     try:
@@ -10084,7 +10076,7 @@ def _handle_media(handler, parsed):
     # lives OUTSIDE any workspace. So: if the target is inside the active
     # workspace, it is never denied here; otherwise we deny known secret/config
     # basenames and the internal state subdirectories across every Intellect root
-    # the allowlist accepts (INTELLECT_HOME, base ~/.intellect, and STATE_DIR).
+    # the allowlist accepts (INTELLECT_HOME, default root, and STATE_DIR).
     _DENY_FILENAMES = {
         "settings.json", "state.db", "state.db-wal", "state.db-shm",
         "auth.json", "auth.lock", "config.yaml", "config.yml", ".env",
@@ -10106,7 +10098,7 @@ def _handle_media(handler, parsed):
     _intellect_roots = []
     for _r in (
         _INTELLECT_HOME.resolve(),
-        (_HOME / ".intellect").resolve(),
+        _DEFAULT_ROOT.resolve(),
         _state_dir,
     ):
         if _r is not None and _r not in _intellect_roots:
@@ -10731,10 +10723,8 @@ def _handle_live_models(handler, parsed):
         # the static _PROVIDER_MODELS list — it never raises.
         try:
             import sys as _sys
-            import os as _os
-            _agent_dir = _os.path.join(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))),
-                                       "..", "..", ".intellect", "intellect-agent")
-            _agent_dir = _os.path.normpath(_agent_dir)
+            from api.intellect_home import get_default_intellect_root as _gdir_models
+            _agent_dir = str(_gdir_models() / "intellect-agent")
             if _agent_dir not in _sys.path:
                 _sys.path.insert(0, _agent_dir)
             from intellect_cli.models import provider_model_ids as _pmi
@@ -11178,12 +11168,9 @@ def _handle_cron_recent(handler, parsed):
 
 
 def _handle_memory_read(handler):
-    try:
-        from api.profiles import get_active_intellect_home
+    from api.intellect_home import resolve_active_intellect_home
 
-        mem_dir = get_active_intellect_home() / "memories"
-    except ImportError:
-        mem_dir = Path.home() / ".intellect" / "memories"
+    mem_dir = resolve_active_intellect_home() / "memories"
     mem_file = mem_dir / "MEMORY.md"
     user_file = mem_dir / "USER.md"
     soul_file = mem_dir.parent / "SOUL.md"
@@ -11289,12 +11276,8 @@ def _handle_memory_provider_get(handler, provider_name):
     except Exception:
         config = {}
 
-    try:
-        from api.profiles import get_active_intellect_home
-        intellect_home = get_active_intellect_home()
-    except Exception:
-        from pathlib import Path
-        intellect_home = Path.home() / ".intellect"
+    from api.intellect_home import resolve_active_intellect_home
+    intellect_home = resolve_active_intellect_home()
 
     values = {}
     env_values = {}
@@ -11387,8 +11370,8 @@ def _handle_memory_provider_save(handler, body, provider_name):
         from api.profiles import get_active_intellect_home
         intellect_home = get_active_intellect_home()
     except Exception:
-        from pathlib import Path
-        intellect_home = Path.home() / ".intellect"
+        from api.intellect_home import resolve_active_intellect_home
+        intellect_home = resolve_active_intellect_home()
 
     # Save non-secret config via provider's save_config method
     try:
@@ -11488,12 +11471,8 @@ def _handle_rag_provider_get(handler, provider_name):
         logger.exception("Failed to get config schema for %s", provider_name)
         return j(handler, {"error": str(e)}, status=500)
 
-    try:
-        from api.profiles import get_active_intellect_home
-        intellect_home = str(get_active_intellect_home())
-    except Exception:
-        from pathlib import Path
-        intellect_home = str(Path.home() / ".intellect")
+    from api.intellect_home import resolve_active_intellect_home
+    intellect_home = str(resolve_active_intellect_home())
 
     # Read current config values from provider's config file
     values = {}
@@ -11587,12 +11566,8 @@ def _handle_rag_provider_save(handler, body, provider_name):
     fields = body.get("fields", {}) or {}
     secrets = body.get("secrets", {}) or {}
 
-    try:
-        from api.profiles import get_active_intellect_home
-        intellect_home = str(get_active_intellect_home())
-    except Exception:
-        from pathlib import Path
-        intellect_home = str(Path.home() / ".intellect")
+    from api.intellect_home import resolve_active_intellect_home
+    intellect_home = str(resolve_active_intellect_home())
 
     # Save non-secret config via provider's own save mechanism
     try:
@@ -15214,12 +15189,9 @@ def _handle_memory_write(handler, body):
         require(body, "section", "content")
     except ValueError as e:
         return bad(handler, str(e))
-    try:
-        from api.profiles import get_active_intellect_home
+    from api.intellect_home import resolve_active_intellect_home
 
-        mem_dir = get_active_intellect_home() / "memories"
-    except ImportError:
-        mem_dir = Path.home() / ".intellect" / "memories"
+    mem_dir = resolve_active_intellect_home() / "memories"
     mem_dir.mkdir(parents=True, exist_ok=True)
     section = body["section"]
     if section == "memory":

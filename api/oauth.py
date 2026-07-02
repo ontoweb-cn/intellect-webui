@@ -24,8 +24,11 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
+from api.intellect_home import get_auth_store_path as _get_auth_store_path
+
 # Compatibility for older helper tests and self-heal code that import these.
-AUTH_JSON_PATH = Path.home() / ".intellect" / "auth.json"
+# Tests can monkeypatch this attribute to point at a temp dir.
+AUTH_JSON_PATH = _get_auth_store_path()
 
 CODEX_ISSUER = "https://auth.openai.com"
 CODEX_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
@@ -142,14 +145,17 @@ def _get_active_intellect_home() -> Path:
         return Path(get_active_intellect_home())
     except Exception as exc:
         # Per Opus advisor on stage-296: log the silent fallback so a corrupt
-        # profile state ending up writing tokens to ~/.intellect (instead of the
-        # active profile) is observable in logs rather than failing silently.
+        # profile state ending up writing tokens to the wrong directory (instead
+        # of the active profile) is observable in logs rather than failing silently.
+        from api.intellect_home import get_intellect_home as _gih
+
+        home = _gih()
         logger.warning(
-            "Falling back to ~/.intellect for OAuth credential storage: "
+            "Falling back to %s for OAuth credential storage: "
             "active-profile resolution failed: %s",
-            exc,
+            home, exc,
         )
-        return Path.home() / ".intellect"
+        return home
 
 
 # ── legacy auth.json helpers ────────────────────────────────────────────────

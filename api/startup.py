@@ -33,7 +33,8 @@ def fix_credential_permissions() -> None:
         except ValueError:
             pass
 
-    intellect_home = Path(os.environ.get('INTELLECT_HOME', str(Path.home() / '.intellect')))
+    from api.intellect_home import get_intellect_home as _gih
+    intellect_home = _gih()
     if not intellect_home.is_dir():
         return
     for name in _SENSITIVE_FILES:
@@ -56,7 +57,8 @@ def fix_credential_permissions() -> None:
 
 
 def _agent_dir() -> Path | None:
-    intellect_home = Path(os.environ.get('INTELLECT_HOME', str(Path.home() / '.intellect')))
+    from api.intellect_home import get_intellect_home as _gih2
+    intellect_home = _gih2()
     for raw in [os.environ.get('INTELLECT_WEBUI_AGENT_DIR', '').strip(), str(intellect_home / 'intellect-agent')]:
         if not raw:
             continue

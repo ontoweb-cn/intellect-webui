@@ -715,11 +715,8 @@ _OAUTH_PROVIDERS = frozenset({
 
 def _get_intellect_home() -> Path:
     """Return the active Intellect home directory."""
-    try:
-        from api.profiles import get_active_intellect_home
-        return get_active_intellect_home()
-    except ImportError:
-        return Path.home() / ".intellect"
+    from api.intellect_home import resolve_active_intellect_home
+    return resolve_active_intellect_home()
 
 
 def _load_env_file(env_path: Path) -> dict[str, str]:

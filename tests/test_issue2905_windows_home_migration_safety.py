@@ -14,9 +14,15 @@ is not yet established. It is:
   * surgical — fresh installs / already-migrated users / explicit overrides are
     completely unaffected.
 
-These tests fake Windows semantics on a POSIX CI host by swapping ``config.os``
-for a shim whose ``name`` is ``'nt'`` and pointing HOME / LOCALAPPDATA at temp
-dirs. They assert the full truth table plus the no-regression guards.
+These tests fake Windows semantics on a POSIX CI host by swapping
+``api.intellect_home.os`` for a shim whose ``name`` is ``'nt'`` and pointing
+``Path.home()`` / LOCALAPPDATA at temp dirs. They assert the full truth table
+plus the no-regression guards.
+
+After the intellect-home refactor, ``_platform_default_intellect_home()`` lives
+in the zero-dependency ``api.intellect_home`` module, so the monkeypatch must
+target that module's ``os`` and ``Path.home`` references — patching ``config.os``
+or ``config.HOME`` no longer reaches the code under test.
 """
 from __future__ import annotations
 
@@ -26,6 +32,7 @@ from pathlib import Path
 import pytest
 
 import api.config as config
+from api import intellect_home
 
 
 class _WindowsOSShim:
@@ -62,8 +69,12 @@ def windows_env(monkeypatch, tmp_path):
     legacy_home = home / ".intellect"
     new_home = localappdata / "intellect"
 
-    monkeypatch.setattr(config, "HOME", home)
-    monkeypatch.setattr(config, "os", _WindowsOSShim())
+    # Patch the *source* module where _platform_default_intellect_home() lives,
+    # not config's re-export wrapper.  The function uses its own ``import os``
+    # and ``Path.home()``, so both must be redirected for the Windows shim to
+    # take effect.
+    monkeypatch.setattr(intellect_home, "os", _WindowsOSShim())
+    monkeypatch.setattr(Path, "home", lambda: home)
     monkeypatch.setenv("LOCALAPPDATA", str(localappdata))
     monkeypatch.delenv("INTELLECT_HOME", raising=False)
     monkeypatch.delenv("INTELLECT_BASE_HOME", raising=False)
@@ -135,7 +146,7 @@ def test_does_nothing_on_posix(monkeypatch, tmp_path):
     regardless of any LOCALAPPDATA value — the fix is Windows-only."""
     home = tmp_path / "home"
     home.mkdir()
-    monkeypatch.setattr(config, "HOME", home)
+    monkeypatch.setattr(Path, "home", lambda: home)
     # real os.name is 'posix' on CI; do NOT swap in the Windows shim
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "lad"))
     monkeypatch.delenv("INTELLECT_HOME", raising=False)
@@ -196,10 +207,11 @@ def test_profiles_base_home_delegates_to_config(monkeypatch, tmp_path):
     """profiles._resolve_base_intellect_home() must share config's resolution so
     the active-profile pointer never diverges from config.STATE_DIR (#2905)."""
     import api.profiles as profiles
+    from api import intellect_home
 
     sentinel = tmp_path / "sentinel-home"
     monkeypatch.delenv("INTELLECT_HOME", raising=False)
     monkeypatch.delenv("INTELLECT_BASE_HOME", raising=False)
-    monkeypatch.setattr(config, "_platform_default_intellect_home", lambda: sentinel)
+    monkeypatch.setattr(intellect_home, "_platform_default_intellect_home", lambda: sentinel)
 
     assert profiles._resolve_base_intellect_home() == sentinel

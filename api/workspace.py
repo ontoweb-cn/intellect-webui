@@ -18,6 +18,8 @@ from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
+from api.intellect_home import get_profiles_dir
+
 from api.config import (
     WORKSPACES_FILE as _GLOBAL_WS_FILE,
     LAST_WORKSPACE_FILE as _GLOBAL_LW_FILE,
@@ -107,7 +109,7 @@ def _clean_workspace_list(workspaces: list) -> list:
       confusion with the 'default' profile name).
     Returns the cleaned list (may be empty).
     """
-    intellect_profiles = (Path.home() / '.intellect' / 'profiles').resolve()
+    intellect_profiles = get_profiles_dir().resolve()
     result = []
     for w in workspaces:
         path = w.get('path', '')
