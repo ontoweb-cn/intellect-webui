@@ -36,6 +36,7 @@ import os
 import re
 import sys
 import threading
+import time
 import types
 import uuid
 from pathlib import Path
@@ -359,14 +360,17 @@ def _check_write_allowed(handler, scope: str, namespace: str) -> bool:
 
 
 def _get_store():
-    """获取 KG store 实例（调用前需确认 KG 插件可用）。"""
+    """获取 KG store 实例（调用前需确认 KG 插件可用）。双重检查锁定，避免并发创建多个 store。"""
     global _KG_STORE_CACHE
     if _KG_STORE_CACHE is not None:
         return _KG_STORE_CACHE
-    mods = _load_kg_modules()
-    cfg = mods["config"].load_config()
-    _KG_STORE_CACHE = mods["stores"].create_store(cfg)
-    return _KG_STORE_CACHE
+    with _KG_MODULES_LOCK:
+        if _KG_STORE_CACHE is not None:
+            return _KG_STORE_CACHE
+        mods = _load_kg_modules()
+        cfg = mods["config"].load_config()
+        _KG_STORE_CACHE = mods["stores"].create_store(cfg)
+        return _KG_STORE_CACHE
 
 
 def _get_graph_uri(namespace: str, scope: str, topic: Optional[str] = None) -> str:
@@ -514,7 +518,7 @@ def handle_get(handler, parsed) -> bool:
         if path == "/api/ontology/individuals":
             return _handle_get_individuals(handler, parsed)
         if path.startswith("/api/ontology/individuals/") and "/properties" in path:
-            print(f"HANDLE_GET: _handle_get_individual_properties, path={parsed.path}")
+            logger.debug("HANDLE_GET: _handle_get_individual_properties, path=%s", parsed.path)
             return _handle_get_individual_properties(handler, parsed)
         if path == "/api/ontology/export":
             return _handle_export(handler, parsed)
@@ -531,7 +535,7 @@ def handle_get(handler, parsed) -> bool:
         return False
     except Exception as exc:
         logger.exception("Ontology API error: %s", exc)
-        j(handler, {"error": str(exc)}, status=500)
+        j(handler, {"error": "Internal server error"}, status=500)
         return True
 
 
@@ -587,7 +591,7 @@ def handle_post(handler, parsed) -> bool:
         return False
     except Exception as exc:
         logger.exception("Ontology API error: %s", exc)
-        j(handler, {"error": str(exc)}, status=500)
+        j(handler, {"error": "Internal server error"}, status=500)
         return True
 
 
@@ -1119,6 +1123,12 @@ def _handle_add_individual_property(handler, parsed) -> bool:
 
     if not predicate or not value:
         return bad(handler, "predicate and value are required", 400) and True
+    # Validate predicate as URI to prevent SPARQL injection
+    if _validate_uri_or_bad(handler, predicate, "predicate"):
+        return True
+    # When is_literal is False, value is used as a URI reference
+    if not is_literal and _validate_uri_or_bad(handler, value, "value"):
+        return True
 
     store = _get_store()
     graph_uri = _get_graph_uri(namespace, scope, topic)
@@ -1160,6 +1170,12 @@ def _handle_remove_individual_property(handler, parsed) -> bool:
 
     if not predicate or not value:
         return bad(handler, "predicate and value are required", 400) and True
+    # Validate predicate as URI to prevent SPARQL injection
+    if _validate_uri_or_bad(handler, predicate, "predicate"):
+        return True
+    # When is_literal is False, value is used as a URI reference
+    if not is_literal and _validate_uri_or_bad(handler, value, "value"):
+        return True
 
     store = _get_store()
     graph_uri = _get_graph_uri(namespace, scope, topic)
@@ -1542,15 +1558,16 @@ def _handle_export(handler, parsed) -> bool:
     # 下载模式：返回原始 RDF 字节流，带 Content-Disposition
     if download:
         ext = {"turtle": "ttl", "xml": "owl", "nt": "nt", "json-ld": "jsonld"}.get(rdf_format, "ttl")
-        filename = f"ontology-{namespace}-{int(__import__('time').time())}.{ext}"
+        filename = f"ontology-{namespace}-{int(time.time())}.{ext}"
         handler.send_response(200)
         handler.send_header("Content-Type", f"application/{rdf_format}; charset=utf-8"
                             if rdf_format != "xml" else "application/rdf+xml; charset=utf-8")
         handler.send_header("Content-Length", str(len(data_bytes)))
         handler.send_header("Content-Disposition", f'attachment; filename="{filename}"')
         handler.send_header("Cache-Control", "no-store")
-        # _security_headers 不可达（在 helpers 里），这里直接发送最小安全头
         handler.send_header("X-Content-Type-Options", "nosniff")
+        handler.send_header("X-Frame-Options", "DENY")
+        handler.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
         handler.end_headers()
         handler.wfile.write(data_bytes)
         return True
@@ -1612,8 +1629,8 @@ def _handle_list_graphs(handler, parsed) -> bool:
 
     sparql = (
         "SELECT ?g (COUNT(*) AS ?cnt) WHERE {"
-        f" GRAPH ?g {{ ?s ?p ?o }} "
-        f" FILTER(STRSTARTS(STR(?g), \"{KG_BASE}/{scope}/\")) "
+        " GRAPH ?g { ?s ?p ?o } "
+        f" FILTER(STRSTARTS(STR(?g), \"{_sparql_escape(KG_BASE)}/{_sparql_escape(scope)}/\")) "
         "} GROUP BY ?g ORDER BY ?g"
     )
     rows = _sparql_select_graph(store, "", sparql)
