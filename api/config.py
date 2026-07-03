@@ -273,9 +273,10 @@ def _discover_python(agent_dir: Path) -> str:
     return "python3"
 
 
-# Run discovery — skip local filesystem search in remote mode (agent runs
-# in a separate process reachable over HTTP).
-if is_remote_mode():
+# Run discovery — skip local filesystem search in remote/rust modes (agent runs
+# in a separate process reachable over HTTP or via local subprocess).
+_ab = agent_backend()
+if is_remote_mode() or _ab == "rust":
     _AGENT_DIR = None
     PYTHON_EXE = "python3"
 else:
@@ -301,6 +302,8 @@ if _AGENT_DIR is not None:
     if str(_AGENT_DIR) not in sys.path:
         sys.path.append(str(_AGENT_DIR))
     _INTELLECT_FOUND = True
+elif agent_backend() == "rust":
+    _INTELLECT_FOUND = True  # Rust agent via local subprocess (checked at runtime)
 elif is_remote_mode():
     _INTELLECT_FOUND = True  # remote agent is "found" via HTTP
 else:
@@ -595,7 +598,17 @@ def verify_intellect_imports() -> tuple:
     """
     Attempt to import the key Intellect modules.
     Returns (ok: bool, missing: list[str], errors: dict[str, str]).
+
+    When using the remote or rust agent backends, the WebUI does not need the
+    Python agent modules locally — it talks to the agent over the network
+    (remote) or via a local subprocess (rust).  In both cases we skip the
+    import check and report ok=True.
     """
+    # Remote and rust backends do not require local Python agent imports.
+    _ab = agent_backend()
+    if _ab in ("remote", "rust"):
+        return True, [], {}
+
     required = ["run_agent"]
     missing = []
     errors = {}
