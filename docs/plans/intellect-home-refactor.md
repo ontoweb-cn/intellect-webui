@@ -8,7 +8,7 @@
 
 - **数据分裂**：当 `INTELLECT_HOME` 指向非默认目录时，部分模块读写 `~/.intellect`，另一部分读写 `$INTELLECT_HOME`，状态不一致
 - **Profile 失效**：多 profile 场景下，profile 切换后部分模块仍读写默认 profile 的数据
-- **容器化偏离**：Docker/K8S 中 `INTELLECT_HOME=/opt/data`，但硬编码路径仍指向 `/home/intellectwebui/.intellect`
+- **容器化偏离**：Docker/K8S 中 `INTELLECT_HOME=/opt/data`，但硬编码路径仍指向 `/home/intellect/.intellect`
 
 ### 1.2 根因
 
@@ -267,7 +267,7 @@ home = get_intellect_home()
 | 文件 | 行号 | 当前代码 | 修改为 |
 |------|------|---------|--------|
 | `scripts/wsl/intellect_webui_autostart.sh` | 15 | `${HOME}/.intellect/webui/logs` | `${INTELLECT_HOME:-${HOME}/.intellect}/webui/logs` |
-| `deploy/docker_init_binary.bash` | 79 | 硬编码 `/home/intellectwebui/.intellect/webui` | `${INTELLECT_HOME:-/home/intellectwebui/.intellect}/webui` |
+| `deploy/docker_init_binary.bash` | 79 | 硬编码 `/home/intellect/.intellect/webui` | `${INTELLECT_HOME:-/home/intellect/.intellect}/webui` |
 | `ctl.sh` | 274 | 硬编码 `~/.intellect` 注释 | 改为引用 `$INTELLECT_HOME` |
 
 #### 第四阶段：清理与验证

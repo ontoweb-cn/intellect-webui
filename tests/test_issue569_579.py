@@ -41,7 +41,7 @@ def test_569_autodetect_before_usermod():
     assert usermod_pos != -1, "usermod not found"
     assert detect_pos < usermod_pos, (
         "UID auto-detect must occur before 'usermod' so the correct UID "
-        "is used when remapping the intellectwebui user"
+        "is used when remapping the intellect user"
     )
 
 

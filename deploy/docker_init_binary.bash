@@ -2,7 +2,7 @@
 # Lightweight entrypoint for Nuitka binary mode.
 #
 # This is a stripped-down version of docker_init.bash that:
-#   1. Handles UID/GID alignment (root → intellectwebui)
+#   1. Handles UID/GID alignment (root → intellect)
 #   2. Seeds /app from /apptoo
 #   3. Sets up state/workspace directories
 #   4. Execs server.bin directly (no Python venv, no pip install)
@@ -21,15 +21,15 @@ error_exit() {
 echo "== Intellect WebUI — binary mode entrypoint"
 
 # ── UID/GID alignment (root phase) ───────────────────────────────────────────
-# When running as root, remap the intellectwebui user to match the host UID/GID
-# so bind-mounted volumes are accessible. Then re-exec as intellectwebui.
+# When running as root, remap the intellect user to match the host UID/GID
+# so bind-mounted volumes are accessible. Then re-exec as intellect.
 if [ "$(id -u)" -eq 0 ]; then
   WANTED_UID="${WANTED_UID:-1024}"
   WANTED_GID="${WANTED_GID:-1024}"
 
   # Auto-detect from mounted volumes — probe each directory and break
   # only when a non-root UID is found (root-owned dirs are skipped).
-  for _probe_dir in "/home/intellectwebui/.intellect" "${INTELLECT_HOME:-}" "/opt/data" "/workspace"; do
+  for _probe_dir in "/home/intellect/.intellect" "${INTELLECT_HOME:-}" "/opt/data" "/workspace"; do
     if [ -d "$_probe_dir" ]; then
       _detected_uid=$(stat -c '%u' "$_probe_dir" 2>/dev/null || echo "")
       _detected_gid=$(stat -c '%g' "$_probe_dir" 2>/dev/null || echo "")
@@ -50,24 +50,24 @@ if [ "$(id -u)" -eq 0 ]; then
     fi
   done
 
-  echo "-- Aligning intellectwebui UID=$WANTED_UID GID=$WANTED_GID"
-  groupmod -o -g "$WANTED_GID" intellectwebui 2>/dev/null || true
-  usermod  -o -u "$WANTED_UID" intellectwebui 2>/dev/null || true
+  echo "-- Aligning intellect UID=$WANTED_UID GID=$WANTED_GID"
+  groupmod -o -g "$WANTED_GID" intellect 2>/dev/null || true
+  usermod  -o -u "$WANTED_UID" intellect 2>/dev/null || true
 
   # Ensure key directories are owned by the runtime user
-  for d in /home/intellectwebui /app /workspace "${INTELLECT_WEBUI_STATE_DIR:-${INTELLECT_HOME:-/home/intellectwebui/.intellect}/webui}"; do
+  for d in /home/intellect /app /workspace "${INTELLECT_WEBUI_STATE_DIR:-${INTELLECT_HOME:-/home/intellect/.intellect}/webui}"; do
     if [ -d "$d" ]; then
-      chown -R intellectwebui:intellectwebui "$d" 2>/dev/null || true
+      chown -R intellect:intellect "$d" 2>/dev/null || true
     fi
   done
 
-  # Re-exec as intellectwebui
-  echo "-- Re-execing as intellectwebui (UID=$WANTED_UID)"
-  exec su -s /bin/bash -c "exec \"$0\" \"$@\"" intellectwebui
+  # Re-exec as intellect
+  echo "-- Re-execing as intellect (UID=$WANTED_UID)"
+  exec su -s /bin/bash -c "exec \"$0\" \"$@\"" intellect
 fi
 
-# ── intellectwebui phase ─────────────────────────────────────────────────────
-echo "== Running as intellectwebui (UID=$(id -u), GID=$(id -g))"
+# ── intellect phase ─────────────────────────────────────────────────────
+echo "== Running as intellect (UID=$(id -u), GID=$(id -g))"
 
 # Seed /app from /apptoo if needed
 if [ ! -f /app/server.bin ] && [ -d /apptoo ]; then
@@ -76,7 +76,7 @@ if [ ! -f /app/server.bin ] && [ -d /apptoo ]; then
 fi
 
 # Ensure state directory exists
-INTELLECT_WEBUI_STATE_DIR="${INTELLECT_WEBUI_STATE_DIR:-${INTELLECT_HOME:-/home/intellectwebui/.intellect}/webui}"
+INTELLECT_WEBUI_STATE_DIR="${INTELLECT_WEBUI_STATE_DIR:-${INTELLECT_HOME:-/home/intellect/.intellect}/webui}"
 if [ ! -d "$INTELLECT_WEBUI_STATE_DIR" ]; then
   mkdir -p "$INTELLECT_WEBUI_STATE_DIR" || error_exit "Failed to create state dir: $INTELLECT_WEBUI_STATE_DIR"
 fi

@@ -160,7 +160,7 @@ intellect-webui-<version>-<platform>-<arch>.tar.gz.sig    # GPG 签名（可选�
 ```
 
 `start.sh` 的工作流程：
-1. 若以 root 运行，尝试自动切换到 `intellectwebui` 用户
+1. 若以 root 运行，尝试自动切换到 `intellect` 用户
 2. 加载 `.env` 文件中的环境变量（过滤掉只读变量 `UID`/`GID` 等）
 3. 自动检测 Python3 解释器
 4. 执行 `bootstrap.py --no-browser`
@@ -286,7 +286,7 @@ docker build \
 
 **镜像特性：**
 - 基础镜像：`python:3.12-slim`
-- 运行时用户：`intellectwebui` (UID 1024, GID 1024)
+- 运行时用户：`intellect` (UID 1024, GID 1024)
 - 预装组件：`git`、`curl`、`rsync`、`openssh-client`、`uv`
 - 构建时预装全部 Python 依赖到 `/app/venv/`，首次启动秒级响应
 - 健康检查：`curl /health`，间隔 15s，启动宽限期 30s
@@ -298,7 +298,7 @@ docker build \
 # 基本运行
 docker run -d \
   -p 127.0.0.1:9119:9119 \
-  -v intellect-home:/home/intellectwebui/.intellect \
+  -v intellect-home:/home/intellect/.intellect \
   -v $(pwd)/workspace:/workspace \
   -e WANTED_UID=$(id -u) \
   -e WANTED_GID=$(id -g) \
@@ -398,7 +398,7 @@ docker compose -f docker-compose.team.yml logs -f intellect-webui
 
 | 卷/挂载 | 容器内路径 | 用途 |
 |---------|-----------|------|
-| `intellect-home` | `/home/intellectwebui/.intellect` | Team 状态（config、sessions、数据） |
+| `intellect-home` | `/home/intellect/.intellect` | Team 状态（config、sessions、数据） |
 | `config-team.docker.yaml` | `$INTELLECT_HOME/config.yaml:ro` | Team Edition 配置（只读） |
 | `$INTELLECT_AGENT_SRC` | `$INTELLECT_HOME/intellect-agent:ro` | Agent 源码（只读，供 pip install） |
 | `$INTELLECT_WORKSPACE` | `/workspace` | 工作目录（文件浏览） |
@@ -425,13 +425,13 @@ docker compose -f docker-compose.team.yml logs -f intellect-webui
 **阶段一：root 初始化**
 1. 读取 `WANTED_UID` / `WANTED_GID`（支持从挂载卷自动检测）
 2. 自动检测顺序：`$INTELLECT_HOME` → `/opt/data` → `/workspace`
-3. 修改 `intellectwebui` 用户的 UID/GID 匹配主机
-4. 修正 `/home/intellectwebui` 目录归属
+3. 修改 `intellect` 用户的 UID/GID 匹配主机
+4. 修正 `/home/intellect` 目录归属
 5. 从 `/apptoo` rsync 源码到 `/app`（含正确权限）
 6. 创建默认工作空间目录 `/workspace`
-7. 保存环境变量，重新以 `intellectwebui` 身份 exec
+7. 保存环境变量，重新以 `intellect` 身份 exec
 
-**阶段二：intellectwebui 启动**
+**阶段二：intellect 启动**
 1. 验证 UID/GID 匹配预期
 2. 加载 root 阶段保存的环境变量
 3. 若 `/app` 为空，从 `/apptoo` 补充 seed
@@ -444,8 +444,8 @@ docker compose -f docker-compose.team.yml logs -f intellect-webui
 #### 二进制镜像 Entrypoint（`deploy/docker_init_binary.bash`）
 
 流程大幅简化：
-1. **root 阶段**：UID/GID 对齐（支持自动检测），目录权限修正，re-exec 到 intellectwebui
-2. **intellectwebui 阶段**：seed `/app`，确保 state/workspace 目录存在，直接 `exec ./server.bin`
+1. **root 阶段**：UID/GID 对齐（支持自动检测），目录权限修正，re-exec 到 intellect
+2. **intellect 阶段**：seed `/app`，确保 state/workspace 目录存在，直接 `exec ./server.bin`
 
 **关键差异：** 无 Python venv 创建、无 pip install、无 uv 检测——启动时间从分钟级降至秒级。
 
@@ -713,8 +713,8 @@ kubectl logs -n intellect <pod-name> -f
 
 | 变量 | 说明 | 默认值 |
 |------|------|--------|
-| `WANTED_UID` | 容器内 intellectwebui 用户 UID | `1024`（支持自动检测） |
-| `WANTED_GID` | 容器内 intellectwebui 用户 GID | `1024`（支持自动检测） |
+| `WANTED_UID` | 容器内 intellect 用户 UID | `1024`（支持自动检测） |
+| `WANTED_GID` | 容器内 intellect 用户 GID | `1024`（支持自动检测） |
 | `UV_CACHE_DIR` | uv 缓存目录 | `/uv_cache` |
 
 ### K8S 专属
@@ -768,7 +768,7 @@ INTELLECT_AGENT_REPO=/path/to/intellect-agent ./build.sh --onefile --bundle-agen
 
 **问题：工作空间挂载后容器内文件不可见（Permission Denied）**
 
-原因：容器内 intellectwebui 用户的 UID 与主机用户不匹配。
+原因：容器内 intellect 用户的 UID 与主机用户不匹配。
 ```bash
 # 解决方案：显式设置 UID/GID
 docker run -e WANTED_UID=$(id -u) -e WANTED_GID=$(id -g) ...

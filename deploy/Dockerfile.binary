@@ -46,18 +46,18 @@ ENV LC_ALL=C
 WORKDIR /apptoo
 
 # Unprivileged runtime user (matches existing Dockerfile UID 1024).
-RUN groupadd -g 1024 intellectwebui \
-    && useradd -u 1024 -d /home/intellectwebui -g intellectwebui -G users -s /bin/bash -m intellectwebui \
+RUN groupadd -g 1024 intellect \
+    && useradd -u 1024 -d /home/intellect -g intellect -G users -s /bin/bash -m intellect \
     && mkdir -p /app /workspace \
-    && chown -R intellectwebui:intellectwebui /home/intellectwebui /app /workspace \
-    && chmod 0755 /home/intellectwebui \
+    && chown -R intellect:intellect /home/intellect /app /workspace \
+    && chmod 0755 /home/intellect \
     && chmod 1777 /app /workspace
 
 # ── Binary entrypoint ────────────────────────────────────────────────────────
 # Lightweight entrypoint for binary mode — handles UID/GID alignment
 # and execs server.bin directly, skipping venv/pip setup.
-COPY deploy/docker_init_binary.bash /intellectwebui_init.bash
-RUN chmod 555 /intellectwebui_init.bash
+COPY deploy/docker_init_binary.bash /intellect_init.bash
+RUN chmod 555 /intellect_init.bash
 RUN touch /.within_container
 
 # ── Pre-compiled binary + static assets ──────────────────────────────────────
@@ -73,7 +73,7 @@ RUN mkdir -p /apptoo/api \
     && echo "__version__ = '${INTELLECT_VERSION}'" > /apptoo/api/_version.py
 
 # ── Runtime configuration ────────────────────────────────────────────────────
-ENV INTELLECT_WEBUI_STATE_DIR=/home/intellectwebui/.intellect/webui
+ENV INTELLECT_WEBUI_STATE_DIR=/home/intellect/.intellect/webui
 ENV INTELLECT_WEBUI_HOST=0.0.0.0
 ENV INTELLECT_WEBUI_PORT=9119
 
@@ -82,6 +82,6 @@ EXPOSE 9119
 HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=2 \
   CMD sh -c 'curl -fsS "http://localhost:${INTELLECT_WEBUI_PORT:-9119}/health" || exit 1'
 
-# Entrypoint runs as root for UID/GID alignment, then drops to intellectwebui.
+# Entrypoint runs as root for UID/GID alignment, then drops to intellect.
 USER root
-CMD ["/intellectwebui_init.bash"]
+CMD ["/intellect_init.bash"]

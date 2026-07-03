@@ -9,8 +9,8 @@ INIT_SCRIPT = (REPO / "docker_init.bash").read_text(encoding="utf-8")
 
 
 def test_home_chown_helper_exists():
-    """chown_home_intellectwebui() must be defined and called during root init."""
-    assert "chown_home_intellectwebui()" in INIT_SCRIPT
+    """chown_home_intellect() must be defined and called during root init."""
+    assert "chown_home_intellect()" in INIT_SCRIPT
 
 
 def test_root_init_uses_git_object_safe_chown_helper():
@@ -18,8 +18,8 @@ def test_root_init_uses_git_object_safe_chown_helper():
     root_restart = INIT_SCRIPT.index("exec su", root_start)
     root_section = INIT_SCRIPT[root_start:root_restart]
 
-    assert "chown_home_intellectwebui || error_exit" in root_section
-    assert 'chown -R "${WANTED_UID}:${WANTED_GID}" /home/intellectwebui' not in root_section
+    assert "chown_home_intellect || error_exit" in root_section
+    assert 'chown -R "${WANTED_UID}:${WANTED_GID}" /home/intellect' not in root_section
 
 
 def test_docker_init_bash_syntax_still_valid():

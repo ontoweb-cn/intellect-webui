@@ -2,28 +2,28 @@
 set -euo pipefail
 
 # If invoked as root (e.g. via `sudo ./start.sh` or accidental root shell
-# inside the container), re-exec as the unprivileged intellectwebui user so the
+# inside the container), re-exec as the unprivileged intellect user so the
 # WebUI process never owns root-only file modes on bind-mounted state.
 # Outside containers the EUID==0 case is rare; inside the production image
-# the entrypoint drops to intellectwebui itself, so this is a defensive guard.
+# the entrypoint drops to intellect itself, so this is a defensive guard.
 # Sourced from PR #1686 (@binhpt310) — Cluster 1 (operational hardening),
 # extracted to a focused follow-up after the parent PR was deferred over a
 # separate sibling-repo build-context concern unrelated to this fix.
 #
 # Four preconditions to fire (all must hold):
 #   - EUID == 0
-#   - intellectwebui user actually exists (id lookup)
+#   - intellect user actually exists (id lookup)
 #   - sudo is on PATH (production image does not ship sudo, so this is the
 #     load-bearing no-op guard for the canonical container path)
-#   - sudo -u intellectwebui passes without prompting (NOPASSWD precheck)
-# The NOPASSWD precheck via `sudo -n -u intellectwebui true` makes this a silent
-# fall-through on host machines where the developer's intellectwebui user
+#   - sudo -u intellect passes without prompting (NOPASSWD precheck)
+# The NOPASSWD precheck via `sudo -n -u intellect true` makes this a silent
+# fall-through on host machines where the developer's intellect user
 # requires a password — better than exiting non-zero with `sudo: a password
 # is required` and surprising the user who didn't ask for sudo behavior.
-if [[ ${EUID:-$(id -u)} -eq 0 ]] && id intellectwebui >/dev/null 2>&1 \
+if [[ ${EUID:-$(id -u)} -eq 0 ]] && id intellect >/dev/null 2>&1 \
         && command -v sudo >/dev/null 2>&1 \
-        && sudo -n -u intellectwebui true 2>/dev/null; then
-  exec sudo -n -u intellectwebui "$0" "$@"
+        && sudo -n -u intellect true 2>/dev/null; then
+  exec sudo -n -u intellect "$0" "$@"
 fi
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

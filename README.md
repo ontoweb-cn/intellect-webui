@@ -166,8 +166,8 @@ Then finish provider onboarding, and run **Members bootstrap** in Settings. See 
 docker build -t intellect-webui .
 docker run -d \
   -e WANTED_UID=$(id -u) -e WANTED_GID=$(id -g) \
-  -v ~/.intellect:/home/intellectwebui/.intellect \
-  -e INTELLECT_WEBUI_STATE_DIR=/home/intellectwebui/.intellect/webui \
+  -v ~/.intellect:/home/intellect/.intellect \
+  -e INTELLECT_WEBUI_STATE_DIR=/home/intellect/.intellect/webui \
   -v ~/workspace:/workspace \
   -p 127.0.0.1:9119:9119 \
   intellect-webui

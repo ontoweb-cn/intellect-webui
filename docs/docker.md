@@ -23,13 +23,13 @@ For **Community vs Team** product Editions (config, members, compose choice), se
 The production Docker image is hardened for the normal single-tenant container threat model:
 Intellect WebUI assumes one operator controls the container, mounted Intellect home, and workspace.
 The image does **not** install `sudo`, does not add runtime users to a sudo group, and does not
-grant `NOPASSWD` escalation. If an agent/tool process gains a shell as `intellectwebui`, it should
+grant `NOPASSWD` escalation. If an agent/tool process gains a shell as `intellect`, it should
 not be able to become root with a passwordless sudo command.
 
 The entrypoint still starts as `root` for a narrow init phase because Docker bind mounts often need
 UID/GID alignment and ownership preparation before the app can read `~/.intellect`, `/workspace`,
 `/app`, and `/uv_cache`. After that setup, `docker_init.bash` re-execs itself as the unprivileged
-`intellectwebui` user and starts the server there. Init scratch files under `/tmp/intellectwebui_init`
+`intellect` user and starts the server there. Init scratch files under `/tmp/intellect_init`
 are owner-only (`0700` directory, `0600` files), not world-writable.
 
 For multi-tenant or hostile-container environments, rebuild with your own runtime user, mount policy,
@@ -61,7 +61,7 @@ Reference config mounted into the container: [`deploy/config-team.docker.yaml`](
 
 **Symptom**: Container starts but immediately crashes, logs show:
 ```
-PermissionError: [Errno 13] Permission denied: '/home/intellectwebui/.intellect/...'
+PermissionError: [Errno 13] Permission denied: '/home/intellect/.intellect/...'
 ```
 
 **Cause**: The container's user (UID 1000 by default) can't read your bind-mounted directory because your host files are owned by a different UID.
@@ -108,7 +108,7 @@ Both are documented in `api/startup.py::fix_credential_permissions()`.
 **Cause**: Either the file isn't readable (UID/GID issue, see #1) or it's not in the expected path inside the container.
 
 **Fix**:
-- Verify: `docker exec intellect-webui ls -la /home/intellectwebui/.intellect/config.yaml`
+- Verify: `docker exec intellect-webui ls -la /home/intellect/.intellect/config.yaml`
 - If it doesn't exist: your host bind mount is pointing at the wrong directory.
 - If it exists but is unreadable: see #1 for the UID/GID fix.
 
@@ -130,4 +130,4 @@ If you hit a new failure mode not covered here, please [open an issue](https://g
 1. Which compose file you used
 2. The error from `docker logs intellect-webui`
 3. `docker exec intellect-webui id` output
-4. `docker exec intellect-webui ls -la /home/intellectwebui/.intellect` output
+4. `docker exec intellect-webui ls -la /home/intellect/.intellect` output
