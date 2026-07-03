@@ -76,3 +76,6 @@ server.onefile-build/
 dist/
 
 .venv/
+
+# Binary tools accidentally placed in repo root
+kubectl
