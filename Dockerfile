@@ -88,21 +88,51 @@ RUN if [ -n "${HTTP_PROXY}" ]; then \
 # resolves in-container. Nuitka builds (build.sh) also default to static.
 COPY --chown=root:root . /apptoo
 
-# ── Pre-install all Python dependencies at BUILD TIME ──────────────────────
-# This makes docker run start instantly without internet/PyPI/proxy access.
-# The init script will see /app/venv/.deps_installed and skip the runtime
-# pip install steps entirely (fast restart path).
-RUN if [ -n "${HTTP_PROXY}" ]; then \
-        export HTTP_PROXY="${HTTP_PROXY}"; \
-        export HTTPS_PROXY="${HTTPS_PROXY}"; \
-        export NO_PROXY="${NO_PROXY}"; \
+# Copy intellect-agent source for BUILD-TIME dependency installation.
+# Stage the agent source into .build-agent-src/ before building:
+#   rsync -a --exclude '.git' --exclude 'target' --exclude 'dist' \
+#       ../intellect-team/ .build-agent-src/
+# The agent source is removed after venv creation — it is NOT shipped in the
+# final image; only the pre-built /apptoo/venv/ is retained.
+COPY --chown=root:root .build-agent-src /tmp/intellect-agent-src
+
+# ── Pre-install ALL Python dependencies at BUILD TIME ──────────────────────
+# The venv is placed under /apptoo/ so the K8S seed-app init container copies
+# it into the /app emptyDir alongside the application code.  This eliminates
+# the need for internet/PyPI access at container startup — the init script
+# will see /app/venv/.deps_installed and skip the runtime pip install entirely.
+#
+# Dependencies installed:
+#   1. requirements.txt        — WebUI direct deps (pyyaml, cryptography)
+#   2. hindsight-client        — memory provider
+#   3. intellect-agent[all]    — full agent suite (~220 transitive deps)
+#
+RUN set -eux; \
+    _http_proxy="${HTTP_PROXY:-}"; \
+    _https_proxy="${HTTPS_PROXY:-}"; \
+    _no_proxy="${NO_PROXY:-}"; \
+    if [ -n "$_http_proxy" ]; then \
+        export HTTP_PROXY="$_http_proxy"; \
+        export HTTPS_PROXY="$_https_proxy"; \
+        export NO_PROXY="$_no_proxy"; \
     fi; \
-    uv venv /app/venv && \
-    VIRTUAL_ENV=/app/venv \
+    echo "== Creating venv with pre-installed dependencies"; \
+    uv venv /apptoo/venv; \
+    VIRTUAL_ENV=/apptoo/venv; \
+    export VIRTUAL_ENV; \
+    echo "== Installing WebUI requirements"; \
     uv pip install \
         --requirement /apptoo/requirements.txt \
-    && touch /app/venv/.deps_installed \
-    && chown -R intellect:intellect /app/venv
+        "hindsight-client>=0.4.22"; \
+    echo "== Installing intellect-agent[all]"; \
+    uv pip install "/tmp/intellect-agent-src[all]"; \
+    echo "== Cleaning up agent source (not needed at runtime)"; \
+    rm -rf /tmp/intellect-agent-src; \
+    echo "== Marking deps as pre-installed (fast-restart path)"; \
+    touch /apptoo/venv/.deps_installed; \
+    echo "== Setting ownership"; \
+    chown -R intellect:intellect /apptoo/venv; \
+    echo "== Pre-install complete"
 
 # Default state directory — required by docker_init.bash, can be overridden at runtime
 ENV INTELLECT_WEBUI_STATE_DIR=/home/intellect/.intellect/webui

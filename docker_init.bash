@@ -311,44 +311,46 @@ else
 fi
 
 echo ""; echo "==================="
-echo ""; echo "== Installing uv and creating a new virtual environment for intellect-webui"
+echo ""; echo "== Activating pre-installed virtual environment for intellect-webui"
 
-export PATH="/home/intellect/.local/bin/:$PATH"
-if command -v uv &>/dev/null; then
-  echo "-- uv already installed ($(uv --version)), skipping download"
-else
-  echo "-- uv not found, downloading..."
-  curl -LsSf https://astral.sh/uv/install.sh | sh || error_exit "Failed to install uv — check network connectivity"
-fi
-export UV_PROJECT_ENVIRONMENT=venv
+# uv is pre-installed system-wide during docker build (in /usr/local/bin).
+# The venv is pre-built at /apptoo/venv/ during docker build and seeded into
+# /app/ by the K8S init container (seed-app) or by the root-phase rsync
+# (non-K8S docker run).  No internet/PyPI access is needed at runtime —
+# all deps (WebUI + intellect-agent[all] + hindsight-client) are pre-installed.
+#
+# Fix relocated paths: the venv was built at /apptoo/venv/ but the runtime
+# path is /app/venv/.  Hardcoded paths in activate scripts and entry-point
+# shebangs must be updated to the runtime location.
+_fix_venv_paths() {
+  local _src="/apptoo/venv"
+  local _dst="/app/venv"
+  if [ -f "${_dst}/bin/activate" ] && grep -q "${_src}" "${_dst}/bin/activate" 2>/dev/null; then
+    echo "-- Fixing venv paths: ${_src} → ${_dst}"
+    sed -i "s|${_src}|${_dst}|g" "${_dst}/bin/activate" 2>/dev/null || true
+    for _script in "${_dst}/bin"/*; do
+      [ -f "$_script" ] || continue
+      if head -1 "$_script" 2>/dev/null | grep -q "${_src}"; then
+        sed -i "1s|${_src}|${_dst}|" "$_script" 2>/dev/null || true
+      fi
+    done
+    echo "-- Venv paths fixed"
+  fi
+}
+_fix_venv_paths
 
-export UV_CACHE_DIR=${UV_CACHE_DIR:-/uv_cache}
-mkdir -p "${UV_CACHE_DIR}" || error_exit "Failed to create ${UV_CACHE_DIR} directory"
-test -w "${UV_CACHE_DIR}" || error_exit "${UV_CACHE_DIR} is not writable by intellect"
-
-cd /app
-if [ -f /app/venv/bin/python3 ]; then
-  echo ""; echo "== Existing virtual environment found — reusing (fast restart)"
-else
-  echo ""; echo "== Creating new virtual environment"
-  uv venv venv
-fi
 export VIRTUAL_ENV=/app/venv
-test -d /app/venv
-test -f /app/venv/bin/activate
+test -d /app/venv || error_exit "Virtual environment not found at /app/venv"
+test -f /app/venv/bin/activate || error_exit "venv activate script not found"
 
 echo "";echo "== Activating intellect webui's virtual environment"
 source /app/venv/bin/activate || error_exit "Failed to activate intellect virtual environment"
-test -x /app/venv/bin/python3
+test -x /app/venv/bin/python3 || error_exit "python3 not found in venv"
 
 if [ -f /app/venv/.deps_installed ]; then
-  echo ""; echo "== Dependencies already installed — skipping (fast restart)"
+  echo ""; echo "== Dependencies pre-installed — skipping runtime install (fast restart)"
 else
-  echo ""; echo "== Installing intellect-webui dependencies"
-  uv pip install -r requirements.txt --trusted-host pypi.org --trusted-host files.pythonhosted.org
-  uv pip install -U pip setuptools --trusted-host pypi.org --trusted-host files.pythonhosted.org
-  test -x /app/venv/bin/pip
-  touch /app/venv/.deps_installed
+  echo ""; echo "== WARNING: .deps_installed marker not found — venv may be incomplete"
 fi
 
 echo ""; echo "== Running intellect-webui"
