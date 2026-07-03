@@ -170,6 +170,14 @@ if (-not $env:INTELLECT_WEBUI_STATE_DIR) {
     $env:INTELLECT_WEBUI_STATE_DIR = Join-Path $env:INTELLECT_HOME 'webui'
 }
 
+# Skip the first-run onboarding wizard: graph DB config is owned by the KG
+# plugin, user info is already maintained by the system, and other wizard
+# steps (provider/db/owner setup) are unnecessary for this deployment.
+# Operators / repeat users should land directly on the chat UI.
+if (-not $env:INTELLECT_WEBUI_SKIP_ONBOARDING) {
+    $env:INTELLECT_WEBUI_SKIP_ONBOARDING = '1'
+}
+
 # === Ensure dirs exist =================================================
 New-Item -ItemType Directory -Force -Path $env:INTELLECT_HOME | Out-Null
 New-Item -ItemType Directory -Force -Path $env:INTELLECT_WEBUI_STATE_DIR | Out-Null

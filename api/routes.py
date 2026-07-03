@@ -2681,7 +2681,7 @@ from api.run_journal import (
     read_run_events,
     stale_interrupted_event,
 )
-from api.providers import get_providers, get_provider_quota, get_provider_cost_history, set_provider_key, remove_provider_key
+from api.providers import get_providers, get_provider_quota, get_provider_cost_history, set_provider_key, remove_provider_key, save_custom_provider, delete_custom_provider
 from api.onboarding import (
     apply_onboarding_setup,
     get_onboarding_status,
@@ -5911,6 +5911,12 @@ def handle_get(handler, parsed) -> bool:
         if result is False:
             return _kanban_unknown_endpoint(handler, parsed, "GET")
         return True
+    # Ontology Editor API (spec: ontology-editor/spec.md)
+    if parsed.path.startswith("/api/ontology/"):
+        from api import ontology
+        if ontology.handle_get(handler, parsed):
+            return True
+
     if parsed.path == "/api/wiki/status":
         return _handle_llm_wiki_status(handler, parsed)
     if parsed.path == "/api/wiki/catalog":
@@ -5964,6 +5970,11 @@ def handle_get(handler, parsed) -> bool:
     # ── Plugins/hooks visibility (read-only, no callback/source internals) ──
     if parsed.path == "/api/plugins":
         return _handle_plugins(handler, parsed)
+    # ── Plugin manager (read/write, full lifecycle) — spec/webui-plugin-manager.md ──
+    if parsed.path.startswith("/api/plugins/manage/"):
+        from api import plugins_manage
+        if plugins_manage.handle_get(handler, parsed):
+            return True
     if parsed.path == "/api/provider/quota":
         query = parse_qs(parsed.query)
         provider_id = (query.get("provider", [""])[0] or None)
@@ -7116,6 +7127,17 @@ def handle_post(handler, parsed) -> bool:
             diag.stage("read_client_event_body")
         return _handle_client_event_log(handler, _read_client_event_payload(handler))
 
+    # Ontology Editor multipart import needs the raw rfile; skip the JSON
+    # pre-read so _handle_import can stream the multipart body itself.
+    if parsed.path == "/api/ontology/import" and handler.command == "POST":
+        content_type = handler.headers.get("Content-Type", "")
+        if "multipart/form-data" in content_type:
+            from api import ontology
+            if ontology.handle_post(handler, parsed):
+                if diag:
+                    diag.finish()
+                return True
+
     if diag:
         diag.stage("read_body")
     try:
@@ -7129,6 +7151,14 @@ def handle_post(handler, parsed) -> bool:
         from api import storage_api
 
         if storage_api.handle_post(handler, parsed, body):
+            if diag:
+                diag.finish()
+            return True
+
+    # ── Plugin manager (read/write, full lifecycle) — spec/webui-plugin-manager.md ──
+    if parsed.path.startswith("/api/plugins/manage/"):
+        from api import plugins_manage
+        if plugins_manage.handle_post(handler, parsed):
             if diag:
                 diag.finish()
             return True
@@ -7355,6 +7385,30 @@ def handle_post(handler, parsed) -> bool:
         if not provider_id:
             return bad(handler, "provider is required")
         result = remove_provider_key(provider_id)
+        if not result.get("ok"):
+            return bad(handler, result.get("error", "Unknown error"))
+        return j(handler, result)
+
+    # T099 F2: 本地（OpenAI 兼容）provider 增删 — 用于 LMStudio 等本地推理服务
+    if parsed.path == "/api/providers/custom":
+        name = (body.get("name") or "").strip()
+        base_url = (body.get("base_url") or "").strip()
+        api_key = body.get("api_key")
+        models = body.get("models")
+        if not name or not base_url:
+            return bad(handler, "name and base_url are required")
+        result = save_custom_provider(name, base_url,
+                                       api_key=api_key,
+                                       models=models if isinstance(models, list) else None)
+        if not result.get("ok"):
+            return bad(handler, result.get("error", "Unknown error"))
+        return j(handler, result)
+
+    if parsed.path == "/api/providers/custom/delete":
+        name = (body.get("name") or "").strip()
+        if not name:
+            return bad(handler, "name is required")
+        result = delete_custom_provider(name)
         if not result.get("ok"):
             return bad(handler, result.get("error", "Unknown error"))
         return j(handler, result)
@@ -8087,6 +8141,12 @@ def handle_post(handler, parsed) -> bool:
         return _handle_memory_write(handler, body)
 
     # ── Vault Build (POST) ──
+    # Ontology Editor API (spec: ontology-editor/spec.md)
+    if parsed.path.startswith("/api/ontology/"):
+        from api import ontology
+        if ontology.handle_post(handler, parsed):
+            return True
+
     if parsed.path == "/api/wiki/build":
         return _handle_vault_build(handler, body)
     if parsed.path == "/api/wiki/init":
@@ -8903,31 +8963,66 @@ def handle_post(handler, parsed) -> bool:
                 {"error": "Too many attempts. Try again in a minute."},
                 status=429,
             )
-        if not verify_password(password):
+
+        # T095: members-mode password verification.  When members are enabled
+        # AND a member_id is provided, the password must be verified against
+        # THAT member's stored hash (MembershipStore.verify_member_password),
+        # not against the global settings.json password_hash.  The previous
+        # code unconditionally called ``verify_password(password)`` (global
+        # check), which returns False when settings.json's password_hash is
+        # null — a common state in members-only deployments where each member
+        # has their own password but no global password is configured.  This
+        # made every member login fail with 401 "Invalid password" even when
+        # the member's stored hash was correct, leaving the WebUI completely
+        # unusable (save-config, plugin management, etc. all returned 401).
+        #
+        # The member_id passed here is the display_name the user typed in the
+        # login form (e.g. "admin"); _resolve_or_create_member resolves it to
+        # the internal hex member_id.  For password verification we must use
+        # the resolved internal id, since password_hash is indexed by that.
+        members_active = (
+            member_id_raw
+            and agent_membership_available()
+            and is_members_enabled(load_members_config())
+        )
+        resolved_mid: str | None = None
+        if members_active:
+            if not is_loopback_client(handler):
+                return bad(handler, "Local member login is only available on localhost", status=403)
+            from api.members import _resolve_or_create_member, _store
+
+            store = _store()
+            try:
+                # Resolve display_name → internal member_id.  Don't create
+                # a new member here — that path was only valid when auth was
+                # disabled entirely.  With per-member passwords, creating a
+                # member on the fly with no password would let anyone in.
+                row = store.get_member_by_login(member_id_raw)
+                if not row:
+                    _record_login_attempt(client_ip)
+                    return bad(handler, "Invalid member or password", 401)
+                if row.get("enabled") != 1:
+                    return bad(handler, "Member is not active", 403)
+                resolved_mid = row["id"]
+                if not store.verify_member_password(resolved_mid, password):
+                    _record_login_attempt(client_ip)
+                    return bad(handler, "Invalid member or password", 401)
+            except ValueError as exc:
+                return bad(handler, str(exc), 400)
+            finally:
+                store.close()
+        elif not verify_password(password):
+            # Global-password fallback (single-user mode, or members disabled).
             _record_login_attempt(client_ip)
             return bad(handler, "Invalid password", 401)
 
         cookies = [webui_auth_cookie_line(handler, create_session())]
         payload: dict = {"ok": True}
 
-        if member_id_raw:
-            if not agent_membership_available() or not is_members_enabled(load_members_config()):
-                return bad(handler, "Members feature is disabled", status=404)
-            if not is_loopback_client(handler):
-                return bad(handler, "Local member login is only available on localhost", status=403)
-            display_name = member_id_raw  # field named "member_id" for backward compat
-            from api.members import _resolve_or_create_member, _store
-
-            store = _store()
-            try:
-                mid = _resolve_or_create_member(store, display_name)
-            except ValueError as exc:
-                return bad(handler, str(exc), 400)
-            finally:
-                store.close()
-            cookies.extend(member_session_cookie_lines(mid))
-            payload["member_id"] = mid
-            payload["display_name"] = display_name
+        if resolved_mid:
+            cookies.extend(member_session_cookie_lines(resolved_mid))
+            payload["member_id"] = resolved_mid
+            payload["display_name"] = member_id_raw
 
         j_with_cookies(handler, payload, cookies=cookies)
         return True
@@ -9026,6 +9121,11 @@ def handle_delete(handler, parsed) -> bool:
     """Handle all DELETE routes. Returns True if handled, False for 404."""
     if not _check_csrf(handler):
         return j(handler, {"error": _csrf_rejection_error(handler)}, status=403)
+    # Ontology Editor API (spec: ontology-editor/spec.md)
+    if parsed.path.startswith("/api/ontology/"):
+        from api import ontology
+        if ontology.handle_post(handler, parsed):
+            return True
     if parsed.path.startswith("/api/oauth/providers/"):
         from api import oauth_providers as oauth_p_api
         return oauth_p_api.handle_delete(handler, parsed)

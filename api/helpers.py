@@ -462,16 +462,33 @@ def drain_body(handler) -> None:
 
 
 def read_body(handler) -> dict:
-    """Read and JSON-parse a POST request body (capped at 20MB)."""
+    """Read and JSON-parse a POST request body (capped at 20MB).
+
+    Caches the parsed body on the handler so repeated calls (e.g. routes.py
+    pre-reads body for dispatch, then plugins_manage._handle_put_config calls
+    read_body again) don't block on an already-drained rfile — which was the
+    root cause of the 30s save-config timeout (T096).
+    """
+    # T096: return cached body if already read — rfile is exhausted after the
+    # first read, so a second read_body() would block until socket timeout.
+    cached = getattr(handler, '_body_cache', None)
+    if cached is not None:
+        return cached
     handler._body_drained = True
-    length = int(handler.headers.get('Content-Length', 0))
+    length_hdr = handler.headers.get('Content-Length')
+    try:
+        length = int(length_hdr or 0)
+    except (TypeError, ValueError):
+        length = 0
     if length > MAX_BODY_BYTES:
         raise ValueError(f'Request body too large ({length} bytes, max {MAX_BODY_BYTES})')
     raw = handler.rfile.read(length) if length else b'{}'
     try:
-        return _json.loads(raw)
+        parsed = _json.loads(raw)
     except Exception:
-        return {}
+        parsed = {}
+    handler._body_cache = parsed
+    return parsed
 
 
 # ── Profile cookie helpers (issue #798) ─────────────────────────────────────

@@ -352,6 +352,11 @@ class Handler(BaseHTTPRequestHandler):
         # _body_drained=True causes drain_body() to no-op and leak POST bodies
         # into the next request on the same connection (501 Unsupported method).
         self._body_drained = False
+        # Reset per-request body cache for the same reason: read_body() caches
+        # the parsed JSON on the handler, and without this reset a prior
+        # request's body is returned to every subsequent POST on the same
+        # connection (all writes silently target the first request's URI).
+        self._body_cache = None
         # Per-request profile context from cookie (issue #798)
         cookie_profile = get_profile_cookie(self)
         if cookie_profile:
@@ -392,7 +397,7 @@ class Handler(BaseHTTPRequestHandler):
             drain_body(self)
             j(self, {'error': 'Session not found'}, status=404)
             return
-        except Exception:
+        except Exception as e:
             from api.helpers import drain_body
             drain_body(self)
             print(f'[webui] ERROR {self.command} {self.path}\n' + traceback.format_exc(), flush=True)
@@ -471,7 +476,6 @@ def _ensure_pg_schema_once() -> bool:
     do not race on DDL.  Returns True if schema init ran (or was already
     done), False if PostgreSQL is not configured."""
     import json
-    import fcntl
 
     from api.config import STATE_DIR as _state_dir
 
@@ -494,6 +498,14 @@ def _ensure_pg_schema_once() -> bool:
             return False  # SQLite — nothing to do
     except Exception:
         return False  # Intellect not importable — nothing to do
+
+    # fcntl is Unix-only; skip file-locking on Windows and proceed with
+    # per-request DDL fallback (which is idempotent).
+    try:
+        import fcntl
+    except ImportError:
+        print("[startup] fcntl unavailable on this platform — skipping PG schema init file lock.", flush=True)
+        return True
 
     _lock_path = _state_dir / ".pg_schema_init.lock"
     _state_dir.mkdir(parents=True, exist_ok=True)

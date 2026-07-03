@@ -66,6 +66,7 @@
   }
 })()</script>
 <link rel="stylesheet" href="static/style.css?v=__WEBUI_VERSION__">
+<link rel="stylesheet" href="static/ontology.css?v=__WEBUI_VERSION__">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/xterm@5.3.0/css/xterm.css" integrity="sha384-LJcOxlx9IMbNXDqJ2axpfEQKkAYbFjJfhXexLfiRJhjDU81mzgkiQq8rkV0j6dVh" crossorigin="anonymous">
   <!-- KaTeX math rendering CSS (loaded eagerly to prevent layout shift) -->
   <link rel="stylesheet" href="static/vendor/katex/0.16.22/katex.min.css?v=__WEBUI_VERSION__">
@@ -209,6 +210,7 @@
   <nav class="rail" aria-label="Primary navigation">
     <button class="rail-btn nav-tab active has-tooltip" data-panel="chat" onclick="switchPanel('chat',{fromRailClick:true})" data-tooltip="Chat" data-i18n-title="tab_chat" aria-label="Chat"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></button>
     <button class="rail-btn nav-tab has-tooltip" data-panel="wiki" onclick="switchPanel('wiki',{fromRailClick:true})" data-tooltip="Wiki" data-i18n-title="tab_wiki" aria-label="Wiki"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg></button>
+    <button class="rail-btn nav-tab has-tooltip" data-panel="ontology" onclick="switchPanel('ontology',{fromRailClick:true})" data-tooltip="Ontology" data-i18n-title="tab_ontology" aria-label="Ontology"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><circle cx="5" cy="5" r="2"/><circle cx="19" cy="5" r="2"/><circle cx="5" cy="19" r="2"/><circle cx="19" cy="19" r="2"/><line x1="7" y1="6" x2="10" y2="10"/><line x1="17" y1="6" x2="14" y2="10"/><line x1="7" y1="18" x2="10" y2="14"/><line x1="17" y1="18" x2="14" y2="14"/></svg></button>
     <button class="rail-btn nav-tab has-tooltip" data-panel="tasks" onclick="switchPanel('tasks',{fromRailClick:true})" data-tooltip="Tasks" data-i18n-title="tab_tasks" aria-label="Tasks"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg></button>
     <button class="rail-btn nav-tab has-tooltip" data-panel="kanban" onclick="switchPanel('kanban',{fromRailClick:true})" data-tooltip="Kanban" data-i18n-title="tab_kanban" aria-label="Kanban"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M8 4v16"/><path d="M16 4v16"/><path d="M3 10h18"/></svg></button>
     <button class="rail-btn nav-tab has-tooltip" data-panel="skills" onclick="switchPanel('skills',{fromRailClick:true})" data-tooltip="Skills" data-i18n-title="tab_skills" aria-label="Skills"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg></button>
@@ -222,6 +224,7 @@
     <button class="rail-btn nav-tab has-tooltip" data-panel="todos" onclick="switchPanel('todos',{fromRailClick:true})" data-tooltip="Current task list" data-i18n-title="tab_todos" aria-label="Todos"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="6" height="6" rx="1"/><path d="m3 17 2 2 4-4"/><path d="M13 6h8"/><path d="M13 12h8"/><path d="M13 18h8"/></svg></button>
     <button class="rail-btn nav-tab has-tooltip" data-panel="insights" onclick="switchPanel('insights',{fromRailClick:true})" data-tooltip="Insights" data-i18n-title="tab_insights" aria-label="Insights"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 20V10"/><path d="M12 20V4"/><path d="M6 20v-6"/></svg></button>
     <button class="rail-btn nav-tab has-tooltip" data-panel="logs" onclick="switchPanel('logs',{fromRailClick:true})" data-tooltip="Logs" data-i18n-title="tab_logs" aria-label="Logs"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M8 13h8"/><path d="M8 17h8"/><path d="M8 9h2"/></svg></button>
+    <button class="rail-btn nav-tab has-tooltip" data-panel="plugins" onclick="switchPanel('plugins',{fromRailClick:true})" data-tooltip="Plugins" data-i18n-title="tab_plugins" aria-label="Plugins"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12h-4a2 2 0 1 0 0-4h-4V4a2 2 0 1 0-4 0v4H6a2 2 0 1 0 0 4h4v4a2 2 0 1 0 4 0v-4h4a2 2 0 1 0 0-4z"/></svg></button>
     <div class="rail-spacer"></div>
     <button class="rail-btn nav-tab has-tooltip" data-panel="settings" onclick="switchPanel('settings',{fromRailClick:true})" data-tooltip="Settings" data-i18n-title="tab_settings" aria-label="Settings"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>
   </nav>
@@ -230,6 +233,7 @@
     <div class="sidebar-nav">
       <button class="nav-tab active has-tooltip has-tooltip--bottom" data-panel="chat" data-label="Chat" onclick="switchPanel('chat',{fromRailClick:true})" data-tooltip="Chat" data-i18n-title="tab_chat"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></button>
       <button class="nav-tab has-tooltip has-tooltip--bottom" data-panel="wiki" data-label="Wiki" onclick="switchPanel('wiki',{fromRailClick:true})" data-tooltip="Wiki" data-i18n-title="tab_wiki"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg></button>
+      <button class="nav-tab has-tooltip has-tooltip--bottom" data-panel="ontology" data-label="Ontology" onclick="switchPanel('ontology',{fromRailClick:true})" data-tooltip="Ontology" data-i18n-title="tab_ontology"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><circle cx="5" cy="5" r="2"/><circle cx="19" cy="5" r="2"/><circle cx="5" cy="19" r="2"/><circle cx="19" cy="19" r="2"/><line x1="7" y1="6" x2="10" y2="10"/><line x1="17" y1="6" x2="14" y2="10"/><line x1="7" y1="18" x2="10" y2="14"/><line x1="17" y1="18" x2="14" y2="14"/></svg></button>
       <button class="nav-tab has-tooltip has-tooltip--bottom" data-panel="tasks" data-label="Tasks" onclick="switchPanel('tasks',{fromRailClick:true})" data-tooltip="Tasks" data-i18n-title="tab_tasks"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg></button>
       <button class="nav-tab has-tooltip has-tooltip--bottom" data-panel="kanban" data-label="Kanban" onclick="switchPanel('kanban',{fromRailClick:true})" data-tooltip="Kanban" data-i18n-title="tab_kanban"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M8 4v16"/><path d="M16 4v16"/><path d="M3 10h18"/></svg></button>
       <button class="nav-tab has-tooltip has-tooltip--bottom" data-panel="skills" data-label="Skills" onclick="switchPanel('skills',{fromRailClick:true})" data-tooltip="Skills" data-i18n-title="tab_skills"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg></button>
@@ -243,6 +247,7 @@
       <button class="nav-tab has-tooltip has-tooltip--bottom" data-panel="todos" data-label="Todos" onclick="switchPanel('todos',{fromRailClick:true})" data-tooltip="Current task list" data-i18n-title="tab_todos"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="6" height="6" rx="1"/><path d="m3 17 2 2 4-4"/><path d="M13 6h8"/><path d="M13 12h8"/><path d="M13 18h8"/></svg></button>
       <button class="nav-tab has-tooltip has-tooltip--bottom" data-panel="insights" data-label="Insights" onclick="switchPanel('insights',{fromRailClick:true})" data-tooltip="Insights" data-i18n-title="tab_insights"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 20V10"/><path d="M12 20V4"/><path d="M6 20v-6"/></svg></button>
       <button class="nav-tab has-tooltip has-tooltip--bottom" data-panel="logs" data-label="Logs" onclick="switchPanel('logs',{fromRailClick:true})" data-tooltip="Logs" data-i18n-title="tab_logs"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M8 13h8"/><path d="M8 17h8"/><path d="M8 9h2"/></svg></button>
+      <button class="nav-tab has-tooltip has-tooltip--bottom" data-panel="plugins" data-label="Plugins" onclick="switchPanel('plugins',{fromRailClick:true})" data-tooltip="Plugins" data-i18n-title="tab_plugins"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12h-4a2 2 0 1 0 0-4h-4V4a2 2 0 1 0-4 0v4H6a2 2 0 1 0 0 4h4v4a2 2 0 1 0 4 0v-4h4a2 2 0 1 0 0-4z"/></svg></button>
       <!-- Settings button mirrored here for mobile (rail is desktop-only via @media >=768px). Keep in sync with rail entry. -->
       <button class="nav-tab has-tooltip has-tooltip--bottom" data-panel="settings" onclick="switchPanel('settings',{fromRailClick:true})" data-tooltip="Settings" data-i18n-title="tab_settings"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>
     </div>
@@ -341,6 +346,16 @@
       </div>
       <div id="wikiCatalog" class="wiki-catalog-wrap" style="flex:1;overflow-y:auto"><div style="padding:12px;color:var(--muted);font-size:12px" data-i18n="loading">Loading...</div></div>
     </div>
+    <!-- Ontology panel -->
+    <div class="panel-view" id="panelOntology">
+      <div class="panel-head">
+        <span data-i18n="tab_ontology">Ontology</span>
+        <div class="panel-head-actions">
+          <button class="panel-head-btn has-tooltip has-tooltip--bottom" onclick="loadOntologyPanel(true)" data-tooltip="Refresh" aria-label="Refresh"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg></button>
+        </div>
+      </div>
+      <div class="panel-head-sub" data-i18n="ontology_sidebar_hint">Select a scope & namespace, then edit in the main area.</div>
+    </div>
     <!-- Insights panel -->
     <div class="panel-view" id="panelInsights">
       <div class="panel-head">
@@ -433,6 +448,55 @@
         <button type="button" class="logs-copy" id="logsCopyAll" onclick="copyLogsAll()" data-i18n="logs_copy_all">Copy all</button>
       </div>
     </div>
+    <!-- Plugins panel (full lifecycle management) — spec/webui-plugin-manager.md -->
+    <div class="panel-view" id="panelPlugins">
+      <div class="panel-head">
+        <span data-i18n="tab_plugins">Plugins</span>
+        <div class="panel-head-actions">
+          <button class="panel-head-btn has-tooltip has-tooltip--bottom" onclick="openPluginMarket()" data-tooltip="Browse plugin market" data-i18n-title="plugins_market_browse" aria-label="Plugin market">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 3h20v14H2z"/><path d="M8 21h8"/><path d="M12 17v4"/><path d="M6 7h12"/><path d="M6 11h8"/></svg>
+          </button>
+          <button class="panel-head-btn has-tooltip has-tooltip--bottom" onclick="openPluginInstall()" data-tooltip="Install from URL" data-i18n-title="plugins_install_from_url" aria-label="Install from URL">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          </button>
+          <button class="panel-head-btn has-tooltip has-tooltip--bottom" onclick="reloadPluginsList()" data-tooltip="Refresh" data-i18n-title="plugins_refresh" aria-label="Refresh">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
+          </button>
+        </div>
+      </div>
+      <div class="plugins-search sidebar-search">
+        <svg class="sidebar-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        <input id="pluginsSearchInput" placeholder="Search plugins..." data-i18n-placeholder="search_plugins" oninput="filterPluginsList()">
+      </div>
+      <div class="plugins-view-tabs" id="pluginsViewTabs">
+        <button class="plugins-view-tab active" data-view="list" onclick="switchPluginsView('list')" data-i18n="plugins_view_list">List</button>
+        <button class="plugins-view-tab" data-view="tree" onclick="switchPluginsView('tree')" data-i18n="plugins_view_tree">Tree</button>
+      </div>
+      <div class="plugins-filters" id="pluginsFilters">
+        <button class="filter-chip active" data-filter="all" onclick="filterPluginsByCategory('all')" data-i18n="plugins_filter_all">All</button>
+        <button class="filter-chip" data-filter="enabled" onclick="filterPluginsByCategory('enabled')" data-i18n="plugins_filter_enabled">Enabled</button>
+        <button class="filter-chip" data-filter="disabled" onclick="filterPluginsByCategory('disabled')" data-i18n="plugins_filter_disabled">Disabled</button>
+        <button class="filter-chip" data-filter="bundled" onclick="filterPluginsByCategory('bundled')" data-i18n="plugins_filter_bundled">Bundled</button>
+        <button class="filter-chip" data-filter="user" onclick="filterPluginsByCategory('user')" data-i18n="plugins_filter_user">User</button>
+        <button class="filter-chip" data-filter="standalone" onclick="filterPluginsByCategory('standalone')" data-i18n="plugins_filter_standalone">Standalone</button>
+        <button class="filter-chip" data-filter="memory" onclick="filterPluginsByCategory('memory')" data-i18n="plugins_filter_memory">Memory</button>
+        <button class="filter-chip" data-filter="rag" onclick="filterPluginsByCategory('rag')" data-i18n="plugins_filter_rag">RAG</button>
+        <button class="filter-chip" data-filter="platform" onclick="filterPluginsByCategory('platform')" data-i18n="plugins_filter_platform">Platform</button>
+        <button class="filter-chip" data-filter="backend" onclick="filterPluginsByCategory('backend')" data-i18n="plugins_filter_backend">Backend</button>
+        <button class="filter-chip" data-filter="model-provider" onclick="filterPluginsByCategory('model-provider')" data-i18n="plugins_filter_model_provider">Model Provider</button>
+      </div>
+      <div class="plugins-bulk-actions" id="pluginsBulkActions">
+        <button class="plugin-main-action-btn primary" id="pluginsBulkEnableBtn" onclick="bulkTogglePlugins('enable')" data-i18n="plugins_bulk_enable" title="Enable all plugins in current filter">全部启用</button>
+        <button class="plugin-main-action-btn" id="pluginsBulkDisableBtn" onclick="bulkTogglePlugins('disable')" data-i18n="plugins_bulk_disable" title="Disable all plugins in current filter">全部禁用</button>
+      </div>
+      <div class="plugins-tree" id="pluginsTree" style="display:none"></div>
+      <div class="plugins-list" id="pluginsManageList">
+        <div class="plugins-list-placeholder" data-i18n="loading">Loading...</div>
+      </div>
+      <div id="pluginsManageEmpty" class="plugins-list-empty" style="display:none" data-i18n="plugins_empty">
+        No plugins found. Install or enable plugins to get started.
+      </div>
+    </div>
     <!-- Settings panel (menu list; actual panes render in .main) -->
     <div class="panel-view" id="panelSettings">
       <div class="panel-head">
@@ -458,14 +522,6 @@
         <button type="button" class="side-menu-item" data-settings-section="oauth-providers" onclick="switchSettingsSection('oauth-providers')">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg>
           <span data-i18n="settings_tab_oauth_providers">认证服务</span>
-        </button>
-        <button type="button" class="side-menu-item" data-settings-section="plugins" onclick="switchSettingsSection('plugins')">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2l3 7h7l-5.5 4.3 2.1 7L12 16.2 5.4 20.3l2.1-7L2 9h7z"/></svg>
-          <span data-i18n="settings_tab_plugins">Plugins</span>
-        </button>
-        <button type="button" class="side-menu-item" data-settings-section="rag" onclick="switchSettingsSection('rag')">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg>
-          <span data-i18n="settings_tab_rag">RAG/KAG</span>
         </button>
         <button type="button" class="side-menu-item" data-settings-section="system" onclick="switchSettingsSection('system')">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="8" rx="2"/><rect x="2" y="13" width="20" height="8" rx="2"/><line x1="6" y1="7" x2="6.01" y2="7"/><line x1="6" y1="17" x2="6.01" y2="17"/></svg>
@@ -987,6 +1043,12 @@
         </div>
       </div>
     </div>
+    <div id="mainOntology" class="main-view">
+      <div class="main-view-header">
+        <div class="main-view-title" data-i18n="tab_ontology">Ontology</div>
+      </div>
+      <div id="ontologyContent" class="main-view-content" style="flex:1;overflow-y:auto;display:flex;flex-direction:column"><div style="padding:12px;color:var(--muted);font-size:12px" data-i18n="ontology_loading">Loading ontology...</div></div>
+    </div>
     <div id="mainInsights" class="main-view">
       <div class="main-view-header">
         <div class="main-view-title" data-i18n="insights_title">Usage Analytics</div>
@@ -995,6 +1057,18 @@
         <div class="insights-card wiki-status-card" id="llmWikiStatusCard">
           <div style="color:var(--muted);font-size:12px" data-i18n="loading">Loading...</div>
         </div>
+      </div>
+    </div>
+    <div id="mainPlugins" class="main-view">
+      <div class="main-view-header">
+        <div class="main-view-title" id="pluginDetailTitle"></div>
+        <div class="main-view-actions" id="pluginDetailActions"></div>
+      </div>
+      <div class="main-view-body" id="pluginDetailBody" style="display:none"></div>
+      <div class="main-view-empty" id="pluginDetailEmpty">
+        <svg class="main-view-empty-icon" width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12h-4a2 2 0 1 0 0-4h-4V4a2 2 0 1 0-4 0v4H6a2 2 0 1 0 0 4h4v4a2 2 0 1 0 4 0v-4h4a2 2 0 1 0 0-4z"/></svg>
+        <div class="main-view-empty-title" data-i18n="plugins_empty_title">Select a plugin</div>
+        <div class="main-view-empty-sub" data-i18n="plugins_empty_sub">Pick a plugin from the sidebar to view details, configure, enable/disable, reload, or view logs.</div>
       </div>
     </div>
     <div id="mainLogs" class="main-view">
@@ -1362,7 +1436,9 @@
                 <div class="settings-section-title" data-i18n="providers_section_title">Providers</div>
                 <div class="settings-section-meta" data-i18n="providers_section_meta">Manage API keys for AI providers. Changes take effect immediately.</div>
               </div>
+              <button class="sm-btn" id="customProviderAddBtn" onclick="showCustomProviderAddForm()" style="padding:6px 12px;white-space:nowrap" data-i18n="custom_providers_add">+ Add Local Provider</button>
             </div>
+            <div id="customProviderForm" style="display:none;margin-top:8px;padding:12px;border:1px solid var(--border);border-radius:6px;background:var(--surface)"></div>
             <div id="providersList" style="display:flex;flex-direction:column;margin-top:4px">
               <!-- Populated dynamically by loadProvidersPanel() -->
             </div>
@@ -1380,59 +1456,6 @@
             </div>
             <div id="oauthProvidersList" style="display:flex;flex-direction:column;margin-top:4px">
               <!-- Populated by loadOAuthProvidersPanel() -->
-            </div>
-          </div>
-          <div class="settings-pane" id="settingsPanePlugins">
-            <div class="settings-section-head">
-              <div>
-                <div class="settings-section-title" data-i18n="settings_plugins_title">Plugins</div>
-                <div class="settings-section-meta" data-i18n="settings_plugins_meta">View installed Intellect plugins and the lifecycle hooks they register. This panel is read-only.</div>
-              </div>
-            </div>
-            <div id="pluginsList" style="display:flex;flex-direction:column;margin-top:4px">
-              <!-- Populated dynamically by loadPluginsPanel() -->
-            </div>
-            <div id="pluginsEmpty" style="display:none;text-align:center;padding:32px 0;color:var(--muted);font-size:13px" data-i18n="settings_plugins_empty">
-              No Intellect plugins are currently visible. Install or enable plugins from the Intellect CLI/config to see them here.
-            </div>
-          </div>
-          <div class="settings-pane" id="settingsPaneRag">
-            <div class="settings-section-head">
-              <div>
-                <div class="settings-section-title" data-i18n="settings_rag_title">RAG Configuration</div>
-                <div class="settings-section-meta" data-i18n="settings_rag_meta">Enable retrieval-augmented generation plugins and configure their parameters.</div>
-              </div>
-            </div>
-            <div id="ragProvidersHeading" style="margin-bottom:8px;font-size:12px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.04em" data-i18n="settings_rag_providers_heading">RAG Providers</div>
-            <div id="ragProvidersList" style="display:flex;flex-direction:column;margin-bottom:20px">
-              <!-- Populated by loadRagPanel() -->
-            </div>
-            <div id="ragProvidersEmpty" style="display:none;text-align:center;padding:32px 0;color:var(--muted);font-size:13px" data-i18n="settings_rag_empty">No RAG providers found. Install or configure a RAG plugin to get started.</div>
-
-            <!-- Layer 2: Provider-specific plugin config (e.g. lightrag/config.json) -->
-            <div id="ragProviderConfig" style="display:none">
-              <div class="rag-config-separator"></div>
-              <div class="rag-config-section-head">
-                <div class="settings-section-title" style="font-size:14px;margin-bottom:2px" data-i18n="settings_rag_plugin_config">Plugin Configuration</div>
-                <div class="settings-section-meta" id="ragProviderConfigMeta" data-i18n="settings_rag_plugin_config_meta">Provider-specific settings stored in its own config file.</div>
-              </div>
-              <div id="ragProviderConfigFields"><!-- dynamic --></div>
-              <div class="rag-autosave-row">
-                <span id="ragProviderAutosaveStatus" class="settings-autosave-status"></span>
-              </div>
-            </div>
-
-            <!-- Layer 3: Agent-level RAG config (config.yaml rag.* + auxiliary.lightrag.*) -->
-            <div id="ragAgentConfig" style="display:none">
-              <div class="rag-config-separator"></div>
-              <div class="rag-config-section-head">
-                <div class="settings-section-title" style="font-size:14px;margin-bottom:2px" data-i18n="settings_rag_agent_config">Agent RAG Configuration</div>
-                <div class="settings-section-meta" data-i18n="settings_rag_agent_config_meta">Agent-wide RAG behavior and auxiliary LLM settings stored in config.yaml.</div>
-              </div>
-              <div id="ragAgentConfigFields"><!-- dynamic --></div>
-              <div class="rag-autosave-row">
-                <span id="ragAgentAutosaveStatus" class="settings-autosave-status"></span>
-              </div>
             </div>
           </div>
           <div class="settings-pane" id="settingsPaneSystem">
@@ -1638,7 +1661,13 @@
 <script src="static/projects.js?v=__WEBUI_VERSION__" defer></script>
 <script src="static/teams.js?v=__WEBUI_VERSION__" defer></script>
 <script src="static/wiki-panel.js?v=__WEBUI_VERSION__" defer></script>
+<script src="static/ontology-panel.js?v=__WEBUI_VERSION__" defer></script>
+<script src="static/ontology-sidebar.js?v=__WEBUI_VERSION__" defer></script>
+<script src="static/ontology-editor.js?v=__WEBUI_VERSION__" defer></script>
+<script src="static/ontology-neighbor-vis.js?v=__WEBUI_VERSION__" defer></script>
+<script src="static/ontology-graph-overview.js?v=__WEBUI_VERSION__" defer></script>
 <script src="static/panels.js?v=__WEBUI_VERSION__" defer></script>
+<script src="static/plugins-manage.js?v=__WEBUI_VERSION__" defer></script>
 <script src="static/onboarding.js?v=__WEBUI_VERSION__" defer></script>
 <script src="static/oauth.js?v=__WEBUI_VERSION__" defer></script>
 <script src="static/oauth-providers.js?v=__WEBUI_VERSION__" defer></script>
@@ -1647,7 +1676,6 @@
 <script src="static/user-profile.js?v=__WEBUI_VERSION__" defer></script>
 <script src="static/members.js?v=__WEBUI_VERSION__" defer></script>
 <script src="static/code-cell.js?v=__WEBUI_VERSION__" defer></script>
-<script src="static/rag-settings.js?v=__WEBUI_VERSION__" defer></script>
 <script src="static/boot.js?v=__WEBUI_VERSION__" defer></script>
 
 <!-- Kanban: create/rename board modal — used for both flows. -->
