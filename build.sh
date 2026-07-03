@@ -8,15 +8,20 @@
 #   ./build.sh --clean                 # remove all build artifacts
 #
 # Environment:
-#   INTELLECT_AGENT_REPO   Path to intellect-agent checkout (default: ../intellect-agent)
-#   INTELLECT_WEBUI_OUTPUT Output directory for onefile builds
+#   INTELLECT_WEBUI_VERSION  Version override (default: auto-detect from git/VERSION file)
+#   INTELLECT_AGENT_REPO      Path to intellect-agent checkout (default: ../intellect-agent)
+#   INTELLECT_WEBUI_OUTPUT    Output directory for onefile builds
+#   INTELLECT_WEBUI_STATIC_DIR Static assets directory (default: static)
+#   INTELLECT_WEBUI_BUILD_VENV Build virtualenv path (default: /tmp/intellect-webui-build-venv)
 #   HINDSIGHT_CLIENT_VERSION  Pin for hindsight-client (default: 0.6.1)
+#   NUITKA_VERSION            Pin for nuitka compiler (default: 2.8.10)
 set -euo pipefail
 
 MODE="standalone"
 CLEAN_FIRST=0
 BUNDLE_AGENT=0
 HINDSIGHT_CLIENT_VERSION="${HINDSIGHT_CLIENT_VERSION:-0.6.1}"
+NUITKA_VERSION="${NUITKA_VERSION:-2.8.10}"
 
 for arg in "$@"; do
   case "$arg" in
@@ -38,19 +43,34 @@ case "$OS" in
 esac
 
 case "$ARCH" in
-  arm64|aarch64) ARCH="arm64" ;;
-  x86_64)        ARCH="amd64" ;;
+  arm64|aarch64) NORM_ARCH="arm64" ;;
+  x86_64)        NORM_ARCH="amd64" ;;
   *)             echo "ERROR: unsupported arch: $ARCH"; exit 1 ;;
 esac
 
 STATIC_DIR="${INTELLECT_WEBUI_STATIC_DIR:-static}"
 OUTPUT_DIR="${INTELLECT_WEBUI_OUTPUT:-.}"
-TARGET="${PLATFORM}-${ARCH}"
+TARGET="${PLATFORM}-${NORM_ARCH}"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 AGENT_REPO="${INTELLECT_AGENT_REPO:-${SCRIPT_DIR}/../intellect-agent}"
 BUILD_VENV="${INTELLECT_WEBUI_BUILD_VENV:-${TMPDIR:-/tmp}/intellect-webui-build-venv}"
 
+# Detect version: INTELLECT_WEBUI_VERSION → git describe → VERSION file → "unknown"
+if [ -n "${INTELLECT_WEBUI_VERSION:-}" ]; then
+  VERSION="$INTELLECT_WEBUI_VERSION"
+elif command -v git >/dev/null 2>&1; then
+  VERSION="$(git -C "$SCRIPT_DIR" describe --tags --always --dirty 2>/dev/null || echo "unknown")"
+elif [ -f "$SCRIPT_DIR/VERSION" ]; then
+  VERSION="$(head -n1 "$SCRIPT_DIR/VERSION" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+  [ -z "$VERSION" ] && VERSION="unknown"
+else
+  VERSION="unknown"
+fi
+# Sanitize: replace / with - for safe output filenames
+VERSION="${VERSION//\//-}"
+
 echo "=== Intellect WebUI binary build ==="
+echo "  version      : $VERSION"
 echo "  platform     : $TARGET"
 echo "  mode         : $MODE"
 echo "  bundle-agent : $BUNDLE_AGENT"
@@ -63,12 +83,17 @@ if [ "$CLEAN_FIRST" -eq 1 ]; then
 fi
 
 MODE_FLAG="--standalone"
-OUTPUT_NAME="intellect-webui-${TARGET}"
 if [ "$MODE" = "onefile" ]; then
   MODE_FLAG="--onefile"
+  OUTPUT_NAME="intellect-webui-${VERSION}-${TARGET}"
 fi
 
 cd "$SCRIPT_DIR"
+
+if [ ! -f "$SCRIPT_DIR/server.py" ]; then
+  echo "ERROR: server.py not found in $SCRIPT_DIR" >&2
+  exit 1
+fi
 
 if [ "$BUNDLE_AGENT" -eq 1 ]; then
   if ! command -v uv >/dev/null 2>&1; then
@@ -82,7 +107,7 @@ if [ "$BUNDLE_AGENT" -eq 1 ]; then
   uv venv "$BUILD_VENV"
   uv pip install --python "$BUILD_VENV/bin/python" --no-cache \
     -r requirements.txt \
-    'nuitka==2.8.10' cython ordered-set pyyaml cryptography
+    "nuitka==${NUITKA_VERSION}" cython ordered-set pyyaml cryptography
   uv pip install --python "$BUILD_VENV/bin/python" --no-cache \
     "${AGENT_REPO}[all]" \
     "hindsight-client==${HINDSIGHT_CLIENT_VERSION}"
@@ -97,12 +122,10 @@ else
     echo "ERROR: nuitka not installed. Run: pip3 install nuitka" >&2
     exit 1
   fi
-  for pkg in yaml cryptography; do
-    if ! python3 -c "import $pkg" 2>/dev/null; then
-      echo "ERROR: $pkg not installed. Run: pip3 install -r requirements.txt" >&2
-      exit 1
-    fi
-  done
+  if ! python3 -c "import yaml, cryptography" 2>/dev/null; then
+    echo "ERROR: required packages not installed. Run: pip3 install -r requirements.txt" >&2
+    exit 1
+  fi
   PYTHON=python3
 fi
 
@@ -123,9 +146,10 @@ if [ "$MODE" = "standalone" ]; then
   if [ -f "$SCRIPT_DIR/server.dist/server.bin" ]; then
     echo ""
     echo "=== Build complete ==="
-    echo "  binary : server.dist/server.bin"
-    echo "  dist   : server.dist/"
-    echo "  target : $TARGET"
+    echo "  version : $VERSION"
+    echo "  binary  : server.dist/server.bin"
+    echo "  dist    : server.dist/"
+    echo "  target  : $TARGET"
   else
     echo "ERROR: build failed — server.dist/server.bin not found"
     exit 1
@@ -136,8 +160,9 @@ else
     chmod +x "$OUTPUT_DIR/$OUTPUT_NAME"
     echo ""
     echo "=== Build complete ==="
-    echo "  binary : $OUTPUT_DIR/$OUTPUT_NAME ($(du -h "$OUTPUT_DIR/$OUTPUT_NAME" | cut -f1))"
-    echo "  target : $TARGET"
+    echo "  version : $VERSION"
+    echo "  binary  : $OUTPUT_DIR/$OUTPUT_NAME ($(du -h "$OUTPUT_DIR/$OUTPUT_NAME" | cut -f1))"
+    echo "  target  : $TARGET"
   else
     echo "ERROR: build failed — server.bin not found"
     exit 1
