@@ -170,7 +170,7 @@ class RemoteAgentClient:
         source: str = "webui",
         quiet_mode: bool = True,
         enabled_toolsets: list[str] | None = None,
-        fallback_model: str | None = None,
+        fallback_model: list[dict] | str | None = None,
         prefill_messages: list[dict] | None = None,
         reasoning_config: dict | None = None,
         max_iterations: int | None = None,
@@ -238,7 +238,7 @@ class RemoteAgentClient:
     def run_turn_streaming(
         self,
         session_id: str,
-        message: str,
+        message: str = "",
         *,
         system_message: str | None = None,
         conversation_history: list[dict] | None = None,
@@ -246,6 +246,7 @@ class RemoteAgentClient:
         persist_user_message: bool = True,
         ephemeral: bool = False,
         member_context: dict | None = None,
+        content: list[dict] | None = None,
         on_event: Callable[[dict], None],
         on_done: Callable[[], None],
     ) -> None:
@@ -257,13 +258,23 @@ class RemoteAgentClient:
         on error / EOF).
 
         The caller must supply thread-safe *on_event* and *on_done*.
+
+        When *content* is provided (a list of OpenAI-format content parts
+        with ``type``: ``text`` / ``image_url``), it is sent as the
+        ``content`` field to the Gateway.  Otherwise *message* is sent as
+        a plain-text ``message`` field for backward compatibility.
         """
         params: dict[str, Any] = {
             "session_id": session_id,
-            "message": message,
             "persist_user_message": persist_user_message,
             "ephemeral": ephemeral,
         }
+        # Prefer content (multimodal) over message (plain text).  The
+        # Gateway should accept either.
+        if content is not None:
+            params["content"] = content
+        else:
+            params["message"] = message
         if system_message is not None:
             params["system_message"] = system_message
         if conversation_history is not None:
@@ -280,7 +291,7 @@ class RemoteAgentClient:
     def run_turn_sync(
         self,
         session_id: str,
-        message: str,
+        message: str = "",
         *,
         system_message: str | None = None,
         conversation_history: list[dict] | None = None,
@@ -290,20 +301,27 @@ class RemoteAgentClient:
         timeout: float = 30.0,
         reasoning_config: dict | None = None,
         ephemeral: bool = True,
+        content: list[dict] | None = None,
     ) -> dict:
         """POST /v1/agent/run_turn/sync — synchronous single-turn completion.
 
         Returns: ``{"text": "...", "finish_reason": "stop", "usage": {...}}``.
+
+        When *content* is provided (OpenAI-format content parts), it is
+        sent as the ``content`` field instead of the plain-text ``message``.
         """
         params: dict[str, Any] = {
             "session_id": session_id,
-            "message": message,
             "persist_user_message": False,
             "ephemeral": ephemeral,
             "max_tokens": max_tokens,
             "temperature": temperature,
             "timeout": timeout,
         }
+        if content is not None:
+            params["content"] = content
+        else:
+            params["message"] = message
         if system_message is not None:
             params["system_message"] = system_message
         if conversation_history is not None:

@@ -161,9 +161,52 @@ def commit_session_memory(session_id: str, agent=None, *, wait: bool = False, ti
             if effective_agent is not None:
                 segment["agent"] = effective_agent
         if effective_agent is None:
-            return False
+            # ── Remote mode commit ──────────────────────────────────
+            # In remote mode there is no in-process AIAgent.  Use the
+            # HTTP client to trigger memory extraction on the Gateway.
+            try:
+                from api.config import is_remote_mode as _is_remote
+            except ImportError:
+                _is_remote = lambda: False  # noqa: E731
+
+            if not _is_remote():
+                return False
+
+        # Capture generation under the lock before releasing it for
+        # the I/O round-trip (mirrors the local-agent path where
+        # commit_memory_session() runs outside the lock).
         captured_generation = segment["end"]
         entry["in_flight"] = True
+
+    # ── Lock released — perform I/O ─────────────────────────────────
+
+    if effective_agent is None:
+        # Remote mode: HTTP call to Gateway
+        _remote_ok = False
+        try:
+            from api.config import build_remote_client
+            _rc = build_remote_client()
+            if _rc is None:
+                logger.warning(
+                    "Remote commit_session_memory skipped for %s: "
+                    "INTELLECT_REMOTE_AGENT_URL not configured",
+                    session_id,
+                )
+            else:
+                try:
+                    _rc.session_commit(session_id)
+                    _remote_ok = True
+                finally:
+                    _rc.close()
+        except Exception:
+            logger.exception(
+                "Remote commit_session_memory failed for %s",
+                session_id,
+            )
+        _advance_committed_generation(session_id, captured_generation, _remote_ok)
+        return _remote_ok
+
+    # ── Local agent path (original) ────────────────────────────────
 
     try:
         effective_agent.commit_memory_session()
@@ -176,20 +219,30 @@ def commit_session_memory(session_id: str, agent=None, *, wait: bool = False, ti
             _condition.notify_all()
         return False
 
+    _advance_committed_generation(session_id, captured_generation, True)
+    return True
+
+
+def _advance_committed_generation(session_id: str, generation: int, success: bool) -> None:
+    """Update ``committed_generation`` and prune completed segments under lock.
+
+    Called after a memory commit attempt (local or remote).  When *success*
+    is ``True`` the generation counter is advanced; otherwise only
+    ``in_flight`` is cleared so the segment remains retryable.
+    """
     with _condition:
         re_entry = _sessions.get(session_id)
         if re_entry is not None:
             re_entry["in_flight"] = False
-            if captured_generation > re_entry["committed_generation"]:
-                re_entry["committed_generation"] = captured_generation
+            if success and generation > re_entry["committed_generation"]:
+                re_entry["committed_generation"] = generation
             committed = re_entry["committed_generation"]
-            segments = re_entry["segments"]
-            while segments and segments[0]["end"] <= committed:
-                segments.pop(0)
-            if segments and segments[0]["start"] <= committed:
-                segments[0]["start"] = committed + 1
+            segs = re_entry["segments"]
+            while segs and segs[0]["end"] <= committed:
+                segs.pop(0)
+            if segs and segs[0]["start"] <= committed:
+                segs[0]["start"] = committed + 1
         _condition.notify_all()
-    return True
 
 
 def drain_all_on_shutdown() -> None:

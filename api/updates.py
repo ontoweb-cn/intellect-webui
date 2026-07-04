@@ -205,10 +205,15 @@ def _detect_agent_version() -> str:
 
     if _is_remote_mode():
         try:
-            from api.remote_agent_client import RemoteAgentClient
-            client = RemoteAgentClient(_remote_agent_url())
-            ver = client.get_version()
-            return ver.get("version", "remote")
+            from api.config import build_remote_client
+            client = build_remote_client()
+            if client is None:
+                return "remote (URL not configured)"
+            try:
+                ver = client.get_version()
+                return ver.get("version", "remote")
+            finally:
+                client.close()
         except Exception:
             return "remote (unreachable)"
 

@@ -3544,12 +3544,21 @@ def _run_agent_streaming_rust(
     member_team_id=None,
     member_project_id=None,
     ephemeral=False,
+    workspace=None,
+    attachments=None,
 ):
     """Run agent via Rust backend (intellect-agent-rust), SSE events to *q*.
 
     Each turn spawns a fresh Rust subprocess.  Multi-turn conversation
     history is passed via ``session.create`` ``messages`` so the Rust
     backend can restore previous context.
+
+    .. note::
+
+       *workspace* and *attachments* are accepted for signature parity
+       with ``_run_agent_streaming_remote`` but not yet consumed in the
+       Rust path.  The Rust backend does not currently support multimodal
+       image attachments or workspace-context prefix injection.
     """
     from api.agent_bridge import RustAgentBridge
 
@@ -3858,6 +3867,8 @@ def _run_agent_streaming_remote(
     member_team_id=None,
     member_project_id=None,
     ephemeral=False,
+    workspace=None,
+    attachments=None,
 ):
     """Run agent via remote Intellect Agent (Gateway) over HTTP/SSE.
 
@@ -3945,8 +3956,33 @@ def _run_agent_streaming_remote(
     # AGENT_INSTANCES for an object with a ``cancel()`` method.
     AGENT_INSTANCES[stream_id] = client
 
+    # ── Metering ────────────────────────────────────────────────────
+    # Register with the global streaming meter so the frontend can
+    # show active-session counts.  The Gateway is expected to emit
+    # ``metering`` events with ``input_tokens``, ``output_tokens``,
+    # ``context_length`` etc. for the per-session usage panel.
+    meter().begin_session(stream_id)
+
     try:
         mc = _build_member_context(member_id, member_team_id, member_project_id)
+
+        # ── Resolve config-level agent params for the Gateway ──────────
+        # Shared helper returns toolsets, reasoning_config, max_iterations,
+        # max_tokens, and fallback_chain from the active profile.
+        # prefill_messages uses the streaming-local helper (already shared
+        # with the Python AIAgent path via _load_webui_prefill_context).
+        from api.config import resolve_agent_config_params, get_config
+        _cfg = get_config()
+        _params = resolve_agent_config_params(_cfg, session_id=session_id)
+
+        _prefill_messages = None
+        try:
+            _prefill_ctx = _load_webui_prefill_context(_cfg)
+            _prefill_msgs = _prefill_ctx.get("messages") or []
+            if _prefill_msgs:
+                _prefill_messages = _prefill_msgs
+        except Exception:
+            _prefill_messages = None
 
         # Build session.create params.
         api_key = extra_env.get("AGENT_API_KEY") if extra_env else None
@@ -3959,6 +3995,12 @@ def _run_agent_streaming_remote(
             "api_key": api_key,
             "platform": "webui",
             "source": "webui",
+            "enabled_toolsets": _params["toolsets"],
+            "reasoning_config": _params["reasoning_config"],
+            "max_iterations": _params["max_iterations"],
+            "max_tokens": _params["max_tokens"],
+            "fallback_model": _params["fallback_chain"],
+            "prefill_messages": _prefill_messages,
         }
         if mc is not None:
             create_params["member_context"] = mc
@@ -4015,6 +4057,8 @@ def _run_agent_streaming_remote(
 
             if event_type == "done":
                 _completed["done"] = raw_event
+            elif event_type == "stream_end":
+                _completed["_stream_end_seen"] = True
 
             # Forward the event as-is.  The Gateway emits the same SSE
             # event types the frontend expects.
@@ -4027,13 +4071,41 @@ def _run_agent_streaming_remote(
             _sys.stderr.flush()
             streaming_done.set()
 
+        # ── Build multimodal content for the Gateway ──────────────────
+        # Mirror the Python AIAgent path: prepend workspace context and
+        # embed image attachments as base64 data URLs when available.
+        _eff_workspace = (
+            str(workspace) if workspace
+            else str(s.workspace) if (s is not None and hasattr(s, 'workspace') and s.workspace)
+            else None
+        )
+        if _eff_workspace:
+            _workspace_ctx = _workspace_context_prefix(str(_eff_workspace))
+        else:
+            _workspace_ctx = ""
+
+        _content_for_gateway: list | None = None
+        _msg_for_turn = _workspace_ctx + msg_text
+
+        if attachments and _eff_workspace:
+            _multimodal = _build_native_multimodal_message(
+                _workspace_ctx, msg_text, attachments, str(_eff_workspace), cfg=_cfg
+            )
+            if isinstance(_multimodal, list):
+                # Multimodal content parts (text + image_url)
+                _content_for_gateway = _multimodal
+            else:
+                # Plain text (no images embedded, or text-only mode)
+                _msg_for_turn = _multimodal
+
         _sys.stderr.write(
             f"[remote-stream] calling run_turn_streaming session={session_id[:12]}\n"
         )
         _sys.stderr.flush()
         client.run_turn_streaming(
             session_id=session_id,
-            message=msg_text,
+            message=_msg_for_turn,
+            content=_content_for_gateway,
             member_context=mc,
             ephemeral=ephemeral,
             on_event=on_event,
@@ -4115,6 +4187,29 @@ def _run_agent_streaming_remote(
                     logger.exception(
                         "RemoteAgentClient: session persistence failed for %s",
                         session_id,
+                    )
+                # ── Remote session memory commit ──────────────────────
+                # Trigger memory extraction (Honcho/OpenViking/
+                # Holographic) on the Gateway side at the end of each
+                # completed turn, mirroring the CLI boundary semantics
+                # (AIAgent.commit_memory_session).
+                #
+                # Use commit_session_memory() rather than calling
+                # client.session_commit() directly so the committed
+                # generation counter is properly tracked — this
+                # prevents duplicate commits from drain_all_on_shutdown
+                # and /api/session/new prev_session_id boundaries.
+                try:
+                    from api.session_lifecycle import (
+                        mark_turn_completed,
+                        commit_session_memory,
+                    )
+                    mark_turn_completed(session_id)
+                    commit_session_memory(session_id)
+                except Exception:
+                    logger.warning(
+                        "RemoteAgentClient: session memory commit failed for %s",
+                        session_id, exc_info=True,
                     )
             # stream_end is emitted by the Gateway as part of the event
             # stream; if it wasn't, emit it now.
@@ -4318,6 +4413,8 @@ def _run_agent_streaming(
             member_team_id=member_team_id,
             member_project_id=member_project_id,
             ephemeral=bool(ephemeral),
+            workspace=workspace,
+            attachments=attachments,
         )
         return
 
@@ -4333,6 +4430,8 @@ def _run_agent_streaming(
             member_team_id=member_team_id,
             member_project_id=member_project_id,
             ephemeral=bool(ephemeral),
+            workspace=workspace,
+            attachments=attachments,
         )
         return
 

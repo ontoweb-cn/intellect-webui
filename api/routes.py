@@ -1008,28 +1008,9 @@ def _kanban_unknown_endpoint(handler, parsed, method: str) -> bool:
 
 
 # ── Remote agent client singleton (reused across synchronous calls) ──────
-_remote_client = None
-_remote_client_lock = threading.Lock()
-
-
-def _get_remote_client():
-    """Return a cached RemoteAgentClient for the configured remote agent.
-
-    Created lazily on first use; cached for the lifetime of the process.
-    Thread-safe.
-    """
-    global _remote_client
-    if _remote_client is not None:
-        return _remote_client
-    with _remote_client_lock:
-        if _remote_client is not None:
-            return _remote_client
-        from api.remote_agent_client import RemoteAgentClient
-        _remote_client = RemoteAgentClient(
-            remote_agent_url(),
-            api_token=remote_agent_token(),
-        )
-        return _remote_client
+# Re-export the shared singleton from api.config so existing call sites
+# in this module don't need to change their import path.
+from api.config import get_remote_client as _get_remote_client
 
 
 def _clear_stale_stream_state(session) -> bool:
@@ -7725,6 +7706,26 @@ def handle_post(handler, parsed) -> bool:
             close_terminal(sid)
         except Exception:
             logger.debug("Failed to close workspace terminal for deleted session %s", sid)
+        # ── Remote mode: close Gateway session resources ──────────────
+        # Use a fresh client (build_remote_client) rather than the
+        # cached singleton — session deletion is infrequent and a
+        # one-shot call, so connection reuse is not valuable.  A
+        # fresh client also avoids the risk of a stale cached
+        # connection silently dropping the close request.
+        if is_remote_mode():
+            try:
+                from api.config import build_remote_client
+                _rc = build_remote_client()
+                if _rc is not None:
+                    try:
+                        _rc.session_close(sid)
+                    finally:
+                        _rc.close()
+            except Exception:
+                logger.debug(
+                    "Remote session_close failed for deleted session %s",
+                    sid, exc_info=True,
+                )
         # Also delete from CLI state.db for CLI sessions shown in sidebar,
         # but never erase external messaging channel memory via WebUI delete.
         if not is_messaging_session:

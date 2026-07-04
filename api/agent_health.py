@@ -302,17 +302,29 @@ def build_agent_health_payload() -> dict[str, Any]:
                 },
             }
         try:
-            from api.remote_agent_client import RemoteAgentClient
-            client = RemoteAgentClient(remote_url)
-            health = client.health_check()
-            return {
-                "alive": health.get("status") == "ok",
-                "checked_at": checked_at,
-                "details": {
-                    "state": "remote",
-                    "remote_health": health,
-                },
-            }
+            from api.config import build_remote_client
+            client = build_remote_client()
+            if client is None:
+                return {
+                    "alive": False,
+                    "checked_at": checked_at,
+                    "details": {
+                        "state": "remote",
+                        "reason": "INTELLECT_REMOTE_AGENT_URL not set",
+                    },
+                }
+            try:
+                health = client.health_check()
+                return {
+                    "alive": health.get("status") == "ok",
+                    "checked_at": checked_at,
+                    "details": {
+                        "state": "remote",
+                        "remote_health": health,
+                    },
+                }
+            finally:
+                client.close()
         except Exception as exc:
             return {
                 "alive": False,

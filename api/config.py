@@ -73,6 +73,54 @@ def remote_agent_token() -> str | None:
     return raw or None
 
 
+# ── RemoteAgentClient factory ─────────────────────────────────────────────────
+# Provides two factory functions so every module that needs a remote client
+# can obtain one without importing routes.py (which would cause cycles).
+
+_remote_client = None  # cached singleton (process lifetime)
+_remote_client_lock = threading.Lock()
+
+
+def get_remote_client():
+    """Return a cached, thread-safe RemoteAgentClient singleton.
+
+    Created lazily on first use and kept alive for the lifetime of the
+    process.  Callers must NOT close the returned client — it is shared.
+
+    For one-shot use (e.g. ``session_commit`` outside a streaming turn)
+    call :func:`build_remote_client` instead.
+    """
+    global _remote_client
+    if _remote_client is not None:
+        return _remote_client
+    with _remote_client_lock:
+        if _remote_client is not None:
+            return _remote_client
+        from api.remote_agent_client import RemoteAgentClient
+        _remote_client = RemoteAgentClient(
+            remote_agent_url(),
+            api_token=remote_agent_token(),
+        )
+        return _remote_client
+
+
+def build_remote_client():
+    """Create a fresh ``RemoteAgentClient`` — NOT cached.
+
+    The caller is responsible for calling ``.close()`` when done.
+    Use this for short-lived, one-shot calls where the cached
+    singleton is not appropriate.
+
+    Returns ``None`` when ``INTELLECT_REMOTE_AGENT_URL`` is not
+    configured, so callers can provide a clear error message.
+    """
+    _url = remote_agent_url()
+    if not _url:
+        return None
+    from api.remote_agent_client import RemoteAgentClient
+    return RemoteAgentClient(_url, api_token=remote_agent_token())
+
+
 # ── Basic layout ──────────────────────────────────────────────────────────────
 from api.intellect_home import (  # noqa: E402  — intentional, after stdlib imports
     get_intellect_home,
@@ -2094,6 +2142,123 @@ def parse_reasoning_effort(effort):
     if eff in VALID_REASONING_EFFORTS:
         return {"enabled": True, "effort": eff}
     return None
+
+
+def resolve_agent_config_params(cfg: dict, session_id: str | None = None) -> dict:
+    """Return resolved agent config parameters from the active profile.
+
+    Reads *cfg* (the result of :func:`get_config`) and resolves all
+    shared config-level parameters into a single dict.  Runtime-level
+    params (``api_mode``, ``credential_pool``) are intentionally NOT
+    included — those come from the runtime provider pipeline.
+
+    When *session_id* is provided, per-session ``enabled_toolsets``
+    overrides are applied.
+
+    Returns a dict with keys:
+        toolsets (list[str])
+        reasoning_config (dict | None)
+        max_iterations (int | None)
+        max_tokens (int | None)
+        fallback_chain (list[dict] | None)
+    """
+    # 1. toolsets (with per-session override)
+    _toolsets = _resolve_cli_toolsets(cfg)
+    if session_id:
+        try:
+            # Deferred import — safe because this function is only called
+            # at runtime (inside _run_agent_streaming_remote), never during
+            # config.py module initialization.  If moved to a module-level
+            # call, api.models may not be importable yet (cyclic import).
+            from api.models import Session as _SM
+            _sp = SESSION_DIR / f"{session_id}.json"
+            if _sp.exists():
+                _sm = _SM.load_metadata_only(session_id)
+                _ov = getattr(_sm, "enabled_toolsets", None) if _sm else None
+                if _ov:
+                    _toolsets = _ov
+        except Exception:
+            pass
+
+    # 2. reasoning_config
+    _reasoning_config = None
+    try:
+        _effort_cfg = cfg.get("agent", {}) if isinstance(cfg, dict) else {}
+        _effort_raw = _effort_cfg.get("reasoning_effort") if isinstance(_effort_cfg, dict) else None
+        _reasoning_config = parse_reasoning_effort(_effort_raw)
+    except Exception:
+        _reasoning_config = None
+
+    # 3. max_iterations (agent.max_turns → root-level max_turns)
+    _max_iterations = None
+    try:
+        _agent_cfg = cfg.get("agent", {}) if isinstance(cfg, dict) else {}
+        _raw = _agent_cfg.get("max_turns") if isinstance(_agent_cfg, dict) else None
+        if _raw is None:
+            _raw = cfg.get("max_turns")
+        if _raw is not None:
+            _p = int(_raw)
+            if _p > 0:
+                _max_iterations = _p
+    except Exception:
+        _max_iterations = None
+
+    # 4. max_tokens (root-level → agent.max_tokens)
+    _max_tokens = None
+    try:
+        _raw = cfg.get("max_tokens")
+        if _raw is None:
+            _agent_cfg = cfg.get("agent", {}) if isinstance(cfg, dict) else {}
+            _raw = _agent_cfg.get("max_tokens") if isinstance(_agent_cfg, dict) else None
+        if _raw is not None:
+            _p = int(_raw)
+            if _p > 0:
+                _max_tokens = _p
+    except Exception:
+        _max_tokens = None
+
+    # 5. fallback_chain (fallback_providers → fallback_model, deduplicated)
+    _fallback_chain = None
+    try:
+        _chain = []
+        _seen = set()
+        for _key in ("fallback_providers", "fallback_model"):
+            _raw = cfg.get(_key)
+            if isinstance(_raw, dict):
+                _items = [_raw]
+            elif isinstance(_raw, list):
+                _items = _raw
+            else:
+                continue
+            for _entry in _items:
+                if not isinstance(_entry, dict):
+                    continue
+                _p = str(_entry.get("provider") or "").strip()
+                _m = str(_entry.get("model") or "").strip()
+                if not _p or not _m:
+                    continue
+                _ident = (_p.lower(), _m.lower(), str(_entry.get("base_url") or "").strip().rstrip("/").lower())
+                if _ident in _seen:
+                    continue
+                _seen.add(_ident)
+                _chain.append({
+                    "model": _m, "provider": _p,
+                    "base_url": _entry.get("base_url"),
+                    "api_key": _entry.get("api_key"),
+                    "key_env": _entry.get("key_env"),
+                })
+        if _chain:
+            _fallback_chain = _chain
+    except Exception:
+        _fallback_chain = None
+
+    return {
+        "toolsets": _toolsets,
+        "reasoning_config": _reasoning_config,
+        "max_iterations": _max_iterations,
+        "max_tokens": _max_tokens,
+        "fallback_chain": _fallback_chain,
+    }
 
 
 def _strip_provider_hint_for_reasoning(model_id: str) -> str:
