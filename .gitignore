@@ -79,3 +79,6 @@ dist/
 
 # Binary tools accidentally placed in repo root
 kubectl
+
+# Intellect WebUI build output binaries
+intellect-webui-*
