@@ -800,6 +800,20 @@ def check_auth(handler, parsed) -> bool:
     If not authorized, sends 401 (API) or 302 redirect (page) and returns False."""
     if not is_auth_enabled():
         return True
+    # During the first-run window (multi-user enabled, storage configured, but no
+    # provisioned owner exists yet), /login and /register are meaningless — no
+    # owner exists to authenticate against.  Redirect to / so the onboarding
+    # wizard can guide the user through setup.
+    # Gate with a cheap path check before calling _first_run_onboarding_open() to
+    # avoid the config + cache overhead on the hot path for every other request.
+    if parsed.path in ('/login', '/register'):
+        _skip_env = os.environ.get("INTELLECT_WEBUI_SKIP_ONBOARDING", "").strip()
+        _skip_requested = _skip_env in {"1", "true", "yes"}
+        if _first_run_onboarding_open() and not _skip_requested:
+            handler.send_response(302)
+            handler.send_header('Location', '/')
+            handler.end_headers()
+            return False
     # Public paths don't require auth
     if parsed.path in PUBLIC_PATHS or parsed.path.startswith('/static/') or parsed.path.startswith('/session/static/'):
         return True

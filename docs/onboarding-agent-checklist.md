@@ -128,6 +128,24 @@ Do not paste the full payload if it contains unexpected sensitive local paths
 or values. Redact paths and provider details when the human asks for a public
 GitHub or Discord support report.
 
+### `system.setup_state` values
+
+The `setup_state` field (returned from `_status_from_runtime()` in
+`api/onboarding.py:1684-1686`) indicates the provider configuration status.
+Use these values to interpret the state:
+
+| Value | Meaning | Passing? |
+|---|---|---|
+| `ready` | Provider and model configured, API key present (or not needed), chat is ready. | ✅ Pass |
+| `needs_key` | Provider and model selected but API key is missing. | ❌ Blocked — needs key |
+| `needs_provider` | No provider/model selected yet. | ❌ Blocked — needs setup |
+| `needs_base_url` | Provider requires a Base URL (self-hosted/Ollama/etc.) and it's not set or not reachable. | ❌ Blocked — needs URL |
+| `config_exists_no_key` | config.yaml exists with provider/model but the API key was not found in the env file. | ❌ Blocked — needs key |
+| `agent_unavailable` | Intellect Agent cannot be imported. | ❌ Blocked — environment issue |
+
+The `system.provider_note` field (when present) provides a human-readable
+explanation of the current state and the next action needed.
+
 ## Pass criteria
 
 A local onboarding trial passes when:
@@ -137,6 +155,11 @@ A local onboarding trial passes when:
 - The wizard appears when `completed` is false.
 - The wizard stays out of the way when `completed` is true or
   `INTELLECT_WEBUI_SKIP_ONBOARDING=1` is intentionally set.
+  > **Note:** `SKIP_ONBOARDING` hides the wizard but does **not** close the
+  > first-run security window (see
+  > [`firstrun-login-bypass-analysis.md`](firstrun-login-bypass-analysis.md)).
+  > If this is a multi-user deployment, verify that a provisioned owner exists
+  > before exposing WebUI beyond `127.0.0.1`.
 - `system.intellect_found` and `system.imports_ok` match the expected bootstrap
   state.
 - `system.provider_ready` and `system.chat_ready` become true after the human
@@ -205,3 +228,11 @@ Next recommended action:
 ```
 
 Redact secrets and private paths before posting publicly.
+
+## Related documents
+
+- [`onboarding.md`](onboarding.md) — Human-facing first-run guide.
+- [`firstrun-login-bypass-analysis.md`](firstrun-login-bypass-analysis.md) —
+  Security analysis of the login-bypass vulnerability during first-run.
+- [`firstrun-login-bypass-improvement-plan.md`](firstrun-login-bypass-improvement-plan.md) —
+  Implementation roadmap for the fixes.

@@ -67,6 +67,24 @@ entries there before using the isolated command above.
 For managed hosting or fully preconfigured images, set
 `INTELLECT_WEBUI_SKIP_ONBOARDING=1` to bypass the wizard.
 
+> **⚠️ Security caveat:** `INTELLECT_WEBUI_SKIP_ONBOARDING` hides the wizard
+> but does **not** close the first-run security window.  If no provisioned
+> owner exists, the login page and member auth APIs remain accessible (see
+> [`firstrun-login-bypass-analysis.md`](firstrun-login-bypass-analysis.md)).
+> Pre-configured deployments should also ensure an owner account is created
+> before exposing the WebUI beyond `127.0.0.1`.
+
+## Bootstrap vs. daemon mode
+
+The bootstrap (`python3 bootstrap.py`) runs WebUI directly in the foreground
+and writes a port-specific log under the selected WebUI state directory
+(e.g. `~/intellect-onboarding-test/webui/bootstrap-8789.log`).
+
+For production or long-running installs, use the daemon control script
+`ctl.sh` which manages start/stop/status and writes a unified log to
+`~/.intellect/webui.log` by default (override with
+`INTELLECT_WEBUI_LOG_FILE`).  See the inline help: `./ctl.sh --help`.
+
 ## What the wizard checks
 
 The first screen reports the runtime state WebUI can see:

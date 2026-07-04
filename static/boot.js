@@ -1735,10 +1735,22 @@ function applyBotName(){
   // loadOnboardingWizard() calls GET /api/onboarding/status which
   // computes the definitive answer from the live filesystem + env.
   const _onboardingReady=loadOnboardingWizard();
-  // Resolve actor (localStorage + status cache) before listing sessions or resuming
-  // a saved session id — avoids loading the previous member's session after switch.
-  if(typeof initMemberAuth==='function') await initMemberAuth();
-  await Promise.all([renderSessionList(),_onboardingReady]);
+  // Wait for onboarding status before initMemberAuth() — ensures
+  // ONBOARDING.active is set so the redirectToMemberLogin guard
+  // (if present) and the existing _firstRunOnboarding check in
+  // refreshUserProfileChrome() can suppress the /login redirect
+  // during the first-run window.
+  await _onboardingReady;
+  if(typeof initMemberAuth==='function'){
+    // Start the session list concurrently with member auth — it does
+    // not depend on onboarding or member state, and the concurrent
+    // start avoids adding an extra round-trip to sidebar TTI.
+    const _sessions=renderSessionList();
+    await initMemberAuth();
+    await _sessions;
+  } else {
+    await renderSessionList();
+  }
   _initResizePanels();
   // Workspace panel restore happens AFTER loadSession so we know if
   // the session has a workspace — prevents the snap-open-then-closed flash (#576).

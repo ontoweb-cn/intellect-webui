@@ -342,6 +342,79 @@ class TestCheckAuthFirstRunWindow:
                 result = auth_mod.check_auth(handler, parsed)
                 assert result is False, f"{path} should require auth when window closed"
 
+    def test_login_and_register_blocked_during_first_run(self):
+        """/login and /register redirect to / during the first-run window."""
+        import api.auth as auth_mod
+
+        with (
+            mock.patch.object(auth_mod, "is_auth_enabled", return_value=True),
+            mock.patch.object(auth_mod, "_multi_user_members_enabled", return_value=True),
+            mock.patch.object(auth_mod, "_first_run_onboarding_open", return_value=True),
+        ):
+            for path in ["/login", "/register"]:
+                handler = self._make_handler(path)
+                parsed = self._make_parsed(path)
+                result = auth_mod.check_auth(handler, parsed)
+                assert result is False, f"{path} should redirect to / during first-run"
+                assert handler.send_response.called
+                assert handler.send_response.call_args[0][0] == 302
+                location_calls = [
+                    c for c in handler.send_header.call_args_list
+                    if c[0][0] == "Location"
+                ]
+                assert len(location_calls) == 1
+                assert location_calls[0][0][1] == "/"
+
+    def test_login_allowed_when_window_closed(self):
+        """/login passes through to PUBLIC_PATHS when first-run window is closed."""
+        import api.auth as auth_mod
+
+        with (
+            mock.patch.object(auth_mod, "is_auth_enabled", return_value=True),
+            mock.patch.object(auth_mod, "_multi_user_members_enabled", return_value=True),
+            mock.patch.object(auth_mod, "_first_run_onboarding_open", return_value=False),
+        ):
+            for path in ["/login", "/register"]:
+                handler = self._make_handler(path)
+                parsed = self._make_parsed(path)
+                result = auth_mod.check_auth(handler, parsed)
+                assert result is True, f"{path} should be allowed when window closed"
+
+    def test_skip_onboarding_env_disables_gate(self, monkeypatch):
+        """INTELLECT_WEBUI_SKIP_ONBOARDING=1 bypasses the /login gate."""
+        import api.auth as auth_mod
+
+        monkeypatch.setenv("INTELLECT_WEBUI_SKIP_ONBOARDING", "1")
+        with (
+            mock.patch.object(auth_mod, "is_auth_enabled", return_value=True),
+            mock.patch.object(auth_mod, "_multi_user_members_enabled", return_value=True),
+            mock.patch.object(auth_mod, "_first_run_onboarding_open", return_value=True),
+        ):
+            for path in ["/login", "/register"]:
+                handler = self._make_handler(path)
+                parsed = self._make_parsed(path)
+                result = auth_mod.check_auth(handler, parsed)
+                assert result is True, (
+                    f"{path} should be allowed when SKIP_ONBOARDING=1"
+                )
+                # The gate must not have sent a response
+                assert not handler.send_response.called
+
+    def test_login_gate_not_triggered_for_other_paths(self):
+        """Paths other than /login and /register are unaffected by the gate."""
+        import api.auth as auth_mod
+
+        with (
+            mock.patch.object(auth_mod, "is_auth_enabled", return_value=True),
+            mock.patch.object(auth_mod, "_multi_user_members_enabled", return_value=True),
+            mock.patch.object(auth_mod, "_first_run_onboarding_open", return_value=True),
+        ):
+            for path in ["/", "/api/sessions", "/api/models", "/static/app.js"]:
+                handler = self._make_handler(path)
+                parsed = self._make_parsed(path)
+                result = auth_mod.check_auth(handler, parsed)
+                assert result is True, f"{path} should not be affected by /login gate"
+
 
 # ── _is_owner_provisioned() tests ─────────────────────────────────────────
 
