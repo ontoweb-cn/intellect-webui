@@ -4218,97 +4218,6 @@ def _run_agent_streaming_remote(
         unregister_active_run(stream_id)
 
 
-def _run_agent_streaming_both(
-    session_id,
-    msg_text,
-    model,
-    model_provider,
-    base_stream_id,
-    py_q,
-    member_id=None,
-    member_team_id=None,
-    member_project_id=None,
-    ephemeral=False,
-):
-    """Run both Python and Rust backends concurrently for comparison.
-
-    Python events go to ``py_stream_id``, Rust events to ``rust_stream_id``.
-    A comparison summary is emitted on *py_q* after both complete.
-    """
-    from api.backend_comparator import (
-        BackendComparator,
-        py_stream_id,
-        rust_stream_id,
-    )
-    from api.agent_bridge import RustAgentBridge
-
-    from api.config import STREAMS
-
-    py_sid = py_stream_id(base_stream_id)
-    rust_sid = rust_stream_id(base_stream_id)
-
-    # Ensure both stream queues exist
-    STREAMS[py_sid] = queue.Queue()
-    STREAMS[rust_sid] = queue.Queue()
-
-    def _start_python(sid, msg, stream_sid) -> None:
-        """Delegate to the Python AIAgent path — re-export existing logic."""
-        # The rest of _run_agent_streaming already handles Python mode.
-        # We invoke the original logic by calling _run_agent_streaming recursively
-        # with the derived stream id.  This is safe because both-mode check
-        # is done at the top of the function and won't recurse.
-        _run_agent_streaming(
-            session_id=sid,
-            msg_text=msg,
-            model=model,
-            workspace="",
-            stream_id=stream_sid,
-            attachments=None,
-            ephemeral=ephemeral,
-            model_provider=model_provider,
-            member_id=member_id,
-            member_team_id=member_team_id,
-            member_project_id=member_project_id,
-        )
-
-    def _start_rust(sid, msg, stream_sid) -> None:
-        """Run Rust backend with its own stream queue."""
-        q = STREAMS.get(stream_sid)
-        if q is None:
-            return
-        _run_agent_streaming_rust(
-            session_id=sid,
-            msg_text=msg,
-            model=model,
-            model_provider=model_provider,
-            stream_id=stream_sid,
-            q=q,
-            member_id=member_id,
-            member_team_id=member_team_id,
-            member_project_id=member_project_id,
-            ephemeral=ephemeral,
-        )
-
-    def _on_py_event(sse_event: dict) -> None:
-        _write_to_queue(py_q, sse_event)
-
-    def _on_rust_event(sse_event: dict) -> None:
-        rust_q = STREAMS.get(rust_sid)
-        if rust_q:
-            _write_to_queue(rust_q, sse_event)
-
-    comparator = BackendComparator()
-    comparator.run_both(
-        session_id=session_id,
-        message=msg_text,
-        base_stream_id=base_stream_id,
-        py_run_func=_start_python,
-        rust_run_func=_start_rust,
-        on_py_event=_on_py_event,
-        on_rust_event=_on_rust_event,
-    )
-
-
 def _build_member_context(member_id, team_id=None, project_id=None) -> dict | None:
     """Build a member_context dict for Rust JSON-RPC params."""
     if not member_id:
@@ -4392,9 +4301,9 @@ def _run_agent_streaming(
         ephemeral=bool(ephemeral),
     )
     # ── Agent backend selection ──────────────────────────────────────────
-    # Route to Rust backend or both-backend comparison when configured.
+    # Route to Rust or remote backend when configured.
     # Early return avoids the ~1800 lines of Python AIAgent setup below.
-    from api.config import agent_backend, is_compare_mode
+    from api.config import agent_backend
 
     _ab = agent_backend()
     if _ab == "rust":
@@ -4420,21 +4329,6 @@ def _run_agent_streaming(
             model_provider=model_provider,
             stream_id=stream_id,
             q=q,
-            member_id=member_id,
-            member_team_id=member_team_id,
-            member_project_id=member_project_id,
-            ephemeral=bool(ephemeral),
-        )
-        return
-
-    if is_compare_mode():
-        _run_agent_streaming_both(
-            session_id=session_id,
-            msg_text=msg_text,
-            model=model,
-            model_provider=model_provider,
-            base_stream_id=stream_id,
-            py_q=q,
             member_id=member_id,
             member_team_id=member_team_id,
             member_project_id=member_project_id,

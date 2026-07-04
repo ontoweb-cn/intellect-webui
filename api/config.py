@@ -32,9 +32,8 @@ from urllib.parse import parse_qs, urlparse
 #   python — (default) existing Python AIAgent via run_agent.py
 #   rust   — intellect-agent-rust binary via RustAgentBridge
 #   remote — remote Intellect Agent (Gateway) via HTTP/SSE
-#   both   — run both backends in parallel for comparison/testing
 _AGENT_BACKEND_ENV = "INTELLECT_WEBUI_AGENT_BACKEND"
-_VALID_BACKENDS = frozenset({"python", "rust", "remote", "both"})
+_VALID_BACKENDS = frozenset({"python", "rust", "remote"})
 
 
 def agent_backend() -> str:
@@ -44,12 +43,17 @@ def agent_backend() -> str:
     Falls back to ``"python"`` when unset or invalid.
     """
     raw = os.environ.get(_AGENT_BACKEND_ENV, "python").strip().lower()
-    return raw if raw in _VALID_BACKENDS else "python"
-
-
-def is_compare_mode() -> bool:
-    """Return ``True`` when both backends are active (``both`` mode)."""
-    return agent_backend() == "both"
+    if raw in _VALID_BACKENDS:
+        return raw
+    if raw != "python":
+        logger.warning(
+            "Unsupported %s=%r; falling back to 'python'. "
+            "Valid values: %s",
+            _AGENT_BACKEND_ENV,
+            raw,
+            ", ".join(sorted(_VALID_BACKENDS)),
+        )
+    return "python"
 
 
 def is_remote_mode() -> bool:
@@ -273,13 +277,20 @@ def _discover_python(agent_dir: Path) -> str:
     return "python3"
 
 
-# Run discovery — skip local filesystem search in remote/rust modes (agent runs
-# in a separate process reachable over HTTP or via local subprocess).
-_ab = agent_backend()
-if is_remote_mode() or _ab == "rust":
+# Run discovery — each agent backend mode has different requirements.
+#   python — requires a local Python agent checkout (run_agent.py)
+#   rust   — uses Rust binary via agent_bridge; Python agent dir is optional
+#   remote — agent runs in a separate process reachable over HTTP
+_AGENT_BACKEND_MODE = agent_backend()
+
+if _AGENT_BACKEND_MODE == "remote":
     _AGENT_DIR = None
     PYTHON_EXE = "python3"
 else:
+    # Non-remote modes (python, rust): run discovery.  In Rust mode the
+    # agent directory is optional — the Rust binary handles chat turns.
+    # Discovery still runs so optional features (membership, storage,
+    # version detection) work when the agent checkout is present.
     _AGENT_DIR = _discover_agent_dir()
     PYTHON_EXE = _discover_python(_AGENT_DIR)
 
@@ -301,13 +312,15 @@ else:
 if _AGENT_DIR is not None:
     if str(_AGENT_DIR) not in sys.path:
         sys.path.append(str(_AGENT_DIR))
-    _INTELLECT_FOUND = True
-elif agent_backend() == "rust":
-    _INTELLECT_FOUND = True  # Rust agent via local subprocess (checked at runtime)
-elif is_remote_mode():
-    _INTELLECT_FOUND = True  # remote agent is "found" via HTTP
+
+# _INTELLECT_FOUND: True when the configured backend is viable.
+#   python — requires a local agent checkout with run_agent.py
+#   rust   — Rust binary backs the agent; Python checkout is optional
+#   remote — agent is reachable over HTTP
+if _AGENT_BACKEND_MODE == "python":
+    _INTELLECT_FOUND = _AGENT_DIR is not None
 else:
-    _INTELLECT_FOUND = False
+    _INTELLECT_FOUND = True  # remote / rust (does not verify binary — done at runtime)
 
 # ── Config file (reloadable -- supports profile switching) ──────────────────
 _cfg_cache = {}
@@ -597,17 +610,14 @@ def print_startup_config() -> None:
 def verify_intellect_imports() -> tuple:
     """
     Attempt to import the key Intellect modules.
+
     Returns (ok: bool, missing: list[str], errors: dict[str, str]).
 
-    When using the remote or rust agent backends, the WebUI does not need the
-    Python agent modules locally — it talks to the agent over the network
-    (remote) or via a local subprocess (rust).  In both cases we skip the
-    import check and report ok=True.
+    Only the Python agent backend requires importable agent modules.
+    Rust and remote backends are self-contained and skip this check.
     """
-    # Remote and rust backends do not require local Python agent imports.
-    _ab = agent_backend()
-    if _ab in ("remote", "rust"):
-        return True, [], {}
+    if agent_backend() != "python":
+        return (True, [], {})
 
     required = ["run_agent"]
     missing = []

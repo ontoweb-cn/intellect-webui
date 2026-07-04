@@ -568,7 +568,7 @@ def _ensure_pg_schema_once() -> bool:
 
 
 def main() -> None:
-    from api.config import print_startup_config, verify_intellect_imports, _INTELLECT_FOUND
+    from api.config import print_startup_config, verify_intellect_imports, _INTELLECT_FOUND, agent_backend
 
     print_startup_config()
 
@@ -642,7 +642,7 @@ def main() -> None:
         print(f'        enable authentication.', flush=True)
 
     ok, missing, errors = verify_intellect_imports()
-    if not ok and _INTELLECT_FOUND:
+    if not ok and _INTELLECT_FOUND and agent_backend() == "python":
         print(f'[!!] Warning: Intellect agent found but missing modules: {missing}', flush=True)
         for mod, err in errors.items():
             print(f'     {mod}: {err}', flush=True)

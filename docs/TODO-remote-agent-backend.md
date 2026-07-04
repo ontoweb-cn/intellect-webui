@@ -44,7 +44,6 @@
 
 - [ ] 删除 WebUI 中 in-process Python AIAgent 路径（Gateway 成为唯一 Agent 运行时）
 - [ ] Gateway 和 WebUI 统一 agent 缓存（消除 SESSION_AGENT_CACHE 与 _agent_cache 的重复）
-- [ ] `both` 模式支持 `python` + `remote` 对比
 
 ---
 
