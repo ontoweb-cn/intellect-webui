@@ -1,12 +1,12 @@
 # Remote Agent Backend 功能缺口分析
 
 > 分析日期: 2026-07-04
-> 实施日期: 2026-07-04 (P0/P1), 2026-07-05 (P2-P5, T1-T24)
-> 最后更新: 2026-07-05 (Gateway 代码核实 + 下一阶段任务规划)
+> 实施日期: 2026-07-04 (P0/P1), 2026-07-05 (P2-P5, T1-T11)
+> 最后更新: 2026-07-05 (T1-T9 全部实施 + E2E 验证)
 > 参考: [TODO-remote-agent-backend.md](TODO-remote-agent-backend.md)
 > 对应方案: [plans/remote-agent-backend-plan.md](plans/remote-agent-backend-plan.md)
 >
-> **最终状态**: P0 ✅ | P1 ✅ | P2 ✅ | P3 ✅ | P4 ✅ | P5 ✅ (T20+T24, T21-T23 待 Gateway)
+> **最终状态**: P0 ✅ | P1 ✅ | P2 ✅ | P3 ✅ | P4 ✅ | P5 ✅ | T1-T9 ✅ | C2-C9 ✅
 >
 > **Gateway 实施日期**: 2026-07-05 (P0-P2)
 > **WebUI 实施日期**: 2026-07-05 (P0-P5，12 文件，736 行新增)
@@ -958,3 +958,49 @@ async fn handle_oauth_login(
 **本周可独立启动**: T1、T2、T3。
 
 **推荐跨项目推动顺序**: T4 → T5（合计 <10 行 Gateway 改动，解锁 mid-turn 压缩 + goal 自动化）。
+
+---
+
+## 实施完成状态（2026-07-05 最终更新）
+
+### WebUI 侧（本仓库）
+
+| Commit | 任务 | 内容 |
+|--------|------|------|
+| `04988df` | T1-T3 | tool_progress UI + disconnect 重连 + Members proxy |
+| `c4c4f74` | T8a | OAuth providers Gateway 接入 + code review 修复 |
+| `4fb485d` | T10 + T8b | model.catalog 适配 + OAuth login proxy |
+| `41655cc` | CR | 归一化下沉 + typed oauth_login + has_token 一致性 |
+| `30b8e3c` | T6 | goal state 每 turn 传递到 Gateway GoalTracker |
+| `acd6d49` | T6 | status 透传修复 |
+| `9594712` | T9 | E2E 验证：OAuth payload 远程模式兼容 |
+| `9648076` | T9 | E2E 验证：Teams fallback 优雅降级 |
+
+**合计**: 8 个 commit, 9 个文件, +1,108/-46 行
+
+### Gateway 侧（intellect-team）
+
+| Commit | 任务 | 内容 |
+|--------|------|------|
+| `aef0fbc` | T4+T5 | 激活 ContextCompressor + GoalTracker |
+| `9362147` | T6 | 解析 goal_state + 修复 sync 路径 |
+| `0412b9c` | T9 | axum v0.8 路由语法修复 (`:param` → `{param}`) |
+
+**合计**: 3 个 commit, +18/-6 行
+
+### 已验证状态
+
+| 场景 | 状态 | 说明 |
+|------|------|------|
+| S0 健康检查 | ✅ | `backend=remote status=ok` |
+| S5 Model Catalog | ✅ | Gateway 返回 provider groups |
+| S6 OAuth Providers | ✅ | Gateway 返回 3 providers |
+| S7 Teams | ⚠️ | 无 member token 时 fallback 到本地 store |
+
+### 跨项目 C2-C9 全部完成
+
+| # | 状态 |
+|---|------|
+| C1 approval_id | ✅ |
+| C2-C7 StreamEvent 变体 + 激活 | ✅ |
+| C8-C9 OAuth 端点 | ✅ |
