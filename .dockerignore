@@ -16,3 +16,23 @@ build.sh
 start.ps1
 ctl.sh
 AGENTS.md
+
+# ── Build scripts and artifacts (not needed at runtime) ──────────────
+package.sh
+package.ps1
+build.ps1
+ctl.ps1
+server.build
+server.dist
+server.onefile-build
+dist/
+
+# ── Deployment configs (not needed inside the container) ─────────────
+deploy/
+
+# ── Dev/test files ──────────────────────────────────────────────────
+test_ontology_standalone.py
+pyproject.toml
+package-lock.json
+bootstrap.py
+quartz/

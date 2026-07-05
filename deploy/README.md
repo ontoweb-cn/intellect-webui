@@ -74,7 +74,7 @@ scripts/
 | `INTELLECT_HOME` | 数据目录 | `/opt/data` |
 | `INTELLECT_WEBUI_STATE_DIR` | 状态目录 | `/opt/data/webui` |
 | `INTELLECT_WEBUI_PORT` | 监听端口 | `9119` |
-| `WANTED_UID` / `WANTED_GID` | 容器用户映射 | `1024` |
+| `WANTED_UID` / `WANTED_GID` | 容器用户映射 | `1000` |
 
 ### 镜像仓库
 

@@ -63,7 +63,7 @@ fi
 # Auto-detect from mounted volumes if still unset (#569).
 # On macOS, host UIDs start at 501. Using the wrong UID means the container
 # user cannot read the bind-mounted files, making the workspace appear empty.
-if [ -z "${WANTED_UID+x}" ] || [ "${WANTED_UID}" = "1024" ]; then
+if [ -z "${WANTED_UID+x}" ] || [ "${WANTED_UID}" = "1000" ]; then
   # Priority 1: intellect-home shared volume
   for _probe_dir in "/home/intellect/.intellect" "$INTELLECT_HOME" "/opt/data"; do
     if [ -d "$_probe_dir" ]; then
@@ -76,7 +76,7 @@ if [ -z "${WANTED_UID+x}" ] || [ "${WANTED_UID}" = "1024" ]; then
     fi
   done
 fi
-if [ -z "${WANTED_UID+x}" ] || [ "${WANTED_UID}" = "1024" ]; then
+if [ -z "${WANTED_UID+x}" ] || [ "${WANTED_UID}" = "1000" ]; then
   # Priority 2: /workspace bind-mount
   if [ -d "/workspace" ]; then
     _detected_uid=$(stat -c '%u' "/workspace" 2>/dev/null || echo "")
@@ -86,7 +86,7 @@ if [ -z "${WANTED_UID+x}" ] || [ "${WANTED_UID}" = "1024" ]; then
     fi
   fi
 fi
-WANTED_UID=${WANTED_UID:-1024}
+WANTED_UID=${WANTED_UID:-1000}
 write_privtmpfile $it "$WANTED_UID"
 echo "-- WANTED_UID: \"${WANTED_UID}\""
 
@@ -95,7 +95,7 @@ if [ -z "${WANTED_GID+x}" ]; then
   if [ -f $it ]; then WANTED_GID=$(cat $it); fi
 fi
 # Auto-detect GID from mounted volumes to match (#569)
-if [ -z "${WANTED_GID+x}" ] || [ "${WANTED_GID}" = "1024" ]; then
+if [ -z "${WANTED_GID+x}" ] || [ "${WANTED_GID}" = "1000" ]; then
   # Priority 1: intellect-home shared volume
   for _probe_dir in "/home/intellect/.intellect" "$INTELLECT_HOME" "/opt/data"; do
     if [ -d "$_probe_dir" ]; then
@@ -108,7 +108,7 @@ if [ -z "${WANTED_GID+x}" ] || [ "${WANTED_GID}" = "1024" ]; then
     fi
   done
 fi
-if [ -z "${WANTED_GID+x}" ] || [ "${WANTED_GID}" = "1024" ]; then
+if [ -z "${WANTED_GID+x}" ] || [ "${WANTED_GID}" = "1000" ]; then
   # Priority 2: /workspace bind-mount
   if [ -d "/workspace" ]; then
     _detected_gid=$(stat -c '%g' "/workspace" 2>/dev/null || echo "")
@@ -118,7 +118,7 @@ if [ -z "${WANTED_GID+x}" ] || [ "${WANTED_GID}" = "1024" ]; then
     fi
   fi
 fi
-WANTED_GID=${WANTED_GID:-1024}
+WANTED_GID=${WANTED_GID:-1000}
 write_privtmpfile $it "$WANTED_GID"
 echo "-- WANTED_GID: \"${WANTED_GID}\""
 

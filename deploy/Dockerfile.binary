@@ -45,9 +45,9 @@ ENV LC_ALL=C
 # ── Application layout ───────────────────────────────────────────────────────
 WORKDIR /apptoo
 
-# Unprivileged runtime user (matches existing Dockerfile UID 1024).
-RUN groupadd -g 1024 intellect \
-    && useradd -u 1024 -d /home/intellect -g intellect -G users -s /bin/bash -m intellect \
+# Unprivileged runtime user (UID 1000 to match intellect-team shared-PVC ownership).
+RUN groupadd -g 1000 intellect \
+    && useradd -u 1000 -d /home/intellect -g intellect -G users -s /bin/bash -m intellect \
     && mkdir -p /app /workspace \
     && chown -R intellect:intellect /home/intellect /app /workspace \
     && chmod 0755 /home/intellect \

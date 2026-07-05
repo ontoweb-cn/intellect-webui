@@ -24,8 +24,8 @@ echo "== Intellect WebUI — binary mode entrypoint"
 # When running as root, remap the intellect user to match the host UID/GID
 # so bind-mounted volumes are accessible. Then re-exec as intellect.
 if [ "$(id -u)" -eq 0 ]; then
-  WANTED_UID="${WANTED_UID:-1024}"
-  WANTED_GID="${WANTED_GID:-1024}"
+  WANTED_UID="${WANTED_UID:-1000}"
+  WANTED_GID="${WANTED_GID:-1000}"
 
   # Auto-detect from mounted volumes — probe each directory and break
   # only when a non-root UID is found (root-owned dirs are skipped).

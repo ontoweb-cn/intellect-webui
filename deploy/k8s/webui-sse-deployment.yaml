@@ -36,9 +36,9 @@ spec:
         deployment-mode: sse
     spec:
       securityContext:
-        runAsUser: 1024
-        runAsGroup: 1024
-        fsGroup: 1024
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
 
       containers:
         - name: webui
@@ -85,9 +85,9 @@ spec:
 
             # ── UID/GID ──────────────────────────────────────────────────
             - name: WANTED_UID
-              value: "1024"
+              value: "1000"
             - name: WANTED_GID
-              value: "1024"
+              value: "1000"
 
             # ── Server binding ────────────────────────────────────────────
             - name: INTELLECT_WEBUI_HOST
