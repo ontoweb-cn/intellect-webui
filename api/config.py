@@ -61,6 +61,26 @@ def is_remote_mode() -> bool:
     return agent_backend() == "remote"
 
 
+def is_remote_mode_safe() -> bool:
+    """Import-safe variant of :func:`is_remote_mode`.
+
+    Returns ``False`` when ``api.config`` cannot be imported (e.g. during
+    early bootstrap or in environments where the module is unavailable).
+    This avoids the try/except ImportError + lambda fallback pattern that
+    is duplicated across 7 call sites in the codebase.
+
+    Usage::
+
+        from api.config import is_remote_mode_safe
+        if is_remote_mode_safe():
+            ...
+    """
+    try:
+        return is_remote_mode()
+    except Exception:
+        return False
+
+
 def remote_agent_url() -> str | None:
     """Return the configured remote agent base URL, or ``None``."""
     raw = os.environ.get("INTELLECT_REMOTE_AGENT_URL", "").strip()

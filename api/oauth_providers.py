@@ -162,6 +162,31 @@ def _oauth_providers_payload(providers: list[dict[str, Any]]) -> dict[str, Any]:
 
 def _list_oauth_providers(handler) -> None:
     """GET /api/oauth/providers — list all login OAuth providers."""
+    # ── T8: remote mode — proxy to Gateway ──────────────────────────────
+    from api.config import is_remote_mode_safe
+    if is_remote_mode_safe():
+        from api.config import get_remote_client
+        rc = get_remote_client()
+        if rc is not None:
+            try:
+                from api.remote_agent_client import (
+                    RemoteAgentError,
+                    RemoteAgentConnectionError,
+                )
+                providers = rc.raw_get("/oauth/providers")
+                # Gateway returns a list of OAuthProviderInfo; if wrapped in
+                # an object, unwrap it.
+                if isinstance(providers, dict):
+                    providers = providers.get("providers", providers.get("data", []))
+                if not isinstance(providers, list):
+                    providers = []
+                json_response(handler, _oauth_providers_payload(providers))
+            except (RemoteAgentError, RemoteAgentConnectionError):
+                logger.exception("Gateway OAuth providers failed")
+                bad(handler, "Gateway OAuth providers unavailable", status=502)
+            return
+        # Remote client not configured — fall through to local store
+
     engine, store = _get_engine_with_store()
 
     if engine:

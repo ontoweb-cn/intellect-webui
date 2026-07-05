@@ -3501,11 +3501,8 @@ def _get_teams_list(handler, parsed, actor: str) -> None:
     from agent.membership import Action, authorize, is_teams_enabled
 
     # ── T3: remote mode — proxy to Gateway ──────────────────────────────
-    try:
-        from api.config import is_remote_mode as _is_remote
-    except Exception:
-        _is_remote = lambda: False  # noqa: E731
-    if _is_remote():
+    from api.config import is_remote_mode_safe
+    if is_remote_mode_safe():
         from api.config import get_remote_client
         rc = get_remote_client()
         if rc is not None:
@@ -3899,11 +3896,8 @@ def _get_projects_list(handler, parsed, actor: str) -> None:
     from agent.membership import Action, is_projects_enabled
 
     # ── T3: remote mode — proxy to Gateway ──────────────────────────────
-    try:
-        from api.config import is_remote_mode as _is_remote
-    except Exception:
-        _is_remote = lambda: False  # noqa: E731
-    if _is_remote():
+    from api.config import is_remote_mode_safe
+    if is_remote_mode_safe():
         from api.config import get_remote_client
         rc = get_remote_client()
         if rc is not None:

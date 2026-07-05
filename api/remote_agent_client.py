@@ -700,8 +700,126 @@ class RemoteAgentClient:
         req = request.Request(url, headers=headers, method="GET")
 
         try:
-            with self._opener.open(req, timeout=self._connect_timeout) as resp:
+            with self._opener.open(req, timeout=self._timeout) as resp:
                 resp_body = resp.read().decode("utf-8", errors="replace")
+        except urllib_error.HTTPError as e:
+            try:
+                err_body = e.read().decode("utf-8", errors="replace")
+                err_data = json.loads(err_body)
+                err_msg = err_data.get("error", {}).get("message", str(e))
+            except Exception:
+                err_msg = str(e)
+            raise RemoteAgentError(
+                e.code or -32603,
+                f"Gateway {path} failed ({e.code}): {err_msg}"
+            ) from e
+        except urllib_error.URLError as e:
+            raise RemoteAgentConnectionError(
+                f"Cannot reach remote agent at {self._base_url}: {e.reason}"
+            ) from e
+        except (ConnectionError, OSError) as e:
+            raise RemoteAgentConnectionError(
+                f"Cannot connect to remote agent: {e}"
+            ) from e
+
+        try:
+            return json.loads(resp_body)
+        except json.JSONDecodeError as e:
+            raise RemoteAgentError(
+                -32700,
+                f"Invalid JSON from {path}: {resp_body[:200]}"
+            ) from e
+
+    # ── T8: raw HTTP methods for non-agent endpoints ─────────────────────
+    # The Gateway also serves endpoints outside /v1/agent/ (e.g. /oauth/*,
+    # /health, /version).  These methods send requests to the base URL
+    # without prepending the /v1/agent/ prefix used by _get / _request.
+
+    def raw_get(self, path: str) -> Any:
+        """GET request to an arbitrary path on the remote Gateway.
+
+        Unlike :meth:`_get`, this does NOT prepend ``/v1/agent/``.
+        Use this for Gateway endpoints like ``/oauth/providers``,
+        ``/health``, ``/version``, etc.
+
+        Returns the parsed JSON body (may be a list or dict).
+        """
+        url = f"{self._base_url}{path}"
+        headers: dict[str, str] = {
+            "Accept": "application/json",
+            "Idempotency-Key": uuid.uuid4().hex,
+        }
+        if self._api_token:
+            headers["Authorization"] = f"Bearer {self._api_token}"
+
+        req = request.Request(url, headers=headers, method="GET")
+
+        try:
+            with self._opener.open(req, timeout=self._timeout) as resp:
+                resp_body = resp.read().decode("utf-8", errors="replace")
+        except urllib_error.HTTPError as e:
+            try:
+                err_body = e.read().decode("utf-8", errors="replace")
+                err_data = json.loads(err_body)
+                err_msg = err_data.get("error", {}).get("message", str(e))
+            except Exception:
+                err_msg = str(e)
+            raise RemoteAgentError(
+                e.code or -32603,
+                f"Gateway {path} failed ({e.code}): {err_msg}"
+            ) from e
+        except urllib_error.URLError as e:
+            raise RemoteAgentConnectionError(
+                f"Cannot reach remote agent at {self._base_url}: {e.reason}"
+            ) from e
+        except (ConnectionError, OSError) as e:
+            raise RemoteAgentConnectionError(
+                f"Cannot connect to remote agent: {e}"
+            ) from e
+
+        try:
+            return json.loads(resp_body)
+        except json.JSONDecodeError as e:
+            raise RemoteAgentError(
+                -32700,
+                f"Invalid JSON from {path}: {resp_body[:200]}"
+            ) from e
+
+    def raw_post(self, path: str, body: dict[str, Any] | None = None) -> Any:
+        """POST request to an arbitrary path on the remote Gateway.
+
+        Unlike :meth:`_request`, this does NOT prepend ``/v1/agent/`` and
+        does NOT wrap the body in ``{"params": ...}`` JSON-RPC envelope.
+        Use this for Gateway endpoints like ``/oauth/login``.
+
+        Returns the parsed JSON body.
+        """
+        url = f"{self._base_url}{path}"
+        data = json.dumps(body or {}).encode("utf-8")
+        headers: dict[str, str] = {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "Idempotency-Key": uuid.uuid4().hex,
+        }
+        if self._api_token:
+            headers["Authorization"] = f"Bearer {self._api_token}"
+
+        req = request.Request(url, data=data, headers=headers, method="POST")
+
+        try:
+            with self._opener.open(req, timeout=self._timeout) as resp:
+                resp_body = resp.read().decode("utf-8", errors="replace")
+        except urllib_error.HTTPError as e:
+            try:
+                err_body = e.read().decode("utf-8", errors="replace")
+                err_data = json.loads(err_body)
+                err_msg = err_data.get("error", {}).get("message", str(e))
+            except Exception:
+                err_msg = str(e)
+            raise RemoteAgentError(
+                e.code or -32603,
+                f"Gateway {path} failed ({e.code}): {err_msg}"
+            ) from e
         except urllib_error.URLError as e:
             raise RemoteAgentConnectionError(
                 f"Cannot reach remote agent at {self._base_url}: {e.reason}"
