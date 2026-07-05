@@ -206,6 +206,18 @@ class RemoteAgentClient:
             return result.get("projects", result.get("data", []))
         return []
 
+    # ── OAuth login (T8b) ────────────────────────────────────────────────
+
+    def oauth_login(self, provider_id: str) -> dict:
+        """POST /oauth/login — start an OAuth login flow via the Gateway.
+
+        Args:
+            provider_id: The OAuth provider ID to authenticate with.
+
+        Returns the Gateway's login response dict.
+        """
+        return self.raw_post("/oauth/login", {"provider_id": provider_id})
+
     def close(self) -> None:
         """Release the HTTP connection pool.
 
@@ -564,11 +576,26 @@ class RemoteAgentClient:
             provider_filter: Optional provider ID to filter results.
 
         Returns the ``result`` dict with a ``providers`` key.
+
+        Normalizes the Gateway response to always use a consistent list
+        format for ``providers`` regardless of whether the Gateway returns
+        a dict (legacy) or list (Track B+).
         """
         params: dict[str, Any] = {}
         if provider_filter:
             params["provider_filter"] = provider_filter
-        return self.get_result("model.catalog", params)
+        result = self.get_result("model.catalog", params)
+        # T10: normalize Gateway response — accept both dict (legacy) and
+        # list (Track B+) formats, always return a list for callers.
+        raw = result.get("providers", [])
+        if isinstance(raw, dict):
+            # Legacy: {"pid": {"models": [...], "display_name": ...}}
+            result["providers"] = [
+                dict(v, id=str(k)) for k, v in raw.items() if isinstance(v, dict)
+            ]
+        elif not isinstance(raw, list):
+            result["providers"] = []
+        return result
 
     # ── Internal: synchronous RPC ───────────────────────────────────────
 
