@@ -503,7 +503,7 @@ Gateway 有 `OAuthStore` 但无路由 handler。Docker 中本地 `intellect_cli.
 | P2 | T2 Disconnect 自动重连 | ~80 行 前端 | 无 | 连接健壮性 |
 | P3 | T3 Members 接入 Gateway | ~35 行 WebUI | 无 | 架构同源性 |
 | P3 | T6 Goal E2E 验证 | 测试+调试 | T5 | Goal 闭环 |
-| P4 | T7 Compress 端点完善 | ~30 行 Gateway | intellect-team | 压缩准确性 |
+| P4 | T7 Compress 端点完善 | ✅ `c31bf50` | intellect-team | 压缩准确性 |
 | P5 | T8 OAuth 统一登录 | ~70 行 两端 | intellect-team | 统一认证 |
 
 ---
@@ -952,7 +952,7 @@ async fn handle_oauth_login(
 | T4 激活 ContextCompressor | Gateway | `agent_api.rs` | ~4 | ❌ | intellect-team |
 | T5 激活 GoalTracker | Gateway | `agent_api.rs` | ~6 | ❌ | intellect-team |
 | T6 Goal E2E 验证 | 两端 | 多文件 | 调试 | ❌ | T5 |
-| T7 Compress 端点完善 | Gateway | `agent_api.rs` | ~30 | ❌ | intellect-team |
+| T7 Compress 端点完善 | Gateway | `agent_api.rs` | ✅ `c31bf50` | — |
 | T8 OAuth 端点 | 两端 | 多文件 | ~70 | ❌ | intellect-team |
 
 **本周可独立启动**: T1、T2、T3。
@@ -985,8 +985,9 @@ async fn handle_oauth_login(
 | `aef0fbc` | T4+T5 | 激活 ContextCompressor + GoalTracker |
 | `9362147` | T6 | 解析 goal_state + 修复 sync 路径 |
 | `0412b9c` | T9 | axum v0.8 路由语法修复 (`:param` → `{param}`) |
+| `c31bf50` | T7 | compress 端点重构为 ContextCompressor |
 
-**合计**: 3 个 commit, +18/-6 行
+**合计**: 4 个 commit, +55/-37 行
 
 ### 已验证状态
 
