@@ -3509,11 +3509,13 @@ def _get_teams_list(handler, parsed, actor: str) -> None:
             try:
                 teams = rc.get_teams()
                 json_response(handler, {"teams": teams})
+                return
             except Exception:
-                logger.exception("Gateway get_teams failed")
-                bad(handler, "Gateway teams unavailable", status=502)
-            return
-        # Remote client not configured — fall through to local store
+                # Gateway unreachable or returned an error (401/403 without
+                # member token, 500, etc.) — fall through to local store
+                # so single-user mode still works without a member token.
+                logger.debug("Gateway get_teams failed, falling back to local store", exc_info=True)
+        # Remote client not configured or Gateway failed — fall through
 
     config = _load_config()
     if not is_teams_enabled(config):
@@ -3907,11 +3909,11 @@ def _get_projects_list(handler, parsed, actor: str) -> None:
                 team_id = qs.get("team_id", [None])[0]
                 projects = rc.get_projects(team_id=team_id)
                 json_response(handler, {"projects": projects})
+                return
             except Exception:
-                logger.exception("Gateway get_projects failed")
-                bad(handler, "Gateway projects unavailable", status=502)
-            return
-        # Remote client not configured — fall through to local store
+                # Gateway unreachable or auth error — fall through to local store
+                logger.debug("Gateway get_projects failed, falling back to local store", exc_info=True)
+        # Remote client not configured or Gateway failed — fall through
 
     config = _load_config()
     if not is_projects_enabled(config):
