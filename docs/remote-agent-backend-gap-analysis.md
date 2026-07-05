@@ -5,7 +5,12 @@
 > 参考: [TODO-remote-agent-backend.md](TODO-remote-agent-backend.md)
 > 对应方案: [plans/remote-agent-backend-plan.md](plans/remote-agent-backend-plan.md)
 >
-> **状态**: P0 ✅ | P1 ✅ | P2 部分完成 | P3 长期目标
+> **状态**: P0 ✅ | P1 ✅ | P2 ✅ | P3 已设计 | P4-P7 已规划
+>
+> **Gateway 实施日期**: 2026-07-05 (P0-P2), 2026-07-05 (P3 设计)
+> **WebUI 待实施**: P1-WebUI（审批交互）至 P5-WebUI（高级功能）
+> **最新 TODO**: [TODO-remote-agent-backend.md](TODO-remote-agent-backend.md)
+> **Gateway 详细设计**: [intellect-team/docs/plans/webui-remote-connection-design.md](../../intellect-team/docs/plans/webui-remote-connection-design.md)
 
 本文档详细记录了当 `INTELLECT_WEBUI_AGENT_BACKEND=remote` 时，WebUI 侧与 `python` 模式相比存在
 的功能缺口。分类按影响程度排列。
@@ -228,3 +233,75 @@ P3    intellect_cli 本地依赖        ⏭ 长期目标
 Arch  RemoteAgentClient 共享工厂     ✅ 完成
 Arch  Config 参数解析去重            ✅ Remote 路径完成，Python 路径待迁移
 ```
+
+---
+
+## Gateway 端实施状态（2026-07-05 更新）
+
+Gateway 端 P0-P2 已全部实现。详见 [intellect-team 设计文档](../../intellect-team/docs/plans/webui-remote-connection-design.md)。
+
+### Gateway 端点实现
+
+| 端点 | 文件 | 状态 |
+|---|---|---|
+| `POST /v1/agent/session.create` | `agent_api.rs` | ✅ |
+| `POST /v1/agent/session.close` | `agent_api.rs` | ✅ |
+| `POST /v1/agent/run_turn` | `agent_api.rs` | ✅ NDJSON 流式 |
+| `POST /v1/agent/run_turn/sync` | `agent_api.rs` | ✅ |
+| `POST /v1/agent/cancel` | `agent_api.rs` | ✅ InterruptHandle |
+| `POST /v1/agent/steer` | `agent_api.rs` | ✅ InterruptHandle::steer() |
+| `POST /v1/agent/compress` | `agent_api.rs` | ✅ ProviderSet::chat() |
+| `POST /v1/agent/session.commit` | `agent_api.rs` | ✅ MemoryManager |
+| `POST /v1/agent/session.get_usage` | `agent_api.rs` | ✅ |
+| `POST /v1/agent/model.catalog` | `agent_api.rs` | ✅ |
+| `POST /v1/runs/{id}/approval` | `api_server.rs` | ✅ RunStateStore |
+| `GET /health` | `api_server.rs` | ✅ 含 capabilities |
+| `GET /version` | `api_server.rs` | ✅ |
+| `GET /health/detailed` | `api_server.rs` | ✅ P2 |
+| `GET /api/teams` | `api_server.rs` | ✅ P2 |
+| `POST /api/teams` | `api_server.rs` | ✅ P2 |
+| `GET /api/projects` | `api_server.rs` | ✅ P2 |
+| `POST /api/projects` | `api_server.rs` | ✅ P2 |
+
+### NDJSON 事件类型对照
+
+| # | 事件类型 | Gateway 状态 | WebUI 处理 |
+|---|---|---|---|
+| 1 | `token` | ✅ `StreamEvent::TextDelta` | ✅ 已实现 |
+| 2 | `reasoning` | ✅ `StreamEvent::ReasoningDelta` | ✅ 已实现 |
+| 3 | `tool` | ✅ `StreamEvent::ToolCallStart` | ✅ 已实现 |
+| 4 | `tool_progress` | ✅ Forwarder 合成（`ToolCallStart` 后） | 🔴 **需新增处理** |
+| 5 | `tool_complete` | ✅ `StreamEvent::ToolCallResult` | ✅ 已实现 |
+| 6 | `error` | ✅ `StreamEvent::Error` | ✅ 已实现 |
+| 7 | `stream_end` | ✅ Stream generator 合成（终端响应前） | 🔴 **需新增处理** |
+| 8 | `status` | ✅ `StreamEvent::ThinkingProgress` | ✅ 已实现 |
+| 9 | `message.complete` | ✅ `result_rx` 合成（替代 `done`） | 🔴 客户端可能监听 `done` 而非 `message.complete` |
+| 10 | `metering` | ✅ `result_rx` 合成 | 🔴 **需新增处理** |
+| 11 | `approval` | ✅ Approval callback 注入（`blocking_send`） | 🔴 **需对接** |
+| 12 | `approval_responded` | ✅ Approval callback 注入 | 🔴 **需新增处理** |
+| 13 | `cancel` | ✅ 通过 `error` 事件传递（`interrupt_handle.interrupt()`） | 🔴 客户端需从 `error` 消息中识别 |
+| 14 | `done` | ❌ 不发送（Forwarder 跳过 `StreamEvent::Done`，由 `message.complete` 替代） | ⚠️ 客户端需适配 |
+| 15 | `interim_assistant` | ⏭ Gateway stub（需 StreamEvent 变更） | ⏭ P5 |
+| 16 | `clarify` | ⏭ Gateway stub（需 clarify 系统激活） | ⏭ P5 |
+| 17 | `compressing` | ⏭ Gateway stub（需 compressor 激活） | ⏭ P5 |
+| 18 | `compressed` | ⏭ Gateway stub（需 compressor 激活） | ⏭ P5 |
+| 19 | `goal` | ⏭ Gateway stub（需 goal_tracker 激活） | ⏭ P5 |
+| 20 | `goal_continue` | ⏭ Gateway stub（需 goal_tracker 激活） | ⏭ P5 |
+
+> **重要**: `done` 事件已被 `message.complete` 替代。WebUI 的 `RemoteAgentClient` 如果注册了 `done` 回调，需要改为注册 `message.complete`。
+> `cancel` 事件以 `error` 形式传递：`{"type":"error","message":"interrupted: ..."}`。客户端需要从 error message 中识别 interrupt 场景。
+
+**WebUI 侧紧急任务**：事件 #4, #8, #11, #12, #13 的 Gateway 端已发送但 WebUI 端未处理。需在 `remote_agent_client.py` 中添加对应事件回调。
+
+### WebUI 任务优先级
+
+```
+P0-WebUI: 连接模式切换（阻塞项）
+P1-WebUI: 审批交互 + 5 个新事件类型处理（安全关键）
+P2-WebUI: 会话管理（session 生命周期）
+P3-WebUI: 压缩
+P4-WebUI: OAuth + 多用户
+P5-WebUI: 高级功能
+```
+
+详见 [TODO-remote-agent-backend.md](TODO-remote-agent-backend.md)。
