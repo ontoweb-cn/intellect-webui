@@ -57,7 +57,7 @@ scripts/
 |------|-----------------|------------|
 | Agent 运行位置 | WebUI 容器内（in-process） | intellect-team Gateway |
 | 数据共享 | 共享 PVC `/opt/data` | 独立 PVC |
-| 网络通信 | 无（同进程） | HTTP/SSE (port 9190) |
+| 网络通信 | 无（同进程） | HTTP/SSE (port 9091) |
 | 扩缩容 | 受限（共享存储） | 独立扩缩容 |
 | 适用场景 | 本地/小规模部署 | 生产/大规模部署 |
 | 前置条件 | 同节点 + 共享 PVC | Gateway 部署完成 |
@@ -69,7 +69,7 @@ scripts/
 | 变量 | 说明 | 默认值 |
 |------|------|--------|
 | `INTELLECT_WEBUI_AGENT_BACKEND` | Agent 后端模式 | `python` (shared) / `remote` (sse) |
-| `INTELLECT_REMOTE_AGENT_URL` | Gateway SSE 地址 | `http://intellect-gateway.intellect.svc:9190` |
+| `INTELLECT_REMOTE_AGENT_URL` | Gateway SSE 地址 | `http://intellect-gateway.intellect.svc:9091` |
 | `INTELLECT_REMOTE_AGENT_TOKEN` | Gateway 鉴权 Token | 可选 |
 | `INTELLECT_HOME` | 数据目录 | `/opt/data` |
 | `INTELLECT_WEBUI_STATE_DIR` | 状态目录 | `/opt/data/webui` |

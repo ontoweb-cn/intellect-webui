@@ -558,7 +558,7 @@ WebUI 通过网络（HTTP/SSE）连接到 intellect-team Gateway，Agent 由 Gat
 │                                           │
 │  ┌──────────────┐     HTTP/SSE   ┌──────┐│
 │  │ intellect-   │◄──────────────►│webui ││
-│  │ gateway      │   port 9190    │      ││
+│  │ gateway      │   port 9091    │      ││
 │  │ (runs agent) │                │      ││
 │  └──────┬───────┘                └──┬───┘│
 │         │                           │    │
@@ -634,7 +634,7 @@ kubectl create secret generic webui-secrets \
 |------|-------------------|-------------|
 | Agent 运行位置 | WebUI 容器内（in-process Python） | intellect-team Gateway |
 | 数据共享 | 共享 PVC `/opt/data` | 独立 PVC |
-| 网络通信 | 无（同进程） | HTTP/SSE（Gateway 9190 端口） |
+| 网络通信 | 无（同进程） | HTTP/SSE（Gateway 9091 端口） |
 | 调度限制 | 需与 team 同节点（Pod 亲和性） | 无限制 |
 | 扩缩容 | 受限（共享存储，单副本） | 独立扩缩容 |
 | 适用场景 | 本地开发/小规模部署 | 生产/大规模多租户 |
@@ -722,7 +722,7 @@ kubectl logs -n intellect <pod-name> -f
 | 变量 | 说明 | 默认值 |
 |------|------|--------|
 | `INTELLECT_WEBUI_AGENT_BACKEND` | Agent 后端模式 | `python`（shared）/ `remote`（sse） |
-| `INTELLECT_REMOTE_AGENT_URL` | Gateway SSE 地址 | `http://intellect-gateway.intellect.svc:9190` |
+| `INTELLECT_REMOTE_AGENT_URL` | Gateway SSE 地址 | `http://intellect-gateway.intellect.svc:9091` |
 | `INTELLECT_REMOTE_AGENT_TOKEN` | Gateway 鉴权 Token | 从 Secret 注入 |
 | `INTELLECT_WEBUI_AGENT_DIR` | Agent 源码路径 | `/opt/data/intellect-agent` |
 | `DOCKER_REGISTRY` | 镜像仓库 | 阿里云 ACR |
@@ -831,7 +831,7 @@ echo "INTELLECT_AGENT_SRC=/home/me/workspace/intellect-agent" >> .env
 检查：
 1. Gateway Service 是否存在：`kubectl get svc intellect-gateway -n intellect`
 2. Secret 中的 `REMOTE_AGENT_TOKEN` 是否等于 Gateway 期望的值
-3. 网络策略是否允许 WebUI → Gateway 的 9190 端口流量
+3. 网络策略是否允许 WebUI → Gateway 的 9091 端口流量
 
 **问题：`CHANGE_ME` 警告**
 

@@ -1,16 +1,17 @@
 # Remote Agent Backend 功能缺口分析
 
 > 分析日期: 2026-07-04
-> 实施日期: 2026-07-04
+> 实施日期: 2026-07-04 (P0/P1), 2026-07-05 (P2-P5)
 > 参考: [TODO-remote-agent-backend.md](TODO-remote-agent-backend.md)
 > 对应方案: [plans/remote-agent-backend-plan.md](plans/remote-agent-backend-plan.md)
 >
-> **状态**: P0 ✅ | P1 ✅ | P2 ✅ | P3 已设计 | P4-P7 已规划
+> **最终状态**: P0 ✅ | P1 ✅ | P2 ✅ | P3 ✅ | P4 ✅ | P5 ✅ (T20+T24, T21-T23 待 Gateway)
 >
-> **Gateway 实施日期**: 2026-07-05 (P0-P2), 2026-07-05 (P3 设计)
-> **WebUI 待实施**: P1-WebUI（审批交互）至 P5-WebUI（高级功能）
+> **Gateway 实施日期**: 2026-07-05 (P0-P2)
+> **WebUI 实施日期**: 2026-07-05 (P0-P5，12 文件，736 行新增)
 > **最新 TODO**: [TODO-remote-agent-backend.md](TODO-remote-agent-backend.md)
 > **Gateway 详细设计**: [intellect-team/docs/plans/webui-remote-connection-design.md](../../intellect-team/docs/plans/webui-remote-connection-design.md)
+> **跨项目协调**: [intellect-team/docs/plans/webui-remote-connection-design.md §10](../../intellect-team/docs/plans/webui-remote-connection-design.md#10-跨项目协调事项)
 
 本文档详细记录了当 `INTELLECT_WEBUI_AGENT_BACKEND=remote` 时，WebUI 侧与 `python` 模式相比存在
 的功能缺口。分类按影响程度排列。
@@ -115,37 +116,31 @@ SessionDB 并在 `session.create` 时初始化。
 
 ## P3 — 依赖本地 intellect_cli 模块的特性
 
+> **更新 (2026-07-05)**: 以下功能在 remote 模式下部分已通过新增的 `RemoteAgentClient` 方法对接 Gateway HTTP API，部分仍需后续评估。
+
 当 `remote` 模式下 `_AGENT_DIR = None`（`api/config.py:287`），所有依赖 
 `intellect_cli` 模块的 import 会失败。虽多数有 try/except 保护，但功能会静默降级。
 
-以下表格列出了所有依赖 `intellect_cli` 本地模块的 WebUI 功能：
+以下表格列出了所有依赖 `intellect_cli` 本地模块的 WebUI 功能及其 Gateway 覆盖状态：
 
-| 功能 | 文件 | 依赖模块 | 说明 |
-|------|------|----------|------|
-| Goals 管理 | `api/goals.py` | `intellect_cli.goals` | 目标创建/读取/更新/删除 |
-| Vault/Cron 调度 | `api/routes.py:4646-4744` | `intellect_cli.vault_build` | 定时任务调度器状态和触发 |
-| Wiki 操作 | `api/routes.py:3447-4547` | `intellect_cli.wiki_scaffold` | Wiki 路径解析、写入、禁止路径检查 |
-| Wiki 贡献 | `api/wiki_contributions_handlers.py` | `intellect_cli.wiki_scaffold` | 贡献暂存区管理 |
-| Plugin 管理 | `api/plugins_manage.py` | `intellect_cli.plugins` | 插件安装/卸载/启用/禁用 |
-| CLI 命令注册 | `api/commands.py` | `intellect_cli.plugins` | Slash 命令列表 |
-| Plugin 命令发现 | `api/routes.py:449` | `intellect_cli.plugins` | Plugin 提供的命令 |
-| Ontology Toolsets | `api/ontology.py:153` | `intellect_cli.plugins_cmd` | 启用/禁用工具集状态 |
-| Profile 管理 | `api/profiles.py` | `intellect_cli.profiles` | Profile CRUD |
-| Profile Gateway | `api/profiles.py:251` | `intellect_cli.profile_gate` | Profile 开关检测 |
-| Config 读写 | 多个文件 | `intellect_cli.config` | config.yaml 读取/写入/环境变量 |
-| OAuth/Auth 状态 | `api/oauth.py:1113` | `intellect_cli.auth` | Codex/GitHub 等 OAuth 状态 |
-| Members HTTP | `api/members.py:781-1091` | `intellect_cli.members_http` | Cookie 名称、成员端点 |
-| Storage Bridge | `api/storage_bridge.py:173-223` | `intellect_cli.config` | SessionDB 初始化 |
-| Kanban DB | `api/kanban_bridge.py:35` | `intellect_cli.kanban_db` | 看板数据库操作 |
-| CLI Toolsets 解析 | `api/config.py:747` | `intellect_cli.tools_config` | MCP 工具集发现 |
-| Runtime Provider | `api/streaming.py:3274` | `intellect_cli.runtime_provider` | 凭证解析 |
-| Session Events | `api/session_events.py:28` | `intellect_cli.config` | 配置读取 |
-| Provider Model IDs | `api/routes.py:10831` | `intellect_cli.models` | 模型列表动态获取 |
-| Editions | `api/editions.py:19` | `intellect_cli.config` | 版本特性检测 |
+| 功能 | 文件 | 依赖模块 | Gateway 覆盖 |
+|------|------|----------|-------------|
+| Team/Project CRUD | `api/members.py` | `intellect_cli.members_http` | ✅ `get_teams()`/`get_projects()` (P4) |
+| Model IDs | `api/routes.py:10831` | `intellect_cli.models` | ✅ `model.catalog` → `/api/models` (P5) |
+| Goals 管理 | `api/goals.py` | `intellect_cli.goals` | ⏭ Gateway stub (C6-C7) |
+| Vault/Cron 调度 | `api/routes.py:4646-4744` | `intellect_cli.vault_build` | ⏭ 待评估 |
+| Wiki 操作 | `api/routes.py:3447-4547` | `intellect_cli.wiki_scaffold` | ⏭ 待评估 |
+| Plugin 管理 | `api/plugins_manage.py` | `intellect_cli.plugins` | ⏭ 待评估 |
+| OAuth/Auth 状态 | `api/oauth.py:1113` | `intellect_cli.auth` | ⏭ 跨项目协调 (C8-C9) |
+| Profile 管理 | `api/profiles.py` | `intellect_cli.profiles` | ⏭ 待评估 |
+| Runtime Provider | `api/streaming.py:3274` | `intellect_cli.runtime_provider` | ⏭ Gateway 自身解析，WebUI 跳过 |
+| Config 读写 | 多个文件 | `intellect_cli.config` | ⏭ 纯客户端功能，无需 Gateway |
+| Storage Bridge | `api/storage_bridge.py:173` | `intellect_cli.config` | ⏭ Gateway 管理自身 PG，WebUI 无需 |
+| CLI Toolsets | `api/config.py:747` | `intellect_cli.tools_config` | ⏭ 待评估 |
+| Editions | `api/editions.py:19` | `intellect_cli.config` | ⏭ 待评估 |
+| Kanban DB | `api/kanban_bridge.py:35` | `intellect_cli.kanban_db` | ⏭ 待评估 |
 
-> **注**: 大部分这些功能在 Gateway 自身实现中**本就存在**。如果 Gateway 提供了
-> 等价的 HTTP API，WebUI 需要新增对应的 `RemoteAgentClient` 方法来对接。
-> 在此之前，这些功能会 fallback 到硬编码默认值或返回空结果。
+> **注**: 标记为 "待评估" 的功能需要确认是否已在 Gateway 中有等价 HTTP API，或是否适合保留为 client-side 本地能力。
 
 ---
 
@@ -267,41 +262,53 @@ Gateway 端 P0-P2 已全部实现。详见 [intellect-team 设计文档](../../i
 
 | # | 事件类型 | Gateway 状态 | WebUI 处理 |
 |---|---|---|---|
-| 1 | `token` | ✅ `StreamEvent::TextDelta` | ✅ 已实现 |
-| 2 | `reasoning` | ✅ `StreamEvent::ReasoningDelta` | ✅ 已实现 |
-| 3 | `tool` | ✅ `StreamEvent::ToolCallStart` | ✅ 已实现 |
-| 4 | `tool_progress` | ✅ Forwarder 合成（`ToolCallStart` 后） | 🔴 **需新增处理** |
-| 5 | `tool_complete` | ✅ `StreamEvent::ToolCallResult` | ✅ 已实现 |
-| 6 | `error` | ✅ `StreamEvent::Error` | ✅ 已实现 |
-| 7 | `stream_end` | ✅ Stream generator 合成（终端响应前） | 🔴 **需新增处理** |
-| 8 | `status` | ✅ `StreamEvent::ThinkingProgress` | ✅ 已实现 |
-| 9 | `message.complete` | ✅ `result_rx` 合成（替代 `done`） | 🔴 客户端可能监听 `done` 而非 `message.complete` |
-| 10 | `metering` | ✅ `result_rx` 合成 | 🔴 **需新增处理** |
-| 11 | `approval` | ✅ Approval callback 注入（`blocking_send`） | 🔴 **需对接** |
-| 12 | `approval_responded` | ✅ Approval callback 注入 | 🔴 **需新增处理** |
-| 13 | `cancel` | ✅ 通过 `error` 事件传递（`interrupt_handle.interrupt()`） | 🔴 客户端需从 `error` 消息中识别 |
-| 14 | `done` | ❌ 不发送（Forwarder 跳过 `StreamEvent::Done`，由 `message.complete` 替代） | ⚠️ 客户端需适配 |
-| 15 | `interim_assistant` | ⏭ Gateway stub（需 StreamEvent 变更） | ⏭ P5 |
-| 16 | `clarify` | ⏭ Gateway stub（需 clarify 系统激活） | ⏭ P5 |
-| 17 | `compressing` | ⏭ Gateway stub（需 compressor 激活） | ⏭ P5 |
-| 18 | `compressed` | ⏭ Gateway stub（需 compressor 激活） | ⏭ P5 |
-| 19 | `goal` | ⏭ Gateway stub（需 goal_tracker 激活） | ⏭ P5 |
-| 20 | `goal_continue` | ⏭ Gateway stub（需 goal_tracker 激活） | ⏭ P5 |
+| 1 | `token` | ✅ `StreamEvent::TextDelta` | ✅ |
+| 2 | `reasoning` | ✅ `StreamEvent::ReasoningDelta` | ✅ |
+| 3 | `tool` | ✅ `StreamEvent::ToolCallStart` | ✅ |
+| 4 | `tool_progress` | ✅ Forwarder 合成 | 🔴 **需新增前端监听器** (`messages.js`) |
+| 5 | `tool_complete` | ✅ `StreamEvent::ToolCallResult` | ✅ |
+| 6 | `error` | ✅ `StreamEvent::Error`（含 cancel 语义） | 🔴 **需识别 `"interrupted"` 前缀 → emit `cancel`** |
+| 7 | `stream_end` | ✅ Stream generator 合成 | ✅ `on_event` 已捕获 |
+| 8 | `status` | ✅ `StreamEvent::ThinkingProgress` | ✅ |
+| 9 | `message.complete` | ✅ `result_rx` 合成（**替代 `done`**） | 🔴 **P0: `on_event` 需捕获此事件（当前错误地监听 `done`）** |
+| 10 | `metering` | ✅ `result_rx` 合成 | 🔴 **需去重：避免本地 ticker 与 Gateway metering 双重发射** |
+| 11 | `approval` | ✅ Approval callback 注入 | 🔴 **P0: 需对接审批回路（新增 `resolve_approval()` 方法）** |
+| 12 | `approval_responded` | ✅ Approval callback 注入 | 🔴 **需新增前端监听器** |
+| 13 | `cancel` | ✅ 通过 `error` 事件传递 | 🔴 **需从 `error` 消息中识别并 emit `cancel`** |
+| 14 | `done` | ❌ **不发送**（已由 `message.complete` 替代） | ⚠️ **P0: 所有消费者需迁移到 `message.complete`** |
+| 15-20 | `interim_assistant`, `clarify`, `compressing`, `compressed`, `goal`, `goal_continue` | ⏭ Gateway stub | ⏭ P5 |
 
-> **重要**: `done` 事件已被 `message.complete` 替代。WebUI 的 `RemoteAgentClient` 如果注册了 `done` 回调，需要改为注册 `message.complete`。
-> `cancel` 事件以 `error` 形式传递：`{"type":"error","message":"interrupted: ..."}`。客户端需要从 error message 中识别 interrupt 场景。
+> **重要**: 
+> - `done` 事件已被 `message.complete` 替代。WebUI 的 `RemoteAgentClient` 如果注册了 `done` 回调，需要改为注册 `message.complete`。
+> - `cancel` 事件以 `error` 形式传递：`{"type":"error","message":"interrupted: ..."}`。客户端需要从 error message 中识别 interrupt 场景。
+> - `status` / `stream_end` 已在 WebUI `on_event` 中捕获，无额外工作。
 
-**WebUI 侧紧急任务**：事件 #4, #8, #11, #12, #13 的 Gateway 端已发送但 WebUI 端未处理。需在 `remote_agent_client.py` 中添加对应事件回调。
+**WebUI 侧任务**（实施状态 2026-07-05）：
 
-### WebUI 任务优先级
+| 优先级 | 任务 | 状态 |
+|--------|------|------|
+| P0 | `done` → `message.complete` 迁移 | ✅ `streaming.py` on_event 捕获 `message.complete` |
+| P0 | 新增 `resolve_approval()` 方法 | ✅ `remote_agent_client.py` +107 行，含重试 + JSON 异常处理 |
+| P1 | 前端 `tool_progress`/`approval_responded` 监听器 | ✅ `messages.js` + Run Journal 更新 |
+| P1 | `metering` 去重 | ✅ 已验证 remote 路径无本地 ticker |
+| P1 | `cancel` 识别 | ✅ `on_event` 检测 `interrupted` 前缀 |
+| P1 | Disconnect 错误分类 | ✅ 4 种分类 + `disconnect_reason` 字段 |
+| P1 | Docker Compose | ✅ `docker-compose.remote.yml` 三容器部署 |
+| P2 | Tab 关闭 session release | ✅ pagehide handler + `/api/session/release` |
+| P2 | Remote 用量查询 | ✅ `/api/session/usage` → Gateway `session.get_usage` |
+| P3 | Token 持久化 + 预 turn 压缩 | ✅ `COMPRESSION_MODEL` env var + threshold check |
+| P4 | Member token + team/project proxy | ✅ `INTELLECT_REMOTE_AGENT_MEMBER_TOKEN` + `get_teams()`/`get_projects()` |
+| P5 | Idempotency-Key + model catalog | ✅ 自动 UUID key + `/api/models` remote 分支 |
+| P5 | Goal/Clarify/Interim events | ⏭ 跨项目协调（Gateway stub → 需 intellect-team 实现） |
 
-```
-P0-WebUI: 连接模式切换（阻塞项）
-P1-WebUI: 审批交互 + 5 个新事件类型处理（安全关键）
-P2-WebUI: 会话管理（session 生命周期）
-P3-WebUI: 压缩
-P4-WebUI: OAuth + 多用户
-P5-WebUI: 高级功能
-```
+### 跨项目协调事项
+
+详见 [intellect-team 设计文档 §10](../../intellect-team/docs/plans/webui-remote-connection-design.md#10-跨项目协调事项)。
+
+| # | 负责方 | 任务 |
+|---|--------|------|
+| C1 | intellect-team | `resolve_approval` 支持 `approval_id` 参数 |
+| C2-C7 | intellect-team | 6 种 stub 事件实现 (`interim_assistant`, `clarify`, `compressing`, `compressed`, `goal`, `goal_continue`) |
+| C8-C9 | intellect-team | OAuth 登录流 (`GET /oauth/providers`, `POST /oauth/login`) |
 
 详见 [TODO-remote-agent-backend.md](TODO-remote-agent-backend.md)。

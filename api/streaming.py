@@ -4055,10 +4055,35 @@ def _run_agent_streaming_remote(
             )
             _sys.stderr.flush()
 
-            if event_type == "done":
+            # ── P0: message.complete (Gateway) replaces "done" ──────────
+            # The Gateway forwarder skips StreamEvent::Done and emits a
+            # synthetic "message.complete" from the ConversationResult.
+            # Capture it so session persistence (below) can extract the
+            # assistant text and usage stats.
+            if event_type == "message.complete":
+                _completed["done"] = {
+                    "text": raw_event.get("text", ""),
+                    "usage": raw_event.get("usage", {}),
+                }
+            elif event_type == "done":
+                # Backward compat: future Gateway versions may restore this.
                 _completed["done"] = raw_event
             elif event_type == "stream_end":
                 _completed["_stream_end_seen"] = True
+
+            # ── P0: detect Gateway-side cancellation ────────────────────
+            # Cancellation (user cancel, client disconnect, orphan sweep)
+            # arrives as an error event with an "interrupted:…" message.
+            # Emit a synthetic "cancel" event so the frontend can
+            # distinguish cancel from a genuine agent error.
+            if event_type == "error":
+                msg = raw_event.get("message", "")
+                if msg.startswith("interrupted") or "interrupt" in msg.lower():
+                    _put("cancel", {
+                        "type": "cancel",
+                        "session_id": session_id,
+                        "reason": msg,
+                    })
 
             # Forward the event as-is.  The Gateway emits the same SSE
             # event types the frontend expects.
@@ -4097,6 +4122,84 @@ def _run_agent_streaming_remote(
             else:
                 # Plain text (no images embedded, or text-only mode)
                 _msg_for_turn = _multimodal
+
+        # ── P3: pre-turn compression check ────────────────────────────
+        # When the accumulated token count exceeds the threshold, compress
+        # the conversation history before sending it to the Gateway.  This
+        # avoids hitting the model's context window limit mid-turn.
+        # Mid-turn compression (like the Python AIAgent path) requires
+        # Gateway-side support (compressing/compressed events) — not yet
+        # available (Gateway stub, P5).
+        if not ephemeral and s is not None:
+            _threshold = getattr(s, "threshold_tokens", None) or 160000
+            _last = getattr(s, "last_prompt_tokens", None) or 0
+            if _last > 0 and _last >= _threshold:
+                _sys.stderr.write(
+                    f"[remote-stream] compression needed: "
+                    f"last_prompt={_last} >= threshold={_threshold} "
+                    f"session={session_id[:12]}\n"
+                )
+                _sys.stderr.flush()
+                try:
+                    # Resolve compression model from config or env var
+                    from api.config import get_auxiliary_models
+                    _aux = get_auxiliary_models()
+                    _comp_model = model  # fallback to main model
+                    _comp_provider = model_provider or ""
+                    _comp_base_url = base_url
+                    _comp_api_key = api_key
+                    for _t in _aux.get("tasks", []):
+                        if _t.get("task") == "compression":
+                            if _t.get("model"):
+                                _comp_model = _t["model"]
+                            if _t.get("provider") and _t["provider"] != "auto":
+                                _comp_provider = _t["provider"]
+                            if _t.get("base_url"):
+                                _comp_base_url = _t["base_url"]
+                            break
+                    _messages = list(s.messages) if s.messages else []
+                    if _messages:
+                        _topic = msg_text[:200] if msg_text else ""
+                        _result = client.compress(
+                            session_id=session_id,
+                            messages=_messages,
+                            current_tokens=_last,
+                            focus_topic=_topic,
+                            model=_comp_model,
+                            provider=_comp_provider or "",
+                            base_url=_comp_base_url or "",
+                            api_key=_comp_api_key or "",
+                        )
+                        _compressed = _result.get("compressed_messages")
+                        if _compressed:
+                            s.messages = list(_compressed)
+                            s.last_prompt_tokens = _result.get(
+                                "compressed_tokens", _last
+                            )
+                            s.save()
+                            _put("compressing", {
+                                "type": "compressing",
+                                "session_id": session_id,
+                                "message": "Auto-compressing context...",
+                            })
+                            _put("compressed", {
+                                "type": "compressed",
+                                "session_id": session_id,
+                                "original_tokens": _result.get("original_tokens", _last),
+                                "compressed_tokens": _result.get("compressed_tokens", 0),
+                            })
+                            _sys.stderr.write(
+                                f"[remote-stream] compressed: "
+                                f"{_result.get('original_tokens')} → "
+                                f"{_result.get('compressed_tokens')} tokens "
+                                f"session={session_id[:12]}\n"
+                            )
+                            _sys.stderr.flush()
+                except Exception:
+                    logger.exception(
+                        "RemoteAgentClient: pre-turn compression failed for %s",
+                        session_id,
+                    )
 
         _sys.stderr.write(
             f"[remote-stream] calling run_turn_streaming session={session_id[:12]}\n"
@@ -4183,6 +4286,27 @@ def _run_agent_streaming_remote(
                             "_error": True,
                         })
                     s.save()
+                    # ── P3: persist Gateway token counts ────────────────
+                    # The Gateway's message.complete event includes actual
+                    # token counts (not estimates).  Persist them so the
+                    # pre-turn compression check can use accurate data.
+                    _usage = done_event.get("usage", {})
+                    if _usage:
+                        _inp = _usage.get("input", 0)
+                        _out = _usage.get("output", 0)
+                        _total = _usage.get("total", _inp + _out)
+                        if _inp > 0:
+                            s.input_tokens = (s.input_tokens or 0) + _inp
+                        if _out > 0:
+                            s.output_tokens = (s.output_tokens or 0) + _out
+                        s.last_prompt_tokens = _total
+                        # Derive threshold from output or use sensible default
+                        if s.threshold_tokens is None:
+                            s.threshold_tokens = max(
+                                int((s.context_length or 200000) * 0.8),
+                                10000,
+                            )
+                        s.save()
                 except Exception:
                     logger.exception(
                         "RemoteAgentClient: session persistence failed for %s",
@@ -4220,14 +4344,49 @@ def _run_agent_streaming_remote(
         logger.exception(
             "RemoteAgentClient: connection failed for stream=%s", stream_id,
         )
+        # ── P1: classify disconnect reason ──────────────────────────
+        err_str = str(e)
+        if "Cannot reach" in err_str:
+            disconnect_reason = "gateway_unreachable"
+        elif "refused" in err_str.lower():
+            disconnect_reason = "gateway_down"
+        elif "timeout" in err_str.lower() or "timed out" in err_str.lower():
+            disconnect_reason = "timeout"
+        else:
+            disconnect_reason = "network"
+
+        # User-friendly message per reason
+        reason_messages = {
+            "gateway_unreachable": (
+                "The Gateway could not be reached. Please verify the "
+                "Gateway is running and INTELLECT_REMOTE_AGENT_URL is correct."
+            ),
+            "gateway_down": (
+                "The Gateway refused the connection. The service may be "
+                "starting up or temporarily unavailable."
+            ),
+            "timeout": (
+                "The connection to the Gateway timed out. The request "
+                "may still be processing on the server."
+            ),
+            "network": (
+                "The connection to the Gateway was lost due to a network error."
+            ),
+        }
+        user_msg = reason_messages.get(
+            disconnect_reason,
+            f"Remote agent unreachable: {err_str}",
+        )
+
         if not ephemeral and 's' in locals() and s is not None:
             try:
                 from api.helpers import redact_session_data
                 s.active_stream_id = None
                 s.messages.append({
                     "role": "assistant",
-                    "content": f"**Remote agent unreachable.**\n\n{e}",
+                    "content": f"**Remote agent disconnected.**\n\n{user_msg}",
                     "_error": True,
+                    "_disconnect_reason": disconnect_reason,
                 })
                 s.save()
                 display = list(s.messages)
@@ -4242,7 +4401,9 @@ def _run_agent_streaming_remote(
             _put("done", {"type": "done", "text": ""})
         _put("error", {
             "type": "error",
-            "message": f"Remote agent unreachable: {e}",
+            "message": f"Remote agent disconnected: {disconnect_reason}",
+            "disconnect_reason": disconnect_reason,
+            "detail": err_str,
         })
         _put("stream_end", {"type": "stream_end"})
     except RemoteAgentError as e:

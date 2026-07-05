@@ -73,6 +73,25 @@ def remote_agent_token() -> str | None:
     return raw or None
 
 
+def remote_agent_member_token() -> str | None:
+    """Return a per-member remote token (``imt_*``), or ``None``.
+
+    When set, this token is preferred over ``INTELLECT_REMOTE_AGENT_TOKEN``
+    because it carries member identity (role, team, project) to the Gateway.
+    """
+    raw = os.environ.get("INTELLECT_REMOTE_AGENT_MEMBER_TOKEN", "").strip()
+    return raw or None
+
+
+def _resolve_remote_token() -> str | None:
+    """Return the best available remote token.
+
+    Prefers member token (imt_*) for multi-user deployments, falls back
+    to the global agent token for single-user setups.
+    """
+    return remote_agent_member_token() or remote_agent_token()
+
+
 # ── RemoteAgentClient factory ─────────────────────────────────────────────────
 # Provides two factory functions so every module that needs a remote client
 # can obtain one without importing routes.py (which would cause cycles).
@@ -99,7 +118,7 @@ def get_remote_client():
         from api.remote_agent_client import RemoteAgentClient
         _remote_client = RemoteAgentClient(
             remote_agent_url(),
-            api_token=remote_agent_token(),
+            api_token=_resolve_remote_token(),
         )
         return _remote_client
 
@@ -118,7 +137,7 @@ def build_remote_client():
     if not _url:
         return None
     from api.remote_agent_client import RemoteAgentClient
-    return RemoteAgentClient(_url, api_token=remote_agent_token())
+    return RemoteAgentClient(_url, api_token=_resolve_remote_token())
 
 
 # ── Basic layout ──────────────────────────────────────────────────────────────
@@ -2612,15 +2631,24 @@ def get_auxiliary_models() -> dict:
     if not isinstance(aux_cfg, dict):
         aux_cfg = {}
 
+    # ── P3: env-var override for compression model ────────────────────
+    _compression_model_env = os.environ.get("COMPRESSION_MODEL", "").strip()
+
     tasks = []
     for slot in AUX_TASK_SLOTS:
         entry = aux_cfg.get(slot, {})
         if not isinstance(entry, dict):
             entry = {}
+        model = str(entry.get("model") or "").strip()
+        # Override compression model from environment variable.
+        # Useful for remote mode where a fast/cheap model (e.g.
+        # claude-haiku-4-5) is preferred for context compression.
+        if slot == "compression" and _compression_model_env:
+            model = _compression_model_env
         tasks.append({
             "task": slot,
             "provider": str(entry.get("provider") or "auto").strip(),
-            "model": str(entry.get("model") or "").strip(),
+            "model": model,
             "base_url": str(entry.get("base_url") or "").strip(),
         })
 

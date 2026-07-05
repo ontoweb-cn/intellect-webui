@@ -47,6 +47,25 @@ function _deferStreamErrorIfOffline(){
 
 document.addEventListener('visibilitychange', _markActiveSessionViewedOnReturn);
 window.addEventListener('focus', _markActiveSessionViewedOnReturn);
+
+// ── P2: release Gateway session on tab close ────────────────────────────
+// When the user closes the tab or navigates away, notify the Gateway to
+// release runtime resources (agent task, executor cache).  fetch() with
+// keepalive:true fires reliably during page teardown (pagehide event).
+window.addEventListener('pagehide', ()=>{
+  const sid = S && S.session && S.session.session_id;
+  const cfg = window.__INTELLECT_CONFIG__ || {};
+  if(sid && cfg.agent_backend === 'remote'){
+    try{
+      fetch('/api/session/release', {
+        method: 'POST',
+        headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({session_id: sid}),
+        keepalive: true,
+      });
+    }catch(_){}
+  }
+});
 // TTS: pause speech synthesis when user focuses the composer (#499)
 const _msgEl=document.getElementById('msg');
 if(_msgEl) _msgEl.addEventListener('focus', ()=>{ if('speechSynthesis' in window && speechSynthesis.speaking) speechSynthesis.pause(); });
@@ -1668,11 +1687,29 @@ function attachLiveStream(activeSid, streamId, uploaded=[], options={}){
       scrollIfPinned();
     });
 
+    // Gateway emits tool_progress after ToolCallStart, before tool execution.
+    // P1 minimal: log to console.  Future: update tool card status indicator.
+    source.addEventListener('tool_progress',e=>{
+      const d=JSON.parse(e.data);
+      if(!S.session||S.session.session_id!==activeSid) return;
+      console.debug('[gateway] tool_progress:',d.tool||'(unknown)',d.preview||'');
+    });
+
     source.addEventListener('approval',e=>{
       const d=JSON.parse(e.data);
       showApprovalForSession(activeSid, d, 1);
       playNotificationSound();
       sendBrowserNotification('Approval required',d.description||'Tool approval needed');
+    });
+
+    // Gateway emits approval_responded after the HTTP /approval endpoint
+    // resolves (or the sync callback returns).  P1 minimal: deny → hide
+    // card.  Future: flash "Approved ✓" for once/session/always.
+    source.addEventListener('approval_responded',e=>{
+      const d=JSON.parse(e.data);
+      if(d.choice==='deny'){
+        hideApprovalCard(true);
+      }
     });
 
     source.addEventListener('clarify',e=>{
@@ -2156,6 +2193,22 @@ function attachLiveStream(activeSid, streamId, uploaded=[], options={}){
     });
 
     source.addEventListener('error',async e=>{
+      // Distinguish server-sent error events (have data payload) from
+      // connection-level errors (EventSource.onerror, no data).  Server-
+      // sent errors are business-level (agent errors, Gateway cancel
+      // notifications) and should NOT trigger reconnection logic.
+      if(e.data){
+        try{
+          const d=JSON.parse(e.data);
+          const msg=d.message||d.error||'';
+          // Cancel events are also emitted as a separate "cancel" named
+          // event by the backend; the error event here provides the detail.
+          if(!_terminalStateReached && !_streamFinalized){
+            setComposerStatus(`Error: ${msg.substring(0,80)}`);
+          }
+        }catch(_){}
+        return;
+      }
       if(_terminalStateReached || _streamFinalized){
         _closeSource(source);
         return;
@@ -2240,7 +2293,7 @@ function attachLiveStream(activeSid, streamId, uploaded=[], options={}){
       _setActivePaneIdleIfOwner();
     });
 
-    for(const _runJournalEventName of ['token','interim_assistant','reasoning','tool','tool_complete','approval','clarify','title','title_status','context_status','goal','goal_continue','done','stream_end','pending_steer_leftover','compressing','compressed','metering','apperror','warning','error','cancel']){
+    for(const _runJournalEventName of ['token','interim_assistant','reasoning','tool','tool_complete','approval','clarify','title','title_status','context_status','goal','goal_continue','done','stream_end','pending_steer_leftover','compressing','compressed','metering','apperror','warning','error','cancel','tool_progress','approval_responded']){
       source.addEventListener(_runJournalEventName,_rememberRunJournalCursor);
     }
   }
@@ -2323,7 +2376,14 @@ function attachLiveStream(activeSid, streamId, uploaded=[], options={}){
     if(S.session&&S.session.session_id===activeSid){
       S.activeStreamId=null;
       clearLiveToolCards();if(!assistantText)removeThinking();
-      S.messages.push({role:'assistant',content:'**Connection interrupted:** The browser lost the live SSE connection before the response finished. If the worker completed, reopening this session should restore the settled transcript.'});renderMessages({preserveScroll:true});
+      // ── P2: remote mode retry hint ────────────────────────────────
+      const cfg=window.__INTELLECT_CONFIG__||{};
+      if(cfg.agent_backend==='remote'){
+        S.messages.push({role:'assistant',content:'**Connection interrupted.** The live connection to the Gateway was lost. Your last message was saved — press **Send** to retry.',_is_retry_prompt:true});renderMessages({preserveScroll:true});
+        setComposerStatus('Connection lost — ready to retry');
+      }else{
+        S.messages.push({role:'assistant',content:'**Connection interrupted:** The browser lost the live SSE connection before the response finished. If the worker completed, reopening this session should restore the settled transcript.'});renderMessages({preserveScroll:true});
+      }
       _markSessionViewed(activeSid, S.messages.length);
     }else{
       if(typeof trackBackgroundError==='function'){

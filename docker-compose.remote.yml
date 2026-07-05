@@ -1,0 +1,95 @@
+# Intellect WebUI — Remote Gateway Mode
+#
+# QUICK START:
+#   export INTELLECT_TEAM_SRC=/path/to/intellect-team
+#   docker compose -f docker-compose.remote.yml up -d
+#   open http://localhost:9119
+#
+# Services:
+#   postgres        — shared database (team state, sessions)
+#   intellect-gateway — Rust API server (port 9091, NDJSON+SSE streaming)
+#   intellect-webui — browser UI in REMOTE mode (connects to Gateway)
+#
+# The Gateway image can be provided in two ways:
+#   1. Pre-built: set GATEWAY_IMAGE=ontoweb/intellect-agent:latest
+#   2. Local build: set INTELLECT_TEAM_SRC to build from source (default)
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-intellect}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-intellect}
+      POSTGRES_DB: ${POSTGRES_DB:-intellect}
+    volumes:
+      - postgres-remote-data:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U ${POSTGRES_USER:-intellect} -d ${POSTGRES_DB:-intellect}",
+        ]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+    restart: unless-stopped
+    networks:
+      - intellect-remote-net
+
+  intellect-gateway:
+    image: ${GATEWAY_IMAGE:-intellect-gateway:local}
+    build:
+      context: ${INTELLECT_TEAM_SRC:-.}
+      dockerfile: ${INTELLECT_TEAM_SRC:-.}/Dockerfile
+    environment:
+      - API_SERVER_PORT=9091
+      - DATABASE_URL=postgresql://${POSTGRES_USER:-intellect}:${POSTGRES_PASSWORD:-intellect}@postgres:5432/${POSTGRES_DB:-intellect}
+      - RUST_LOG=${GATEWAY_LOG:-info}
+    ports:
+      - "9091:9091"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - intellect-remote-net
+
+  intellect-webui:
+    build: .
+    depends_on:
+      intellect-gateway:
+        condition: service_started
+    ports:
+      - "127.0.0.1:9119:9119"
+    volumes:
+      - webui-remote-home:/home/intellect/.intellect
+      - ${INTELLECT_WORKSPACE:-${HOME}/workspace}:/workspace
+    environment:
+      - WANTED_UID=${UID:-1000}
+      - WANTED_GID=${GID:-1000}
+      - INTELLECT_WEBUI_HOST=0.0.0.0
+      - INTELLECT_WEBUI_PORT=9119
+      - INTELLECT_WEBUI_STATE_DIR=/home/intellect/.intellect/webui
+      - INTELLECT_HOME=/home/intellect/.intellect
+      # ── Remote mode configuration ──
+      - INTELLECT_WEBUI_AGENT_BACKEND=remote
+      - INTELLECT_REMOTE_AGENT_URL=http://intellect-gateway:9091
+      - INTELLECT_REMOTE_AGENT_TOKEN=${INTELLECT_REMOTE_AGENT_TOKEN:-}
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:9119/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      start_period: 45s
+      retries: 3
+    networks:
+      - intellect-remote-net
+
+networks:
+  intellect-remote-net:
+    driver: bridge
+
+volumes:
+  postgres-remote-data:
+  webui-remote-home:

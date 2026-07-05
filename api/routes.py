@@ -1011,6 +1011,7 @@ def _kanban_unknown_endpoint(handler, parsed, method: str) -> bool:
 # Re-export the shared singleton from api.config so existing call sites
 # in this module don't need to change their import path.
 from api.config import get_remote_client as _get_remote_client
+from api.remote_agent_client import RemoteAgentError
 
 
 def _clear_stale_stream_state(session) -> bool:
@@ -5632,6 +5633,10 @@ def handle_get(handler, parsed) -> bool:
                 .replace("__WEBUI_VERSION__", version_token)
                 .replace("__MAX_UPLOAD_BYTES__", str(MAX_UPLOAD_BYTES))
                 .replace("__CSRF_TOKEN_JSON__", json.dumps(csrf_token))
+                .replace(
+                    "__INTELLECT_CONFIG_EXTRA__",
+                    f'"agent_backend":{json.dumps(agent_backend())}',
+                )
             )
             # If the member must change their password, hide the main UI and
             # show the password overlay before the first paint — no flash.
@@ -5934,6 +5939,34 @@ def handle_get(handler, parsed) -> bool:
         return True
 
     if parsed.path == "/api/models":
+        # ── P5: remote mode — enrich with Gateway model catalog ──────────
+        if is_remote_mode():
+            try:
+                _rc = _get_remote_client()
+                if _rc is not None:
+                    _cat = _rc.get_model_catalog()
+                    _providers = _cat.get("providers", {})
+                    if _providers:
+                        _groups = []
+                        for _pid, _pdata in _providers.items():
+                            if isinstance(_pdata, dict):
+                                _models = _pdata.get("models", [])
+                                _groups.append({
+                                    "provider": _pdata.get("display_name", _pid),
+                                    "provider_id": _pid,
+                                    "models": [
+                                        {"id": m.get("id", ""), "label": m.get("label", m.get("id", ""))}
+                                        for m in _models if isinstance(m, dict)
+                                    ],
+                                })
+                        if _groups:
+                            return j(handler, {
+                                "active_provider": None,
+                                "default_model": _groups[0]["models"][0]["id"] if _groups and _groups[0]["models"] else "",
+                                "groups": _groups,
+                            })
+            except Exception:
+                logger.debug("Gateway model.catalog failed, falling back to local", exc_info=True)
         return j(handler, get_available_models())
 
     if parsed.path == "/api/models/live":
@@ -6381,7 +6414,23 @@ def handle_get(handler, parsed) -> bool:
             return bad(handler, "Missing session_id")
         try:
             from api.session_ops import session_usage
-            return j(handler, session_usage(sid))
+            usage = session_usage(sid)
+            # ── Remote mode: enrich with Gateway-side usage data ────────
+            if is_remote_mode():
+                try:
+                    _rc = _get_remote_client()
+                    if _rc is not None:
+                        gw = _rc.session_get_usage(sid)
+                        usage["message_count"] = gw.get("message_count", 0)
+                        usage["api_calls"] = gw.get("api_calls", 0)
+                        if gw.get("total_cost_usd") is not None:
+                            usage["estimated_cost"] = gw["total_cost_usd"]
+                except Exception:
+                    logger.debug(
+                        "Gateway session_get_usage failed for %s", sid,
+                        exc_info=True,
+                    )
+            return j(handler, usage)
         except KeyError:
             return bad(handler, "Session not found", 404)
 
@@ -7655,6 +7704,30 @@ def handle_post(handler, parsed) -> bool:
         except Exception as exc:
             logger.exception("failed to remove worktree for session %s", sid)
             return bad(handler, _sanitize_error(exc), status=500)
+
+    if parsed.path == "/api/session/release":
+        sid = body.get("session_id", "")
+        if not sid:
+            return bad(handler, "session_id is required")
+        # ── Remote mode: release Gateway session resources ──────────────
+        # Only closes the Gateway-side runtime session (agent task, executor
+        # cache, interrupt handle).  Does NOT delete the local WebUI session.
+        if is_remote_mode():
+            try:
+                from api.config import build_remote_client
+                _rc = build_remote_client()
+                if _rc is not None:
+                    try:
+                        _rc.session_close(sid)
+                    finally:
+                        _rc.close()
+            except Exception:
+                logger.debug(
+                    "Remote session_close failed for released session %s",
+                    sid, exc_info=True,
+                )
+                return j(handler, {"ok": False, "error": "Gateway release failed"}, status=502)
+        return j(handler, {"ok": True, "released": is_remote_mode()})
 
     if parsed.path == "/api/session/delete":
         sid = body.get("session_id", "")
@@ -13920,8 +13993,32 @@ def _handle_approval_respond(handler, body):
     choice = body.get("choice", "deny")
     if choice not in ("once", "session", "always", "deny"):
         return bad(handler, f"Invalid choice: {choice}")
+    # approval_id is generated by the frontend for tracking; in remote
+    # mode it is unused — the Gateway resolves FIFO from its internal
+    # queue (see RemoteAgentClient.resolve_approval).
     approval_id = body.get("approval_id", "")
 
+    # ── Remote mode: delegate to Gateway ──────────────────────────────────
+    if is_remote_mode():
+        client = _get_remote_client()
+        if client is None:
+            return bad(handler, "Remote agent not configured", 503)
+        try:
+            result = client.resolve_approval(sid, choice)
+            return j(handler, {
+                "ok": True,
+                "choice": result.get("choice", choice),
+                "resolved": result.get("resolved", 1),
+            })
+        except RemoteAgentError as e:
+            status = (
+                409 if e.code == 409 else
+                404 if "not found" in str(e.message).lower() else
+                500
+            )
+            return j(handler, {"ok": False, "error": e.message}, status=status)
+
+    # ── Local agent path (unchanged) ─────────────────────────────────────
     from api.runtime_adapter import LegacyJournalRuntimeAdapter, runtime_adapter_enabled
 
     if runtime_adapter_enabled():

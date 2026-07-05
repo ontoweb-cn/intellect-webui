@@ -9,7 +9,7 @@ Protocol: JSON-RPC over HTTP POST for synchronous calls, NDJSON streaming
 
 Usage::
 
-    client = RemoteAgentClient("http://gateway:9190")
+    client = RemoteAgentClient("http://gateway:9091")
     client.session_create(session_id="s1", model="claude-sonnet-4-6", ...)
     client.run_turn_streaming(
         session_id="s1",
@@ -32,6 +32,7 @@ import logging
 import os
 import threading
 import time
+import uuid
 from typing import Any, Callable
 from urllib import request, error as urllib_error
 
@@ -45,14 +46,31 @@ _DEFAULT_TIMEOUT = int(os.environ.get("INTELLECT_REMOTE_AGENT_TIMEOUT", "300"))
 _DEFAULT_CONNECT_TIMEOUT = int(os.environ.get("INTELLECT_REMOTE_AGENT_CONNECT_TIMEOUT", "10"))
 _MAX_RETRIES = int(os.environ.get("INTELLECT_REMOTE_AGENT_RETRIES", "3"))
 
-# Known SSE event types from Gateway (pass-through — already in WebUI format)
-# The Gateway emits the same event types as the Python/Rust backends:
-# token, reasoning, tool, tool_progress, tool_complete, done, error,
-# stream_end, interim_assistant, clarify, compressing, compressed,
-# approval, metering, goal, goal_continue, status, cancel
+# Known NDJSON event types from Gateway (pass-through — already WebUI-compatible).
 #
-# Since Gateway events are already WebUI-compatible, we pass them through as-is.
-# The _to_sse_event conversion that Rust bridge needs is NOT needed here.
+# Core events (from StreamEvent mapping):
+#   token, reasoning, status, tool, tool_complete
+#
+# Gateway-synthesized events:
+#   tool_progress     — emitted after ToolCallStart, before tool execution
+#   approval          — emitted when a tool requires user approval
+#   approval_responded — emitted after approval is resolved
+#   stream_end        — marks end of streaming phase (before terminal events)
+#   message.complete  — final assistant message with usage (replaces "done")
+#   metering          — token/cost summary at turn completion
+#   error             — error message (also used for cancel: message starts with
+#                       "interrupted")
+#
+# Stub events (Gateway emits empty placeholders, future P5):
+#   interim_assistant, clarify, compressing, compressed, goal, goal_continue
+#
+# Important notes for consumers:
+#   - Gateway does NOT emit "done" — listen for "message.complete" instead.
+#   - Gateway does NOT emit a dedicated "cancel" — cancel is conveyed via
+#     error events whose "message" starts with "interrupted".
+#   - Since Gateway events are already WebUI-compatible, we pass them through
+#     as-is. The _to_sse_event conversion that Rust bridge needs is NOT needed
+#     here.
 
 # ── Error classes ──────────────────────────────────────────────────────────────
 
@@ -106,7 +124,7 @@ class RemoteAgentClient:
     ) -> None:
         """
         Args:
-            base_url: Remote agent base URL (e.g. ``http://gateway:9190``).
+            base_url: Remote agent base URL (e.g. ``http://gateway:9091``).
             api_token: Optional Bearer token for ``Authorization`` header.
             timeout: Default timeout for synchronous calls (seconds).
             connect_timeout: TCP connection timeout (seconds).
@@ -144,6 +162,49 @@ class RemoteAgentClient:
             {"version": "v2026.6.0", "git_describe": "v2026.6.0-3-gabc1234"}
         """
         return self._get("/version")
+
+    # ── Multi-user (P4) ──────────────────────────────────────────────────
+
+    def get_teams(self) -> list[dict]:
+        """GET /api/teams — list teams from the Gateway.
+
+        Returns a list of team objects.  Requires a member token (``imt_*``)
+        for authentication; with a global token the Gateway returns teams
+        visible to the authenticated principal.
+
+        Example::
+
+            [{"id": "team_abc", "slug": "engineering", "display_name": "Engineering"}]
+        """
+        result = self._get("/api/teams")
+        if isinstance(result, list):
+            return result
+        if isinstance(result, dict):
+            return result.get("teams", result.get("data", []))
+        return []
+
+    def get_projects(self, team_id: str | None = None) -> list[dict]:
+        """GET /api/projects — list projects from the Gateway.
+
+        Args:
+            team_id: Optionally filter projects by team.
+
+        Returns a list of project objects.
+
+        Example::
+
+            [{"id": "proj_1", "slug": "webui", "display_name": "WebUI"}]
+        """
+        path = "/api/projects"
+        if team_id:
+            from urllib.parse import urlencode
+            path = f"/api/projects?{urlencode({'team_id': team_id})}"
+        result = self._get(path)
+        if isinstance(result, list):
+            return result
+        if isinstance(result, dict):
+            return result.get("projects", result.get("data", []))
+        return []
 
     def close(self) -> None:
         """Release the HTTP connection pool.
@@ -358,6 +419,113 @@ class RemoteAgentClient:
             "text": text,
         })
 
+    def resolve_approval(
+        self,
+        session_id: str,
+        choice: str = "once",
+        *,
+        all_pending: bool = False,
+        timeout: float | None = None,
+    ) -> dict[str, Any]:
+        """Resolve a pending tool approval via the Gateway.
+
+        The Gateway (agent_api.rs:335) registers ``session_id`` as both the
+        run_id and approval_key, so the URL is ``/v1/runs/{session_id}/approval``
+        — NOT under ``/v1/agent/`` like the other methods.
+
+        Implements 1 automatic retry on connection errors — approval is a
+        user-initiated action and should tolerate transient network issues.
+
+        Args:
+            session_id: The session ID (also the run_id on Gateway).
+            choice: ``"once"``, ``"session"``, ``"always"``, or ``"deny"``.
+                The Gateway also accepts ``"approve"``/``"approved"``/``"allow"``
+                (→ once) and ``"denied"``/``"reject"`` (→ deny).
+            all_pending: If True, resolve ALL pending approvals at once.
+            timeout: Override the default HTTP timeout (seconds).
+
+        Returns:
+            Gateway response::
+
+                {"object": "intellect.run.approval_response",
+                 "run_id": "...", "choice": "once", "resolved": 1}
+
+        Raises:
+            RemoteAgentError: On HTTP 4xx/5xx with structured error body.
+            RemoteAgentConnectionError: On connection failure (after 1 retry).
+        """
+        url = f"{self._base_url}/v1/runs/{session_id}/approval"
+        body: dict[str, Any] = {"choice": choice}
+        if all_pending:
+            body["all"] = True
+
+        headers: dict[str, str] = {"Content-Type": "application/json"}
+        if self._api_token:
+            headers["Authorization"] = f"Bearer {self._api_token}"
+
+        req_timeout = timeout if timeout is not None else self._timeout
+        last_error: Exception | None = None
+
+        for attempt in range(2):  # 1 initial + 1 retry
+            try:
+                req = request.Request(
+                    url,
+                    data=json.dumps(body).encode("utf-8"),
+                    headers=headers,
+                    method="POST",
+                )
+                with self._opener.open(req, timeout=req_timeout) as resp:
+                    resp_body = resp.read().decode("utf-8", errors="replace")
+            except urllib_error.HTTPError as e:
+                try:
+                    err_body = e.read().decode("utf-8", errors="replace")
+                    err_data = json.loads(err_body)
+                    if isinstance(err_data, dict) and "error" in err_data:
+                        err_msg = err_data["error"].get("message", str(e))
+                    else:
+                        err_msg = str(e)
+                except Exception:
+                    err_msg = str(e)
+                # 4xx errors are not retried (client mistake)
+                raise RemoteAgentError(e.code or -32603, err_msg) from e
+            except urllib_error.URLError as e:
+                last_error = RemoteAgentConnectionError(
+                    f"Cannot reach remote agent at {self._base_url}: {e.reason}"
+                )
+                if attempt == 0:
+                    continue  # retry once
+                raise last_error from e
+            except (ConnectionError, OSError, TimeoutError) as e:
+                last_error = RemoteAgentConnectionError(
+                    f"Cannot connect to remote agent at {self._base_url}: {e}"
+                )
+                if attempt == 0:
+                    continue
+                raise last_error from e
+
+            # Parse response
+            try:
+                data = json.loads(resp_body)
+            except json.JSONDecodeError as e:
+                raise RemoteAgentError(
+                    -32700,
+                    f"Invalid JSON response from remote agent: {resp_body[:200]}"
+                ) from e
+
+            if isinstance(data, dict) and "error" in data:
+                err = data["error"]
+                raise RemoteAgentError(
+                    err.get("code", -32603),
+                    err.get("message", "Unknown remote error"),
+                    err.get("data"),
+                )
+            return data
+
+        # Should not reach here — safety net
+        if last_error is not None:
+            raise last_error
+        raise RemoteAgentError(-32603, "Unknown error")
+
     # ── Compression ────────────────────────────────────────────────────
 
     def compress(
@@ -460,6 +628,9 @@ class RemoteAgentClient:
         headers: dict[str, str] = {
             "Content-Type": "application/json",
             "Accept": "application/json",
+            # P5: Idempotency-Key enables safe retries — the Gateway
+            # deduplicates requests with the same key within a window.
+            "Idempotency-Key": uuid.uuid4().hex,
         }
         if self._api_token:
             headers["Authorization"] = f"Bearer {self._api_token}"
@@ -519,7 +690,10 @@ class RemoteAgentClient:
     def _get(self, path: str) -> dict:
         """GET request to a path on the remote agent."""
         url = f"{self._base_url}{path}"
-        headers: dict[str, str] = {"Accept": "application/json"}
+        headers: dict[str, str] = {
+            "Accept": "application/json",
+            "Idempotency-Key": uuid.uuid4().hex,
+        }
         if self._api_token:
             headers["Authorization"] = f"Bearer {self._api_token}"
 
@@ -662,6 +836,7 @@ class RemoteAgentClient:
         headers: dict[str, str] = {
             "Content-Type": "application/json",
             "Accept": "application/x-ndjson",
+            "Idempotency-Key": uuid.uuid4().hex,
         }
         if self._api_token:
             headers["Authorization"] = f"Bearer {self._api_token}"

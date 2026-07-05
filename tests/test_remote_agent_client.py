@@ -622,3 +622,115 @@ def test_request_log_captures_all_calls(client):
     assert session_req is not None
     assert session_req["body"]["params"]["session_id"] == "log-test"
     assert len(session_req["body"]["params"]["messages"]) == 1
+
+
+# ── T5: resolve_approval tests ──────────────────────────────────────────────────
+
+
+class TestResolveApproval:
+    """Unit tests for RemoteAgentClient.resolve_approval()."""
+
+    def test_accept_returns_approval_response(self, client):
+        """POST /v1/runs/{sid}/approval with choice=once → 200."""
+        MockAgentHandler.routes = {
+            "/v1/runs/test-session/approval": {
+                "object": "intellect.run.approval_response",
+                "run_id": "test-session",
+                "choice": "once",
+                "resolved": 1,
+            },
+        }
+        result = client.resolve_approval("test-session", "once")
+        assert result["object"] == "intellect.run.approval_response"
+        assert result["choice"] == "once"
+        assert result["resolved"] == 1
+
+    def test_deny_returns_approval_response(self, client):
+        """POST /v1/runs/{sid}/approval with choice=deny → 200."""
+        MockAgentHandler.routes = {
+            "/v1/runs/test-session/approval": {
+                "object": "intellect.run.approval_response",
+                "run_id": "test-session",
+                "choice": "deny",
+                "resolved": 1,
+            },
+        }
+        result = client.resolve_approval("test-session", "deny")
+        assert result["choice"] == "deny"
+
+    @pytest.mark.parametrize("choice", ["approve", "approved", "allow"])
+    def test_choice_aliases_accepted(self, client, choice):
+        """Gateway accepts approve/approved/allow → mapped to once."""
+        MockAgentHandler.routes = {
+            "/v1/runs/test-session/approval": {
+                "object": "intellect.run.approval_response",
+                "run_id": "test-session",
+                "choice": choice,
+                "resolved": 1,
+            },
+        }
+        result = client.resolve_approval("test-session", choice)
+        assert result["choice"] == choice
+
+    def test_all_pending_flag(self, client):
+        """all_pending=True → request body includes 'all': True."""
+        MockAgentHandler.routes = {
+            "/v1/runs/test-session/approval": {
+                "object": "intellect.run.approval_response",
+                "run_id": "test-session",
+                "choice": "once",
+                "resolved": 2,
+            },
+        }
+        result = client.resolve_approval("test-session", "once", all_pending=True)
+        assert result["resolved"] == 2
+        # Verify the request body included "all": True
+        sent = next(
+            (r for r in MockAgentHandler.request_log
+             if r["path"] == "/v1/runs/test-session/approval"),
+            None,
+        )
+        assert sent is not None
+        assert sent["body"].get("all") is True
+
+    def test_not_found_raises_remote_agent_error(self, client):
+        """404 from Gateway → RemoteAgentError."""
+        # The default mock handler returns 404 for unknown paths
+        with pytest.raises(RemoteAgentError) as exc_info:
+            client.resolve_approval("nonexistent", "once")
+        # The error should contain the HTTP status or a meaningful message
+        assert "not found" in str(exc_info.value.message).lower() or \
+            exc_info.value.code == -32601
+
+    def test_invalid_json_response_raises_error(self, client):
+        """Gateway returns non-JSON → RemoteAgentError with code -32700."""
+        MockAgentHandler.routes = {
+            "/v1/runs/test-session/approval": "not json",
+        }
+        with pytest.raises(RemoteAgentError) as exc_info:
+            client.resolve_approval("test-session", "once")
+        assert exc_info.value.code == -32700
+        assert "Invalid JSON" in exc_info.value.message
+
+    def test_retry_on_connection_error(self, client):
+        """First attempt raises ConnectionError → retry succeeds."""
+        call_count = [0]
+
+        class _FakeOpener:
+            def open(self, req, timeout=None):
+                call_count[0] += 1
+                if call_count[0] == 1:
+                    raise ConnectionError("simulated connection failure")
+                # Return a fake response on retry
+                import io
+                resp = type("_FakeResp", (), {
+                    "read": lambda s: b'{"object":"intellect.run.approval_response","run_id":"t","choice":"once","resolved":1}',
+                    "__enter__": lambda s: s,
+                    "__exit__": lambda s,*a: None,
+                })()
+                return resp
+
+        client._opener = _FakeOpener()
+        result = client.resolve_approval("t", "once")
+        assert call_count[0] == 2  # initial + 1 retry
+        assert result["resolved"] == 1

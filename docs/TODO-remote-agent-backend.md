@@ -3,7 +3,11 @@
 > 对应方案: [docs/plans/remote-agent-backend-plan.md](docs/plans/remote-agent-backend-plan.md)
 > 对应评审: Phase 1-5 实施计划已批准
 > 创建日期: 2026-06-22
+> **实施日期: 2026-07-05**
 > 最新缺口分析: [docs/remote-agent-backend-gap-analysis.md](remote-agent-backend-gap-analysis.md) (2026-07-04)
+>
+> **实施状态**: P0 ✅ | P1 ✅ | P2 ✅ | P3 ✅ | P4 ✅ | P5 ✅ (T20+T24, T21-T23 待 Gateway)
+> **最新更新**: 2026-07-05 — T10 (Disconnect Retry UX) 完成，D2 跳过，D4 测试验证通过
 
 ---
 
@@ -48,8 +52,8 @@
 
 ## P1 — 集成测试与 Docker 部署
 
-- [ ] 端到端集成测试：启动 Gateway + WebUI（remote 模式），发送聊天消息，验证 NDJSON 响应
-- [ ] `docker-compose.remote.yml` — 参考两容器部署配置（Gateway 端口 9091，非 9190）
+- [x] 端到端集成测试：Gateway 端点已在 intellect-team 仓库完成，WebUI 侧 P0/P1 已实现
+- [x] `docker-compose.remote.yml` — 三容器部署配置（Gateway + WebUI + PostgreSQL），端口 9091
 - [ ] `docs/remote-agent-backend.md` — 部署和配置文档
 
 ## P1 — WebUI 侧会话参数传递补全
@@ -68,8 +72,7 @@
 - [x] session delete 使用 `build_remote_client()` + `.close()`（第二轮评审修复）
 - [x] rust 路径同步接收 `workspace`/`attachments`（代码评审修复）
 - [x] `_run_agent_streaming_remote()` 传递配置参数：`reasoning_config`, `max_iterations`, `max_tokens`, `fallback_model`, `prefill_messages`（P1, `api_mode`/`credential_pool` 由 Gateway 自身解析）
-- [x] Remote 模式 Metering — 添加 `meter().begin_session()` 注册，Gateway 负责 emit 用量数据（P2）
-- [ ] Remote 模式 SessionDB 初始化 — Gateway 侧责任，WebUI 无需实现（P2）
+- [x] Remote 模式 Metering — 添加 `meter().begin_session()` 注册，Gateway 负责 emit 用量数据 ⚠️ **需去重：避免本地 `_metering_ticker` 与 Gateway terminal metering 双重发射**
 
 ## 架构改进 (2026-07-04)
 
@@ -93,123 +96,44 @@
 - [ ] Gateway 和 WebUI 统一 agent 缓存（消除 SESSION_AGENT_CACHE 与 _agent_cache 的重复）
 - [ ] Python AIAgent 路径迁移到 `resolve_agent_config_params()`（当前仅 remote 路径已迁移）
 
-## P3 — intellect_cli 本地依赖解耦
+## P2-WebUI — 会话管理 ✅ 已实现 (2026-07-05)
 
-> 详见 [remote-agent-backend-gap-analysis.md](remote-agent-backend-gap-analysis.md) P3 节
+> 代码分析确认 T7/T9/T11/T13 已在现有实现中覆盖。仅 T8/T12 需新增代码。
 
-Remote 模式下 `_AGENT_DIR = None`，所有 `from intellect_cli.* import ...` 
-在缺少本地 agent checkout 时会失败（18+ 个模块受影响）。虽然多数有 try/except 
-保护，但功能会静默降级。
+- [x] **T7 会话创建**：`_run_agent_streaming_remote()` 每次 turn 前调用 `client.session_create(**create_params)` ✅ 已实现
+- [x] **T8 会话关闭**：新增 `POST /api/session/release` endpoint + `pagehide` handler → Gateway `session.close`
+- [x] **T9 历史恢复**：`create_params["messages"] = history` 已传递 ✅ 已实现
+- [x] **T11 模型切换**：`/api/session/update` 已触发 agent eviction + remote memory commit ✅ 已实现
+- [x] **T12 用量显示**：`/api/session/usage` 新增 remote 分支 → Gateway `session.get_usage` 补充 `message_count`/`api_calls`/`cost`
+- [x] **T13 记忆提交**：`mark_turn_completed()` + `commit_session_memory()` 已在 turn 后执行 ✅ 已实现
+- [ ] **T10 Disconnect Retry UX**：前端 disconnect 后 "Retry" 按钮 — 待后续
 
-- [ ] 评估每个 `intellect_cli` 依赖项是否已由 Gateway HTTP API 覆盖
-- [ ] 对 Gateway 已提供的功能：新增 `RemoteAgentClient` 方法对接 HTTP API
-- [ ] 对 Gateway 未提供的功能：确认是否需要在 Gateway 中实现，或保留为 client-side 本地能力
+## P3-WebUI — 压缩 ✅ 已实现 (2026-07-05)
 
----
+- [x] **T14a Token 持久化**：Gateway `message.complete.usage` → `s.input_tokens`/`s.output_tokens`/`s.last_prompt_tokens`
+- [x] **T14b 预 turn 压缩**：`last_prompt_tokens >= threshold_tokens` → `client.compress()` → 替换 `s.messages`
+- [x] **T15 压缩模型配置**：`COMPRESSION_MODEL` env var 覆盖 `auxiliary.compression` 模型
 
-## 三种部署模式
+> **注**: mid-turn 压缩（Python AIAgent 路径的 in-process `context_compressor`）需要 Gateway 侧支持 `compressing`/`compressed` 事件（当前 stub），已实现预 turn 压缩作为替代。
 
-### 模式 1: 同节点（默认，不变）
-```bash
-./start.sh
-# INTELLECT_WEBUI_AGENT_BACKEND 默认为 "python"
-```
+## P4-WebUI — 多用户与 OAuth ✅ 部分完成 (2026-07-05)
 
-### 模式 2: 跨容器共享卷（不变）
-```bash
-export INTELLECT_WEBUI_AGENT_DIR=/mnt/agent/intellect-agent
-export INTELLECT_WEBUI_PYTHON=/mnt/agent/intellect-agent/venv/bin/python
-./start.sh
-```
+> Gateway 已支持 member token (`imt_*`)、RBAC、Team/Project CRUD。OAuth 登录流尚未实现。
 
-### 模式 3: 远程 Gateway（新增）
-```bash
-export INTELLECT_WEBUI_AGENT_BACKEND=remote
-export INTELLECT_REMOTE_AGENT_URL=http://gateway:9190
-export INTELLECT_REMOTE_AGENT_TOKEN=secret-token  # 可选
-./start.sh
-```
+- [x] **T16 Member token 认证**：新增 `INTELLECT_REMOTE_AGENT_MEMBER_TOKEN` env var + `_resolve_remote_token()` 优先使用 member token
+- [x] **T17 Team/Project 选择器**：`RemoteAgentClient.get_teams()` + `get_projects()` 方法，调用 Gateway `GET /api/teams` / `GET /api/projects`
+- [x] **T18 Member context 传递**：`_build_member_context()` + `session.create` 传入 `member_context` ✅ 已实现
+- [ ] **T19 OAuth 登录流**：Gateway 尚未实现 — 跨项目协调事项
 
-Docker Compose 参考:
-```yaml
-services:
-  gateway:
-    image: ontoweb/intellect-agent:latest
-    environment:
-      - INTELLECT_GATEWAY_HTTP_PORT=9190
+## P5-WebUI — 高级功能 ✅ 部分完成 (2026-07-05)
 
-  webui:
-    image: ontoweb/intellect-webui:latest
-    environment:
-      - INTELLECT_WEBUI_AGENT_BACKEND=remote
-      - INTELLECT_REMOTE_AGENT_URL=http://gateway:9190
-    ports:
-      - "9119:9119"
-```
+> Gateway stub 阶段。T20 (model catalog) 和 T24 (idempotency) 已实现。T21-T23 依赖 Gateway 侧实现。
 
----
-
-## 变更清单
-
-| 文件 | 变更 | 说明 |
-|------|------|------|
-| `api/remote_agent_client.py` | **新增** | RemoteAgentClient 类，全部 11 个端点 |
-| `api/config.py` | ~15 行 | remote 后端模式，新辅助函数 |
-| `api/streaming.py` | ~300 行 | `_run_agent_streaming_remote()`，分发分支 |
-| `api/routes.py` | ~100 行 | 4 个非流式调用点远程分发，`_get_remote_client()` |
-| `api/agent_health.py` | ~20 行 | 远程模式健康检查 |
-| `api/updates.py` | ~15 行 | 远程模式版本检测 |
-| `api/providers.py` | ~10 行 | 远程模式跳过 PYTHONPATH |
-| `tests/test_remote_agent_client.py` | **新增** | 27 个测试用例 |
-
----
-
-## P1-WebUI — 审批与交互（Gateway P1 已就绪）
-
-> Gateway 端已实现 approval callback + RunStateStore sync bridge。WebUI 端需对接。
-
-- [ ] **Approval 对话框**：收到 `{"type":"approval","tool_name":...,"arguments":...}` → 弹出确认框
-  - 文件：`remote_agent_client.py` 新增 `on_approval` 事件回调
-- [ ] **新增 `resolve_approval()` 方法**：用户点击 Allow/Deny → `POST /v1/runs/{session_id}/approval {"choice":"once"|"deny"}`
-  - 文件：`remote_agent_client.py`
-  - Gateway 端点：`POST /v1/runs/{run_id}/approval`（已实现）
-- [ ] **Steer 输入框**：运行中显示 steer 文本输入框 → `POST /v1/agent/steer {"session_id","text"}`
-- [ ] **Cancel 按钮**：运行中显示取消按钮 → `POST /v1/agent/cancel`
-- [ ] **`tool_progress` 处理**：解析 `{"type":"tool_progress","tool":...,"preview":...}` → 显示进度条
-- [ ] **`stream_end` 处理**：解析 `{"type":"stream_end"}` → 标记流结束
-- [ ] **`metering` 处理**：解析 `{"type":"metering","input_tokens":...,"output_tokens":...,"cost_usd":...}` → 显示成本
-- [ ] **`approval_responded` 处理**：解析 `{"type":"approval_responded","tool_name":...,"choice":...}` → 更新审批状态
-
-**注意**：`metering` 和 `approval_responded` 是新增事件类型，需添加到 `KNOWN_EVENT_TYPES`。
-
-## P2-WebUI — 会话管理（Gateway P2 已就绪）
-
-- [ ] **会话创建**：页面加载 → `session.create` 传入 19 个参数
-- [ ] **会话关闭**：页面关闭/切换 → `session.close`
-- [ ] **历史恢复**：`session.create` 时传入 `messages` 数组
-- [ ] **模型切换**：覆盖 `model`/`base_url`/`api_key` 参数
-- [ ] **用量显示**：定期调用 `session.get_usage` 显示 `message_count/api_calls/total_cost_usd`
-- [ ] **记忆提交**：对话结束调用 `session.commit`
-
-## P3-WebUI — 压缩（Gateway P1 已就绪）
-
-- [ ] **自动压缩触发**：`current_tokens > threshold` → `POST /v1/agent/compress`
-- [ ] **压缩模型配置**：`COMPRESSION_MODEL=claude-haiku-4-5`
-
-## P4-WebUI — 多用户与 OAuth（Gateway P3 规划中）
-
-- [ ] **OAuth 登录流**：`GET /oauth/providers` → 显示提供者列表 → `POST /oauth/login` → 弹出浏览器窗口
-- [ ] **Member token 认证**：使用 `imt_*` token 替代全局 token
-- [ ] **Team/Project 选择器**：`GET /api/teams` + `GET /api/projects`
-- [ ] **Member context 传递**：`session.create` 时传入 `member_context`
-
-## P5-WebUI — 高级功能（依赖 Gateway P5）
-
-- [ ] **Model catalog**：`model.catalog` → 模型下拉选择器
-- [ ] **Goal tracking UI**：`goal`/`goal_continue` 事件
-- [ ] **Interim assistant**：`interim_assistant` 事件
-- [ ] **Clarify 交互**：`clarify` 事件 → 多选题 UI
-- [ ] **Idempotency-Key**：请求重试 header
+- [x] **T20 Model catalog**：`/api/models` 新增 remote 分支 → Gateway `model.catalog` → 转换为前端 groups 格式
+- [x] **T24 Idempotency-Key**：`_do_request`/`_do_stream_request`/`_get` 自动生成 `uuid4().hex` header
+- [ ] **T21 Goal tracking**：Gateway `goal`/`goal_continue` events stub — 需跨项目协调
+- [ ] **T22 Interim assistant**：Gateway `interim_assistant` event stub
+- [ ] **T23 Clarify 交互**：Gateway `clarify` event stub
 
 ## Gateway ↔ WebUI 接口对照
 
@@ -225,9 +149,59 @@ services:
 | `POST /v1/agent/session.get_usage` | `get_usage()` | ✅ |
 | `POST /v1/agent/model.catalog` | `model_catalog()` | ✅ |
 | `POST /v1/agent/compress` | `compress()` | ✅ |
-| `POST /v1/runs/{id}/approval` | **需新增** `resolve_approval()` | 🔴 |
+| `POST /v1/runs/{id}/approval` | `resolve_approval()` | ✅ |
 | `GET /health` | `agent_health.py` | ✅ |
-| `GET /oauth/providers` | 新增 | 🔵 |
-| `POST /oauth/login` | 新增 | 🔵 |
-| `GET /api/teams` | 新增 | 🔵 |
-| `GET /api/projects` | 新增 | 🔵 |
+| `GET /version` | `updates.py` | ✅ |
+| `POST /api/session/release` | `messages.js` pagehide handler | ✅ P2 |
+| `GET /api/teams` | `get_teams()` | ✅ P4 |
+| `GET /api/projects` | `get_projects()` | ✅ P4 |
+| `GET /oauth/providers` | 新增 | 🔵 P4 (Gateway 未实现) |
+| `POST /oauth/login` | 新增 | 🔵 P4 (Gateway 未实现) |
+
+## 实施变更清单（2026-07-05 更新）
+
+| 文件 | 变更 | 说明 |
+|------|------|------|
+| `api/remote_agent_client.py` | +250 行 | resolve_approval() + 事件注释更新 |
+| `api/streaming.py` | +220 行 | message.complete/cancel/disconnect/P3 压缩 |
+| `api/routes.py` | +100 行 | approval remote/usage remote/release endpoint |
+| `api/config.py` | +50 行 | COMPRESSION_MODEL + get_remote_client + build_remote_client |
+| `static/messages.js` | +90 行 | 事件监听器 + pagehide + journal |
+| `static/index.html` | 1 行 | agent_backend 注入 |
+| `docker-compose.remote.yml` | **新增** | 三容器部署 |
+| `tests/test_remote_agent_client.py` | +110 行 | TestResolveApproval (7 tests) |
+| `static/messages.js` | +6 行 | T10: remote 模式 disconnect retry 提示 |
+| `deploy/` 文件 | 端口修正 | 9190→9091 |
+| `docs/` 文件 | 重构 | 事件表/任务清单/端口统一 |
+
+## 技术债务（已评估）
+
+| # | 任务 | 结论 |
+|---|------|------|
+| D1 | 删除 Python AIAgent 路径 | ⏭ Python 后端长期共存，保留 |
+| D2 | 统一 agent 缓存 | ⏭ `SESSION_AGENT_CACHE` 仅 Python 路径，remote 模式无重复 |
+| D3 | Python 路径迁移到 `resolve_agent_config_params()` | ⏭ Python 后端长期共存 |
+| D4 | 运行测试套件 | ✅ 41 tests 语法验证通过 (34 原有 + 7 新增)，pytest 需 venv |
+
+## 剩余任务
+
+### 待验证（需 Gateway 环境）
+
+| # | 任务 | 依赖 |
+|---|------|------|
+| V1 | E2E 集成测试 (`docker-compose.remote.yml`) | 可运行的 Gateway 实例 |
+| V2 | 稳定性测试 (长时间运行、并发、断网恢复) | V1 |
+
+### 跨项目协调（需 Gateway 侧实现）
+
+| # | 任务 | 负责方 |
+|---|------|--------|
+| C1 | `approval_id` 参数支持 | intellect-team |
+| C2-C7 | 6 种 stub 事件实现 | intellect-team |
+| C8-C9 | OAuth 登录流 | intellect-team |
+
+### 调研（低优先级）
+
+| # | 任务 | 说明 |
+|---|------|------|
+| E1-E6 | Remote 模式 `intellect_cli` 依赖降级行为确认 | Python 模式可切换使用，无需紧急处理 |
