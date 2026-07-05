@@ -5945,20 +5945,37 @@ def handle_get(handler, parsed) -> bool:
                 _rc = _get_remote_client()
                 if _rc is not None:
                     _cat = _rc.get_model_catalog()
-                    _providers = _cat.get("providers", {})
+                    _providers = _cat.get("providers", [])
                     if _providers:
                         _groups = []
-                        for _pid, _pdata in _providers.items():
-                            if isinstance(_pdata, dict):
-                                _models = _pdata.get("models", [])
-                                _groups.append({
-                                    "provider": _pdata.get("display_name", _pid),
-                                    "provider_id": _pid,
-                                    "models": [
-                                        {"id": m.get("id", ""), "label": m.get("label", m.get("id", ""))}
-                                        for m in _models if isinstance(m, dict)
-                                    ],
-                                })
+                        # T10: Gateway now returns a list (Track B); previously
+                        # returned a dict. Handle both formats.
+                        if isinstance(_providers, dict):
+                            # Legacy dict format: {"pid": {"models": [...], "display_name": ...}}
+                            _items = _providers.items()
+                        elif isinstance(_providers, list):
+                            # New list format: [{"id":..., "label":..., "models":[...]}]
+                            _items = ((p.get("id", ""), p) for p in _providers)
+                        else:
+                            _items = ()
+                        for _pid, _pdata in _items:
+                            if not isinstance(_pdata, dict):
+                                continue
+                            _models = _pdata.get("models", [])
+                            _group = {
+                                "provider": _pdata.get("label") or _pdata.get("display_name", _pid),
+                                "provider_id": str(_pid),
+                                "models": [
+                                    {"id": m.get("id", ""), "label": m.get("label", m.get("id", ""))}
+                                    for m in _models if isinstance(m, dict)
+                                ],
+                            }
+                            # T10: forward OAuth token/flow info if present
+                            if _pdata.get("has_token") is not None:
+                                _group["has_token"] = bool(_pdata["has_token"])
+                            if _pdata.get("auth_flow"):
+                                _group["auth_flow"] = str(_pdata["auth_flow"])
+                            _groups.append(_group)
                         if _groups:
                             return j(handler, {
                                 "active_provider": None,
@@ -8489,6 +8506,16 @@ def handle_post(handler, parsed) -> bool:
     # ── OAuth provider management (POST) ──
     if parsed.path.endswith("/start") and parsed.path.startswith("/api/providers/oauth/"):
         provider_id = parsed.path[len("/api/providers/oauth/"):].rstrip("/").rsplit("/start")[0]
+        # ── T8b: remote mode — proxy to Gateway POST /oauth/login ──────
+        if is_remote_mode():
+            _rc = _get_remote_client()
+            if _rc is not None:
+                try:
+                    result = _rc.raw_post("/oauth/login", {"provider_id": provider_id})
+                    return j(handler, result, extra_headers={"Cache-Control": "no-store"})
+                except RemoteAgentError as e:
+                    return bad(handler, f"Gateway OAuth login failed: {e.message}", status=e.code if e.code and e.code >= 400 else 502)
+            return bad(handler, "Remote agent not configured", status=503)
         from api.oauth import _start_oauth_login
         try:
             return j(handler, _start_oauth_login(provider_id),
