@@ -111,6 +111,7 @@
           '<span class="onto-go-sep">|</span>' +
           '<button class="btn-sm btn-success" onclick="OntologyGraphOverview.showCreateForm()">+ 创建</button>' +
           '<button class="btn-sm" onclick="OntologyGraphOverview.toggleHierarchyView()">层次视图</button>' +
+          '<button class="btn-sm btn-warning" onclick="OntologyGraphOverview.runReasoning()">▶ 推理</button>' +
           '<button class="btn-sm" onclick="OntologyGraphOverview.showExportForm()">导出</button>' +
           '<button class="btn-sm" onclick="OntologyGraphOverview.showImportForm()">导入</button>' +
           '<input id="ontoGoQuickSearch" placeholder="快速查询（关键字匹配节点）" style="flex:1;min-width:180px" onkeyup="OntologyGraphOverview.onQuickSearch(event)">' +
@@ -196,23 +197,8 @@
       return;
     }
 
-    // 环形布局（中心 + 同心圆）
-    var cx = _width / 2, cy = _height / 2;
-    var maxRadius = Math.min(_width, _height) * 0.42;
-    nodes.forEach(function (n, i) {
-      if (n.fx !== null || n.fy !== null) {
-        n.x = n.fx;
-        n.y = n.fy;
-        return;
-      }
-      if (i === 0) { n.x = cx; n.y = cy; return; }
-      // 按度数分层：高度数靠中心
-      var ring = Math.floor(i / 20) + 1;
-      var angle = ((i % 20) / 20) * 2 * Math.PI;
-      var radius = (ring / Math.ceil(nodes.length / 20)) * maxRadius;
-      n.x = cx + Math.cos(angle) * radius;
-      n.y = cy + Math.sin(angle) * radius;
-    });
+    // 层次化布局（类按subClassOf层次排列，类似Protege OntoGraf）
+    _layoutHierarchical(nodes, links);
 
     // 边
     links.forEach(function (l) {
@@ -1149,15 +1135,112 @@
       if (file) {
         var formData = new FormData();
         formData.append('file', file);
+        formData.append('scope', _state.scope || 'personal/test');
+        formData.append('namespace', _state.namespace || 'schema-kg');
+        formData.append('mode', mode);
         options.body = formData;
       } else {
         options.headers = { 'Content-Type': 'application/json' };
-        options.body = JSON.stringify({ content: content });
+        options.body = JSON.stringify({ 
+          content: content, 
+          format: 'turtle',
+          scope: _state.scope || 'personal/test',
+          namespace: _state.namespace || 'schema-kg',
+          mode: mode
+        });
       }
       await _api(url, options);
       alert('导入成功');
       refresh();
     } catch (e) { alert(e.message); }
+  }
+
+  async function runReasoning() {
+    var url = '/api/ontology/reason';
+    try {
+      var r = await fetch(url, { 
+        method: 'POST', 
+        headers: { 'Content-Type': 'application/json' }, 
+        body: JSON.stringify({
+          scope: _state.scope || 'personal/test',
+          namespace: _state.namespace || 'schema-kg'
+        })
+      });
+      if (!r.ok) {
+        var data = await r.json();
+        throw new Error(data.error || '推理失败');
+      }
+      var data = await r.json();
+      showReasoningResult(data);
+    } catch (e) { alert(e.message); }
+  }
+
+  function showReasoningResult(result) {
+    var el = document.getElementById('ontoGoSide');
+    if (!el) return;
+
+    var html = '<div class="onto-go-props">';
+    html += '<div class="onto-section-title">推理结果</div>';
+    
+    if (!result.ok) {
+      html += '<div style="color:#ff6b6b">推理失败: ' + (result.error || '未知错误') + '</div>';
+      html += '</div>';
+      el.innerHTML = html;
+      return;
+    }
+
+    html += '<div class="onto-go-prop"><span class="k">一致性</span>';
+    html += result.consistent 
+      ? '<span style="color:#52c41a;font-weight:bold">✓ 一致</span>' 
+      : '<span style="color:#ff6b6b;font-weight:bold">✗ 不一致</span>';
+    html += '</div>';
+
+    html += '<div class="onto-go-prop"><span class="k">统计信息</span></div>';
+    html += '<div style="padding-left:20px">';
+    html += '<div>原始三元组: ' + result.statistics.original_triples + '</div>';
+    html += '<div>推理后三元组: ' + result.statistics.inferred_triples + '</div>';
+    html += '<div>新增推理结论: ' + result.statistics.new_triples + '</div>';
+    html += '</div>';
+
+    if (result.classification && result.classification.class_hierarchy) {
+      html += '<div class="onto-go-prop"><span class="k">类层次结构</span></div>';
+      html += '<div style="padding-left:20px;max-height:200px;overflow:auto">';
+      var hierarchy = result.classification.class_hierarchy;
+      for (var cls in hierarchy) {
+        if (hierarchy[cls].length > 0) {
+          html += '<div>' + cls + ' ⊂ ' + hierarchy[cls].join(', ') + '</div>';
+        }
+      }
+      html += '</div>';
+    }
+
+    if (result.inferences && result.inferences.type_inferences) {
+      html += '<div class="onto-go-prop"><span class="k">类型推断</span></div>';
+      html += '<div style="padding-left:20px;max-height:200px;overflow:auto">';
+      var types = result.inferences.type_inferences;
+      for (var ind in types) {
+        html += '<div>' + ind + ' : ' + types[ind].join(', ') + '</div>';
+      }
+      html += '</div>';
+    }
+
+    if (result.inconsistencies && result.inconsistencies.length > 0) {
+      html += '<div class="onto-go-prop"><span class="k">不一致性</span></div>';
+      html += '<div style="padding-left:20px">';
+      result.inconsistencies.forEach(function(inc) {
+        html += '<div style="color:#ff6b6b;margin-top:4px">[' + inc.severity + '] ' + inc.message + '</div>';
+        if (inc.individuals) {
+          html += '<div style="margin-left:10px">个体: ' + inc.individuals.join(', ') + '</div>';
+        }
+      });
+      html += '</div>';
+    }
+
+    html += '<div class="onto-go-actions" style="margin-top:10px;display:flex;gap:6px">';
+    html += '<button class="btn-sm" onclick="OntologyGraphOverview.cancelEdit()">关闭</button>';
+    html += '</div>';
+    html += '</div>';
+    el.innerHTML = html;
   }
 
   function cancelEdit() {
@@ -1181,6 +1264,147 @@
     _highlightUris = {};
     (_graphData.nodes || []).forEach(function (n) { n.fx = null; n.fy = null; });
     _renderVisualization();
+  }
+
+  // ── 层次化布局算法（类似Protege OntoGraf） ─────────────────────────────────
+  function _layoutHierarchical(nodes, links) {
+    var cx = _width / 2, cy = _height / 2;
+    
+    var classNodes = nodes.filter(function(n) { return n.type === 'class'; });
+    var otherNodes = nodes.filter(function(n) { return n.type !== 'class'; });
+    
+    if (!classNodes.length) {
+      _layoutSimple(nodes, cx, cy);
+      return;
+    }
+    
+    var tree = _buildClassTree(classNodes);
+    
+    var nodeWidth = 120;
+    var nodeHeight = 40;
+    var verticalGap = 50;
+    
+    _computeTreePositions(tree, cx, 50, nodeWidth, nodeHeight, verticalGap);
+    
+    var placedUris = {};
+    _applyTreePositions(tree, placedUris);
+    
+    if (otherNodes.length) {
+      var outerRadius = Math.min(_width, _height) * 0.45;
+      otherNodes.forEach(function(n, i) {
+        if (n.fx !== null || n.fy !== null || placedUris[n.uri]) return;
+        var angle = (i / otherNodes.length) * 2 * Math.PI;
+        n.x = cx + Math.cos(angle) * outerRadius;
+        n.y = cy + Math.sin(angle) * outerRadius;
+      });
+    }
+  }
+
+  function _buildClassTree(nodes) {
+    var root = { uri: 'owl:Thing', label: 'owl:Thing', children: [], node: null };
+    var nodeMap = {};
+    
+    nodes.forEach(function(n) {
+      if (n.type !== 'class') return;
+      nodeMap[n.uri] = { uri: n.uri, label: n.label, children: [], node: n };
+    });
+    
+    var visited = {};
+    nodes.forEach(function(n) {
+      if (n.type !== 'class') return;
+      var parentUri = n.parent || '';
+      if (parentUri && nodeMap[parentUri]) {
+        if (visited[n.uri]) return;
+        visited[n.uri] = true;
+        nodeMap[parentUri].children.push(nodeMap[n.uri]);
+      } else if (!parentUri || parentUri.indexOf('owl#Thing') >= 0 || parentUri.indexOf('rdfs:Resource') >= 0) {
+        if (!visited[n.uri]) {
+          visited[n.uri] = true;
+          root.children.push(nodeMap[n.uri]);
+        }
+      } else {
+        if (!visited[n.uri]) {
+          visited[n.uri] = true;
+          root.children.push(nodeMap[n.uri]);
+        }
+      }
+    });
+    
+    root.children.sort(function(a, b) {
+      return (a.label || a.uri).localeCompare(b.label || b.uri);
+    });
+    
+    return root;
+  }
+
+  function _computeTreePositions(node, parentX, y, nodeWidth, nodeHeight, verticalGap, level) {
+    level = level || 0;
+    if (level > 20) {
+      node.x = parentX;
+      node.y = y;
+      return { width: nodeWidth, height: nodeHeight };
+    }
+    
+    var children = node.children || [];
+    var totalWidth = children.length * nodeWidth;
+    
+    if (children.length === 0) {
+      node.x = parentX;
+      node.y = y;
+      return { width: nodeWidth, height: nodeHeight };
+    }
+    
+    var startX = parentX - totalWidth / 2 + nodeWidth / 2;
+    
+    var maxChildHeight = 0;
+    var childY = y + nodeHeight + verticalGap;
+    
+    children.forEach(function(child, i) {
+      var childX = startX + i * nodeWidth;
+      var result = _computeTreePositions(child, childX, childY, nodeWidth, nodeHeight, verticalGap, level + 1);
+      maxChildHeight = Math.max(maxChildHeight, result.height);
+    });
+    
+    node.x = parentX;
+    node.y = y;
+    
+    return {
+      width: totalWidth,
+      height: nodeHeight + verticalGap + maxChildHeight
+    };
+  }
+
+  function _applyTreePositions(node, placedUris, level) {
+    level = level || 0;
+    if (level > 20) return;
+    
+    if (node.node) {
+      if (node.node.fx === null && node.node.fy === null) {
+        node.node.x = node.x;
+        node.node.y = node.y;
+      }
+      placedUris[node.uri] = true;
+    }
+    (node.children || []).forEach(function(child) {
+      _applyTreePositions(child, placedUris, level + 1);
+    });
+  }
+
+  function _layoutSimple(nodes, cx, cy) {
+    var maxRadius = Math.min(_width, _height) * 0.42;
+    nodes.forEach(function(n, i) {
+      if (n.fx !== null || n.fy !== null) {
+        n.x = n.fx;
+        n.y = n.fy;
+        return;
+      }
+      if (i === 0) { n.x = cx; n.y = cy; return; }
+      var ring = Math.floor(i / 20) + 1;
+      var angle = ((i % 20) / 20) * 2 * Math.PI;
+      var radius = (ring / Math.ceil(nodes.length / 20)) * maxRadius;
+      n.x = cx + Math.cos(angle) * radius;
+      n.y = cy + Math.sin(angle) * radius;
+    });
   }
 
   // ── 样式注入（一次性） ───────────────────────────────────────────────────
@@ -1257,6 +1481,7 @@
     exportOntology: exportOntology,
     showImportForm: showImportForm,
     importOntology: importOntology,
+    runReasoning: runReasoning,
     // Test/debug exposure
     getState: function () {
       return {

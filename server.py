@@ -175,7 +175,8 @@ class QuietHTTPServer(ThreadingHTTPServer):
     """Custom HTTP server that silently handles common network errors."""
     allow_reuse_address = True
     daemon_threads = True
-    request_queue_size = 64
+    request_queue_size = 128
+    timeout = 10
 
     def __init__(self, *args, **kwargs):
         server_address = args[0] if args else kwargs.get('server_address', None)
@@ -316,6 +317,12 @@ class Handler(BaseHTTPRequestHandler):
             )
             if maybe_redirect_oauth_canonical_host(self, parsed):
                 return
+            if parsed.path.startswith('/static/') or parsed.path.startswith('/api/health/'):
+                result = handle_get(self, parsed)
+                if result is False:
+                    return j(self, {'error': 'not found'}, status=404)
+                return
+            
             bind_request_member_context(self, parsed)
             if not check_auth(self, parsed): return
             if not check_member_access(self, parsed): return
