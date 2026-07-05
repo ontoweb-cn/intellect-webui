@@ -4216,7 +4216,7 @@ def _run_agent_streaming_remote(
                 if _goal_snap is not None:
                     _goal_state = {
                         "goal": getattr(_goal_snap, "goal", ""),
-                        "status": getattr(_goal_snap, "status", "active"),
+                        "status": str(getattr(_goal_snap, "status", "") or ""),
                         "turns_used": getattr(_goal_snap, "turns_used", 0),
                         "max_turns": getattr(_goal_snap, "max_turns", 20),
                     }
