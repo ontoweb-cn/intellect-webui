@@ -4201,6 +4201,31 @@ def _run_agent_streaming_remote(
                         session_id,
                     )
 
+        # ── T6: pass active goal state to Gateway GoalTracker ──────────
+        _goal_state = None
+        if not ephemeral and s is not None:
+            try:
+                from api.goals import goal_state_snapshot
+                from api.profiles import get_intellect_home_for_profile
+                _profile_home = get_intellect_home_for_profile(
+                    getattr(s, "profile", None)
+                )
+                _goal_snap = goal_state_snapshot(
+                    session_id, profile_home=_profile_home
+                )
+                if _goal_snap is not None:
+                    _goal_state = {
+                        "goal": getattr(_goal_snap, "goal", ""),
+                        "status": getattr(_goal_snap, "status", "active"),
+                        "turns_used": getattr(_goal_snap, "turns_used", 0),
+                        "max_turns": getattr(_goal_snap, "max_turns", 20),
+                    }
+            except Exception:
+                logger.debug(
+                    "Failed to fetch goal state for %s", session_id,
+                    exc_info=True,
+                )
+
         _sys.stderr.write(
             f"[remote-stream] calling run_turn_streaming session={session_id[:12]}\n"
         )
@@ -4211,6 +4236,7 @@ def _run_agent_streaming_remote(
             content=_content_for_gateway,
             member_context=mc,
             ephemeral=ephemeral,
+            goal_state=_goal_state,
             on_event=on_event,
             on_done=on_done,
         )

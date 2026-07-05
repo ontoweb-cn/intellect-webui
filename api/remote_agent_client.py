@@ -320,6 +320,7 @@ class RemoteAgentClient:
         ephemeral: bool = False,
         member_context: dict | None = None,
         content: list[dict] | None = None,
+        goal_state: dict | None = None,
         on_event: Callable[[dict], None],
         on_done: Callable[[], None],
     ) -> None:
@@ -356,6 +357,8 @@ class RemoteAgentClient:
             params["task_id"] = task_id
         if member_context is not None:
             params["member_context"] = member_context
+        if goal_state is not None:
+            params["goal_state"] = goal_state
 
         self._stream_request("run_turn", params, on_event, on_done)
 
