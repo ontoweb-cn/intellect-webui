@@ -153,10 +153,15 @@ def _provider_to_public_dict(p, *, has_token: bool = False) -> dict:
 
 
 def _oauth_providers_payload(providers: list[dict[str, Any]]) -> dict[str, Any]:
-    config = _load_config()
+    try:
+        config = _load_config()
+        yaml_migration = yaml_oauth_migration_notice(config)
+    except Exception:
+        config = {}
+        yaml_migration = {"deprecated": False, "yaml_provider_count": 0, "migration_marker": False, "cli_command": ""}
     return {
         "providers": providers,
-        "yaml_migration": yaml_oauth_migration_notice(config),
+        "yaml_migration": yaml_migration,
     }
 
 
