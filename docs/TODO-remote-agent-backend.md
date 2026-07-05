@@ -123,17 +123,17 @@
 - [x] **T16 Member token 认证**：新增 `INTELLECT_REMOTE_AGENT_MEMBER_TOKEN` env var + `_resolve_remote_token()` 优先使用 member token
 - [x] **T17 Team/Project 选择器**：`RemoteAgentClient.get_teams()` + `get_projects()` 方法，调用 Gateway `GET /api/teams` / `GET /api/projects`
 - [x] **T18 Member context 传递**：`_build_member_context()` + `session.create` 传入 `member_context` ✅ 已实现
-- [ ] **T19 OAuth 登录流**：Gateway 尚未实现 — 跨项目协调事项
+- [ ] **T19 OAuth 登录流**：Gateway 尚未实现 — 跨项目协调事项（Docker 中本地 `intellect_cli.auth` 可用，不阻塞）
 
 ## P5-WebUI — 高级功能 ✅ 部分完成 (2026-07-05)
 
-> Gateway stub 阶段。T20 (model catalog) 和 T24 (idempotency) 已实现。T21-T23 依赖 Gateway 侧实现。
+> **2026-07-05 更正**: T21-T23 的代码链路已贯通。Gateway 的 `StreamEvent` 枚举（`provider.rs:182-249`）已包含全部变体，`agent_api.rs:220-235` 已映射所有事件为 NDJSON，`loop.rs:1759-1785` 已转发。实际缺口是 Gateway 未激活 `ContextCompressor` 和 `GoalTracker`（传 `None`），不是"stub 未实现"。
 
 - [x] **T20 Model catalog**：`/api/models` 新增 remote 分支 → Gateway `model.catalog` → 转换为前端 groups 格式
 - [x] **T24 Idempotency-Key**：`_do_request`/`_do_stream_request`/`_get` 自动生成 `uuid4().hex` header
-- [ ] **T21 Goal tracking**：Gateway `goal`/`goal_continue` events stub — 需跨项目协调
-- [ ] **T22 Interim assistant**：Gateway `interim_assistant` event stub
-- [ ] **T23 Clarify 交互**：Gateway `clarify` event stub
+- [ ] **T21 Goal tracking**：Gateway `goal`/`goal_continue` 事件 → NDJSON 映射已完成，需激活 `GoalTracker`（~3 行）
+- [ ] **T22 Interim assistant**：Gateway `interim_assistant` 事件 → NDJSON 映射已完成（由 provider 自动产出）
+- [ ] **T23 Clarify + Compression 事件**：Gateway `interim_assistant`/`clarify`/`compressing`/`compressed` 事件 → NDJSON 映射已完成，Compression 需激活 `ContextCompressor`（~2 行）
 
 ## Gateway ↔ WebUI 接口对照
 
@@ -197,11 +197,24 @@
 | # | 任务 | 负责方 |
 |---|------|--------|
 | C1 | `approval_id` 参数支持 | intellect-team |
-| C2-C7 | 6 种 stub 事件实现 | intellect-team |
+| C2-C7 | Gateway 激活 `ContextCompressor` + `GoalTracker`（~5 行改动），使 Goal/Clarify/Compression 事件生效 | intellect-team |
 | C8-C9 | OAuth 登录流 | intellect-team |
 
-### 调研（低优先级）
+### 下一阶段 WebUI 侧可推动任务（2026-07-05 分析，已评审修正）
 
-| # | 任务 | 说明 |
-|---|------|------|
-| E1-E6 | Remote 模式 `intellect_cli` 依赖降级行为确认 | Python 模式可切换使用，无需紧急处理 |
+| # | 任务 | 优先级 | 依赖 | 预估工作量 |
+|---|------|--------|------|-----------|
+| N1 | `tool_progress` 前端 UI 升级（pending-progress Map + composer status 双通道） | P2 | 无 | ~40 行 `messages.js` |
+| N2 | Disconnect 自动重连（指数退避 + stream status 查询 + replay 回放） | P2 | 无 | ~80 行 `messages.js` |
+| N3 | Members 路由接入 Gateway Proxy（`get_teams()`/`get_projects()`→路由） | P3 | 无 | ~35 行 `api/members.py` |
+| N4 | 推动 Gateway 激活 ContextCompressor（`ContextCompressor::new(&config)`） | P1 | intellect-team | ~4 行 Gateway |
+| N5 | 推动 Gateway 激活 GoalTracker（`GoalTracker::new(None)` + `goal_tracking_enabled=true`） | P1 | intellect-team | ~6 行 Gateway |
+| N6 | Goal E2E 闭环验证（6 个场景：set/continue/pause/resume/expire/reopen） | P3 | N5 | 测试+调试 |
+| N7 | Gateway Compress 端点完善（接入真实 `ContextCompressor.compress()`） | P4 | intellect-team | ~30 行 Gateway |
+
+> **评审修正 (2026-07-05)**:
+> - R1: T1 方案修正 — Gateway 先发 `tool_progress` 后发 `tool`，改用 pending-progress Map + composer status 双通道
+> - R2: T5 已知限制 — `GoalTracker::new(None)` 无 judge，goal 不会自动 Done（Phase 2 配 judge model）
+> - R3: T1-T3 工作量修订 — ~20→~40, ~50→~80, ~30→~35
+>
+> 详见 [remote-agent-backend-gap-analysis.md §附录 A](remote-agent-backend-gap-analysis.md)。

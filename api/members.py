@@ -3500,6 +3500,24 @@ def _post_active_team(handler, parsed, actor: str, body: dict[str, Any]) -> None
 def _get_teams_list(handler, parsed, actor: str) -> None:
     from agent.membership import Action, authorize, is_teams_enabled
 
+    # ── T3: remote mode — proxy to Gateway ──────────────────────────────
+    try:
+        from api.config import is_remote_mode as _is_remote
+    except Exception:
+        _is_remote = lambda: False  # noqa: E731
+    if _is_remote():
+        from api.config import get_remote_client
+        rc = get_remote_client()
+        if rc is not None:
+            try:
+                teams = rc.get_teams()
+                json_response(handler, {"teams": teams})
+            except Exception:
+                logger.exception("Gateway get_teams failed")
+                bad(handler, "Gateway teams unavailable", status=502)
+            return
+        # Remote client not configured — fall through to local store
+
     config = _load_config()
     if not is_teams_enabled(config):
         bad(handler, "Teams feature is disabled", status=404)
@@ -3879,6 +3897,27 @@ def _post_active_project(handler, parsed, actor: str, body: dict[str, Any]) -> N
 
 def _get_projects_list(handler, parsed, actor: str) -> None:
     from agent.membership import Action, is_projects_enabled
+
+    # ── T3: remote mode — proxy to Gateway ──────────────────────────────
+    try:
+        from api.config import is_remote_mode as _is_remote
+    except Exception:
+        _is_remote = lambda: False  # noqa: E731
+    if _is_remote():
+        from api.config import get_remote_client
+        rc = get_remote_client()
+        if rc is not None:
+            try:
+                # Extract optional team_id filter from query params
+                qs = parse_qs(parsed.query or "")
+                team_id = qs.get("team_id", [None])[0]
+                projects = rc.get_projects(team_id=team_id)
+                json_response(handler, {"projects": projects})
+            except Exception:
+                logger.exception("Gateway get_projects failed")
+                bad(handler, "Gateway projects unavailable", status=502)
+            return
+        # Remote client not configured — fall through to local store
 
     config = _load_config()
     if not is_projects_enabled(config):

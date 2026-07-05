@@ -66,6 +66,61 @@ window.addEventListener('pagehide', ()=>{
     }catch(_){}
   }
 });
+// ── T1: tool_progress pending state ────────────────────────────────────
+// Gateway emits tool_progress BEFORE the "tool" NDJSON event (agent_api.rs:430→435).
+// When tool_progress arrives first, the tool card DOM hasn't been created yet.
+// We stash the preview in this map so the tool handler can consume it after
+// appendLiveToolCard() renders the card.
+let _pendingToolProgress = new Map(); // tool_name → preview_text
+
+function _showToolProgressOnCard(card, preview) {
+  let el = card.querySelector('.tool-progress-status');
+  if (!el) {
+    el = document.createElement('span');
+    el.className = 'tool-progress-status';
+    el.style.cssText = 'display:inline-flex;align-items:center;gap:4px;font-size:0.82em;opacity:0.7;padding:2px 6px;';
+    card.appendChild(el);
+  }
+  el.innerHTML = '<span class="spinner" style="width:10px;height:10px;"></span> ' + esc(preview);
+}
+
+function _consumeToolProgress(toolName) {
+  const preview = _pendingToolProgress.get(toolName);
+  if (preview) {
+    _pendingToolProgress.delete(toolName);
+    // The tool card was just appended by appendLiveToolCard — the last
+    // .tool-card-row in the DOM is always the correct card.  No need for
+    // fuzzy textContent matching (which could match unrelated cards).
+    const turn = document.getElementById('liveAssistantTurn');
+    if (!turn) return;
+    const cards = turn.querySelectorAll('.tool-card-row');
+    const card = cards[cards.length - 1];
+    if (card) _showToolProgressOnCard(card, preview);
+  }
+}
+
+function _clearAllToolProgress() {
+  _pendingToolProgress.clear();
+  const turn = document.getElementById('liveAssistantTurn');
+  if (!turn) return;
+  turn.querySelectorAll('.tool-progress-status').forEach(el => el.remove());
+}
+
+// ── T2: disconnect auto-reconnect state ────────────────────────────────
+let _reconnectAttempt = 0;
+let _reconnectTimer = null;
+const _MAX_RECONNECT = 5;
+const _RECONNECT_BASE_MS = 1000;
+
+function _reconnectDelay() {
+  return Math.min(_RECONNECT_BASE_MS * Math.pow(2, _reconnectAttempt), 30000);
+}
+
+function _resetReconnectState() {
+  if (_reconnectTimer !== null) { clearTimeout(_reconnectTimer); _reconnectTimer = null; }
+  _reconnectAttempt = 0;
+}
+
 // TTS: pause speech synthesis when user focuses the composer (#499)
 const _msgEl=document.getElementById('msg');
 if(_msgEl) _msgEl.addEventListener('focus', ()=>{ if('speechSynthesis' in window && speechSynthesis.speaking) speechSynthesis.pause(); });
@@ -1514,6 +1569,7 @@ function attachLiveStream(activeSid, streamId, uploaded=[], options={}){
   }
 
   function _wireSSE(source){
+    _resetReconnectState();
     const existingLive=LIVE_STREAMS[activeSid];
     if(existingLive&&existingLive.source&&existingLive.source!==source){
       try{existingLive.source.close();}catch(_){ }
@@ -1645,6 +1701,7 @@ function attachLiveStream(activeSid, streamId, uploaded=[], options={}){
       const oldRow=$('toolRunningRow');if(oldRow)oldRow.remove();
       appendLiveToolCard(tc);
       snapshotLiveTurn();
+      if(tc.name) _consumeToolProgress(tc.name);
       // Reset the live assistant row reference so that any text tokens arriving
       // after this tool call create a NEW segment appended below the tool card,
       // rather than updating the old segment that sits above it in the DOM.
@@ -1684,15 +1741,38 @@ function attachLiveStream(activeSid, streamId, uploaded=[], options={}){
       if(!S.session||S.session.session_id!==activeSid) return;
       appendLiveToolCard(tc);
       snapshotLiveTurn();
+      if(tc.name) _consumeToolProgress(tc.name);
       scrollIfPinned();
     });
 
-    // Gateway emits tool_progress after ToolCallStart, before tool execution.
-    // P1 minimal: log to console.  Future: update tool card status indicator.
+    // T1: Gateway emits tool_progress after ToolCallStart, before tool execution.
+    // IMPORTANT: Gateway sends tool_progress BEFORE the "tool" NDJSON event
+    // (agent_api.rs:430→435), so the tool card DOM may not exist yet.  We use
+    // a two-channel approach: immediate feedback via composer status, and a
+    // pending-progress map that the "tool" handler consumes after card creation.
     source.addEventListener('tool_progress',e=>{
       const d=JSON.parse(e.data);
       if(!S.session||S.session.session_id!==activeSid) return;
-      console.debug('[gateway] tool_progress:',d.tool||'(unknown)',d.preview||'');
+      const tool = d.tool || '(unknown)';
+      const preview = d.preview != null && typeof d.preview === 'object'
+        ? JSON.stringify(d.preview).slice(0, 100)
+        : String(d.preview || '').slice(0, 100);
+      console.debug('[gateway] tool_progress:', tool, preview);
+      setComposerStatus('Running: ' + tool + '...');
+      // Try to find existing card; if not, stash as pending for tool handler
+      const turn = document.getElementById('liveAssistantTurn');
+      const cards = turn ? turn.querySelectorAll('.tool-card-row') : [];
+      let found = false;
+      for (const card of cards) {
+        if ((card.textContent || '').includes(tool)) {
+          _showToolProgressOnCard(card, preview);
+          found = true;
+          break;
+        }
+      }
+      if (!found) {
+        _pendingToolProgress.set(tool, preview);
+      }
     });
 
     source.addEventListener('approval',e=>{
@@ -2373,18 +2453,62 @@ function attachLiveStream(activeSid, streamId, uploaded=[], options={}){
     _closeSource();
     _clearApprovalForOwner();
     _clearClarifyForOwner('terminal');
+    _clearAllToolProgress();
     if(S.session&&S.session.session_id===activeSid){
       S.activeStreamId=null;
       clearLiveToolCards();if(!assistantText)removeThinking();
-      // ── P2: remote mode retry hint ────────────────────────────────
+      // ── T2: remote mode auto-reconnect ────────────────────────────────
       const cfg=window.__INTELLECT_CONFIG__||{};
       if(cfg.agent_backend==='remote'){
-        S.messages.push({role:'assistant',content:'**Connection interrupted.** The live connection to the Gateway was lost. Your last message was saved — press **Send** to retry.',_is_retry_prompt:true});renderMessages({preserveScroll:true});
-        setComposerStatus('Connection lost — ready to retry');
+        if(_reconnectAttempt < _MAX_RECONNECT){
+          _reconnectAttempt++;
+          const delay = _reconnectDelay();
+          const sid = activeSid;
+          const sid2 = streamId;
+          setComposerStatus(
+            'Connection lost — retrying in ' + Math.round(delay/1000) + 's (' +
+            _reconnectAttempt + '/' + _MAX_RECONNECT + ')'
+          );
+          _reconnectTimer = setTimeout(async ()=>{
+            try{
+              const st=await api(
+                '/api/chat/stream/status?stream_id=' + encodeURIComponent(sid2)
+              );
+              if(st.active){
+                // Run still active — reconnect to existing SSE stream
+                _wireSSE(new EventSource(
+                  new URL('api/chat/stream?stream_id=' + encodeURIComponent(sid2),
+                    document.baseURI || location.href).href,
+                  {withCredentials: true}
+                ));
+                return;
+              }
+              if(st.replay_available){
+                // Replay from run journal
+                var rp = _runJournalReplayParams();
+                _wireSSE(new EventSource(
+                  new URL('api/chat/stream?stream_id=' + encodeURIComponent(sid2) + rp,
+                    document.baseURI || location.href).href,
+                  {withCredentials: true}
+                ));
+                return;
+              }
+            }catch(_){}
+            // Status check failed or run is dead — show retry prompt
+            S.messages.push({role:'assistant',content:'**Connection lost.** The live connection to the Gateway was lost. Your last message was saved — press **Send** to retry.',_is_retry_prompt:true});renderMessages({preserveScroll:true});
+            setComposerStatus('Connection lost — ready to retry');
+            _markSessionViewed(sid, S.messages.length);
+          }, delay);
+        } else {
+          // Max retries exceeded
+          S.messages.push({role:'assistant',content:'**Connection lost.** The live connection to the Gateway was lost and auto-reconnect failed. Your last message was saved — press **Send** to retry.',_is_retry_prompt:true});renderMessages({preserveScroll:true});
+          setComposerStatus('Connection lost — ready to retry');
+          _markSessionViewed(activeSid, S.messages.length);
+        }
       }else{
         S.messages.push({role:'assistant',content:'**Connection interrupted:** The browser lost the live SSE connection before the response finished. If the worker completed, reopening this session should restore the settled transcript.'});renderMessages({preserveScroll:true});
+        _markSessionViewed(activeSid, S.messages.length);
       }
-      _markSessionViewed(activeSid, S.messages.length);
     }else{
       if(typeof trackBackgroundError==='function'){
         const _errTitle=(typeof _allSessions!=='undefined'&&_allSessions.find(s=>s.session_id===activeSid)||{}).title||null;
