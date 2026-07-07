@@ -697,7 +697,23 @@
       method: 'POST',
       body: { query: query, scope: _currentScope, namespace: _currentNamespace },
     }).then(function (data) {
-      _renderSparqlResult(resultEl, data.rows || []);
+      var rows = [];
+      if (data.results && data.results.bindings) {
+        var vars = data.head ? data.head.vars : [];
+        data.results.bindings.forEach(function (binding) {
+          var row = { data: {} };
+          vars.forEach(function (v) {
+            var val = binding[v];
+            if (val) {
+              row.data[v] = val.value;
+            }
+          });
+          rows.push(row);
+        });
+      } else if (data.rows) {
+        rows = data.rows;
+      }
+      _renderSparqlResult(resultEl, rows);
     }).catch(function (e) {
       resultEl.innerHTML = '<div class="ontology-error">' + _esc(e.message) + '</div>';
     });

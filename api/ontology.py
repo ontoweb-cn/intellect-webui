@@ -410,7 +410,31 @@ def _get_store():
         mods = _load_kg_modules()
         cfg = mods["config"].load_config()
         _KG_STORE_CACHE = mods["stores"].create_store(cfg)
+        _initialize_skill_ontology(_KG_STORE_CACHE, mods)
         return _KG_STORE_CACHE
+
+
+def _initialize_skill_ontology(store, mods):
+    """初始化技能知识本体到 schema-kg 命名图。"""
+    try:
+        plugin_dir = _kg_plugin_dir()
+        ontology_file = plugin_dir / "schemas" / "skill-ontology.ttl"
+        if not ontology_file.exists():
+            logger.info("Skill ontology file not found: %s", ontology_file)
+            return
+
+        schema_uri = mods["scope"].graph_uri("schema-kg", scope="global", sub_scope="skill-ontology")
+        g = store._graph_for("schema-kg", "global", "skill-ontology")
+
+        existing_triples = list(g)
+        if existing_triples:
+            logger.info("Skill ontology already loaded (%d triples), skipping", len(existing_triples))
+            return
+
+        g.parse(str(ontology_file), format="turtle")
+        logger.info("Loaded skill ontology: %d triples into %s", len(g), schema_uri)
+    except Exception as exc:
+        logger.warning("Failed to initialize skill ontology: %s", exc)
 
 
 def _get_graph_uri(namespace: str, scope: str, topic: Optional[str] = None) -> str:
@@ -510,11 +534,11 @@ def _sparql_select_graph(store, graph_uri: str, sparql: str) -> List[Dict[str, A
     对于 MemoryStore（本地存储），直接使用 store.query() 执行查询。
     """
     rdflib_store = store._get_store()
-    # 检查是否是本地 Dataset（MemoryStore），如果是直接查询
-    if hasattr(rdflib_store, 'query') and not hasattr(rdflib_store, 'endpoint'):
+    if hasattr(store, '_ds') and hasattr(store._ds, 'query'):
+        qres = store._ds.query(sparql)
+    elif hasattr(rdflib_store, 'query') and not hasattr(rdflib_store, 'endpoint'):
         qres = rdflib_store.query(sparql)
     else:
-        # SPARQLUpdateStore（远程端点），构造不限定上下文的 Graph
         from rdflib import Graph
         g = Graph(store=rdflib_store)
         qres = g.query(sparql)
@@ -1351,10 +1375,13 @@ def _handle_sparql_query(handler, parsed=None) -> bool:
     if _require_kg_ready(handler):
         return True
     body = read_body(handler)
-    scope = body.get("scope", "global")
     namespace = body.get("namespace", "schema-kg")
     query = body.get("query", "").strip()
     topic = body.get("topic")
+    scope = body.get("scope")
+    
+    if not scope:
+        scope = resolve_scope_ontology(handler, parsed)
 
     if not query:
         return bad(handler, "query is required", 400) and True
@@ -1363,74 +1390,51 @@ def _handle_sparql_query(handler, parsed=None) -> bool:
     if err:
         return bad(handler, err, 400) and True
 
-    store = _get_store()
-    # 如果指定了 topic，且查询中没有 GRAPH 子句，则自动添加 GRAPH 子句
-    if topic and not query.strip().upper().startswith("CONSTRUCT") and not query.strip().upper().startswith("DESCRIBE"):
+    try:
+        store = _get_store()
         graph_uri = _get_graph_uri(namespace, scope, topic)
-        import re as _re
-        if not _re.search(r'\bGRAPH\s+<', query, _re.IGNORECASE):
-            query = query.replace('WHERE {', f'WHERE {{ GRAPH <{graph_uri}> {{')
-            if query.endswith('}'):
-                query = query[:-1] + '}}'
-            else:
-                query = query + '}}'
 
-    # SPARQL 查询只读，skills-kg 也允许查询
-    # 注意：不能用 store.query() — 它构造 Graph(identifier=URIRef(graph_uri)) 会
-    # 与 SPARQL 自身的 GRAPH 子句上下文叠加，导致结果为空。直接用底层 rdflib store
-    # 构造无 identifier 的 Graph，让 SPARQL 中的 GRAPH 子句自行路由。
-    # 见 _sparql_select_graph 的详细注释。
-    rdflib_store = store._get_store()
-    # 对于本地 Dataset（MemoryStore），直接使用 query 方法
-    if hasattr(rdflib_store, 'query') and not hasattr(rdflib_store, 'endpoint'):
-        qres = rdflib_store.query(query)
-    else:
-        # SPARQLUpdateStore（远程端点），构造不限定上下文的 Graph
-        from rdflib import Graph as _RDFLibGraph
-        g = _RDFLibGraph(store=rdflib_store)
-        qres = g.query(query)
-    from rdflib import URIRef, BNode, Literal
-    rtype = getattr(qres, "type", "SELECT")
-    if rtype == "SELECT":
-        var_names = list(qres.vars) if hasattr(qres, "vars") and qres.vars else []
+        import re as _re
+        if not query.strip().upper().startswith("CONSTRUCT") and not query.strip().upper().startswith("DESCRIBE"):
+            if not _re.search(r'\bGRAPH\s+<', query, _re.IGNORECASE):
+                query = query.replace('WHERE {', f'WHERE {{ GRAPH <{graph_uri}> {{')
+                query = query.replace('} LIMIT', '}} LIMIT')
+                query = query.replace('} OFFSET', '}} OFFSET')
+                if not ' LIMIT ' in query.upper() and not ' OFFSET ' in query.upper():
+                    if query.endswith('}'):
+                        query = query[:-1] + '}}'
+                    else:
+                        query = query + '}}'
+
+        # 使用与 graph-overview 相同的查询方式
+        rows = _sparql_select_graph(store, graph_uri, query)
+        
+        from rdflib import URIRef, BNode, Literal
+        var_names = []
         bindings = []
-        for row in qres:
+        for row in rows:
+            data = row.get("data", {})
+            if not var_names:
+                var_names = list(data.keys())
             binding = {}
             for name in var_names:
-                val = row[name]
+                val = data.get(name)
                 if val is None:
                     continue
-                if isinstance(val, URIRef):
-                    binding[str(name)] = {"type": "uri", "value": str(val)}
-                elif isinstance(val, BNode):
-                    binding[str(name)] = {"type": "bnode", "value": str(val)}
-                elif isinstance(val, Literal):
-                    lang = getattr(val, "language", None)
-                    dtype = getattr(val, "datatype", None)
-                    result = {"type": "literal", "value": str(val)}
-                    if lang:
-                        result["xml:lang"] = lang
-                    elif dtype:
-                        result["datatype"] = str(dtype)
-                    binding[str(name)] = result
+                if val.startswith("http://") or val.startswith("urn:"):
+                    binding[name] = {"type": "uri", "value": val}
+                elif val.startswith("_:"):
+                    binding[name] = {"type": "bnode", "value": val}
                 else:
-                    binding[str(name)] = {"type": "literal", "value": str(val)}
+                    binding[name] = {"type": "literal", "value": val}
             bindings.append(binding)
-        j(handler, {"head": {"vars": [str(v) for v in var_names]}, "results": {"bindings": bindings}})
-    elif rtype == "ASK":
-        j(handler, {"head": {}, "boolean": bool(getattr(qres, "askAnswer", False))})
-    elif rtype in ("CONSTRUCT", "DESCRIBE"):
-        triples = []
-        for triple in qres:
-            s, p, o = triple
-            s_type = "uri" if isinstance(s, URIRef) else "bnode"
-            o_type = "uri" if isinstance(o, URIRef) else "bnode" if isinstance(o, BNode) else "literal"
-            triples.append({
-                "s": {"type": s_type, "value": str(s)},
-                "p": {"type": "uri", "value": str(p)},
-                "o": {"type": o_type, "value": str(o)},
-            })
-        j(handler, {"head": {}, "results": {"bindings": triples}})
+        
+        j(handler, {"head": {"vars": var_names}, "results": {"bindings": bindings}})
+        return True
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return bad(handler, f"SPARQL query error: {str(e)}", 500) and True
     return True
 
 

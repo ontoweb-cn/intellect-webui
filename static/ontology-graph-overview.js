@@ -13,6 +13,7 @@
  * Public API: window.OntologyGraphOverview.render(containerEl, state)
  *             state = {scope, namespace, sub_scope, readonly, naming_prefix}
  */
+
 (function () {
   'use strict';
 
@@ -25,9 +26,22 @@
   var _selectedEdge = null;
   var _highlightUris = {}; // 快速查询高亮的节点 URI 集合
   var _svg = null;
+  var _svgContainer = null;
+  var _svgGroup = null;
   var _width = 0;
   var _height = 0;
   var _nodeMap = {}; // uri -> node
+  var _scale = 1;
+  var _translateX = 0;
+  var _translateY = 0;
+  var _isDragging = false;
+  var _dragStartX = 0;
+  var _dragStartY = 0;
+  
+  var _initialTranslateX = 0;
+  var _initialTranslateY = 0;
+  
+  var _layoutMode = 'tree'; // 'tree' | 'ring'
 
   // ── Helpers ──────────────────────────────────────────────────────────────
   function _t(key, fallback) {
@@ -104,7 +118,6 @@
     if (!_container) return;
     _container.innerHTML =
       '<div class="onto-go-container">' +
-        // 顶部工具栏：limit + 快速查询 + 高级查询切换
         '<div class="onto-go-toolbar">' +
           '<label class="onto-go-limit">节点上限: <input type="number" id="ontoGoLimit" value="' + _limit + '" min="10" max="500" style="width:60px"></label>' +
           '<button class="btn-sm btn-primary" onclick="OntologyGraphOverview.refresh()">加载</button>' +
@@ -116,9 +129,10 @@
           '<button class="btn-sm" onclick="OntologyGraphOverview.showImportForm()">导入</button>' +
           '<input id="ontoGoQuickSearch" placeholder="快速查询（关键字匹配节点）" style="flex:1;min-width:180px" onkeyup="OntologyGraphOverview.onQuickSearch(event)">' +
           '<button class="btn-sm" onclick="OntologyGraphOverview.toggleAdvancedSearch()">高级 SPARQL</button>' +
+          '<button class="btn-sm" onclick="OntologyGraphOverview.zoomIn()">放大</button>' +
+          '<button class="btn-sm" onclick="OntologyGraphOverview.zoomOut()">缩小</button>' +
           '<button class="btn-sm" onclick="OntologyGraphOverview.resetVis()">重置布局</button>' +
         '</div>' +
-        // 高级 SPARQL 区（默认隐藏）
         '<div class="onto-go-advanced" id="ontoGoAdvanced" style="display:none">' +
           '<textarea id="ontoGoSparql" placeholder="SELECT ?s ?p ?o WHERE { ?s ?p ?o } LIMIT 100" style="width:100%;height:80px;font-family:monospace;font-size:12px"></textarea>' +
           '<div style="margin-top:4px;display:flex;gap:6px;align-items:center">' +
@@ -127,19 +141,25 @@
           '</div>' +
           '<div id="ontoGoSparqlResults" style="margin-top:6px;max-height:200px;overflow:auto"></div>' +
         '</div>' +
-        // 主区域：左侧可视化 + 右侧属性面板
         '<div class="onto-go-main">' +
           '<div class="onto-go-canvas-wrap">' +
-            '<div id="ontoGoCanvas" style="width:100%;height:100%;min-height:400px"></div>' +
+            '<div id="ontoGoCanvas" style="width:100%;height:100%;min-height:400px;position:relative"></div>' +
+            '<button class="btn-sm onto-go-layout-btn" id="layoutModeBtn" onclick="OntologyGraphOverview.layoutMode=OntologyGraphOverview.layoutMode===\'tree\'?\'ring\':\'tree\';this.textContent=OntologyGraphOverview.layoutMode===\'tree\'?\'树状分布\':\'环状分布\';OntologyGraphOverview.refresh()">树状分布</button>' +
           '</div>' +
           '<div class="onto-go-side" id="ontoGoSide">' +
             '<div class="ontology-empty" style="padding:12px">' + _esc(_t('ontology_select_node', '单击节点或边查看属性。')) + '</div>' +
           '</div>' +
         '</div>' +
-        // 状态栏
         '<div class="onto-go-status" id="ontoGoStatus">加载中...</div>' +
       '</div>';
     _injectStyles();
+    
+    var canvas = document.getElementById('ontoGoCanvas');
+    if (canvas) {
+      canvas.style.touchAction = 'none';
+      canvas.style.overflow = 'hidden';
+      canvas.style.position = 'relative';
+    }
   }
 
   // ── 数据加载 ─────────────────────────────────────────────────────────────
@@ -162,25 +182,100 @@
     } catch (e) {
       if (statusEl) statusEl.textContent = '加载失败: ' + e.message;
       var canvas = document.getElementById('ontoGoCanvas');
-      if (canvas) canvas.innerHTML = '<div class="ontology-error">' + _esc(e.message) + '</div>';
+      if (canvas) {
+        while (canvas.firstChild) {
+          canvas.removeChild(canvas.firstChild);
+        }
+        var container = document.createElement('div');
+        container.className = 'ontology-error';
+        container.style.transform = 'translate(0px, 0px) scale(1)';
+        container.textContent = e.message;
+        canvas.appendChild(container);
+      }
     }
   }
 
   // ── 可视化渲染 ───────────────────────────────────────────────────────────
   function _renderVisualization() {
     var canvas = document.getElementById('ontoGoCanvas');
+    console.log('_renderVisualization: canvas found:', !!canvas, 'canvas id:', canvas ? canvas.id : 'null');
     if (!canvas) return;
     _width = canvas.clientWidth || 800;
     _height = canvas.clientHeight || 400;
-    canvas.innerHTML = '';
-    canvas._dragHandlersAttached = false;
+    
+    var children = canvas.children;
+    for (var i = children.length - 1; i >= 0; i--) {
+      canvas.removeChild(children[i]);
+    }
+    canvas.style.touchAction = 'none';
+    canvas.style.overflow = 'hidden';
+    canvas.style.position = 'relative';
+    
+    canvas.addEventListener('mousedown', function(e) {
+      if (e.button !== 0) return;
+      var target = e.target;
+      if (target.closest('[data-uri]')) return;
+      
+      _isDragging = true;
+      _dragStartX = e.clientX;
+      _dragStartY = e.clientY;
+      _initialTranslateX = _translateX;
+      _initialTranslateY = _translateY;
+    });
+    
+    var container = document.createElement('div');
+    container.style.position = 'relative';
+    container.style.width = _width + 'px';
+    container.style.height = _height + 'px';
+    container.style.transformOrigin = '0 0';
+    container.style.transform = 'translate(' + _translateX + 'px, ' + _translateY + 'px) scale(' + _scale + ')';
+    canvas.appendChild(container);
+    _svgContainer = container;
+    
+    canvas.addEventListener('wheel', function(e) {
+      console.log('CANVAS WHEEL HANDLER CALLED! deltaY=' + e.deltaY);
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      
+      var rect = canvas.getBoundingClientRect();
+      var mouseX = e.clientX - rect.left;
+      var mouseY = e.clientY - rect.top;
+      
+      var delta = e.deltaY || e.detail || e.wheelDelta;
+      
+      var container = _svgContainer;
+      if (!container) return;
+      
+      var currentTransform = container.style.transform;
+      var scaleMatch = currentTransform.match(/scale\(([^)]+)\)/);
+      var translateXMatch = currentTransform.match(/translate\(([^,]+)px/);
+      var translateYMatch = currentTransform.match(/,\s*([^,]+)px/);
+      
+      var currentScale = scaleMatch ? parseFloat(scaleMatch[1]) : 1;
+      var currentTx = translateXMatch ? parseFloat(translateXMatch[1]) : 0;
+      var currentTy = translateYMatch ? parseFloat(translateYMatch[1]) : 0;
+      
+      var scaleFactor = delta < 0 ? 1.1 : 0.9;
+      var newScale = Math.max(0.1, Math.min(5, currentScale * scaleFactor));
+      var scaleDiff = newScale / currentScale;
+      
+      var newTx = mouseX - (mouseX - currentTx) * scaleDiff;
+      var newTy = mouseY - (mouseY - currentTy) * scaleDiff;
+      
+      container.style.transform = 'translate(' + newTx + 'px, ' + newTy + 'px) scale(' + newScale + ')';
+      console.log('CANVAS WHEEL HANDLER: transform set to ' + container.style.transform);
+    }, { passive: false, capture: true });
+    
     var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    svg.setAttribute('width', '100%');
-    svg.setAttribute('height', '100%');
-    svg.setAttribute('viewBox', '0 0 ' + _width + ' ' + _height);
-    svg.style.background = 'transparent';
-    canvas.appendChild(svg);
+    svg.setAttribute('width', _width);
+    svg.setAttribute('height', _height);
+    svg.setAttribute('style', 'overflow:visible;');
+    container.appendChild(svg);
     _svg = svg;
+    
+    console.log('renderVisualization: _svgGroup set, scale=' + _scale + ', translateX=' + _translateX + ', translateY=' + _translateY);
+    
     _ensureGlobalDragHandlers();
 
     var nodes = _graphData.nodes || [];
@@ -197,8 +292,12 @@
       return;
     }
 
-    // 层次化布局（类按subClassOf层次排列，类似Protege OntoGraf）
-    _layoutHierarchical(nodes, links);
+    var mode = OntologyGraphOverview.layoutMode || 'tree';
+    if (mode === 'tree') {
+      _layoutHierarchical(nodes, links);
+    } else {
+      _layoutRadial(nodes, links);
+    }
 
     // 边
     links.forEach(function (l) {
@@ -227,10 +326,10 @@
     // 节点
     var svgNS = 'http://www.w3.org/2000/svg';
     nodes.forEach(function (n) {
-      var g = document.createElementNS(svgNS, 'g');
-      g.setAttribute('transform', 'translate(' + n.x + ',' + n.y + ')');
-      g.setAttribute('cursor', 'pointer');
-      g.setAttribute('data-uri', n.uri);
+      var nodeG = document.createElementNS(svgNS, 'g');
+      nodeG.setAttribute('transform', 'translate(' + n.x + ',' + n.y + ')');
+      nodeG.setAttribute('cursor', 'pointer');
+      nodeG.setAttribute('data-uri', n.uri);
 
       var isHighlighted = _highlightUris[n.uri];
       var color = _nodeColor(n);
@@ -239,7 +338,7 @@
       circle.setAttribute('fill', color);
       circle.setAttribute('stroke', isHighlighted ? '#ff0' : '#fff');
       circle.setAttribute('stroke-width', isHighlighted ? '2' : '1');
-      g.appendChild(circle);
+      nodeG.appendChild(circle);
 
       var text = document.createElementNS(svgNS, 'text');
       text.setAttribute('x', '10');
@@ -250,25 +349,25 @@
       var displayText = n.label || _shortUri(n.uri);
       if (displayText.length > 18) displayText = displayText.substring(0, 16) + '…';
       text.textContent = displayText;
-      g.appendChild(text);
+      nodeG.appendChild(text);
 
       var title = document.createElementNS(svgNS, 'title');
       title.textContent = n.uri;
-      g.appendChild(title);
+      nodeG.appendChild(title);
 
-      _attachDragHandlers(g, n);
+      _attachDragHandlers(nodeG, n);
 
-      g.addEventListener('click', function (e) {
+      nodeG.addEventListener('click', function (e) {
         e.stopPropagation();
         if (n._wasDragged) { n._wasDragged = false; return; }
         _selectNode(n);
       });
-      g.addEventListener('dblclick', function (e) {
+      nodeG.addEventListener('dblclick', function (e) {
         e.stopPropagation();
         _toggleNeighbors(n);
       });
 
-      svg.appendChild(g);
+      svg.appendChild(nodeG);
     });
   }
 
@@ -296,19 +395,24 @@
   }
 
   function _onMouseMove(e) {
-    if (!_dragState) return;
-    var cur = _getSvgPoint(e);
-    var dx = cur.x - _dragState.startPoint.x;
-    var dy = cur.y - _dragState.startPoint.y;
-    if (!_dragState.dragging && (Math.abs(dx) > 3 || Math.abs(dy) > 3)) _dragState.dragging = true;
-    if (_dragState.dragging) {
-      _dragState.node._wasDragged = true;
-      _dragState.node.fx = _dragState.startX + dx;
-      _dragState.node.fy = _dragState.startY + dy;
-      _dragState.node.x = _dragState.node.fx;
-      _dragState.node.y = _dragState.node.fy;
-      _updateNodePosition(_dragState.g, _dragState.node);
-      _updateLinks();
+    if (_dragState) {
+      var cur = _getSvgPoint(e);
+      var dx = cur.x - _dragState.startPoint.x;
+      var dy = cur.y - _dragState.startPoint.y;
+      if (!_dragState.dragging && (Math.abs(dx) > 3 || Math.abs(dy) > 3)) _dragState.dragging = true;
+      if (_dragState.dragging) {
+        _dragState.node._wasDragged = true;
+        _dragState.node.fx = _dragState.startX + dx;
+        _dragState.node.fy = _dragState.startY + dy;
+        _dragState.node.x = _dragState.node.fx;
+        _dragState.node.y = _dragState.node.fy;
+        _updateNodePosition(_dragState.g, _dragState.node);
+        _updateLinks();
+      }
+    } else if (_isDragging) {
+      _translateX = _initialTranslateX + (e.clientX - _dragStartX);
+      _translateY = _initialTranslateY + (e.clientY - _dragStartY);
+      _updateTransform();
     }
   }
 
@@ -316,6 +420,76 @@
     if (_dragState) {
       _dragState = null;
     }
+    _isDragging = false;
+  }
+
+  function _onCanvasMouseDown(e) {
+    if (e.button !== 0) return;
+    var target = e.target;
+    if (target.closest('[data-uri]')) return;
+    
+    _isDragging = true;
+    _dragStartX = e.clientX;
+    _dragStartY = e.clientY;
+    _initialTranslateX = _translateX;
+    _initialTranslateY = _translateY;
+  }
+  
+  function _onCanvasMouseDownGlobal(e) {
+    var canvas = document.getElementById('ontoGoCanvas');
+    if (!canvas) return;
+    
+    var rect = canvas.getBoundingClientRect();
+    var mouseX = e.clientX - rect.left;
+    var mouseY = e.clientY - rect.top;
+    
+    if (mouseX >= 0 && mouseX <= rect.width && mouseY >= 0 && mouseY <= rect.height) {
+      _onCanvasMouseDown(e);
+    }
+  }
+
+  function _updateTransform() {
+    console.log('_updateTransform: _svgContainer=' + (_svgContainer ? 'found' : 'null'));
+    if (!_svgContainer) return;
+    _svgContainer.style.transform = 'translate(' + _translateX + 'px, ' + _translateY + 'px) scale(' + _scale + ')';
+    console.log('_updateTransform: applied transform=translate(' + _translateX + 'px, ' + _translateY + 'px) scale(' + _scale + ')');
+  }
+
+  function zoomIn() {
+    var newScale = Math.min(5, _scale * 1.2);
+    var scaleDiff = newScale / _scale;
+    var canvas = document.getElementById('ontoGoCanvas');
+    if (canvas) {
+      var rect = canvas.getBoundingClientRect();
+      var mouseX = rect.width / 2;
+      var mouseY = rect.height / 2;
+      _translateX = mouseX - (mouseX - _translateX) * scaleDiff;
+      _translateY = mouseY - (mouseY - _translateY) * scaleDiff;
+    }
+    _scale = newScale;
+    _updateTransform();
+  }
+  
+  function zoomOut() {
+    var newScale = Math.max(0.1, _scale / 1.2);
+    var scaleDiff = newScale / _scale;
+    var canvas = document.getElementById('ontoGoCanvas');
+    if (canvas) {
+      var rect = canvas.getBoundingClientRect();
+      var mouseX = rect.width / 2;
+      var mouseY = rect.height / 2;
+      _translateX = mouseX - (mouseX - _translateX) * scaleDiff;
+      _translateY = mouseY - (mouseY - _translateY) * scaleDiff;
+    }
+    _scale = newScale;
+    _updateTransform();
+  }
+  
+  function _resetView() {
+    _scale = 1;
+    _translateX = 0;
+    _translateY = 0;
+    _updateTransform();
   }
 
   function _attachDragHandlers(g, node) {
@@ -335,12 +509,11 @@
   }
 
   function _ensureGlobalDragHandlers() {
-    var canvas = document.getElementById('ontoGoCanvas');
-    if (!canvas) return;
-    if (canvas._dragHandlersAttached) return;
+    document.removeEventListener('mousemove', _onMouseMove);
+    document.removeEventListener('mouseup', _onMouseUp);
+    
     document.addEventListener('mousemove', _onMouseMove);
     document.addEventListener('mouseup', _onMouseUp);
-    canvas._dragHandlersAttached = true;
   }
 
   function _updateNodePosition(g, node) {
@@ -958,6 +1131,17 @@
       _loadGraphOverview();
     }
   }
+  
+  function toggleLayoutMode() {
+    _layoutMode = _layoutMode === 'tree' ? 'ring' : 'tree';
+    var btn = document.getElementById('layoutModeBtn');
+    if (btn) {
+      btn.textContent = _layoutMode === 'tree' ? '树状分布' : '环状分布';
+    }
+    if (_graphData.nodes && _graphData.nodes.length > 0) {
+      _renderVisualization();
+    }
+  }
 
   async function _renderHierarchyView() {
     var canvas = document.getElementById('ontoGoCanvas');
@@ -1263,39 +1447,179 @@
   function resetVis() {
     _highlightUris = {};
     (_graphData.nodes || []).forEach(function (n) { n.fx = null; n.fy = null; });
+    _scale = 1;
+    _translateX = 0;
+    _translateY = 0;
     _renderVisualization();
   }
 
   // ── 层次化布局算法（类似Protege OntoGraf） ─────────────────────────────────
   function _layoutHierarchical(nodes, links) {
-    var cx = _width / 2, cy = _height / 2;
+    var nodeMap = {};
+    nodes.forEach(function(n) { 
+      nodeMap[n.uri] = n; 
+      n._children = [];
+      n.x = undefined;
+      n.y = undefined;
+    });
+    
+    links.forEach(function(l) {
+      var source = nodeMap[l.source];
+      var target = nodeMap[l.target];
+      if (!source || !target) return;
+      
+      if (l.predicate === 'http://www.w3.org/2000/01/rdf-schema#subClassOf') {
+        target._children.push(source);
+      } else if (l.predicate === 'http://www.w3.org/1999/02/22-rdf-syntax-ns#type') {
+        if (source.type === 'individual') {
+          target._children.push(source);
+        }
+      } else if (l.predicate === 'http://www.w3.org/2000/01/rdf-schema#domain') {
+        target._children.push(source);
+      }
+    });
     
     var classNodes = nodes.filter(function(n) { return n.type === 'class'; });
-    var otherNodes = nodes.filter(function(n) { return n.type !== 'class'; });
+    var rootNodes = classNodes.filter(function(n) {
+      return !n.parent || !nodeMap[n.parent] || n.parent === 'http://www.w3.org/2002/07/owl#Thing';
+    });
     
-    if (!classNodes.length) {
-      _layoutSimple(nodes, cx, cy);
-      return;
+    rootNodes.sort(function(a, b) {
+      var la = a.label || _shortUri(a.uri);
+      var lb = b.label || _shortUri(b.uri);
+      return la.localeCompare(lb);
+    });
+    
+    var horizontalGap = 200;
+    var verticalGap = 80;
+    var startX = 100;
+    
+    rootNodes.forEach(function(rootNode, ri) {
+      var treeHeight = _calculateTreeHeight(rootNode, verticalGap);
+      var y = 100 + ri * (treeHeight + 60);
+      _placeNodeTree(rootNode, startX, y, horizontalGap, verticalGap);
+    });
+    
+    var remainingNodes = nodes.filter(function(n) {
+      return n.x === undefined || n.y === undefined;
+    });
+    if (remainingNodes.length) {
+      var bottomY = _height - 80;
+      remainingNodes.sort(function(a, b) {
+        var la = a.label || _shortUri(a.uri);
+        var lb = b.label || _shortUri(b.uri);
+        return la.localeCompare(lb);
+      });
+      remainingNodes.forEach(function(n, i) {
+        n.x = 100 + i * 120;
+        n.y = bottomY;
+      });
+    }
+  }
+  
+  function _calculateTreeHeight(node, verticalGap) {
+    var children = node._children || [];
+    if (!children.length) return verticalGap;
+    var totalHeight = 0;
+    children.forEach(function(child) {
+      totalHeight += _calculateTreeHeight(child, verticalGap);
+    });
+    return Math.max(totalHeight, verticalGap);
+  }
+  
+  function _placeNodeTree(node, x, y, horizontalGap, verticalGap) {
+    node.x = x;
+    node.y = y;
+    
+    var children = node._children || [];
+    children.sort(function(a, b) {
+      var typeOrder = { class: 0, property: 1, individual: 2, other: 3 };
+      var ta = typeOrder[a.type] || 3;
+      var tb = typeOrder[b.type] || 3;
+      if (ta !== tb) return ta - tb;
+      var la = a.label || _shortUri(a.uri);
+      var lb = b.label || _shortUri(b.uri);
+      return la.localeCompare(lb);
+    });
+    
+    if (!children.length) return;
+    
+    var childX = x + horizontalGap;
+    var childHeights = children.map(function(c) { return _calculateTreeHeight(c, verticalGap); });
+    var totalHeight = childHeights.reduce(function(a, b) { return a + b; }, 0);
+    var startY = y - totalHeight / 2;
+    
+    var currentY = startY;
+    children.forEach(function(child, i) {
+      var childHeight = childHeights[i];
+      var childY = currentY + childHeight / 2;
+      _placeNodeTree(child, childX, childY, horizontalGap, verticalGap);
+      currentY += childHeight;
+    });
+  }
+  
+  function _layoutRadial(nodes, links) {
+    var nodeMap = {};
+    nodes.forEach(function(n) { 
+      nodeMap[n.uri] = n; 
+      n.x = undefined;
+      n.y = undefined;
+    });
+    
+    var classNodes = nodes.filter(function(n) { return n.type === 'class'; });
+    var propertyNodes = nodes.filter(function(n) { return n.type === 'property'; });
+    var individualNodes = nodes.filter(function(n) { return n.type === 'individual'; });
+    var otherNodes = nodes.filter(function(n) { return n.type === 'other'; });
+    
+    var centerX = _width / 2;
+    var centerY = _height / 2;
+    
+    var classRadius = Math.min(_width, _height) * 0.25;
+    var propertyRadius = Math.min(_width, _height) * 0.38;
+    var individualRadius = Math.min(_width, _height) * 0.5;
+    
+    if (classNodes.length > 0) {
+      classNodes.forEach(function(n, i) {
+        var angle = (i / classNodes.length) * Math.PI * 2 - Math.PI / 2;
+        n.x = centerX + Math.cos(angle) * classRadius;
+        n.y = centerY + Math.sin(angle) * classRadius;
+      });
     }
     
-    var tree = _buildClassTree(classNodes);
+    if (propertyNodes.length > 0) {
+      propertyNodes.forEach(function(n, i) {
+        var angle = (i / propertyNodes.length) * Math.PI * 2 - Math.PI / 2;
+        n.x = centerX + Math.cos(angle) * propertyRadius;
+        n.y = centerY + Math.sin(angle) * propertyRadius;
+      });
+    }
     
-    var nodeWidth = 120;
-    var nodeHeight = 40;
-    var verticalGap = 50;
+    if (individualNodes.length > 0) {
+      individualNodes.forEach(function(n, i) {
+        var angle = (i / individualNodes.length) * Math.PI * 2 - Math.PI / 2;
+        n.x = centerX + Math.cos(angle) * individualRadius;
+        n.y = centerY + Math.sin(angle) * individualRadius;
+      });
+    }
     
-    _computeTreePositions(tree, cx, 50, nodeWidth, nodeHeight, verticalGap);
-    
-    var placedUris = {};
-    _applyTreePositions(tree, placedUris);
-    
-    if (otherNodes.length) {
-      var outerRadius = Math.min(_width, _height) * 0.45;
+    if (otherNodes.length > 0) {
+      var otherRadius = Math.min(_width, _height) * 0.58;
       otherNodes.forEach(function(n, i) {
-        if (n.fx !== null || n.fy !== null || placedUris[n.uri]) return;
-        var angle = (i / otherNodes.length) * 2 * Math.PI;
-        n.x = cx + Math.cos(angle) * outerRadius;
-        n.y = cy + Math.sin(angle) * outerRadius;
+        var angle = (i / otherNodes.length) * Math.PI * 2 - Math.PI / 2;
+        n.x = centerX + Math.cos(angle) * otherRadius;
+        n.y = centerY + Math.sin(angle) * otherRadius;
+      });
+    }
+    
+    var remainingNodes = nodes.filter(function(n) {
+      return n.x === undefined || n.y === undefined;
+    });
+    if (remainingNodes.length) {
+      var extraRadius = Math.min(_width, _height) * 0.65;
+      remainingNodes.forEach(function(n, i) {
+        var angle = (i / remainingNodes.length) * Math.PI * 2 - Math.PI / 2;
+        n.x = centerX + Math.cos(angle) * extraRadius;
+        n.y = centerY + Math.sin(angle) * extraRadius;
       });
     }
   }
@@ -1378,7 +1702,7 @@
     level = level || 0;
     if (level > 20) return;
     
-    if (node.node) {
+    if (node.node && !node.isRoot) {
       if (node.node.fx === null && node.node.fy === null) {
         node.node.x = node.x;
         node.node.y = node.y;
@@ -1421,7 +1745,7 @@
       '.onto-go-advanced { padding:8px 10px; border-bottom:1px solid var(--border); background:var(--bg); }',
       '.onto-go-hint { color:var(--muted); font-size:11px; }',
       '.onto-go-main { flex:1; display:grid; grid-template-columns:70% 30%; min-height:0; }',
-      '.onto-go-canvas-wrap { border-right:1px solid var(--border); overflow:hidden; }',
+      '.onto-go-canvas-wrap { position:relative; border-right:1px solid var(--border); overflow:hidden; }',
       '.onto-go-side { overflow-y:auto; padding:8px; }',
       '.onto-go-status { padding:4px 10px; border-top:1px solid var(--border); font-size:11px; color:var(--muted); }',
       '.onto-go-props .onto-section-title { font-size:11px; color:var(--muted); margin:6px 0 4px 0; letter-spacing:0.5px; }',
@@ -1447,6 +1771,8 @@
       '.onto-hierarchy-placeholder { font-size:10px; color:var(--muted); }',
       '.onto-hierarchy-label { font-family:monospace; }',
       '.onto-hierarchy-children { display:block; }',
+      '.onto-go-layout-btn { position:absolute; bottom:12px; left:12px; z-index:100; background:var(--accent); color:#fff; border:none; border-radius:4px; padding:6px 12px; font-size:12px; cursor:pointer; box-shadow:0 2px 8px rgba(0,0,0,0.3); }',
+      '.onto-go-layout-btn:hover { opacity:0.9; }',
     ].join('\n');
     document.head.appendChild(style);
   }
@@ -1456,6 +1782,42 @@
     render: render,
     refresh: refresh,
     resetVis: resetVis,
+    zoomIn: zoomIn,
+    zoomOut: zoomOut,
+    _handleWheel: function(e) {
+      e.preventDefault();
+      e.stopPropagation();
+      
+      var canvas = document.getElementById('ontoGoCanvas');
+      if (!canvas) return;
+      
+      var rect = canvas.getBoundingClientRect();
+      var mouseX = e.clientX - rect.left;
+      var mouseY = e.clientY - rect.top;
+      
+      var delta = e.deltaY || e.detail || e.wheelDelta;
+      
+      var container = canvas.children[0];
+      if (!container) return;
+      
+      var currentTransform = container.style.transform;
+      var scaleMatch = currentTransform.match(/scale\(([^)]+)\)/);
+      var translateXMatch = currentTransform.match(/translate\(([^,]+)px/);
+      var translateYMatch = currentTransform.match(/,\s*([^,]+)px/);
+      
+      var currentScale = scaleMatch ? parseFloat(scaleMatch[1]) : 1;
+      var currentTx = translateXMatch ? parseFloat(translateXMatch[1]) : 0;
+      var currentTy = translateYMatch ? parseFloat(translateYMatch[1]) : 0;
+      
+      var scaleFactor = delta < 0 ? 1.1 : 0.9;
+      var newScale = Math.max(0.1, Math.min(5, currentScale * scaleFactor));
+      var scaleDiff = newScale / currentScale;
+      
+      var newTx = mouseX - (mouseX - currentTx) * scaleDiff;
+      var newTy = mouseY - (mouseY - currentTy) * scaleDiff;
+      
+      container.style.transform = 'translate(' + newTx + 'px, ' + newTy + 'px) scale(' + newScale + ')';
+    },
     onQuickSearch: onQuickSearch,
     toggleAdvancedSearch: toggleAdvancedSearch,
     runSparql: runSparql,
@@ -1482,6 +1844,9 @@
     showImportForm: showImportForm,
     importOntology: importOntology,
     runReasoning: runReasoning,
+    toggleLayoutMode: toggleLayoutMode,
+    get layoutMode() { return _layoutMode; },
+    set layoutMode(value) { _layoutMode = value; },
     // Test/debug exposure
     getState: function () {
       return {
@@ -1490,6 +1855,33 @@
         limit: _limit,
         highlightCount: Object.keys(_highlightUris).length,
       };
+    },
+    testTreeLayout: function() {
+      _graphData = {
+        nodes: [
+          { uri: 'http://example.com/Person', label: 'Person', type: 'class' },
+          { uri: 'http://example.com/Employee', label: 'Employee', type: 'class', parent: 'http://example.com/Person' },
+          { uri: 'http://example.com/Manager', label: 'Manager', type: 'class', parent: 'http://example.com/Employee' },
+          { uri: 'http://example.com/Student', label: 'Student', type: 'class', parent: 'http://example.com/Person' },
+          { uri: 'http://example.com/Course', label: 'Course', type: 'class' },
+          { uri: 'http://example.com/MathCourse', label: 'MathCourse', type: 'class', parent: 'http://example.com/Course' },
+          { uri: 'http://example.com/hasName', label: 'hasName', type: 'property' },
+          { uri: 'http://example.com/worksAt', label: 'worksAt', type: 'property' },
+          { uri: 'http://example.com/John', label: 'John', type: 'individual' },
+          { uri: 'http://example.com/CS101', label: 'CS101', type: 'individual' },
+        ],
+        links: [
+          { source: 'http://example.com/Employee', target: 'http://example.com/Person', predicate: 'http://www.w3.org/2000/01/rdf-schema#subClassOf' },
+          { source: 'http://example.com/Manager', target: 'http://example.com/Employee', predicate: 'http://www.w3.org/2000/01/rdf-schema#subClassOf' },
+          { source: 'http://example.com/Student', target: 'http://example.com/Person', predicate: 'http://www.w3.org/2000/01/rdf-schema#subClassOf' },
+          { source: 'http://example.com/MathCourse', target: 'http://example.com/Course', predicate: 'http://www.w3.org/2000/01/rdf-schema#subClassOf' },
+          { source: 'http://example.com/hasName', target: 'http://example.com/Person', predicate: 'http://www.w3.org/2000/01/rdf-schema#domain' },
+          { source: 'http://example.com/worksAt', target: 'http://example.com/Employee', predicate: 'http://www.w3.org/2000/01/rdf-schema#domain' },
+          { source: 'http://example.com/John', target: 'http://example.com/Person', predicate: 'http://www.w3.org/1999/02/22-rdf-syntax-ns#type' },
+          { source: 'http://example.com/CS101', target: 'http://example.com/Course', predicate: 'http://www.w3.org/1999/02/22-rdf-syntax-ns#type' },
+        ]
+      };
+      _renderVisualization();
     },
   };
 })();
