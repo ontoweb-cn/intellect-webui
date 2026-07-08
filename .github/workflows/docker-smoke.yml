@@ -35,7 +35,6 @@ on:
       - 'docker_init.bash'
       - 'docker-compose*.yml'
       - '.dockerignore'
-      - '.env.docker.example'
       - '.github/workflows/docker-smoke.yml'
   push:
     branches: [master]
@@ -44,7 +43,6 @@ on:
       - 'docker_init.bash'
       - 'docker-compose*.yml'
       - '.dockerignore'
-      - '.env.docker.example'
       - '.github/workflows/docker-smoke.yml'
   workflow_dispatch:
 
@@ -59,14 +57,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Validate every compose file parses
+      - name: Validate compose file parses
         run: |
           set -euo pipefail
-          for f in docker-compose.yml docker-compose.two-container.yml; do
-            echo "::group::compose config: $f"
-            docker compose -f "$f" config > /dev/null
-            echo "::endgroup::"
-          done
+          echo "::group::compose config: docker-compose.team.yml"
+          docker compose -f docker-compose.team.yml config > /dev/null
+          echo "::endgroup::"
 
   smoke:
     name: Smoke ${{ matrix.variant }}
@@ -77,8 +73,7 @@ jobs:
       fail-fast: false
       matrix:
         variant:
-          - single
-          - two-container
+          - team
     steps:
       - uses: actions/checkout@v4
 
@@ -87,11 +82,8 @@ jobs:
         run: |
           set -euo pipefail
           case "${{ matrix.variant }}" in
-            single)
-              echo "compose_file=docker-compose.yml" >> "$GITHUB_OUTPUT"
-              ;;
-            two-container)
-              echo "compose_file=docker-compose.two-container.yml" >> "$GITHUB_OUTPUT"
+            team)
+              echo "compose_file=docker-compose.team.yml" >> "$GITHUB_OUTPUT"
               ;;
           esac
           # Per-run project name so concurrent jobs / reruns can't clobber each other.

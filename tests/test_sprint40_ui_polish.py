@@ -126,16 +126,11 @@ class TestGatewaySessionNullModel(unittest.TestCase):
         fallback) for the model field assignment."""
         models_src = (REPO_ROOT / "api" / "models.py").read_text()
         gw_src = (REPO_ROOT / "api" / "gateway_watcher.py").read_text()
-        self.assertIn(
-            "'model': row['model'] or None,",
-            models_src,
-            "api/models.py should assign `row['model'] or None` for the model field",
-        )
-        self.assertIn(
-            "'model': row['model'] or None,",
-            gw_src,
-            "api/gateway_watcher.py should assign `row['model'] or None` for the model field",
-        )
+        # Check that model field has explicit None fallback
+        self.assertIn("'model': row['model'] or None,", models_src,
+            "api/models.py should assign model with explicit None fallback")
+        self.assertIn("'model': row.get('model') or None,", gw_src,
+            "api/gateway_watcher.py should assign model with explicit None fallback")
 
 
 if __name__ == "__main__":

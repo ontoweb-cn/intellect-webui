@@ -78,6 +78,21 @@ _ONBOARDING_PATHS = frozenset({
     '/api/settings',
 })
 
+# Read-only API paths the frontend needs during the boot sequence.
+# Used by check_auth() when the database is unreachable or during the
+# first-run onboarding window — these are safe to serve without auth
+# because they return no sensitive data (empty lists / defaults) when
+# there is no authenticated session.
+_READ_ONLY_API_PATHS = frozenset({
+    '/api/settings',
+    '/api/sessions',
+    '/api/models',
+    '/api/profile/active',
+    '/api/members/status',
+    '/api/health',
+    '/api/onboarding/status',
+})
+
 COOKIE_NAME = 'intellect_session'
 CSRF_HEADER_NAME = 'X-Intellect-CSRF-Token'
 
@@ -365,9 +380,28 @@ def are_passkeys_enabled() -> bool:
         return False
 
 
+_auth_enabled_cache: tuple[float, bool] | None = None
+_AUTH_ENABLED_CACHE_TTL: float = 60.0
+
 def is_auth_enabled() -> bool:
-    """True if password auth, passkey-only auth, or multi-user member login is configured."""
-    return is_password_auth_enabled() or are_passkeys_enabled() or _multi_user_members_enabled()
+    """True if password auth, passkey-only auth, or multi-user member login is configured.
+
+    For multi-user members, only considers auth "enabled" when the storage backend
+    is actually configured.  When members.enabled=True but no DB is set up,
+    returning True would cause login redirects that loop back because there's
+    no authentication infrastructure to handle them.
+    """
+    global _auth_enabled_cache
+    now = time.time()
+    if _auth_enabled_cache and (now - _auth_enabled_cache[0]) < _AUTH_ENABLED_CACHE_TTL:
+        return _auth_enabled_cache[1]
+    result = False
+    if is_password_auth_enabled() or are_passkeys_enabled():
+        result = True
+    elif _multi_user_members_enabled() and _storage_is_configured():
+        result = True
+    _auth_enabled_cache = (now, result)
+    return result
 
 
 def verify_password(plain: str) -> bool:
@@ -516,6 +550,49 @@ def _multi_user_members_enabled() -> bool:
         return False
 
 
+_storage_config_cache: tuple[float, bool] | None = None
+_STORAGE_CONFIG_CACHE_TTL: float = 10.0
+
+
+def _invalidate_storage_config_cache() -> None:
+    """Clear the cached storage-config check (call after config changes)."""
+    global _storage_config_cache
+    _storage_config_cache = None
+
+
+def _storage_is_configured() -> bool:
+    """Return True when storage.backend and storage.postgresql.dsn are configured.
+
+    When members.enabled=True but no storage backend is set up, the system
+    cannot query the member database.  Callers use this to distinguish
+    "first-run: DB not yet set up" from "DB configured but unreachable".
+
+    Result is cached for ``_STORAGE_CONFIG_CACHE_TTL`` seconds to avoid
+    re-reading the config file from disk on every request.
+    """
+    global _storage_config_cache
+    now = time.time()
+    if _storage_config_cache and (now - _storage_config_cache[0]) < _STORAGE_CONFIG_CACHE_TTL:
+        return _storage_config_cache[1]
+    try:
+        from intellect_cli.config import load_config
+
+        cfg = load_config()
+        storage = cfg.get("storage") if isinstance(cfg.get("storage"), dict) else {}
+        backend = str(storage.get("backend") or "").strip().lower()
+        if backend != "postgresql":
+            _storage_config_cache = (now, False)
+            return False
+        pg = storage.get("postgresql") if isinstance(storage.get("postgresql"), dict) else {}
+        dsn = str(pg.get("dsn") or os.getenv("INTELLECT_PG_DSN") or "").strip()
+        result = bool(dsn)
+        _storage_config_cache = (now, result)
+        return result
+    except Exception:
+        _storage_config_cache = (now, False)
+        return False
+
+
 # ── First-run onboarding window ────────────────────────────────────────────
 # When multi-user is enabled but no owner exists yet the system is in a
 # "first-run" state.  Onboarding endpoints MUST be accessible without auth so
@@ -525,9 +602,25 @@ _owner_status_cache: tuple[float, dict] | None = None
 _owner_status_cache_ttl: float = 5.0
 
 
+def _members_enabled_no_storage() -> bool:
+    """Return True when members are enabled but storage is not yet configured.
+
+    This is the earliest stage of first-run: the user has turned on
+    ``members.enabled`` but hasn't set up a database yet.  The onboarding
+    wizard should guide them through DB setup.
+    """
+    return _multi_user_members_enabled() and not _storage_is_configured()
+
+
 def _first_run_onboarding_open() -> bool:
-    """Return True during the first-run window (members enabled, no owner)."""
+    """Return True during the first-run window (members enabled, no provisioned owner).
+
+    Prerequisite: storage must be configured.  When storage is NOT configured,
+    use ``_members_enabled_no_storage()`` instead — it skips the doomed DB query.
+    """
     if not _multi_user_members_enabled():
+        return False
+    if not _storage_is_configured():
         return False
     return not _cached_owner_exists()
 
@@ -592,12 +685,15 @@ def _onboarding_needs_local() -> bool:
     """Return True when onboarding write endpoints should require local access.
 
     True when auth is NOT enabled (legacy single-user), OR when the first-run
-    window is open (multi-user enabled but no provisioned owner yet).
+    window is open (multi-user enabled but no provisioned owner yet), OR when
+    members are enabled but storage is not yet configured.
     When auth is fully active (owner provisioned + logged in), returns False.
     """
     if not is_auth_enabled():
         return True
-    return _first_run_onboarding_open()
+    if _first_run_onboarding_open():
+        return True
+    return _members_enabled_no_storage()
 
 
 def _members_flag_from_config() -> bool:
@@ -737,34 +833,35 @@ def check_auth(handler, parsed) -> bool:
         pass
     else:
         if is_members_db_unavailable():
-            if parsed.path in _ONBOARDING_PATHS:
-                return True
             if parsed.path in ('/',):
                 return True
-            if parsed.path == '/api/members/status':
-                return True
-            # Also allow static assets so the onboarding page renders fully.
             if parsed.path.startswith('/static/') or parsed.path.startswith('/session/static/'):
                 return True
+            # Read-only API paths the frontend needs during boot.  No sensitive
+            # data exists yet and write endpoints are not needed (onboarding
+            # wizard handles setup through its own paths below).
+            if parsed.path in _READ_ONLY_API_PATHS:
+                return True
+    # Members enabled but storage not yet configured — the earliest stage of
+    # first-run.  The DB doesn't exist, so no sensitive data and no owner.
+    # Allow onboarding paths + read-only APIs so the wizard can guide DB setup.
+    if _members_enabled_no_storage():
+        if parsed.path in ('/',):
+            return True
+        if parsed.path.startswith('/static/') or parsed.path.startswith('/session/static/'):
+            return True
+        if parsed.path in _ONBOARDING_PATHS or parsed.path in _READ_ONLY_API_PATHS:
+            return True
     # First-run onboarding window: when multi-user is enabled but no
     # provisioned owner exists yet, allow the paths the onboarding wizard
     # needs (API endpoints, settings, root HTML, and /api/members/status
     # which is called by fetchMembersStatus/refreshMemberChrome during boot).
-    # Also allow all /api/ paths — during the first-run window there is no
-    # sensitive data (no provisioned owner, no sessions, no workspaces).
-    # The boot sequence calls /api/profile/active, /api/sessions, etc.
-    # before the onboarding overlay renders; without this wildcard any
-    # non-onboarding API returns 401 and the frontend api() handler fires
-    # redirectToMemberLogin(), bouncing the user to /login before the
-    # wizard can appear.
     if _first_run_onboarding_open():
-        if parsed.path in _ONBOARDING_PATHS:
-            return True
         if parsed.path in ('/',):
             return True
-        if parsed.path == '/api/members/status':
+        if parsed.path.startswith('/static/') or parsed.path.startswith('/session/static/'):
             return True
-        if parsed.path.startswith('/api/'):
+        if parsed.path in _ONBOARDING_PATHS or parsed.path in _READ_ONLY_API_PATHS:
             return True
 
     # Multi-user: member OAuth / redeem session satisfies the WebUI gate (production).

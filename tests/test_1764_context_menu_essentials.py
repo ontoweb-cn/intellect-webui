@@ -231,14 +231,15 @@ class TestRevealFailedTostIncludesPath:
 
 
 import json
-import pathlib
-import sys
+import os
 import urllib.error
 import urllib.request
 
-sys.path.insert(0, str(pathlib.Path(__file__).parent))
-
-from conftest import TEST_BASE  # noqa: E402
+# TEST_BASE is set by tests/conftest.py via INTELLECT_WEBUI_TEST_PORT env var.
+# We read it directly to avoid sys.modules collisions when multiple conftest.py
+# files exist (e.g. tests/rust_tests/conftest.py shadows the bare "conftest" name).
+TEST_PORT = int(os.getenv('INTELLECT_WEBUI_TEST_PORT', '20000'))
+TEST_BASE = f"http://127.0.0.1:{TEST_PORT}"
 
 
 def _post(path, body=None, headers=None):

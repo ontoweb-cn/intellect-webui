@@ -231,12 +231,9 @@ _UNSUPPORTED_PROVIDER_NOTE = (
 
 
 def _get_active_intellect_home() -> Path:
-    try:
-        from api.profiles import get_active_intellect_home
+    from api.intellect_home import resolve_active_intellect_home
 
-        return get_active_intellect_home()
-    except ImportError:
-        return Path.home() / ".intellect"
+    return resolve_active_intellect_home()
 
 
 def _load_env_file(env_path: Path) -> dict[str, str]:
@@ -745,8 +742,46 @@ def _build_onboarding_pg_maintenance_dsn(body: dict) -> str:
     return base
 
 
+_db_status_cache: dict | None = None
+_db_status_cache_ts: float = 0.0
+_db_status_cache_fp: str | None = None  # config fingerprint — invalidates on cfg change
+_DB_STATUS_CACHE_TTL: float = 2.0  # seconds — short enough that stale pg_connected is brief
+
+
+def _invalidate_db_status_cache() -> None:
+    """Drop the cached DB status probe.
+
+    Call this after any operation that changes the storage configuration
+    (e.g. writing a new DSN, initializing the schema) so the next
+    ``get_onboarding_status`` poll performs a fresh connection check.
+    """
+    global _db_status_cache, _db_status_cache_ts, _db_status_cache_fp
+    _db_status_cache = None
+    _db_status_cache_ts = 0.0
+    _db_status_cache_fp = None
+
+
+def _cfg_fingerprint(cfg: dict) -> str:
+    """Stable string fingerprint for a config dict (best-effort)."""
+    try:
+        return json.dumps(cfg.get("storage", {}), sort_keys=True, default=str)
+    except Exception:
+        return ""
+
+
 def _get_database_status(cfg: dict | None = None) -> dict:
-    """Build the ``database`` section for :func:`get_onboarding_status`."""
+    """Build the ``database`` section for :func:`get_onboarding_status`.
+
+    The PG connection probe is cached for ``_DB_STATUS_CACHE_TTL`` seconds
+    so that repeated polls from the onboarding wizard don't each create a
+    new ``PGStorageBackend`` → connection pool, which would exhaust
+    PostgreSQL's ``max_connections`` (``pool_size + max_overflow`` per call).
+
+    The cache is keyed on both time and a config fingerprint so that
+    different ``cfg`` values (e.g. a changed DSN) always get a fresh probe.
+    """
+    global _db_status_cache, _db_status_cache_ts, _db_status_cache_fp
+
     if cfg is None:
         cfg = get_config()
     storage = cfg.get("storage") if isinstance(cfg.get("storage"), dict) else {}
@@ -754,20 +789,31 @@ def _get_database_status(cfg: dict | None = None) -> dict:
     pg = storage.get("postgresql") if isinstance(storage.get("postgresql"), dict) else {}
     dsn = str(pg.get("dsn") or os.getenv("INTELLECT_PG_DSN") or "").strip()
 
+    fp = _cfg_fingerprint(cfg)
+    now = time.monotonic()
+    if (
+        _db_status_cache is not None
+        and _db_status_cache_fp == fp
+        and (now - _db_status_cache_ts) < _DB_STATUS_CACHE_TTL
+    ):
+        return _db_status_cache
+
     pg_connected = False
     if dsn:
         try:
             from agent.storage.postgres_backend import PGStorageBackend
 
             be = PGStorageBackend(dict(cfg))
-            be.initialize()
-            be.fetchone("SELECT 1")
-            be.close()
-            pg_connected = True
+            try:
+                be.initialize()
+                be.fetchone("SELECT 1")
+                pg_connected = True
+            finally:
+                be.close()
         except Exception:
             pass
 
-    return {
+    result = {
         "pg_deps_available": _onboarding_pg_deps_available(),
         "pg_configured": bool(dsn),
         "pg_connected": pg_connected,
@@ -779,6 +825,10 @@ def _get_database_status(cfg: dict | None = None) -> dict:
             "user": "intellect",
         },
     }
+    _db_status_cache = result
+    _db_status_cache_ts = now
+    _db_status_cache_fp = fp
+    return result
 
 
 def test_onboarding_pg_connection(body: dict) -> dict:
@@ -809,14 +859,17 @@ def test_onboarding_pg_connection(body: dict) -> dict:
         storage["postgresql"] = pg
         cfg["storage"] = storage
         backend = PGStorageBackend(cfg)
-        backend.initialize()
-        row = backend.fetchone("SELECT 1 AS ok")
-        version_row = None
         try:
-            version_row = backend.fetchone("SELECT version() AS server_version")
-        except Exception:
-            pass
-        backend.close()
+            backend.initialize()
+            row = backend.fetchone("SELECT 1 AS ok")
+            version_row = None
+            try:
+                version_row = backend.fetchone("SELECT version() AS server_version")
+            except Exception:
+                pass
+        finally:
+            backend.close()
+        _invalidate_db_status_cache()
         return {
             "ok": True,
             "message": "PostgreSQL connection successful",
@@ -1097,6 +1150,42 @@ def _normalize_table_entry(t) -> dict:
     return {"name": str(t)}
 
 
+def _is_pg_permission_denied(exc_or_msg) -> bool:
+    """Return True when the error indicates PG15+ 'permission denied for schema public'.
+
+    Checks both the English error string (covers all locales in psycopg2's
+    ``pgerror`` field which is always server-native, plus common wrapper
+    messages) and the psycopg2 error code ``42501`` (insufficient_privilege)
+    when available.
+    """
+    # psycopg2 raises ProgrammingError with pgcode set to '42501' for
+    # insufficient privilege — locale-independent.
+    try:
+        import psycopg2  # type: ignore[import-not-found]
+        if isinstance(exc_or_msg, psycopg2.errors.InsufficientPrivilege):
+            return True
+    except Exception:
+        pass
+    # Fallback: substring match (covers wrapped exceptions and non-psycopg2 drivers).
+    text = str(getattr(exc_or_msg, "pgerror", None) or exc_or_msg or "").lower()
+    return "permission denied for schema public" in text
+
+
+def _pg_permission_denied_response(body: dict) -> dict:
+    """Build the standard error response for PG15+ public-schema permission denial."""
+    db_name = str(body.get("database") or "intellect").strip()
+    user = str(body.get("user") or "intellect").strip()
+    return {
+        "ok": False,
+        "error": "public_schema_no_create",
+        "message": (
+            f"Permission denied for schema public in database {db_name!r}. "
+            f"PostgreSQL 15+ requires explicit CREATE permission. "
+            f"Run as superuser: GRANT CREATE ON SCHEMA public TO {user}"
+        ),
+    }
+
+
 def init_onboarding_pg_database(body: dict) -> dict:
     """Initialize PostgreSQL schema and seed built-in OAuth providers.
 
@@ -1139,14 +1228,20 @@ def init_onboarding_pg_database(body: dict) -> dict:
         }
     except Exception as exc:
         logger.debug("init-pg-schema failed", exc_info=True)
+        if _is_pg_permission_denied(exc):
+            return _pg_permission_denied_response(body)
         return {"ok": False, "error": "schema_init_failed", "message": str(exc)}
 
     # Bail out on any failure — verify_only failure, or real init failure.
     if not schema_result.get("ok"):
+        msg = schema_result.get("message", "Schema initialization failed")
+        agent_err = str(schema_result.get("error") or "")
+        if agent_err == "public_schema_no_create" or _is_pg_permission_denied(msg):
+            return _pg_permission_denied_response(body)
         return {
             "ok": False,
             "error": "schema_init_failed",
-            "message": schema_result.get("message", "Schema initialization failed"),
+            "message": msg,
             "schema_result": schema_result,
         }
 
@@ -1160,6 +1255,14 @@ def init_onboarding_pg_database(body: dict) -> dict:
         logger.debug("Failed to reload intellect_cli config after PG init")
 
     reload_config()
+    _invalidate_db_status_cache()
+    try:
+        from api.auth import _invalidate_storage_config_cache
+
+        _invalidate_storage_config_cache()
+    except Exception:
+        pass
+    _invalidate_owner_status_cache()
 
     # Seed built-in OAuth providers.
     oauth_seeded = 0
@@ -1184,8 +1287,29 @@ def init_onboarding_pg_database(body: dict) -> dict:
     }
 
 
+_owner_status_cache: dict | None = None
+_owner_status_cache_ts: float = 0.0
+_OWNER_STATUS_CACHE_TTL: float = 2.0  # seconds
+
+
+def _invalidate_owner_status_cache() -> None:
+    """Drop the cached owner status probe."""
+    global _owner_status_cache, _owner_status_cache_ts
+    _owner_status_cache = None
+    _owner_status_cache_ts = 0.0
+
+
 def _get_owner_status(cfg: dict | None = None) -> dict:
-    """Build the ``owner`` section for :func:`get_onboarding_status`."""
+    """Build the ``owner`` section for :func:`get_onboarding_status`.
+
+    Cached for ``_OWNER_STATUS_CACHE_TTL`` seconds to avoid creating a new
+    ``MembershipDB`` → connection pool on every poll.
+    """
+    global _owner_status_cache, _owner_status_cache_ts
+
+    now = time.monotonic()
+    if _owner_status_cache is not None and (now - _owner_status_cache_ts) < _OWNER_STATUS_CACHE_TTL:
+        return _owner_status_cache
     owner_exists = False
     members_enabled = False
     members_table_exists = False
@@ -1240,7 +1364,7 @@ def _get_owner_status(cfg: dict | None = None) -> dict:
             # Can't determine — assume not provisioned so onboarding shows
             pass
 
-    return {
+    result = {
         "members_table_exists": members_table_exists,
         "owner_exists": owner_exists,
         "owner_provisioned": owner_provisioned,
@@ -1255,6 +1379,9 @@ def _get_owner_status(cfg: dict | None = None) -> dict:
             ),
         },
     }
+    _owner_status_cache = result
+    _owner_status_cache_ts = now
+    return result
 
 
 def create_onboarding_owner(body: dict) -> dict:
@@ -1376,6 +1503,7 @@ def create_onboarding_owner(body: dict) -> dict:
     finally:
         store.close()
 
+    _invalidate_owner_status_cache()
     return {"ok": True, "member_id": mid, "display_name": display_name}
 
 

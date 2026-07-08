@@ -109,19 +109,27 @@ class TestSkipOnboardingEnvVar(unittest.TestCase):
 
     def test_settings_completed_still_works_without_env_var(self):
         """onboarding_completed in settings → completed=True regardless of env var."""
-        runtime_patches = [("api.onboarding._status_from_runtime", lambda cfg, ok: _READY_RUNTIME)]
-        settings_patch = [("api.onboarding.load_settings", lambda: {"onboarding_completed": True})]
-        all_patches = _apply_patches(runtime_patches + settings_patch)
-        env = {k: v for k, v in os.environ.items() if k != "INTELLECT_WEBUI_SKIP_ONBOARDING"}
-        with patch.dict(os.environ, env, clear=True):
-            for p in all_patches:
-                p.start()
-            try:
-                status = mod.get_onboarding_status()
-            finally:
+        import tempfile
+        # Create a temporary config file so config_exists is True
+        with tempfile.NamedTemporaryFile(suffix='.yaml', delete=False) as f:
+            config_path = f.name
+        try:
+            runtime_patches = [("api.onboarding._status_from_runtime", lambda cfg, ok: _READY_RUNTIME)]
+            settings_patch = [("api.onboarding.load_settings", lambda: {"onboarding_completed": True})]
+            config_patch = [("api.onboarding._get_config_path", lambda: __import__("pathlib").Path(config_path))]
+            all_patches = _apply_patches(runtime_patches + settings_patch + config_patch)
+            env = {k: v for k, v in os.environ.items() if k != "INTELLECT_WEBUI_SKIP_ONBOARDING"}
+            with patch.dict(os.environ, env, clear=True):
                 for p in all_patches:
-                    p.stop()
-        self.assertTrue(status["completed"])
+                    p.start()
+                try:
+                    status = mod.get_onboarding_status()
+                finally:
+                    for p in all_patches:
+                        p.stop()
+            self.assertTrue(status["completed"])
+        finally:
+            __import__('os').unlink(config_path)
 
 
 class TestApplyOnboardingKeySync(unittest.TestCase):

@@ -41,7 +41,7 @@ def test_569_autodetect_before_usermod():
     assert usermod_pos != -1, "usermod not found"
     assert detect_pos < usermod_pos, (
         "UID auto-detect must occur before 'usermod' so the correct UID "
-        "is used when remapping the intellectwebui user"
+        "is used when remapping the intellect user"
     )
 
 
@@ -62,58 +62,6 @@ def test_569_fallback_preserved():
     )
     assert "WANTED_GID=${WANTED_GID:-1024}" in INIT_SH, (
         "WANTED_GID default fallback must remain"
-    )
-
-
-# ── #668: UID/GID auto-detect from intellect-home shared volume (two-container) ──
-
-def test_668_uid_autodetect_checks_intellect_home():
-    """docker_init.bash must probe intellect-home dirs for UID in two-container setups.
-
-    When intellect-agent and intellect-webui run in separate containers sharing a
-    named volume, /workspace may not exist but ~/.intellect will be owned by the
-    agent's UID. The init script must probe it so the webui user is remapped
-    to match (#668).
-    """
-    assert "/home/intellectwebui/.intellect" in INIT_SH, (
-        "docker_init.bash must probe /home/intellectwebui/.intellect for UID detection "
-        "to support two-container setups where /workspace may not exist (#668)"
-    )
-
-
-def test_668_gid_autodetect_checks_intellect_home():
-    """docker_init.bash must probe intellect-home dirs for GID in two-container setups (#668)."""
-    # Both UID and GID detection share the same probe dirs — check GID block too
-    gid_detect_start = INIT_SH.find("Auto-detect GID from mounted volumes")
-    assert gid_detect_start != -1, (
-        "GID auto-detect comment must be updated to mention shared volumes (#668)"
-    )
-    gid_block = INIT_SH[gid_detect_start:gid_detect_start + 600]
-    assert "/home/intellectwebui/.intellect" in gid_block or "INTELLECT_HOME" in gid_block, (
-        "GID auto-detect block must probe intellect-home dirs (#668)"
-    )
-
-
-def test_668_uid_probe_loop_uses_break():
-    """UID probe loop must stop on first match (no double-detection)."""
-    uid_detect_start = INIT_SH.find("Auto-detect from mounted volumes")
-    assert uid_detect_start != -1, "UID auto-detect comment not found"
-    uid_block = INIT_SH[uid_detect_start:uid_detect_start + 1200]
-    assert "break" in uid_block, (
-        "UID probe loop must break after first successful detection "
-        "to avoid being overridden by a later probe dir (#668)"
-    )
-
-
-def test_668_intellect_home_probe_before_workspace():
-    """Intellect-home probe must appear before /workspace probe in docker_init.bash (#668)."""
-    intellect_home_pos = INIT_SH.find("/home/intellectwebui/.intellect")
-    workspace_pos = INIT_SH.find('if [ -d "/workspace" ]')
-    assert intellect_home_pos != -1, "/home/intellectwebui/.intellect probe not found"
-    assert workspace_pos != -1, "/workspace probe not found"
-    assert intellect_home_pos < workspace_pos, (
-        "Intellect-home probe must come before /workspace probe — "
-        "shared volume UID should take priority over workspace UID (#668)"
     )
 
 

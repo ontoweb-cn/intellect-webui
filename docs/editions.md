@@ -13,7 +13,7 @@ Intellect WebUI ships as **one MIT repository**. **Community** and **Team** are 
 | **Members / login** | Off (`members.enabled: false`) | On (`members.enabled: true`) |
 | **Cache / events** | In-process (`memory`) | Redis |
 | **Workers** | `INTELLECT_WEBUI_WORKERS=1` only | `1` for small teams; `>1` requires PG + Redis ([HA gate](https://gitee.com/ontoweb/intellect-agent/blob/main/agent/webui_ha.py)) |
-| **Docker** | [`docker-compose.yml`](../docker-compose.yml) | [`docker-compose.team.yml`](../docker-compose.team.yml) |
+| **Docker** | — | [`docker-compose.team.yml`](../docker-compose.team.yml) |
 | **Members / Teams UI** | Hidden | Login, OAuth, invites, teams/projects |
 
 ---
@@ -40,8 +40,6 @@ members:
 
 ```bash
 ./start.sh
-# or
-docker compose up -d    # docker-compose.yml
 ```
 
 **What you get:** full chat, sessions, workspaces, skills, cron, memory, kanban rail, profiles, optional `INTELLECT_WEBUI_PASSWORD` for a simple gate.
@@ -135,9 +133,7 @@ WebUI infers Edition from the **agent config** at `INTELLECT_HOME/config.yaml`:
 
 | File | Edition | Services |
 |------|---------|----------|
-| [`docker-compose.yml`](../docker-compose.yml) | **Community** | WebUI (in-process agent) + optional FalkorDB |
 | [`docker-compose.team.yml`](../docker-compose.team.yml) | **Team** | WebUI + PostgreSQL + Redis |
-| [`docker-compose.two-container.yml`](../docker-compose.two-container.yml) | Advanced | Separate agent gateway + WebUI (not Edition-specific) |
 
 Details: [`docker.md`](docker.md).
 

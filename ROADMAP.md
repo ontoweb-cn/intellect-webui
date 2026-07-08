@@ -34,7 +34,7 @@ Remaining gaps and forward work live in [Forward Work](#forward-work) below.
 | CSS | `static/style.css` (~3k lines) | Themes, mobile responsive, KaTeX, table styles |
 | JavaScript | `static/{ui,sessions,messages,workspace,panels,boot,commands,icons,i18n,login,onboarding}.js` (~26k lines) | 11 modules served as static files |
 | Service worker | `static/sw.js` | Offline shell cache, version-pinned assets |
-| Docker | `Dockerfile`, `docker-compose.yml` | `python:3.12-slim`, multi-arch (amd64+arm64), HEALTHCHECK |
+| Docker | `Dockerfile`, `docker-compose.team.yml` | `python:3.12-slim`, multi-arch (amd64+arm64), HEALTHCHECK |
 | CI/CD | `.github/workflows/release.yml` | Auto-release + GHCR publish on tag push |
 | Test isolation | `tests/_pytest_port.py` | Per-worktree port + state-dir derivation, no collisions |
 

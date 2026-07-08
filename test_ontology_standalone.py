@@ -27,30 +27,30 @@ def run_tests():
         tests_run += 1
         if a == b:
             tests_passed += 1
-            print(f"✓ PASS: {msg or f'{a} == {b}'}")
+            print(f"[PASS] {msg or f'{a} == {b}'}")
         else:
-            tests_failed.append(f"✗ FAIL: {msg or f'{a} != {b}'}")
-            print(f"✗ FAIL: {msg or f'{a} != {b}'}")
+            tests_failed.append(f"[FAIL] {msg or f'{a} != {b}'}")
+            print(f"[FAIL] {msg or f'{a} != {b}'}")
 
     def assert_true(cond, msg=""):
         nonlocal tests_run, tests_passed, tests_failed
         tests_run += 1
         if cond:
             tests_passed += 1
-            print(f"✓ PASS: {msg or str(cond)}")
+            print(f"[PASS] {msg or str(cond)}")
         else:
-            tests_failed.append(f"✗ FAIL: {msg or str(cond)}")
-            print(f"✗ FAIL: {msg or str(cond)}")
+            tests_failed.append(f"[FAIL] {msg or str(cond)}")
+            print(f"[FAIL] {msg or str(cond)}")
 
     def assert_not_none(val, msg=""):
         nonlocal tests_run, tests_passed, tests_failed
         tests_run += 1
         if val is not None:
             tests_passed += 1
-            print(f"✓ PASS: {msg or f'{val} is not None'}")
+            print(f"[PASS] {msg or f'{val} is not None'}")
         else:
-            tests_failed.append(f"✗ FAIL: {msg or 'value is None'}")
-            print(f"✗ FAIL: {msg or 'value is None'}")
+            tests_failed.append(f"[FAIL] {msg or 'value is None'}")
+            print(f"[FAIL] {msg or 'value is None'}")
 
     print("\n" + "="*60)
     print("Ontology Editor Module Tests")
@@ -136,11 +136,11 @@ def run_tests():
         assert_true(_KG_PLUGIN_DIR.exists() or True, "KG plugin dir should be defined")
 
     except ImportError as e:
-        print(f"\n✗ FAIL: Import error: {e}")
+        print(f"\n[FAIL] Import error: {e}")
         tests_failed.append(f"Import error: {e}")
     except Exception as e:
         import traceback
-        print(f"\n✗ FAIL: Unexpected error: {e}")
+        print(f"\n[FAIL] Unexpected error: {e}")
         traceback.print_exc()
         tests_failed.append(f"Unexpected error: {e}")
 

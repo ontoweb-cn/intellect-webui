@@ -130,11 +130,72 @@
 .onto-ctx-menu-divider { height: 1px; background: var(--border); margin: 4px 0; }
 
 /* ===== Main workspace (#ontologyContent) ===== */
+#ontologyContent {
+  margin: 0 !important;
+  max-width: none !important;
+  text-align: left !important;
+  align-items: flex-start !important;
+  justify-content: flex-start !important;
+}
+#ontologyContent .ontology-subtitle {
+  justify-content: flex-start !important;
+}
+#ontologyContent .ontology-tabbar {
+  justify-content: flex-start !important;
+}
+#ontologyContent .onto-vis-toolbar {
+  justify-content: flex-start !important;
+}
+#ontologyContent .onto-mid-tabs {
+  justify-content: flex-start !important;
+}
+#ontologyContent .ontology-list-header {
+  justify-content: flex-start !important;
+}
+#ontologyContent .ontology-empty {
+  text-align: left !important;
+}
+#ontologyContent .onto-graph-empty {
+  text-align: left !important;
+}
+#ontologyContent .onto-vis-empty {
+  text-align: left !important;
+}
+.ontology-subtitle {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+.ontology-subtitle-ns {
+  font-weight: 600;
+  color: var(--text);
+}
+.ontology-subtitle-sep {
+  color: var(--muted);
+}
+.ontology-subtitle-prefix {
+  color: var(--muted);
+  font-size: 12px;
+  font-family: monospace;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 50%;
+}
+
 .ontology-tabbar {
   display: flex;
   border-bottom: 1px solid var(--border);
   background: var(--bg);
   padding: 0 8px;
+}
+.ontology-tab-content {
+  flex: 1;
+  overflow-y: auto;
 }
 .ontology-tab {
   padding: 8px 14px;

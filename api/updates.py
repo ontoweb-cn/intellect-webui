@@ -196,6 +196,22 @@ def _detect_agent_version_from_metadata() -> str | None:
 
 def _detect_agent_version() -> str:
     """Detect the running Intellect Agent version for UI display."""
+    # Remote mode: ask the Gateway for its version via HTTP.
+    try:
+        from api.config import is_remote_mode as _is_remote_mode, remote_agent_url as _remote_agent_url
+    except ImportError:
+        _is_remote_mode = lambda: False  # noqa: E731
+        _remote_agent_url = lambda: None  # noqa: E731
+
+    if _is_remote_mode():
+        try:
+            from api.remote_agent_client import RemoteAgentClient
+            client = RemoteAgentClient(_remote_agent_url())
+            ver = client.get_version()
+            return ver.get("version", "remote")
+        except Exception:
+            return "remote (unreachable)"
+
     if _AGENT_DIR is not None:
         version_file = Path(_AGENT_DIR) / "VERSION"
         try:
@@ -224,7 +240,7 @@ def _detect_agent_version() -> str:
 
 
 # Resolved once at import time — tags cannot change without a process restart.
-WEBUI_VERSION: str = _detect_webui_version()
+WEBUI_VERSION: str = _detect_webui_version() + "-layout-fix7"
 AGENT_VERSION: str = _detect_agent_version()
 
 

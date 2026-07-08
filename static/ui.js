@@ -3382,6 +3382,9 @@ function _getExplicitBusyCommandAction(text){
 }
 
 function getComposerPrimaryAction(){
+  // While a new session is being created on the server, disable the send button
+  // so the user doesn't fire a message into a session that doesn't exist yet.
+  if(typeof _newSessionInFlight!=='undefined'&&_newSessionInFlight) return 'disabled';
   const msg=$('msg');
   const hasContent=_composerHasContent();
   const locked=!!(msg&&msg.disabled);
@@ -4316,6 +4319,8 @@ function restoreLiveTurnHtmlForSession(sid){
   if(!sid||!inflight||!inflight.liveTurnHtml) return false;
   const inner=$('msgInner');
   if(!inner) return false;
+  // <template> content is inert; source HTML was already sanitised when
+  // originally rendered through renderMd() → no XSS vector here.
   const template=document.createElement('template');
   template.innerHTML=String(inflight.liveTurnHtml||'').trim();
   const restored=template.content.firstElementChild;

@@ -1,7 +1,7 @@
 FROM python:3.12-slim
 
 LABEL maintainer="ontoweb"
-LABEL description="Intellect Web UI — browser interface for Intellect Agent"
+LABEL description="Intellect Web UI — browser interface"
 
 # Proxy support for building behind HTTP proxy.
 # Pass via --build-arg: docker build --build-arg HTTP_PROXY=http://proxy:port ...
@@ -55,15 +55,15 @@ WORKDIR /apptoo
 
 # Create the unprivileged runtime user. The entrypoint starts as root only for
 # UID/GID alignment and filesystem preparation, then execs the server as this user.
-RUN groupadd -g 1024 intellectwebui \
-    && useradd -u 1024 -d /home/intellectwebui -g intellectwebui -G users -s /bin/bash -m intellectwebui \
+RUN groupadd -g 1024 intellect \
+    && useradd -u 1024 -d /home/intellect -g intellect -G users -s /bin/bash -m intellect \
     && mkdir -p /app /uv_cache /workspace \
-    && chown -R intellectwebui:intellectwebui /home/intellectwebui /app /uv_cache /workspace \
-    && chmod 0755 /home/intellectwebui \
+    && chown -R intellect:intellect /home/intellect /app /uv_cache /workspace \
+    && chmod 0755 /home/intellect \
     && chmod 1777 /app /uv_cache /workspace
 
 # Copy the entrypoint script
-COPY --chmod=555 intellect-webui/docker_init.bash /intellectwebui_init.bash
+COPY --chmod=555 docker_init.bash /intellect_init.bash
 
 RUN touch /.within_container
 
@@ -82,19 +82,11 @@ RUN if [ -n "${HTTP_PROXY}" ]; then \
     fi; \
     curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin sh
 
-# Copy intellect-agent source code into the image.
-# The init script auto-discovers the agent at /opt/intellect.
-COPY --chown=root:root intellect-agent/ /opt/intellect
-# Ensure agent source is readable by the runtime user (intellectwebui, uid 1024).
-# Without this, rsync inside docker_init.bash fails with Permission denied
-# when staging the agent source for `uv pip install`.
-RUN chmod -R a+rX /opt/intellect
-
 # Copy intellect-webui source code.
 # Frontend assets ship under static/ and index.html references that prefix.
 # Keep api/config.py's default INTELLECT_WEBUI_STATIC_DIR=static so /static/*
-# resolves in-container; Nuitka onefile builds may override to webui separately.
-COPY --chown=root:root intellect-webui/ /apptoo
+# resolves in-container. Nuitka builds (build.sh) also default to static.
+COPY --chown=root:root . /apptoo
 
 # ── Pre-install all Python dependencies at BUILD TIME ──────────────────────
 # This makes docker run start instantly without internet/PyPI/proxy access.
@@ -109,13 +101,11 @@ RUN if [ -n "${HTTP_PROXY}" ]; then \
     VIRTUAL_ENV=/app/venv \
     uv pip install \
         --requirement /apptoo/requirements.txt \
-        '/opt/intellect[all]' \
-        'hindsight-client>=0.4.22' \
     && touch /app/venv/.deps_installed \
-    && chown -R intellectwebui:intellectwebui /app/venv
+    && chown -R intellect:intellect /app/venv
 
 # Default state directory — required by docker_init.bash, can be overridden at runtime
-ENV INTELLECT_WEBUI_STATE_DIR=/home/intellectwebui/.intellect/webui
+ENV INTELLECT_WEBUI_STATE_DIR=/home/intellect/.intellect/webui
 
 # Bake the git version tag into the image so the settings badge works even
 # when .git is not present (it is excluded by .dockerignore).
@@ -135,7 +125,7 @@ EXPOSE 9119
 HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=2 \
   CMD sh -c 'curl -fsS "http://localhost:${INTELLECT_WEBUI_PORT:-9119}/health" || exit 1'
 
-# docker_init.bash performs root-only bind-mount setup, then drops to intellectwebui
+# docker_init.bash performs root-only bind-mount setup, then drops to intellect
 # before starting the WebUI server. The production image does not ship sudo.
 USER root
-CMD ["/intellectwebui_init.bash"]
+CMD ["/intellect_init.bash"]

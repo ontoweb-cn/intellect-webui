@@ -1,0 +1,13 @@
+# Intellect WebUI — K8S Namespace
+#
+# Shared with intellect-team. Both projects deploy into this namespace.
+# Apply once: kubectl apply -f namespace.yaml
+
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: intellect
+  labels:
+    app.kubernetes.io/name: intellect
+    app.kubernetes.io/part-of: intellect-team
+    app.kubernetes.io/component: webui

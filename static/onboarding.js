@@ -275,7 +275,7 @@ function _renderOnboardingSteps(){
     const meta=_onboardingStepMeta(key);
     const item=document.createElement('div');
     item.className='onboarding-step'+(idx===ONBOARDING.step?' active':idx<ONBOARDING.step?' done':'');
-    item.innerHTML=`<div class="onboarding-step-index">${idx+1}</div><div><div class="onboarding-step-title">${meta.title}</div><div class="onboarding-step-desc">${meta.desc}</div></div>`;
+    item.innerHTML=`<div class="onboarding-step-index">${idx+1}</div><div><div class="onboarding-step-title">${esc(meta.title)}</div><div class="onboarding-step-desc">${esc(meta.desc)}</div></div>`;
     wrap.appendChild(item);
   });
 }

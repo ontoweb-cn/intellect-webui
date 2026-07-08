@@ -11,6 +11,7 @@ requiring the external package.
 
 from __future__ import annotations
 
+import contextlib
 import importlib
 import sys
 import time
@@ -124,6 +125,15 @@ class FakeKanbanDB:
 
     def connect(self, *, board=None):
         return FakeConn(self.tasks, self.events)
+
+    @contextlib.contextmanager
+    def connect_closing(self, *, board=None):
+        """Context manager that yields a connection and closes it on exit."""
+        conn = self.connect(board=board)
+        try:
+            yield conn
+        finally:
+            pass  # FakeConn has no real resources to close
 
     def list_tasks(self, conn, tenant=None, assignee=None, include_archived=False, **_kwargs):
         tasks = list(conn.tasks)
@@ -613,11 +623,10 @@ def test_handle_kanban_get_returns_503_when_intellect_cli_missing(monkeypatch):
     the toast cleanly only when the bridge gives a structured error.
     """
     bridge = _load_bridge(monkeypatch)
-    # Force _kb() to raise ImportError as if intellect_cli was uninstalled
-    monkeypatch.setattr(
-        bridge, "_kb",
-        lambda: (_ for _ in ()).throw(ImportError("No module named 'intellect_cli'")),
-    )
+    # Force _repo() to raise ImportError as if intellect_cli was uninstalled
+    def _raise_import_error(*a, **kw):
+        raise ImportError("No module named 'intellect_cli'")
+    monkeypatch.setattr(bridge, "_repo", _raise_import_error)
 
     captured = {}
 
@@ -645,10 +654,9 @@ def test_handle_kanban_get_returns_503_when_intellect_cli_missing(monkeypatch):
 def test_handle_kanban_post_returns_503_when_intellect_cli_missing(monkeypatch):
     """Same fallback contract for POST verb."""
     bridge = _load_bridge(monkeypatch)
-    monkeypatch.setattr(
-        bridge, "_kb",
-        lambda: (_ for _ in ()).throw(ImportError("intellect_cli missing")),
-    )
+    def _raise_import_error(*a, **kw):
+        raise ImportError("intellect_cli missing")
+    monkeypatch.setattr(bridge, "_repo", _raise_import_error)
     captured = {}
 
     def fake_bad(handler, msg, status=400):
@@ -670,10 +678,9 @@ def test_handle_kanban_post_returns_503_when_intellect_cli_missing(monkeypatch):
 def test_handle_kanban_patch_returns_503_when_intellect_cli_missing(monkeypatch):
     """Same fallback contract for PATCH verb."""
     bridge = _load_bridge(monkeypatch)
-    monkeypatch.setattr(
-        bridge, "_kb",
-        lambda: (_ for _ in ()).throw(ImportError("intellect_cli missing")),
-    )
+    def _raise_import_error(*a, **kw):
+        raise ImportError("intellect_cli missing")
+    monkeypatch.setattr(bridge, "_repo", _raise_import_error)
     captured = {}
 
     def fake_bad(handler, msg, status=400):

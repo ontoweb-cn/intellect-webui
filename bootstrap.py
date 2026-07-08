@@ -17,7 +17,9 @@ import webbrowser
 from pathlib import Path
 
 
-INSTALLER_URL = "https://raw.githubusercontent.com/NousResearch/intellect-agent/main/scripts/install.sh"
+INSTALLER_URL = "https://gitee.com/ontoweb/intellect-agent/raw/main/scripts/install.sh"
+# Fallback for users outside China where Gitee may be slow
+INSTALLER_URL_FALLBACK = "https://raw.githubusercontent.com/NousResearch/intellect-agent/main/scripts/install.sh"
 REPO_ROOT = Path(__file__).resolve().parent
 
 

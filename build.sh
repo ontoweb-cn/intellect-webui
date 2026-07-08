@@ -43,7 +43,7 @@ case "$ARCH" in
   *)             echo "ERROR: unsupported arch: $ARCH"; exit 1 ;;
 esac
 
-STATIC_DIR="${INTELLECT_WEBUI_STATIC_DIR:-webui}"
+STATIC_DIR="${INTELLECT_WEBUI_STATIC_DIR:-static}"
 OUTPUT_DIR="${INTELLECT_WEBUI_OUTPUT:-.}"
 TARGET="${PLATFORM}-${ARCH}"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"

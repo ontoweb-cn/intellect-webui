@@ -28,10 +28,8 @@ def test_cron_panel_loads_gateway_status_for_scheduling_guidance():
     assert "loadCronGatewayNotice()" in panels
 
 
-def test_docker_docs_explain_single_container_cron_gateway_boundary():
+def test_docker_docs_explain_cron_gateway_boundary():
     docs = DOCKER_DOC.read_text(encoding="utf-8")
 
-    assert "single-container setup runs the WebUI only" in docs
     assert "scheduled jobs require the Intellect gateway daemon" in docs
     assert "Gateway not configured" in docs
-    assert "docker-compose.two-container.yml" in docs

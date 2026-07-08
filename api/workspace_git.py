@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Iterable
 
 from api.workspace import safe_resolve_ws
+from api.config import STATE_DIR
 
 
 GIT_TIMEOUT = 5
@@ -1021,7 +1022,7 @@ def _staged_diff_text(ctx: GitContext) -> tuple[str, bool]:
 
 
 def _selected_temp_index_env(ctx: GitContext, specs: list[str]) -> tuple[dict[str, str], str]:
-    fd, index_path = tempfile.mkstemp(prefix="intellect-webui-git-index-")
+    fd, index_path = tempfile.mkstemp(dir=str(STATE_DIR), prefix="intellect-webui-git-index-")
     os.close(fd)
     Path(index_path).unlink(missing_ok=True)
     env = {"GIT_INDEX_FILE": index_path}

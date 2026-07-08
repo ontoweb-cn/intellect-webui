@@ -116,8 +116,14 @@ class TestLoginJsSafeNextPath:
     def test_health_probe_sends_same_origin_credentials(self):
         """Cloudflare Access protects /health with same-origin cookies before WebUI sees it."""
         src = self._login_js()
-        assert "fetch('health', { method: 'GET', credentials: 'omit' })" not in src, (
+        assert "credentials: 'omit'" not in src.split("health")[0].split("\n")[-1], (
             "login.js must not omit credentials for the health probe because "
             "deployment-level access proxies may require same-origin cookies"
         )
-        assert "fetch('health', { method: 'GET', credentials: 'same-origin' })" in src
+        # Health probe uses _loginApi('health') to resolve the URL, with same-origin credentials.
+        assert "_loginApi('health')" in src, (
+            "Health probe must use _loginApi() for URL resolution"
+        )
+        assert "credentials: 'same-origin'" in src, (
+            "Health probe must send same-origin credentials for Cloudflare Access compatibility"
+        )

@@ -180,9 +180,11 @@ def handle_post(handler, parsed, body: dict[str, Any] | None) -> bool:
             storage["postgresql"] = pg
             cfg["storage"] = storage
             backend = PGStorageBackend(cfg)
-            backend.initialize()
-            row = backend.fetchone("SELECT 1 AS ok")
-            backend.close()
+            try:
+                backend.initialize()
+                row = backend.fetchone("SELECT 1 AS ok")
+            finally:
+                backend.close()
             return j(handler, {"ok": True, "message": "PostgreSQL connection OK", "probe": row})
         except Exception as exc:
             logger.debug("test-pg failed", exc_info=True)

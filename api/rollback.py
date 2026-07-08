@@ -41,11 +41,8 @@ def _validate_checkpoint_id(checkpoint: str) -> str:
 
 def _intellect_home() -> Path:
     """Return the active Intellect home directory."""
-    try:
-        from api.profiles import get_active_intellect_home
-        return Path(get_active_intellect_home())
-    except Exception:
-        return Path(os.environ.get("INTELLECT_HOME", "~/.intellect")).expanduser()
+    from api.intellect_home import resolve_active_intellect_home
+    return resolve_active_intellect_home()
 
 
 def _workspace_hash(workspace: str) -> str:

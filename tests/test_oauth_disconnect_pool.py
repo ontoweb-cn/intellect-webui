@@ -16,9 +16,9 @@ REPO = Path(__file__).resolve().parents[1]
 
 _AGENT_CANDIDATES = [
     Path(os.environ.get("INTELLECT_WEBUI_AGENT_DIR", "")),
-    REPO.parent / "intellect-agent",
-    Path.home() / ".intellect" / "intellect-agent",
-    Path.home() / "workspace" / "intellect-agent",
+    REPO.parent / "intellect-team",
+    Path.home() / ".intellect" / "intellect-team",
+    Path.home() / "workspace" / "intellect-team",
 ]
 
 
@@ -37,7 +37,7 @@ AGENT_ROOT = _discover_agent_root()
 
 def _ensure_agent_on_path() -> None:
     if AGENT_ROOT is None:
-        pytest.skip("intellect-agent not available")
+        pytest.skip("intellect-team not available")
     agent_src = str(AGENT_ROOT)
     if agent_src not in sys.path:
         sys.path.insert(0, agent_src)

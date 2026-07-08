@@ -1,0 +1,192 @@
+# Intellect WebUI — Mode 1: Shared Directory Deployment
+#
+# Architecture:
+#   intellect-webui (python backend) + intellect-team share a PVC at /opt/data.
+#   The WebUI runs the in-process Python agent, reading agent source from
+#   the shared volume.
+#
+# Prerequisites:
+#   - intellect-team deployed in the same namespace
+#   - Shared PVC (intellect-shared-data) provisioned
+#   - Agent source available on the PVC or via a separate volume
+#
+# Apply:
+#   kubectl apply -f webui-shared-deployment.yaml
+
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: intellect-webui
+  namespace: intellect
+  labels:
+    app: intellect-webui
+    component: webui
+    deployment-mode: shared
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: intellect-webui
+      deployment-mode: shared
+  template:
+    metadata:
+      labels:
+        app: intellect-webui
+        component: webui
+        deployment-mode: shared
+    spec:
+      # Co-schedule with intellect-team on the same node for ReadWriteOnce PVC sharing.
+      # This ensures both pods can mount the shared PVC read-write.
+      # Remove this affinity if using ReadWriteMany (NFS/CephFS).
+      affinity:
+        podAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchExpressions:
+                  - key: app
+                    operator: In
+                    values:
+                      - intellect-core
+                      - intellect-gateway
+              topologyKey: kubernetes.io/hostname
+
+      securityContext:
+        runAsUser: 1024
+        runAsGroup: 1024
+        fsGroup: 1024
+
+      containers:
+        - name: webui
+          image: crpi-okdl7kgk1p2exqcm.cn-hangzhou.personal.cr.aliyuncs.com/ontoweb/intellect-webui:latest
+          imagePullPolicy: IfNotPresent
+
+          ports:
+            - containerPort: 9119
+              name: http
+              protocol: TCP
+
+          env:
+            # ── Backend mode ──────────────────────────────────────────────
+            - name: INTELLECT_WEBUI_AGENT_BACKEND
+              value: "python"
+
+            # ── Core paths (from ConfigMap) ───────────────────────────────
+            - name: INTELLECT_HOME
+              value: /opt/data
+            - name: INTELLECT_WEBUI_STATE_DIR
+              valueFrom:
+                configMapKeyRef:
+                  name: intellect-webui-config
+                  key: INTELLECT_WEBUI_STATE_DIR
+            - name: INTELLECT_WEBUI_DEFAULT_WORKSPACE
+              valueFrom:
+                configMapKeyRef:
+                  name: intellect-webui-config
+                  key: INTELLECT_WEBUI_DEFAULT_WORKSPACE
+
+            # ── Agent source discovery ────────────────────────────────────
+            # The in-process agent looks for intellect-agent source at these paths.
+            # Mount the agent source volume at one of them.
+            - name: INTELLECT_WEBUI_AGENT_DIR
+              value: /opt/data/intellect-agent
+
+            # ── UID/GID for bind-mount alignment ──────────────────────────
+            - name: WANTED_UID
+              value: "1024"
+            - name: WANTED_GID
+              value: "1024"
+
+            # ── Server binding ────────────────────────────────────────────
+            - name: INTELLECT_WEBUI_HOST
+              valueFrom:
+                configMapKeyRef:
+                  name: intellect-webui-config
+                  key: WEBUI_HOST
+            - name: INTELLECT_WEBUI_PORT
+              valueFrom:
+                configMapKeyRef:
+                  name: intellect-webui-config
+                  key: WEBUI_PORT
+
+            # ── Optional: WebUI password ──────────────────────────────────
+            # - name: INTELLECT_WEBUI_PASSWORD
+            #   valueFrom:
+            #     secretKeyRef:
+            #       name: webui-secrets
+            #       key: WEBUI_PASSWORD
+
+          volumeMounts:
+            # Shared intellect-home data (config, sessions, state)
+            - name: shared-intellect-data
+              mountPath: /opt/data
+            # Agent source (read-only)
+            - name: agent-source
+              mountPath: /opt/data/intellect-agent
+              readOnly: true
+            # Workspace for file browsing
+            - name: workspace
+              mountPath: /workspace
+
+          resources:
+            requests:
+              memory: "256Mi"
+              cpu: "250m"
+            limits:
+              memory: "1Gi"
+              cpu: "1000m"
+
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 9119
+            initialDelaySeconds: 30
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3
+
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 9119
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+
+      volumes:
+        # Shared data PVC — must be the SAME PVC mounted by intellect-team
+        - name: shared-intellect-data
+          persistentVolumeClaim:
+            claimName: intellect-shared-data
+        # Agent source — either a subPath on shared-data or a separate PVC
+        - name: agent-source
+          persistentVolumeClaim:
+            claimName: intellect-agent-src
+        # Workspace — CHANGE this hostPath to your actual project directory,
+        # or replace with a PVC for production use.
+        - name: workspace
+          hostPath:
+            path: /home/YOUR_USER/project  # ← CHANGE ME
+            type: DirectoryOrCreate
+
+      terminationGracePeriodSeconds: 30
+---
+# Service — exposes WebUI within the cluster
+apiVersion: v1
+kind: Service
+metadata:
+  name: intellect-webui
+  namespace: intellect
+  labels:
+    app: intellect-webui
+    component: webui
+spec:
+  type: ClusterIP
+  ports:
+    - port: 9119
+      targetPort: 9119
+      protocol: TCP
+      name: http
+  selector:
+    app: intellect-webui
+    deployment-mode: shared

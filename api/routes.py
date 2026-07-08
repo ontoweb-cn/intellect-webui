@@ -143,7 +143,8 @@ def _active_skills_dir() -> Path:
 
             return Path(SKILLS_DIR)
         except Exception:
-            return Path(os.getenv("INTELLECT_HOME", str(Path.home() / ".intellect"))).expanduser() / "skills"
+            from api.intellect_home import get_intellect_home as _gih
+            return _gih() / "skills"
 
 
 def _skill_path_within(base_dir: Path, candidate: Path) -> bool:
@@ -493,11 +494,8 @@ def _safe_first(*values):
 
 
 def _gateway_session_metadata_path():
-    try:
-        from api.profiles import get_active_intellect_home
-        intellect_home = Path(get_active_intellect_home()).expanduser().resolve()
-    except Exception:
-        intellect_home = Path(os.getenv("INTELLECT_HOME", str(Path.home() / ".intellect"))).expanduser().resolve()
+    from api.intellect_home import resolve_active_intellect_home
+    intellect_home = resolve_active_intellect_home().expanduser().resolve()
     return intellect_home / "sessions" / "sessions.json"
 
 
@@ -960,6 +958,9 @@ from api.config import (
     save_settings,
     set_intellect_default_model,
     model_with_provider_context,
+    is_remote_mode,
+    remote_agent_url,
+    remote_agent_token,
     get_reasoning_status,
     set_reasoning_display,
     set_reasoning_effort,
@@ -1003,6 +1004,31 @@ def _kanban_unknown_endpoint(handler, parsed, method: str) -> bool:
         ),
         status=404,
     ) or True
+
+
+# ── Remote agent client singleton (reused across synchronous calls) ──────
+_remote_client = None
+_remote_client_lock = threading.Lock()
+
+
+def _get_remote_client():
+    """Return a cached RemoteAgentClient for the configured remote agent.
+
+    Created lazily on first use; cached for the lifetime of the process.
+    Thread-safe.
+    """
+    global _remote_client
+    if _remote_client is not None:
+        return _remote_client
+    with _remote_client_lock:
+        if _remote_client is not None:
+            return _remote_client
+        from api.remote_agent_client import RemoteAgentClient
+        _remote_client = RemoteAgentClient(
+            remote_agent_url(),
+            api_token=remote_agent_token(),
+        )
+        return _remote_client
 
 
 def _clear_stale_stream_state(session) -> bool:
@@ -3309,12 +3335,9 @@ def _handle_logs(handler, parsed) -> bool:
         return bad(handler, "Unknown log file", status=400)
 
     tail = _normalize_logs_tail(query.get("tail", [None])[0])
-    try:
-        from api.profiles import get_active_intellect_home
+    from api.intellect_home import resolve_active_intellect_home
 
-        intellect_home = Path(get_active_intellect_home()).expanduser()
-    except Exception:
-        intellect_home = Path(os.environ.get("INTELLECT_HOME") or (Path.home() / ".intellect")).expanduser()
+    intellect_home = resolve_active_intellect_home().expanduser()
 
     log_dir = intellect_home / "logs"
     log_path = log_dir / filename
@@ -3362,11 +3385,8 @@ _LLM_WIKI_PAGE_DIRS = ("entities", "concepts", "comparisons", "queries")
 
 
 def _llm_wiki_active_intellect_home() -> Path:
-    try:
-        from api.profiles import get_active_intellect_home
-        return Path(get_active_intellect_home()).expanduser()
-    except Exception:
-        return Path(os.getenv("INTELLECT_HOME", str(Path.home() / ".intellect"))).expanduser()
+    from api.intellect_home import resolve_active_intellect_home
+    return resolve_active_intellect_home().expanduser()
 
 
 def _llm_wiki_env_file_path(intellect_home: Path) -> str | None:
@@ -4817,11 +4837,8 @@ _CANVAS_DIR = "canvas"
 
 def _canvas_find_file(handler) -> Path | None:
     """Resolve the canvas save file for the active profile."""
-    try:
-        from api.profiles import get_active_intellect_home
-        d = Path(get_active_intellect_home()) / _CANVAS_DIR
-    except Exception:
-        d = Path(os.getenv("INTELLECT_HOME", str(Path.home() / ".intellect"))) / _CANVAS_DIR
+    from api.intellect_home import resolve_active_intellect_home
+    d = resolve_active_intellect_home() / _CANVAS_DIR
     d.mkdir(parents=True, exist_ok=True)
     return d / "canvas.json"
 
@@ -5335,6 +5352,7 @@ def _handle_health(handler, parsed):
         "sessions": len(SESSIONS),
         "active_streams": int(stream_check.get("active_streams") or 0),
         "active_runs": int(run_check.get("active_runs") or 0),
+        "agent_backend": os.environ.get("INTELLECT_WEBUI_AGENT_BACKEND", "python"),
         "runs": run_check.get("runs", []),
         "last_run_finished_at": run_check.get("last_run_finished_at"),
         "uptime_seconds": round(time.time() - SERVER_START_TIME, 1),
@@ -7024,6 +7042,18 @@ def handle_get(handler, parsed) -> bool:
         provider_name = parsed.path[len("/api/memory/providers/"):]
         if provider_name and "/" not in provider_name:
             return _handle_memory_provider_get(handler, provider_name)
+
+    # ── RAG Provider API (GET) ──
+    if parsed.path == "/api/rag/providers":
+        return _handle_rag_providers_list(handler)
+
+    if parsed.path.startswith("/api/rag/providers/"):
+        provider_name = parsed.path[len("/api/rag/providers/"):]
+        if provider_name and "/" not in provider_name:
+            return _handle_rag_provider_get(handler, provider_name)
+
+    if parsed.path == "/api/rag/agent-config":
+        return _handle_rag_agent_config_get(handler)
 
     return False  # 404
 
@@ -8847,6 +8877,15 @@ def handle_post(handler, parsed) -> bool:
 
                 from run_agent import AIAgent
 
+                if is_remote_mode():
+                    client = _get_remote_client()
+                    result = client.run_turn_sync(
+                        session_id=f"updates-summary-{uuid.uuid4().hex[:8]}",
+                        message=user_prompt,
+                        system_message=system_prompt,
+                    )
+                    return str(result.get("text") or "").strip()
+
                 agent = AIAgent(
                     model=_main_model,
                     provider=_main_provider,
@@ -9028,6 +9067,18 @@ def handle_post(handler, parsed) -> bool:
         provider_name = parsed.path[len("/api/memory/providers/"):]
         if provider_name and "/" not in provider_name:
             return _handle_memory_provider_save(handler, body, provider_name)
+
+    # ── RAG Provider API (POST) ──
+    if parsed.path == "/api/rag/providers":
+        return _handle_rag_provider_set_active(handler, body)
+
+    if parsed.path.startswith("/api/rag/providers/"):
+        provider_name = parsed.path[len("/api/rag/providers/"):]
+        if provider_name and "/" not in provider_name:
+            return _handle_rag_provider_save(handler, body, provider_name)
+
+    if parsed.path == "/api/rag/agent-config":
+        return _handle_rag_agent_config_save(handler, body)
 
     return False  # 404
 
@@ -10037,8 +10088,11 @@ def _handle_media(handler, parsed):
     """
     import os as _os
     from api.auth import is_auth_enabled, parse_cookie, verify_session
+    from api.intellect_home import get_intellect_home as _gih_media
+    from api.intellect_home import get_default_intellect_root as _gdir_media
     _HOME = Path(_os.path.expanduser("~"))
-    _INTELLECT_HOME = Path(_os.getenv("INTELLECT_HOME", str(_HOME / ".intellect"))).expanduser()
+    _INTELLECT_HOME = _gih_media()
+    _DEFAULT_ROOT = _gdir_media()
 
     # Auth check
     if is_auth_enabled():
@@ -10069,7 +10123,7 @@ def _handle_media(handler, parsed):
     allowed_roots = [
         _INTELLECT_HOME.resolve(),
         Path("/tmp").resolve(),
-        (_HOME / ".intellect").resolve(),
+        _DEFAULT_ROOT.resolve(),
     ]
     # Also allow the active workspace directory (where screenshots land)
     try:
@@ -10122,7 +10176,7 @@ def _handle_media(handler, parsed):
     # lives OUTSIDE any workspace. So: if the target is inside the active
     # workspace, it is never denied here; otherwise we deny known secret/config
     # basenames and the internal state subdirectories across every Intellect root
-    # the allowlist accepts (INTELLECT_HOME, base ~/.intellect, and STATE_DIR).
+    # the allowlist accepts (INTELLECT_HOME, default root, and STATE_DIR).
     _DENY_FILENAMES = {
         "settings.json", "state.db", "state.db-wal", "state.db-shm",
         "auth.json", "auth.lock", "config.yaml", "config.yml", ".env",
@@ -10144,7 +10198,7 @@ def _handle_media(handler, parsed):
     _intellect_roots = []
     for _r in (
         _INTELLECT_HOME.resolve(),
-        (_HOME / ".intellect").resolve(),
+        _DEFAULT_ROOT.resolve(),
         _state_dir,
     ):
         if _r is not None and _r not in _intellect_roots:
@@ -10769,10 +10823,8 @@ def _handle_live_models(handler, parsed):
         # the static _PROVIDER_MODELS list — it never raises.
         try:
             import sys as _sys
-            import os as _os
-            _agent_dir = _os.path.join(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))),
-                                       "..", "..", ".intellect", "intellect-agent")
-            _agent_dir = _os.path.normpath(_agent_dir)
+            from api.intellect_home import get_default_intellect_root as _gdir_models
+            _agent_dir = str(_gdir_models() / "intellect-agent")
             if _agent_dir not in _sys.path:
                 _sys.path.insert(0, _agent_dir)
             from intellect_cli.models import provider_model_ids as _pmi
@@ -11216,12 +11268,9 @@ def _handle_cron_recent(handler, parsed):
 
 
 def _handle_memory_read(handler):
-    try:
-        from api.profiles import get_active_intellect_home
+    from api.intellect_home import resolve_active_intellect_home
 
-        mem_dir = get_active_intellect_home() / "memories"
-    except ImportError:
-        mem_dir = Path.home() / ".intellect" / "memories"
+    mem_dir = resolve_active_intellect_home() / "memories"
     mem_file = mem_dir / "MEMORY.md"
     user_file = mem_dir / "USER.md"
     soul_file = mem_dir.parent / "SOUL.md"
@@ -11327,12 +11376,8 @@ def _handle_memory_provider_get(handler, provider_name):
     except Exception:
         config = {}
 
-    try:
-        from api.profiles import get_active_intellect_home
-        intellect_home = get_active_intellect_home()
-    except Exception:
-        from pathlib import Path
-        intellect_home = Path.home() / ".intellect"
+    from api.intellect_home import resolve_active_intellect_home
+    intellect_home = resolve_active_intellect_home()
 
     values = {}
     env_values = {}
@@ -11425,8 +11470,8 @@ def _handle_memory_provider_save(handler, body, provider_name):
         from api.profiles import get_active_intellect_home
         intellect_home = get_active_intellect_home()
     except Exception:
-        from pathlib import Path
-        intellect_home = Path.home() / ".intellect"
+        from api.intellect_home import resolve_active_intellect_home
+        intellect_home = resolve_active_intellect_home()
 
     # Save non-secret config via provider's save_config method
     try:
@@ -11459,6 +11504,276 @@ def _handle_memory_provider_save(handler, body, provider_name):
         return j(handler, {"error": f"Failed to update config: {e}"}, status=500)
 
     return j(handler, {"ok": True, "provider": provider_name})
+
+
+# ── RAG Provider API helpers ────────────────────────────────────────────────
+
+
+def _handle_rag_providers_list(handler):
+    """List available RAG providers and current active provider."""
+    try:
+        from plugins.rag import discover_rag_providers
+        from intellect_cli.config import load_config
+    except ImportError:
+        return j(handler, {
+            "providers": [],
+            "active_provider": None,
+            "rag_enabled": False,
+            "error": "intellect-agent not found",
+        })
+
+    try:
+        config = load_config()
+    except Exception:
+        config = {}
+
+    rag_config = config.get("rag", {}) if config else {}
+    active_provider = rag_config.get("provider", "") or None
+    rag_enabled = bool(rag_config.get("enabled", False))
+
+    try:
+        discovered = discover_rag_providers()
+    except Exception:
+        discovered = []
+
+    providers = []
+    for name, desc, available in discovered:
+        providers.append({
+            "name": name,
+            "description": desc,
+            "is_available": available,
+            "is_active": bool(active_provider and name == active_provider and rag_enabled),
+        })
+
+    return j(handler, {
+        "providers": providers,
+        "active_provider": active_provider,
+        "rag_enabled": rag_enabled,
+    })
+
+
+def _handle_rag_provider_get(handler, provider_name):
+    """Get a specific RAG provider's config schema and current values."""
+    try:
+        from plugins.rag import load_rag_provider
+        from api.profiles import get_active_intellect_home
+    except ImportError:
+        return j(handler, {"error": "intellect-agent not found"}, status=503)
+
+    provider = load_rag_provider(provider_name)
+    if not provider:
+        return j(handler, {"error": f"Provider '{provider_name}' not found"}, status=404)
+
+    # Get config schema from the provider instance
+    try:
+        schema = provider.get_config_schema() if hasattr(provider, 'get_config_schema') else []
+    except Exception as e:
+        logger.exception("Failed to get config schema for %s", provider_name)
+        return j(handler, {"error": str(e)}, status=500)
+
+    from api.intellect_home import resolve_active_intellect_home
+    intellect_home = str(resolve_active_intellect_home())
+
+    # Read current config values from provider's config file
+    values = {}
+    env_values = {}
+    try:
+        if provider_name == "lightrag":
+            from plugins.rag.lightrag.config import load_config as lr_load_config
+            import os
+            lr_config = lr_load_config(intellect_home)
+            for field in schema:
+                key = field.get("key", "")
+                if not key:
+                    continue
+                secret = field.get("secret", False)
+                if secret:
+                    env_var = "LIGHTRAG_API_KEY" if key == "server.api_key" else key.replace(".", "_").upper()
+                    env_val = os.environ.get(env_var) or os.environ.get("LIGHTRAG_SERVER_API_KEY") if key == "server.api_key" else os.environ.get(env_var)
+                    env_values[key] = "(set)" if env_val else None
+                else:
+                    # Walk nested keys: "server.base_url" → lr_config["server"]["base_url"]
+                    parts = key.split(".")
+                    cur = lr_config
+                    for p in parts:
+                        if isinstance(cur, dict) and p in cur:
+                            cur = cur[p]
+                        else:
+                            cur = field.get("default")
+                            break
+                    values[key] = cur
+    except Exception as e:
+        logger.warning("Failed to read LightRAG config values: %s", e)
+        for field in schema:
+            key = field.get("key", "")
+            if key and "default" in field:
+                values[key] = field["default"]
+
+    return j(handler, {
+        "name": provider_name,
+        "schema": schema,
+        "values": values,
+        "env_values": env_values,
+    })
+
+
+def _handle_rag_provider_set_active(handler, body):
+    """Enable or disable a RAG provider in config.yaml."""
+    if not body:
+        return j(handler, {"error": "request body is required"}, status=400)
+
+    provider = (body.get("provider") or "").strip()
+    enabled = bool(body.get("enabled", True))
+
+    if not provider:
+        return j(handler, {"error": "provider is required"}, status=400)
+
+    try:
+        config_path = _get_config_path()
+        with _cfg_lock:
+            config_data = _load_yaml_config_file(config_path)
+            if "rag" not in config_data or not isinstance(config_data.get("rag"), dict):
+                config_data["rag"] = {}
+            config_data["rag"]["enabled"] = enabled
+            config_data["rag"]["provider"] = provider if enabled else ""
+            _save_yaml_config_file(config_path, config_data)
+        reload_config()
+        return j(handler, {
+            "ok": True,
+            "rag_enabled": enabled,
+            "active_provider": provider if enabled else None,
+        })
+    except Exception as e:
+        logger.exception("Failed to set RAG provider active state")
+        return j(handler, {"error": str(e)}, status=500)
+
+
+def _handle_rag_provider_save(handler, body, provider_name):
+    """Save RAG provider configuration (non-secret fields) and secrets."""
+    try:
+        from plugins.rag import load_rag_provider
+        from api.profiles import get_active_intellect_home
+    except ImportError:
+        return j(handler, {"error": "intellect-agent not found"}, status=503)
+
+    if not body:
+        return j(handler, {"error": "request body is required"}, status=400)
+
+    provider = load_rag_provider(provider_name)
+    if not provider:
+        return j(handler, {"error": f"Provider '{provider_name}' not found"}, status=404)
+
+    fields = body.get("fields", {}) or {}
+    secrets = body.get("secrets", {}) or {}
+
+    from api.intellect_home import resolve_active_intellect_home
+    intellect_home = str(resolve_active_intellect_home())
+
+    # Save non-secret config via provider's own save mechanism
+    try:
+        if provider_name == "lightrag" and fields:
+            from plugins.rag.lightrag.config import load_config as lr_load_config, save_config as lr_save_config
+            current = lr_load_config(intellect_home)
+            _deep_merge_dict(current, fields)
+            lr_save_config(current, intellect_home)
+    except Exception as e:
+        logger.exception("Failed to save LightRAG plugin config")
+        return j(handler, {"error": f"Failed to save config: {e}"}, status=500)
+
+    # Write secrets to environment
+    try:
+        from intellect_cli.config import save_env_value
+        for env_var, value in secrets.items():
+            if value:
+                save_env_value(env_var, str(value))
+    except Exception as e:
+        logger.exception("Failed to save env values for RAG provider")
+        return j(handler, {"error": f"Failed to save secrets: {e}"}, status=500)
+
+    return j(handler, {"ok": True, "provider": provider_name})
+
+
+def _handle_rag_agent_config_get(handler):
+    """Get agent-level RAG config from config.yaml (rag.* and auxiliary.lightrag.*)."""
+    try:
+        from intellect_cli.config import load_config
+    except ImportError:
+        return j(handler, {"error": "intellect-agent not found"}, status=503)
+
+    try:
+        config = load_config()
+    except Exception:
+        config = {}
+
+    if config is None:
+        config = {}
+
+    rag = config.get("rag", {}) or {}
+    aux = config.get("auxiliary", {}) or {}
+    aux_lightrag = aux.get("lightrag", {}) or {}
+
+    return j(handler, {
+        "rag": {
+            "enabled": rag.get("enabled", True),
+            "provider": rag.get("provider", ""),
+            "prefetch_policy": rag.get("prefetch_policy", "hybrid"),
+            "prefetch_min_chars": rag.get("prefetch_min_chars", 40),
+            "prefetch_keywords": rag.get("prefetch_keywords", []),
+            "prefetch_mode": rag.get("prefetch_mode", "hybrid"),
+            "max_prefetch_tokens": rag.get("max_prefetch_tokens", 2000),
+        },
+        "auxiliary_lightrag": {
+            "provider": aux_lightrag.get("provider", "auto"),
+            "model": aux_lightrag.get("model", ""),
+            "base_url": aux_lightrag.get("base_url", ""),
+            "api_key": aux_lightrag.get("api_key", ""),
+            "timeout": aux_lightrag.get("timeout", 60),
+            "extra_body": aux_lightrag.get("extra_body", {}),
+        },
+    })
+
+
+def _handle_rag_agent_config_save(handler, body):
+    """Save agent-level RAG config to config.yaml (rag.* and auxiliary.lightrag.*)."""
+    if not body:
+        return j(handler, {"error": "request body is required"}, status=400)
+
+    try:
+        config_path = _get_config_path()
+        with _cfg_lock:
+            config_data = _load_yaml_config_file(config_path)
+
+            # Merge rag section (skip provider — managed by enable/disable endpoint)
+            if "rag" in body and isinstance(body["rag"], dict):
+                if "rag" not in config_data or not isinstance(config_data.get("rag"), dict):
+                    config_data["rag"] = {}
+                rag_update = {k: v for k, v in body["rag"].items()
+                              if k != "provider" and k != "enabled"}
+                config_data["rag"].update(rag_update)
+
+            # Merge auxiliary.lightrag section
+            if "auxiliary_lightrag" in body and isinstance(body["auxiliary_lightrag"], dict):
+                if "auxiliary" not in config_data or not isinstance(config_data.get("auxiliary"), dict):
+                    config_data["auxiliary"] = {}
+                if "lightrag" not in config_data["auxiliary"] or not isinstance(config_data["auxiliary"].get("lightrag"), dict):
+                    config_data["auxiliary"]["lightrag"] = {}
+                config_data["auxiliary"]["lightrag"].update(body["auxiliary_lightrag"])
+
+            _save_yaml_config_file(config_path, config_data)
+        reload_config()
+        return j(handler, {"ok": True})
+    except Exception as e:
+        logger.exception("Failed to save RAG agent config")
+        return j(handler, {"error": str(e)}, status=500)
+
+
+def _deep_merge_dict(base: dict, overlay: dict) -> None:
+    """Recursively merge overlay into base in place."""
+    for key, val in overlay.items():
+        if key in base and isinstance(base[key], dict) and isinstance(val, dict):
+            _deep_merge_dict(base[key], val)
+        else:
+            base[key] = val
 
 
 # ── POST route helpers ────────────────────────────────────────────────────────
@@ -12844,6 +13159,15 @@ def _llm_git_commit_message(system_prompt: str, user_prompt: str, session=None) 
 
         from run_agent import AIAgent
 
+        if is_remote_mode():
+            client = _get_remote_client()
+            result = client.run_turn_sync(
+                session_id=f"git-commit-message-{uuid.uuid4().hex[:8]}",
+                message=user_prompt,
+                system_message=system_prompt,
+            )
+            return str(result.get("text") or "").strip()
+
         agent = AIAgent(
             model=_main_model,
             provider=_main_provider,
@@ -13194,7 +13518,7 @@ def _handle_file_reveal(handler, body):
         if system == "Darwin":
             subprocess.Popen(["open", "-R", str(target)])
         elif system == "Windows":
-            subprocess.Popen(["explorer.exe", "/select," + str(target)])
+            subprocess.Popen(["explorer.exe", "/select," + str(target)])  # nosec: list args w/o shell; target pre-validated by safe_resolve (no injection vector)
         else:
             # Linux / other — open parent directory
             subprocess.Popen(["xdg-open", str(target.parent)])
@@ -14048,23 +14372,37 @@ def _handle_session_compress(handler, body):
         )
         approx_tokens = _estimate_messages_tokens_rough(original_messages)
 
-        agent = _run_agent.AIAgent(
-            model=resolved_model,
-            provider=resolved_provider,
-            base_url=resolved_base_url,
-            api_key=resolved_api_key,
-            # Identify browser-originated sessions as WebUI so Intellect Agent
-            # does not inject CLI-specific terminal/output guidance.
-            platform="webui",
-            quiet_mode=True,
-            enabled_toolsets=_resolve_cli_toolsets(),
-            session_id=sid,
-        )
-        compressed = agent.context_compressor.compress(
-            original_messages,
-            current_tokens=approx_tokens,
-            focus_topic=focus_topic,
-        )
+        if is_remote_mode():
+            client = _get_remote_client()
+            _compress_result = client.compress(
+                session_id=sid,
+                messages=original_messages,
+                current_tokens=approx_tokens,
+                focus_topic=focus_topic,
+                model=resolved_model,
+                provider=resolved_provider,
+                base_url=resolved_base_url,
+                api_key=resolved_api_key,
+            )
+            compressed = _compress_result.get("compressed_messages", [])
+        else:
+            agent = _run_agent.AIAgent(
+                model=resolved_model,
+                provider=resolved_provider,
+                base_url=resolved_base_url,
+                api_key=resolved_api_key,
+                # Identify browser-originated sessions as WebUI so Intellect Agent
+                # does not inject CLI-specific terminal/output guidance.
+                platform="webui",
+                quiet_mode=True,
+                enabled_toolsets=_resolve_cli_toolsets(),
+                session_id=sid,
+            )
+            compressed = agent.context_compressor.compress(
+                original_messages,
+                current_tokens=approx_tokens,
+                focus_topic=focus_topic,
+            )
         new_tokens = _estimate_messages_tokens_rough(compressed)
         summary = _summarize_manual_compression(
             original_messages,
@@ -14686,25 +15024,15 @@ def _handle_handoff_summary(handler, body):
                 "fallback": True,
             })
 
-        agent = _run_agent.AIAgent(
-            model=resolved_model,
-            provider=resolved_provider,
-            base_url=resolved_base_url,
-            api_key=resolved_api_key,
-            platform="webui",
-            quiet_mode=True,
-            enabled_toolsets=[],
-            session_id=sid,
-        )
-
+        # ── Common prompt definitions (used by both remote and local paths) ──
         summary_system_prompt = (
             "You are summarizing an external-channel conversation so a Web UI reader "
             "can quickly catch up after switching contexts.\n\n"
             "Only use the latest messages, and never copy raw transcript lines.\n"
-            "Do not output role labels (no “你:” / “assistant:” / “user:” / “assistant”).\n"
+            "Do not output role labels (no \"你:\" / \"assistant:\" / \"user:\" / \"assistant\").\n"
             "Use direct 2–5 bullet points in the conversation language.\n"
-            "English: speak using “you”.\n"
-            "中文: 使用“你”。\n\n"
+            "English: speak using \"you\".\n"
+            "中文: 使用\"你\"。\n\n"
             "Focus on:\n"
             "- Unfinished tasks or action items\n"
             "- Pending questions that need replies\n"
@@ -14715,34 +15043,79 @@ def _handle_handoff_summary(handler, body):
         )
         summary_user_text = f"Conversation transcript:\n{transcript}"
 
-        try:
-            first_pass = _agent_text_completion(
-                agent,
-                summary_system_prompt,
-                summary_user_text,
-                max_tokens=700,
+        if is_remote_mode():
+            # In remote mode, use run_turn_sync instead of constructing
+            # AIAgent and calling internal methods (_build_api_kwargs, etc.)
+            client = _get_remote_client()
+            try:
+                first_pass = client.run_turn_sync(
+                    session_id=sid,
+                    message=summary_user_text,
+                    system_message=summary_system_prompt,
+                    max_tokens=700,
+                    ephemeral=True,
+                )
+                summary_text = first_pass.get("text") if isinstance(first_pass, dict) else ""
+                if _agent_summary_incomplete(first_pass):
+                    second_pass = client.run_turn_sync(
+                        session_id=sid,
+                        message=summary_user_text,
+                        system_message=summary_system_prompt,
+                        max_tokens=1400,
+                        ephemeral=True,
+                    )
+                    summary_text = second_pass.get("text") if isinstance(second_pass, dict) else ""
+                    if _agent_summary_incomplete(second_pass):
+                        summary_text = _fallback_handoff_summary(msgs)
+                        fallback = True
+                    else:
+                        fallback = False
+                else:
+                    fallback = False
+            except Exception as _remote_exc:
+                logger.warning("Remote handoff summary failed: %s", _remote_exc)
+                summary_text = _fallback_handoff_summary(msgs)
+                fallback = True
+        else:
+            agent = _run_agent.AIAgent(
+                model=resolved_model,
+                provider=resolved_provider,
+                base_url=resolved_base_url,
+                api_key=resolved_api_key,
+                platform="webui",
+                quiet_mode=True,
+                enabled_toolsets=[],
+                session_id=sid,
             )
-            summary_text = first_pass.get("text") if isinstance(first_pass, dict) else ""
-            if _agent_summary_incomplete(first_pass):
-                second_pass = _agent_text_completion(
+
+            try:
+                first_pass = _agent_text_completion(
                     agent,
                     summary_system_prompt,
                     summary_user_text,
-                    max_tokens=1400,
+                    max_tokens=700,
                 )
-                summary_text = second_pass.get("text") if isinstance(second_pass, dict) else ""
-                if _agent_summary_incomplete(second_pass):
-                    summary_text = _fallback_handoff_summary(msgs)
-                    fallback = True
+                summary_text = first_pass.get("text") if isinstance(first_pass, dict) else ""
+                if _agent_summary_incomplete(first_pass):
+                    second_pass = _agent_text_completion(
+                        agent,
+                        summary_system_prompt,
+                        summary_user_text,
+                        max_tokens=1400,
+                    )
+                    summary_text = second_pass.get("text") if isinstance(second_pass, dict) else ""
+                    if _agent_summary_incomplete(second_pass):
+                        summary_text = _fallback_handoff_summary(msgs)
+                        fallback = True
+                    else:
+                        fallback = False
                 else:
                     fallback = False
-            else:
-                fallback = False
-        finally:
-            try:
-                agent.release_clients()
-            except Exception:
-                pass
+            finally:
+                try:
+                    agent.release_clients()
+                except Exception:
+                    pass
         if not summary_text:
             summary_text = _fallback_handoff_summary(msgs)
             fallback = True
@@ -14916,12 +15289,9 @@ def _handle_memory_write(handler, body):
         require(body, "section", "content")
     except ValueError as e:
         return bad(handler, str(e))
-    try:
-        from api.profiles import get_active_intellect_home
+    from api.intellect_home import resolve_active_intellect_home
 
-        mem_dir = get_active_intellect_home() / "memories"
-    except ImportError:
-        mem_dir = Path.home() / ".intellect" / "memories"
+    mem_dir = resolve_active_intellect_home() / "memories"
     mem_dir.mkdir(parents=True, exist_ok=True)
     section = body["section"]
     if section == "memory":

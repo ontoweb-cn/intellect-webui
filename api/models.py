@@ -884,7 +884,8 @@ def _get_profile_home(profile) -> Path:
         from api.profiles import get_intellect_home_for_profile
         return Path(get_intellect_home_for_profile(profile))
     except ImportError:
-        return Path(os.environ.get('INTELLECT_HOME') or '~/.intellect').expanduser()
+        from api.intellect_home import get_intellect_home as _gih
+        return _gih()
 
 
 _INTERRUPTED_RECOVERED_WORDING = (
@@ -1952,8 +1953,27 @@ def _repair_stale_pending(session) -> bool:
 
 def _enforce_request_session_access(session, sid) -> None:
     try:
-        from api.session_visibility import enforce_session_access
+        from api.session_visibility import (
+            enforce_session_access,
+            ensure_session_owner,
+            resolve_effective_session_scope,
+        )
 
+        # Migration: sessions created before agent discovery have no
+        # member_id.  If the current request has a member context, stamp
+        # the session so member-isolation checks don't reject it.
+        if not getattr(session, "member_id", None):
+            scope = resolve_effective_session_scope()
+            if scope is not None and getattr(scope, "actor_member_id", None):
+                ensure_session_owner(session)
+                # Persist the stamp so follow-up loads don't re-handle
+                try:
+                    session.save(touch_updated_at=False)
+                except Exception:
+                    logger.debug(
+                        "Failed to persist member_id stamp on session %s", sid,
+                        exc_info=True,
+                    )
         enforce_session_access(session, sid)
     except ImportError:
         pass
@@ -2992,11 +3012,8 @@ def _resolve_cli_sessions_context():
     # We resolve the active profile's home directory rather than just using
     # INTELLECT_HOME (which is the server's launch profile, not necessarily the
     # active one after a profile switch).
-    try:
-        from api.profiles import get_active_intellect_home
-        intellect_home = Path(get_active_intellect_home()).expanduser().resolve()
-    except Exception:
-        intellect_home = Path(os.getenv('INTELLECT_HOME', str(HOME / '.intellect'))).expanduser().resolve()
+    from api.intellect_home import resolve_active_intellect_home
+    intellect_home = resolve_active_intellect_home().expanduser().resolve()
 
     try:
         from api.profiles import get_active_profile_name

@@ -1178,6 +1178,9 @@ def build_runtime_context(
     )
 
 
+_membership_available_cache: tuple[float, bool] | None = None
+_MEMBERSHIP_AVAILABLE_CACHE_TTL: float = 60.0
+
 def bind_request_member_context(handler, parsed) -> None:
     """Resolve member/team/project for this HTTP request (thread-local)."""
     _tls.member_id = None
@@ -1186,29 +1189,37 @@ def bind_request_member_context(handler, parsed) -> None:
     _tls.runtime_context = None
     _tls.session_scope = None
     _tls.members_db_unavailable = False
-    if not agent_membership_available():
+    
+    global _membership_available_cache
+    now = time.time()
+    if _membership_available_cache and (now - _membership_available_cache[0]) < _MEMBERSHIP_AVAILABLE_CACHE_TTL:
+        membership_available = _membership_available_cache[1]
+    else:
+        membership_available = agent_membership_available()
+        _membership_available_cache = (now, membership_available)
+    
+    if not membership_available:
         return
+    
     try:
         from agent.membership import is_members_enabled, is_projects_enabled, is_teams_enabled
         from agent.members_team import TeamRequiredError, resolve_member_team_id
     except ImportError:
         return
-
+    
     config = _load_config()
     if not is_members_enabled(config):
         return
+    
     mid = resolve_member_id(handler, parsed)
     tid = resolve_team_id(handler, parsed, member_id=mid) if mid else None
+    
     try:
         store = _store()
     except Exception:
-        # Database unavailable (e.g. PostgreSQL not running or not yet
-        # configured).  This is expected during first-run before the
-        # onboarding wizard has set up the storage backend.  Set a flag
-        # so check_auth() can open the onboarding window instead of
-        # returning a 500.
         _tls.members_db_unavailable = True
         return
+    
     try:
         if tid is None and mid and is_teams_enabled(config):
             try:
@@ -1228,7 +1239,6 @@ def bind_request_member_context(handler, parsed) -> None:
         if mid:
             try:
                 from agent.member_session import member_session_cookie_name
-
                 req = _WebUIRequest(handler, parsed)
                 sid = req.cookies.get(member_session_cookie_name(), "").strip()
                 _touch_db_member_activity(store, mid, sid)
@@ -1236,13 +1246,15 @@ def bind_request_member_context(handler, parsed) -> None:
                 logger.debug("DB member activity touch skipped", exc_info=True)
         try:
             from agent.session_visibility import SessionListScope, resolve_session_list_scope
-
-            _tls.session_scope = resolve_session_list_scope(
-                config=config,
-                store=store,
-                actor_member_id=mid,
-                active_team_id=tid,
-            )
+            if mid:
+                _tls.session_scope = resolve_session_list_scope(
+                    config=config,
+                    store=store,
+                    actor_member_id=mid,
+                    active_team_id=tid,
+                )
+            else:
+                _tls.session_scope = SessionListScope(unrestricted=True)
         except ImportError:
             pass
     finally:

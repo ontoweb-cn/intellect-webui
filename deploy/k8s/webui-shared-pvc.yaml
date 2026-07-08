@@ -1,0 +1,49 @@
+# Intellect WebUI — Shared PVC for Mode 1 (Shared Directory)
+#
+# This PVC is mounted by BOTH intellect-webui and intellect-team containers.
+# It holds the shared ~/.intellect data (config, sessions, agent state).
+#
+# Access mode: ReadWriteOnce (single-node) or ReadWriteMany (multi-node NFS).
+# For self-built clusters with local-path storage, use ReadWriteOnce and
+# ensure both pods are scheduled on the same node (nodeAffinity or nodeName).
+#
+# If your cluster supports ReadWriteMany (e.g. NFS, CephFS), change the
+# accessModes below and remove the single-node constraint.
+
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: intellect-shared-data
+  namespace: intellect
+  labels:
+    app: intellect-webui
+    component: shared-storage
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 20Gi
+  # For self-built clusters: use local-path (Rancher) or your provisioner.
+  # For NFS-backed multi-node: use nfs-client or similar StorageClass.
+  # Leave empty to use the cluster default StorageClass.
+  # storageClassName: local-path
+---
+# Separate PVC for intellect-agent source (optional, mounted read-only by webui).
+# If agent source is already on the shared-data PVC under intellect-agent/,
+# this PVC is not needed — remove it and use subPath in the Deployment instead.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: intellect-agent-src
+  namespace: intellect
+  labels:
+    app: intellect-webui
+    component: agent-source
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 5Gi
+  # storageClassName: local-path

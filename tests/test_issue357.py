@@ -8,7 +8,7 @@ Two problems fixed:
 1. uv was downloaded at container startup; fails in air-gapped / firewalled environments.
    Fix: pre-install uv in the Docker image at build time (system-wide in /usr/local/bin).
 2. workspace directory setup must happen before the server drops privileges;
-   bind-mount dirs created by Docker as root are unwritable by intellectwebui.
+   bind-mount dirs created by Docker as root are unwritable by intellect.
    Fix: root init mkdir/chown, then runtime verifies access without sudo.
 """
 import pathlib
@@ -39,12 +39,12 @@ class TestDockerfileUvPreinstall:
         )
         assert uv_install_line is not None, "Could not find uv install line in Dockerfile"
         # Must either use UV_INSTALL_DIR pointing to /usr/local/bin, or run as root
-        # (so the default install location is accessible to intellectwebui user)
+        # (so the default install location is accessible to intellect user)
         has_system_dir = "/usr/local/bin" in uv_install_line or "UV_INSTALL_DIR=/usr/local/bin" in DOCKERFILE
         assert has_system_dir, (
-            "uv must be installed to /usr/local/bin (system-wide) so intellectwebui user "
-            "can find it. Installing as intellectwebuitoo puts it in /home/intellectwebuitoo/.local/bin "
-            "which is NOT on intellectwebui's PATH."
+            "uv must be installed to /usr/local/bin (system-wide) so intellect user "
+            "can find it. Installing as intellecttoo puts it in /home/intellecttoo/.local/bin "
+            "which is NOT on intellect's PATH."
         )
 
     def test_dockerfile_uv_installed_before_copy(self):
@@ -60,8 +60,8 @@ class TestDockerfileUvPreinstall:
 
     def test_dockerfile_uv_installed_as_root_or_before_user_switch(self):
         """uv must be installed as root (USER root) to reach /usr/local/bin.
-        If installed as intellectwebuitoo, it lands in ~intellectwebuitoo/.local/bin,
-        which the intellectwebui user at runtime can't see.
+        If installed as intellecttoo, it lands in ~intellecttoo/.local/bin,
+        which the intellect user at runtime can't see.
         """
         lines = DOCKERFILE.splitlines()
         uv_line_idx = next(i for i, l in enumerate(lines) if "uv/install.sh" in l)
@@ -73,8 +73,8 @@ class TestDockerfileUvPreinstall:
                 break
         assert user_before == "root", (
             f"uv install must run as USER root (found USER {user_before!r}). "
-            "Installing as intellectwebuitoo puts uv in /home/intellectwebuitoo/.local/bin "
-            "which is not accessible to the intellectwebui runtime user."
+            "Installing as intellecttoo puts uv in /home/intellecttoo/.local/bin "
+            "which is not accessible to the intellect runtime user."
         )
 
 
@@ -121,10 +121,10 @@ class TestInitScriptUvSkip:
             "so the container exits with a clear message instead of failing silently"
         )
 
-    def test_init_script_path_includes_intellectwebui_local_bin(self):
-        """PATH must include /home/intellectwebui/.local/bin for fallback runtime install."""
-        assert "/home/intellectwebui/.local/bin" in INIT_SCRIPT, (
-            "docker_init.bash must include /home/intellectwebui/.local/bin in PATH "
+    def test_init_script_path_includes_intellect_local_bin(self):
+        """PATH must include /home/intellect/.local/bin for fallback runtime install."""
+        assert "/home/intellect/.local/bin" in INIT_SCRIPT, (
+            "docker_init.bash must include /home/intellect/.local/bin in PATH "
             "for the case where uv is installed at runtime via curl"
         )
 
@@ -137,7 +137,7 @@ class TestWorkspacePermissions:
         """docker_init.bash must create missing workspaces during root init.
 
         Docker auto-creates bind-mount directories as root if they don't exist,
-        leaving them unwritable by intellectwebui. The production image no longer
+        leaving them unwritable by intellect. The production image no longer
         ships sudo, so root init handles mkdir before dropping privileges.
         """
         root_section = INIT_SCRIPT[
@@ -159,7 +159,7 @@ class TestWorkspacePermissions:
             INIT_SCRIPT.find('if [ "A${whoami}" == "Aroot" ]; then'):
             INIT_SCRIPT.find('exec su')
         ]
-        assert 'chown intellectwebui:intellectwebui "$INTELLECT_WEBUI_DEFAULT_WORKSPACE"' in root_section, (
+        assert 'chown intellect:intellect "$INTELLECT_WEBUI_DEFAULT_WORKSPACE"' in root_section, (
             "docker_init.bash must chown the workspace during root init "
             "so the app user can write to it when possible (#357)"
         )
@@ -167,7 +167,7 @@ class TestWorkspacePermissions:
     def test_workspace_mkdir_before_chown(self):
         """Root init mkdir must come before root init chown in docker_init.bash."""
         mkdir_pos = INIT_SCRIPT.find('mkdir -p "$INTELLECT_WEBUI_DEFAULT_WORKSPACE"')
-        chown_pos = INIT_SCRIPT.find('chown intellectwebui:intellectwebui "$INTELLECT_WEBUI_DEFAULT_WORKSPACE"')
+        chown_pos = INIT_SCRIPT.find('chown intellect:intellect "$INTELLECT_WEBUI_DEFAULT_WORKSPACE"')
         assert mkdir_pos != -1, "root init mkdir for workspace not found"
         assert chown_pos != -1, "root init chown for workspace not found"
         assert mkdir_pos < chown_pos, "root init mkdir must come before root init chown"

@@ -31,8 +31,7 @@ ROUTES = ROOT / "api" / "routes.py"
 UI = ROOT / "static" / "ui.js"
 I18N = ROOT / "static" / "i18n.js"
 
-sys.path.insert(0, str(pathlib.Path(__file__).parent))
-from conftest import TEST_BASE  # noqa: E402
+from _pytest_port import BASE as TEST_BASE  # noqa: E402
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

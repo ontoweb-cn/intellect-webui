@@ -8,13 +8,34 @@ async function api(path,opts={}){
   if(teamId&&!headers['X-Intellect-Team'])headers['X-Intellect-Team']=teamId;
   const projectId=typeof getWebuiActiveProjectId==='function'?getWebuiActiveProjectId():'';
   if(projectId&&!headers['X-Intellect-Project'])headers['X-Intellect-Project']=projectId;
+  // Timeout support via AbortController + race with timeout promise.
+  // The timeout promise ensures the api() rejects even when fetch() doesn't
+  // respect the abort signal (e.g. test mocks, edge-case browser behaviour).
+  // Default 30s timeout for browser API calls; callers can override via timeoutMs.
+  const timeoutMs=opts.timeoutMs||30000;
+  let controller;
+  let timeoutId;
+  let timeoutReject;
+  const timeoutPromise=timeoutMs?new Promise((_,reject)=>{
+    timeoutReject=reject;
+  }):null;
+  if(timeoutMs&&typeof AbortController!=='undefined'){
+    controller=new AbortController();
+    timeoutId=setTimeout(()=>{
+      controller.abort();
+      if(timeoutReject)timeoutReject(new DOMException('The operation was aborted.','AbortError'));
+    },timeoutMs);
+  }
   const fetchOpts={...opts,headers};
+  delete fetchOpts.timeoutMs;
+  if(controller)fetchOpts.signal=controller.signal;
   // Retry up to 2 times on network errors (e.g. stale keep-alive after long idle).
   // Server errors (4xx/5xx) are NOT retried — only connection failures.
   let lastErr;
   for(let attempt=0;attempt<3;attempt++){
     try{
-      const res=await fetch(url.href,{credentials:'include',...fetchOpts});
+      const fetchPromise=fetch(url.href,{credentials:'include',...fetchOpts});
+      const res=timeoutPromise?await Promise.race([fetchPromise,timeoutPromise]):await fetchPromise;
       if(!res.ok){
         // 401 means the auth session expired. Redirect to login so the user can
         // re-authenticate. This is especially important for iOS PWA (standalone mode)
@@ -59,9 +80,19 @@ async function api(path,opts={}){
         throw err;
       }
       const ct=res.headers.get('content-type')||'';
-      return ct.includes('application/json')?res.json():res.text();
+      const bodyPromise=ct.includes('application/json')?res.json():res.text();
+      const result=timeoutPromise?await Promise.race([bodyPromise,timeoutPromise]):await bodyPromise;
+      if(timeoutId)clearTimeout(timeoutId);
+      return result;
     }catch(e){
       lastErr=e;
+      // Handle timeout abort
+      if(e.name==='AbortError'){
+        if(timeoutId)clearTimeout(timeoutId);
+        const msg='Request timed out';
+        if(typeof showToast==='function')showToast(msg,5000,'error');
+        throw new Error(msg);
+      }
       // Only retry on network errors (TypeError from fetch), not on HTTP errors
       // that were already thrown above. Re-throw 401 redirects immediately.
       if(e.message&&/401/.test(e.message)) throw e;
@@ -69,7 +100,24 @@ async function api(path,opts={}){
       throw e;
     }
   }
+  if(timeoutId)clearTimeout(timeoutId);
   throw lastErr;
+}
+
+// Client-side SSE error reporter — posts sanitized browser context to the
+// server so operators can diagnose connection failures without full browser
+// logs.  Deliberately excludes location.search to avoid leaking tokens.
+function recordClientSSEError(source,extra={}){
+  try{
+    const payload={
+      source:String(source||'unknown'),
+      url:location.pathname,
+      online:typeof navigator!=='undefined'&&navigator.onLine,
+      visibility:typeof document!=='undefined'&&document.visibilityState,
+      ...extra,
+    };
+    api('api/client-events/log',{method:'POST',body:JSON.stringify(payload),timeoutMs:5000}).catch(()=>{});
+  }catch(e){}
 }
 
 // Persist/restore expanded directory state per workspace in localStorage

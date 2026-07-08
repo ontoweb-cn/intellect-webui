@@ -9,6 +9,8 @@ Discovery order for all paths:
   4. Fail loudly with a human-readable fix-it message if required modules are missing
 """
 
+from __future__ import annotations
+
 import collections
 import copy
 import hashlib
@@ -25,73 +27,82 @@ import uuid
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+# ── Agent backend selection ───────────────────────────────────────────────────
+# Controls which AI agent implementation is used for chat turns.
+#   python — (default) existing Python AIAgent via run_agent.py
+#   rust   — intellect-agent-rust binary via RustAgentBridge
+#   remote — remote Intellect Agent (Gateway) via HTTP/SSE
+#   both   — run both backends in parallel for comparison/testing
+_AGENT_BACKEND_ENV = "INTELLECT_WEBUI_AGENT_BACKEND"
+_VALID_BACKENDS = frozenset({"python", "rust", "remote", "both"})
+
+
+def agent_backend() -> str:
+    """Return the active agent backend mode.
+
+    Reads from the ``INTELLECT_WEBUI_AGENT_BACKEND`` environment variable.
+    Falls back to ``"python"`` when unset or invalid.
+    """
+    raw = os.environ.get(_AGENT_BACKEND_ENV, "python").strip().lower()
+    return raw if raw in _VALID_BACKENDS else "python"
+
+
+def is_compare_mode() -> bool:
+    """Return ``True`` when both backends are active (``both`` mode)."""
+    return agent_backend() == "both"
+
+
+def is_remote_mode() -> bool:
+    """Return ``True`` when the remote agent backend is active."""
+    return agent_backend() == "remote"
+
+
+def remote_agent_url() -> str | None:
+    """Return the configured remote agent base URL, or ``None``."""
+    raw = os.environ.get("INTELLECT_REMOTE_AGENT_URL", "").strip()
+    return raw or None
+
+
+def remote_agent_token() -> str | None:
+    """Return the configured remote agent Bearer token, or ``None``."""
+    raw = os.environ.get("INTELLECT_REMOTE_AGENT_TOKEN", "").strip()
+    return raw or None
+
+
 # ── Basic layout ──────────────────────────────────────────────────────────────
-HOME = Path.home()
+from api.intellect_home import (  # noqa: E402  — intentional, after stdlib imports
+    get_intellect_home,
+    get_state_dir,
+    display_intellect_home,
+)
+
+# Deprecated: use get_intellect_home() instead.  Kept for backward compatibility
+# with code that imports ``HOME`` from api.config.
+HOME = get_intellect_home()
+
 # REPO_ROOT is the directory that contains this file's parent (api/ -> repo root)
 REPO_ROOT = Path(__file__).parent.parent.resolve()
 
 
-def _intellect_home_has_webui_state(base: Path) -> bool:
-    """Return True when *base* looks like a populated Intellect home with WebUI state.
+# Legacy aliases — re-exported from api.intellect_home for callers that still
+# import these names from api.config.  New code should import directly from
+# api.intellect_home.
+def _platform_default_intellect_home() -> Path:  # noqa: F811  — intentional re-export
+    """Return the platform-aware default Intellect home (deprecated alias).
 
-    Used only on Windows to detect a pre-migration install at the legacy
-    ``%USERPROFILE%\\.intellect`` location so we don't strand the user's existing
-    sessions/pins/settings if the default moves to ``%LOCALAPPDATA%\\intellect``
-    (#2905).  We treat the home as "real" if any of the durable WebUI artifacts
-    exist under it — specifically webui/ state, NOT agent-owned files like
-    ``config.yaml`` / ``auth.json``.  The agent has defaulted to
-    ``%LOCALAPPDATA%\\intellect`` on Windows, so a long-time agent user who never
-    ran WebUI at the legacy location would have a stray ``auth.json`` there —
-    keying on that would wrongly divert a *fresh* WebUI install to the legacy dir.
-    Only ``webui/`` state is what actually gets stranded by the move, so it is
-    the correct and narrow signal.  Cheap stat-only checks; never raises.
+    Deprecated: import directly from ``api.intellect_home`` instead.
     """
-    try:
-        if not base.is_dir():
-            return False
-        markers = (
-            base / "webui" / "sessions",        # WebUI session store
-            base / "webui" / "settings.json",   # WebUI UI settings + pins
-            base / "webui",                     # WebUI state dir at all
-        )
-        return any(m.exists() for m in markers)
-    except OSError:
-        return False
+    from api.intellect_home import _platform_default_intellect_home as _f
+    return _f()
 
 
-def _platform_default_intellect_home() -> Path:
-    """Return the platform-aware default Intellect home when INTELLECT_HOME is unset.
+def _intellect_home_has_webui_state(base: Path) -> bool:  # noqa: F811  — intentional re-export
+    """Return True when *base* looks like a populated Intellect home (deprecated alias).
 
-    Native Windows Intellect Agent installs default to %LOCALAPPDATA%\\intellect,
-    while POSIX installs use ~/.intellect.
-
-    Windows migration safety (#2905): If the Windows default ever moves from
-    ``%USERPROFILE%\\.intellect`` to ``%LOCALAPPDATA%\\intellect`` to match the agent,
-    upgrading users whose WebUI state still lives at the old location would see an
-    empty app.  To avoid stranding that data, prefer the legacy
-    ``%USERPROFILE%\\.intellect`` ONLY when it is populated AND the new
-    ``%LOCALAPPDATA%\\intellect`` location is not yet established.  This is a
-    non-destructive, self-healing fallback: no files are moved, and once the
-    new location has state the legacy path is never preferred.  Explicit
-    INTELLECT_HOME / INTELLECT_WEBUI_STATE_DIR overrides take precedence upstream
-    and are unaffected.
+    Deprecated: import directly from ``api.intellect_home`` instead.
     """
-    if os.name == "nt":
-        local_app_data = os.getenv("LOCALAPPDATA", "").strip()
-        if local_app_data:
-            new_home = Path(local_app_data) / "intellect"
-            legacy_home = HOME / ".intellect"
-            # Only fall back to the legacy home if it actually holds state and
-            # the new location has not been established yet — the exact
-            # post-upgrade fingerprint from #2905.
-            if (
-                legacy_home != new_home
-                and not _intellect_home_has_webui_state(new_home)
-                and _intellect_home_has_webui_state(legacy_home)
-            ):
-                return legacy_home
-            return new_home
-    return HOME / ".intellect"
+    from api.intellect_home import _intellect_home_has_webui_state as _f
+    return _f(base)
 
 
 # ── Network config (env-overridable) ─────────────────────────────────────────
@@ -104,11 +115,9 @@ TLS_KEY = os.getenv("INTELLECT_WEBUI_TLS_KEY", "").strip() or None
 TLS_ENABLED = TLS_CERT is not None and TLS_KEY is not None
 
 # ── State directory (env-overridable, never inside repo) ──────────────────────
-STATE_DIR = (
-    Path(os.getenv("INTELLECT_WEBUI_STATE_DIR", str(_platform_default_intellect_home() / "webui")))
-    .expanduser()
-    .resolve()
-)
+# Uses the canonical getter from api.intellect_home which checks
+# INTELLECT_WEBUI_STATE_DIR first, then falls back to <intellect_home>/webui.
+STATE_DIR = get_state_dir().resolve()
 
 SESSION_DIR = STATE_DIR / "sessions"
 WORKSPACES_FILE = STATE_DIR / "workspaces.json"
@@ -151,19 +160,33 @@ def _env_mb_bytes(name: str, default_mb: int) -> int:
 
 
 # ── Intellect agent directory discovery ─────────────────────────────────────────
-def _discover_agent_dir() -> Path:
+_AGENT_DIR_NAMES = ("intellect-agent", "intellect-team")
+
+
+def _candidate_agent_dirs(parent: Path) -> list[Path]:
+    """Return all known agent directory names inside *parent*.
+
+    Currently yields ``intellect-agent`` and ``intellect-team`` so the
+    discovery logic works regardless of which name the repo was cloned with.
+    """
+    return [parent / name for name in _AGENT_DIR_NAMES]
+
+
+def _discover_agent_dir() -> Path | None:
     """
     Locate the intellect-agent checkout using a multi-strategy search.
 
     Priority:
-      1. INTELLECT_WEBUI_AGENT_DIR env var  -- explicit override always wins
-      2. INTELLECT_HOME / intellect-agent      -- e.g. ~/.intellect/intellect-agent
-      3. Sibling of this repo            -- ../intellect-agent
-      4. Parent of this repo             -- ../../intellect-agent (nested layout)
-      5. Common install paths            -- ~/.intellect/intellect-agent (again as fallback)
-      6. HOME / intellect-agent             -- ~/intellect-agent (simple flat layout)
+      1. ``INTELLECT_WEBUI_AGENT_DIR`` env var  -- explicit override always wins
+      2. ``INTELLECT_HOME / {intellect-agent,intellect-team}``
+      3. Sibling of this repo             -- ``../{intellect-agent,intellect-team}``
+      4. Parent is the agent repo itself (detected via ``run_agent.py``)
+      5. ``~/.intellect / {intellect-agent,intellect-team}``
+      6. ``~/ {intellect-agent,intellect-team}``
+      7. XDG data home                    -- ``~/.local/share/{intellect-agent,intellect-team}``
+      8. System-wide install paths        -- ``/opt/{...}``, ``/usr/local/{...}``
     """
-    candidates = []
+    candidates: list[Path] = []
 
     # 1. Explicit env var
     if os.getenv("INTELLECT_WEBUI_AGENT_DIR"):
@@ -171,30 +194,30 @@ def _discover_agent_dir() -> Path:
             Path(os.getenv("INTELLECT_WEBUI_AGENT_DIR")).expanduser().resolve()
         )
 
-    # 2. INTELLECT_HOME / intellect-agent
-    intellect_home = os.getenv("INTELLECT_HOME", str(HOME / ".intellect"))
-    candidates.append(Path(intellect_home).expanduser() / "intellect-agent")
+    # 2. INTELLECT_HOME / {intellect-agent, intellect-team}
+    intellect_home = get_intellect_home()
+    candidates.extend(_candidate_agent_dirs(intellect_home))
 
-    # 3. Sibling: <repo-root>/../intellect-agent
-    candidates.append(REPO_ROOT.parent / "intellect-agent")
+    # 3. Sibling: <repo-root>/../{intellect-agent, intellect-team}
+    candidates.extend(_candidate_agent_dirs(REPO_ROOT.parent))
 
-    # 4. Parent is the agent repo itself (repo cloned inside intellect-agent/)
+    # 4. Parent is the agent repo itself (repo cloned inside intellect-agent/ or intellect-team/)
     if (REPO_ROOT.parent / "run_agent.py").exists():
         candidates.append(REPO_ROOT.parent)
 
-    # 5. ~/.intellect/intellect-agent (explicit common path)
-    candidates.append(HOME / ".intellect" / "intellect-agent")
+    # 5. ~/.intellect/{intellect-agent, intellect-team} (platform-default fallback)
+    candidates.extend(_candidate_agent_dirs(_platform_default_intellect_home()))
 
-    # 6. ~/intellect-agent
-    candidates.append(HOME / "intellect-agent")
+    # 6. ~/{intellect-agent, intellect-team}
+    candidates.extend(_candidate_agent_dirs(Path.home()))
 
-    # 7. XDG_DATA_HOME / intellect-agent  (e.g. ~/.local/share/intellect-agent)
-    xdg_data = Path(os.getenv("XDG_DATA_HOME", str(HOME / ".local" / "share")))
-    candidates.append(xdg_data.expanduser() / "intellect-agent")
+    # 7. XDG_DATA_HOME/{intellect-agent, intellect-team}
+    xdg_data = Path(os.getenv("XDG_DATA_HOME", str(Path.home() / ".local" / "share")))
+    candidates.extend(_candidate_agent_dirs(xdg_data.expanduser()))
 
-    # 8. System-wide install paths (e.g. /opt/intellect-agent, /usr/local/intellect-agent)
+    # 8. System-wide install paths
     for sys_prefix in ("/opt", "/usr/local", "/usr/local/share"):
-        candidates.append(Path(sys_prefix) / "intellect-agent")
+        candidates.extend(_candidate_agent_dirs(Path(sys_prefix)))
 
     for path in candidates:
         if path.exists() and (path / "run_agent.py").exists():
@@ -250,9 +273,14 @@ def _discover_python(agent_dir: Path) -> str:
     return "python3"
 
 
-# Run discovery
-_AGENT_DIR = _discover_agent_dir()
-PYTHON_EXE = _discover_python(_AGENT_DIR)
+# Run discovery — skip local filesystem search in remote mode (agent runs
+# in a separate process reachable over HTTP).
+if is_remote_mode():
+    _AGENT_DIR = None
+    PYTHON_EXE = "python3"
+else:
+    _AGENT_DIR = _discover_agent_dir()
+    PYTHON_EXE = _discover_python(_AGENT_DIR)
 
 # ── Inject agent dir into sys.path so Intellect modules are importable ──────────
 
@@ -273,6 +301,8 @@ if _AGENT_DIR is not None:
     if str(_AGENT_DIR) not in sys.path:
         sys.path.append(str(_AGENT_DIR))
     _INTELLECT_FOUND = True
+elif is_remote_mode():
+    _INTELLECT_FOUND = True  # remote agent is "found" via HTTP
 else:
     _INTELLECT_FOUND = False
 
@@ -331,7 +361,8 @@ def _get_config_path() -> Path:
 
         return get_active_intellect_home() / "config.yaml"
     except ImportError:
-        return HOME / ".intellect" / "config.yaml"
+        from api.intellect_home import get_config_path as _gcp
+        return _gcp()
 
 
 _WEBUI_SESSION_SAVE_MODES = {"deferred", "eager"}
@@ -470,8 +501,8 @@ def _workspace_candidates(raw: str | Path | None = None) -> list[Path]:
     if os.getenv("INTELLECT_WEBUI_DEFAULT_WORKSPACE"):
         add(os.getenv("INTELLECT_WEBUI_DEFAULT_WORKSPACE"))
 
-    home_workspace = HOME / "workspace"
-    home_work = HOME / "work"
+    home_workspace = Path.home() / "workspace"
+    home_work = Path.home() / "work"
     if home_workspace.exists():
         add(home_workspace)
     if home_work.exists():
@@ -534,7 +565,8 @@ def print_startup_config() -> None:
         "  Intellect Web UI -- startup config",
         "  --------------------------------",
         f"  repo root   : {REPO_ROOT}",
-        f"  agent dir   : {_AGENT_DIR if _AGENT_DIR else 'NOT FOUND'}  {ok if _AGENT_DIR else err}",
+        f"  agent mode  : {agent_backend()}",
+        f"  agent dir   : {_AGENT_DIR if _AGENT_DIR else ('remote: ' + (remote_agent_url() or 'NOT SET'))}  {ok if _INTELLECT_FOUND else err}",
         f"  python      : {PYTHON_EXE}",
         f"  state dir   : {STATE_DIR}",
         f"  workspace   : {DEFAULT_WORKSPACE}",
@@ -2535,7 +2567,8 @@ def _get_auth_store_path() -> Path:
 
         return _gah() / "auth.json"
     except ImportError:
-        return HOME / ".intellect" / "auth.json"
+        from api.intellect_home import get_auth_store_path as _gasp
+        return _gasp()
 
 
 def _models_cache_file_fingerprint(path: Path) -> dict:
@@ -2582,7 +2615,7 @@ def _models_cache_catalog_fingerprint() -> dict:
     except Exception:
         provider_catalog_sha = "unavailable"
 
-    codex_home = Path(os.getenv("CODEX_HOME", "").strip() or (HOME / ".codex")).expanduser()
+    codex_home = Path(os.getenv("CODEX_HOME", "").strip() or (Path.home() / ".codex")).expanduser()
     return {
         "provider_catalog_sha256": provider_catalog_sha,
         "codex_models_cache": _models_cache_file_fingerprint(codex_home / "models_cache.json"),
@@ -3073,7 +3106,7 @@ def _read_visible_codex_cache_model_ids() -> list[str]:
     in its picker (notably ``gpt-5.3-codex-spark`` from #1680), so the WebUI
     merges this visible local catalog to stay in sync with Codex itself.
     """
-    codex_home = Path(os.getenv("CODEX_HOME", "").strip() or (HOME / ".codex")).expanduser()
+    codex_home = Path(os.getenv("CODEX_HOME", "").strip() or (Path.home() / ".codex")).expanduser()
     cache_path = codex_home / "models_cache.json"
     try:
         payload = json.loads(cache_path.read_text(encoding="utf-8"))
@@ -3149,8 +3182,10 @@ def _read_custom_endpoint_models(
                     continue
                 if addr_obj.is_private or addr_obj.is_loopback or addr_obj.is_link_local:
                     host_l = (parsed.hostname or "").lower()
+                    host_labels = set(host_l.split(".")) if host_l else set()
                     is_known = (
-                        any(k in host_l for k in ("ollama", "localhost", "127.0.0.1", "lmstudio", "lm-studio"))
+                        bool(host_labels & {"ollama", "lmstudio", "lm-studio"})
+                        or host_l in ("localhost", "127.0.0.1")
                         or host_l in {urlparse(b if "://" in b else f"http://{b}").hostname for b in trusted_base_urls if b}
                     )
                     if not is_known:
@@ -3460,7 +3495,8 @@ def get_available_models() -> dict:
 
                 intellect_env_path = _gah2() / ".env"
             except ImportError:
-                intellect_env_path = HOME / ".intellect" / ".env"
+                from api.intellect_home import get_dotenv_path as _gdp
+                intellect_env_path = _gdp()
             env_keys = {}
             if intellect_env_path.exists():
                 try:
@@ -3646,9 +3682,10 @@ def get_available_models() -> dict:
 
                     addr = ipaddress.ip_address(parsed.hostname)
                     if addr.is_private or addr.is_loopback or addr.is_link_local:
-                        if "ollama" in host or "127.0.0.1" in host or "localhost" in host:
+                        hostname_labels = set((parsed.hostname or "").lower().split("."))
+                        if "ollama" in hostname_labels or parsed.hostname in ("127.0.0.1", "localhost"):
                             provider = "ollama"
-                        elif "lmstudio" in host or "lm-studio" in host:
+                        elif hostname_labels & {"lmstudio", "lm-studio"}:
                             provider = "lmstudio"
                         else:
                             # Unknown loopback/private endpoint: route through
