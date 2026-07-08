@@ -72,6 +72,9 @@ server.build/
 server.dist/
 server.onefile-build/
 
+# Multi-stage Docker build — staged agent source for --bundle-agent
+.build-agent-src/
+
 # Package output
 dist/
 

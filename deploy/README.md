@@ -4,7 +4,8 @@
 
 ```
 deploy/
-├── Dockerfile.binary           # 基于预编译二进制的 Docker 镜像
+├── Dockerfile.binary           # 基于预编译二进制的 Docker 镜像（单阶段）
+├── Dockerfile.intewell         # INTEWELL 专用多阶段构建（GLIBC ≤ 2.34 兼容）
 ├── docker_init_binary.bash     # 二进制模式的轻量 entrypoint
 ├── config-team.docker.yaml     # Team Edition Docker 配置（已有）
 ├── k8s/                        # K8S 部署 manifests
@@ -16,73 +17,62 @@ deploy/
 │   ├── webui-sse-deployment.yaml     # 方式二：SSE 模式 Deployment + Service
 │   └── webui-ingress.yaml      # Ingress（可选）
 scripts/
-├── build-image.sh              # 编译 + 容器化 + 推送
+├── build-image.sh              # 编译 + 容器化 + 推送（通用）
+├── build-intewell.sh           # INTEWELL 专用构建（多阶段，GLIBC 2.34 兼容）
+├── deploy-k8s.sh               # K8S 部署脚本
+scripts/
+├── build-image.sh              # 编译 + 容器化 + 推送（通用）
+├── build-intewell.sh           # INTEWELL 专用构建（多阶段，GLIBC 2.34 兼容）
 └── deploy-k8s.sh               # K8S 部署脚本
 ```
 
-## 快速开始
+## INTEWELL 集群部署（重要）
 
-### 1. 编译 + 容器化 + 推送
+### GLIBC 兼容性问题
 
-```bash
-# 仅编译 + 构建镜像（不推送）
-./scripts/build-image.sh
+INTEWELL 集群运行 openEuler (GLIBC **2.34**，aarch64)。如果 `server.bin` 在 Ubuntu 24.04
+(GLIB C 2.39) 上编译，运行时会崩溃：
 
-# 编译 + 构建 + 推送到阿里云 ACR
-./scripts/build-image.sh --tag v1.0.0 --push
-
-# 跳过编译，仅构建镜像（server.bin 已存在）
-./scripts/build-image.sh --skip-build --push
+```
+/app/server.bin: /lib/aarch64-linux-gnu/libc.so.6: version `GLIBC_2.38' not found
 ```
 
-### 2. K8S 部署
+### 解决方案：多阶段 Docker 构建
+
+`Dockerfile.intewell` 在构建阶段使用 `python:3.11-slim-bullseye` (GLIBC 2.31)，
+确保产出的 `server.bin` 与 INTEWELL 的 GLIBC 2.34 兼容。
 
 ```bash
-# 方式一：共享目录模式
-./scripts/deploy-k8s.sh --mode shared
+# 1. 拉取基础镜像（需联网，一次性操作）
+docker pull --platform linux/arm64 python:3.11-slim-bullseye
+docker pull --platform linux/arm64 debian:bookworm-slim
 
-# 方式二：SSE 模式
-./scripts/deploy-k8s.sh --mode sse
+# 2. 构建 INTEWELL 专用镜像
+./scripts/build-intewell.sh --tag intewell
 
-# 预览（不实际 apply）
-./scripts/deploy-k8s.sh --mode sse --dry-run
+# 3. 部署到 INTEWELL
+# 方案 A：离线传输
+./scripts/build-intewell.sh --tag intewell --save
+scp dist/webui-intewell-arm64.tar.gz root@192.168.118.45:/tmp/
+ssh root@192.168.118.45 \
+  'gunzip -c /tmp/webui-intewell-arm64.tar.gz | \
+   ctr -a /run/detscheduler/containerd/containerd.sock -n k8s.io images import -'
 
-# 卸载
-./scripts/deploy-k8s.sh --mode sse --delete
+# 方案 B：推送到 INTEWELL Registry
+./scripts/build-intewell.sh --tag intewell --push
+
+# 4. 更新 Helm 部署
+helm upgrade intellect ./deploy/helm/intellect \
+  --namespace intellect \
+  --reuse-values \
+  --set webui.image.tag=intewell
 ```
 
-## 两种部署模式对比
+### 镜像标签管理
 
-| 特性 | 方式一：共享目录 | 方式二：SSE |
-|------|-----------------|------------|
-| Agent 运行位置 | WebUI 容器内（in-process） | intellect-team Gateway |
-| 数据共享 | 共享 PVC `/opt/data` | 独立 PVC |
-| 网络通信 | 无（同进程） | HTTP/SSE (port 9091) |
-| 扩缩容 | 受限（共享存储） | 独立扩缩容 |
-| 适用场景 | 本地/小规模部署 | 生产/大规模部署 |
-| 前置条件 | 同节点 + 共享 PVC | Gateway 部署完成 |
-
-## 配置说明
-
-### 环境变量
-
-| 变量 | 说明 | 默认值 |
-|------|------|--------|
-| `INTELLECT_WEBUI_AGENT_BACKEND` | Agent 后端模式 | `python` (shared) / `remote` (sse) |
-| `INTELLECT_REMOTE_AGENT_URL` | Gateway SSE 地址 | `http://intellect-gateway.intellect.svc:9091` |
-| `INTELLECT_REMOTE_AGENT_TOKEN` | Gateway 鉴权 Token | 可选 |
-| `INTELLECT_HOME` | 数据目录 | `/opt/data` |
-| `INTELLECT_WEBUI_STATE_DIR` | 状态目录 | `/opt/data/webui` |
-| `INTELLECT_WEBUI_PORT` | 监听端口 | `9119` |
-| `WANTED_UID` / `WANTED_GID` | 容器用户映射 | `1000` |
-
-### 镜像仓库
-
-- ACR: `crpi-okdl7kgk1p2exqcm.cn-hangzhou.personal.cr.aliyuncs.com/ontoweb/intellect-webui`
-
-### 自建集群注意事项
-
-- **StorageClass**: PVC 使用 `local-path`（Rancher）或自定义 StorageClass
-- **Ingress**: 使用 nginx-ingress controller
-- **TLS**: 配合 cert-manager 自动签发证书
-- **workspace hostPath**: 修改 `webui-*-deployment.yaml` 中的 `hostPath.path` 为实际工作目录
+| 标签 | 构建方式 | GLIBC 兼容 | 适用场景 |
+|------|---------|-----------|---------|
+| `intewell` | Dockerfile.intewell (多阶段) | ≤ 2.34 ✅ | INTEWELL openEuler |
+| `airgap` | 旧版本（兼容机器编译） | ≤ 2.34 ✅ | INTEWELL（历史兼容） |
+| `glibc-v2` | 旧版本（Debian Trixie） | ≤ 2.34 ✅ | 备选 |
+| `latest` | Dockerfile.binary (单阶段) | ≥ 2.38 ❌ | 云端/新版系统 |

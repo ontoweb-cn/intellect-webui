@@ -1,0 +1,208 @@
+# Intellect WebUI — Multi-stage Docker image for INTEWELL (GLIBC ≤ 2.34)
+#
+# This Dockerfile solves the GLIBC compatibility problem: INTEWELL clusters run
+# openEuler with GLIBC 2.34, but Nuitka binaries compiled on modern build hosts
+# (Ubuntu 24.04 / GLIBC 2.39) require GLIBC 2.38+ symbols and crash with:
+#   server.bin: GLIBC_2.38 not found
+#
+# Solution: Multi-stage build — compile inside an OLD GLIBC container, ship the
+# binary into a minimal runtime image.
+#
+# ── Architecture ────────────────────────────────────────────────────────────
+# Stage 1 (builder):  python:3.11-slim-bullseye  GLIBC 2.31  →  server.bin
+# Stage 2 (runtime):  debian:bookworm-slim        GLIBC 2.36  →  runtime image
+#
+# The binary compiled on GLIBC 2.31 requires ≥ 2.31 at runtime. The runtime
+# image provides GLIBC 2.36, and INTEWELL's host (2.34) never comes into play
+# because K8S containers use their own libc from the image.
+#
+# ── Prerequisites ───────────────────────────────────────────────────────────
+# Both base images MUST be available for linux/arm64 on the build machine:
+#
+#   # Pull images (requires internet — do this once)
+#   docker pull --platform linux/arm64 python:3.11-slim-bullseye
+#   docker pull --platform linux/arm64 debian:bookworm-slim
+#
+# If your build machine is amd64, use QEMU:
+#   docker run --privileged --rm tonistiigi/binfmt --install arm64
+#
+# ── Build ───────────────────────────────────────────────────────────────────
+#   # From intellect-webui project root:
+#   docker build \
+#     -f deploy/Dockerfile.intewell \
+#     --platform linux/arm64 \
+#     --build-arg INTELLECT_VERSION=$(git describe --tags --always) \
+#     -t intellect-webui:intewell \
+#     .
+#
+# ── Deploy to INTEWELL ──────────────────────────────────────────────────────
+#   # Save & transfer (air-gapped):
+#   docker save intellect-webui:intewell | gzip > webui-intewell.tar.gz
+#   scp webui-intewell.tar.gz root@192.168.118.45:/tmp/
+#   ssh root@192.168.118.45 \
+#     'gunzip -c /tmp/webui-intewell.tar.gz | ctr -a /run/detscheduler/containerd/containerd.sock -n k8s.io images import -'
+#
+#   # Or push to INTEWELL registry:
+#   docker tag intellect-webui:intewell 127.0.0.1:30050/intellect/ontoweb/intellect-webui:intewell
+#   docker push 127.0.0.1:30050/intellect/ontoweb/intellect-webui:intewell
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Stage 1 — Build Nuitka binary with GLIBC 2.31
+# ═══════════════════════════════════════════════════════════════════════════════
+FROM python:3.11-slim-bullseye AS builder
+
+LABEL stage=builder
+LABEL description="Intellect WebUI Nuitka build stage — GLIBC 2.31 for INTEWELL compatibility"
+
+# Proxy support — passed via --build-arg; NOT baked into the image.
+ARG HTTP_PROXY
+ARG HTTPS_PROXY
+ARG NO_PROXY
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+# Use USTC Debian mirror for faster installs in China
+RUN sed -i 's|http://deb.debian.org/debian|http://mirrors.ustc.edu.cn/debian|g' \
+    /etc/apt/sources.list 2>/dev/null || true
+
+# ── Build tools ──────────────────────────────────────────────────────────────
+# gcc, g++, make, python3-dev are required for Nuitka C compilation.
+RUN if [ -n "${HTTP_PROXY:-}" ]; then \
+        printf 'Acquire::http::Proxy "%s";\n' "$HTTP_PROXY" > /etc/apt/apt.conf.d/01proxy; \
+    fi \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends \
+        build-essential \
+        gcc g++ make \
+        python3-dev \
+        ca-certificates \
+    && rm -rf /var/lib/apt/lists/* /etc/apt/apt.conf.d/01proxy \
+    && apt-get clean
+
+# ── Python build dependencies ───────────────────────────────────────────────
+# Install Nuitka + required Python packages.
+# Pinned versions for reproducible builds.
+COPY requirements.txt /build/requirements.txt
+
+RUN _http_proxy="${HTTP_PROXY:-}"; \
+    if [ -n "$_http_proxy" ]; then \
+        export HTTP_PROXY="$_http_proxy"; \
+        export HTTPS_PROXY="${HTTPS_PROXY:-}"; \
+        export NO_PROXY="${NO_PROXY:-}"; \
+    fi; \
+    pip install --no-cache-dir \
+        "nuitka==2.8.10" \
+        "cython>=3.0" \
+        "ordered-set>=4.1" \
+        -r /build/requirements.txt
+
+# ── Copy source code ────────────────────────────────────────────────────────
+COPY . /build
+WORKDIR /build
+
+# ── Optional: bundle intellect-agent ────────────────────────────────────────
+# To embed the agent: set --build-arg BUNDLE_AGENT=true and ensure
+# .build-agent-src/ contains a pyproject.toml (run build-intewell.sh --bundle-agent).
+# The directory always exists (build script creates it with .gitkeep).
+ARG BUNDLE_AGENT=false
+COPY .build-agent-src /tmp/intellect-agent-src
+RUN if [ "$BUNDLE_AGENT" = "true" ] && [ -f /tmp/intellect-agent-src/pyproject.toml ]; then \
+      echo "== Bundling intellect-agent[all] into binary"; \
+      pip install --no-cache-dir \
+        "/tmp/intellect-agent-src[all]" \
+        "hindsight-client>=0.4.22"; \
+      rm -rf /tmp/intellect-agent-src; \
+    else \
+      echo "== Skipping agent bundle (BUNDLE_AGENT=$BUNDLE_AGENT)"; \
+      rm -rf /tmp/intellect-agent-src; \
+    fi
+
+# ── Nuitka compilation ──────────────────────────────────────────────────────
+# --onefile produces a single self-extracting binary (server.bin).
+# Nuitka embeds the Python interpreter + all deps into the binary.
+# The resulting binary's minimum GLIBC = this container's GLIBC (2.31).
+RUN python -m nuitka \
+    --onefile \
+    --include-data-dir=static=static \
+    --assume-yes-for-downloads \
+    server.py \
+    && chmod +x server.bin \
+    && echo "== Build complete: $(du -h server.bin | cut -f1)" \
+    && echo "== GLIBC symbols required:" \
+    && strings server.bin | grep -E 'GLIBC_2\.[0-9]+' | sort -Vu || true
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Stage 2 — Minimal runtime image
+# ═══════════════════════════════════════════════════════════════════════════════
+FROM debian:bookworm-slim AS runtime
+
+LABEL maintainer="ontoweb"
+LABEL description="Intellect WebUI — binary build for INTEWELL (GLIBC ≤ 2.34 compatible)"
+
+# Proxy support
+ARG HTTP_PROXY
+ARG HTTPS_PROXY
+ARG NO_PROXY
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+# ── System dependencies (minimal) ────────────────────────────────────────────
+RUN if [ -n "${HTTP_PROXY:-}" ]; then \
+        printf 'Acquire::http::Proxy "%s";\n' "$HTTP_PROXY" > /etc/apt/apt.conf.d/01proxy; \
+    fi \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        curl \
+        locales \
+    && localedef -i en_US -c -f UTF-8 -A /usr/share/locale/locale.alias en_US.UTF-8 \
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/* /etc/apt/apt.conf.d/01proxy
+
+ENV LANG=en_US.utf8
+ENV LC_ALL=C
+
+# ── Application layout ───────────────────────────────────────────────────────
+WORKDIR /apptoo
+
+# Unprivileged runtime user — must match the shared-PVC ownership (UID 1000).
+RUN groupadd -g 1000 intellect \
+    && useradd -u 1000 -d /home/intellect -g intellect -G users -s /bin/bash -m intellect \
+    && mkdir -p /app /workspace \
+    && chown -R intellect:intellect /home/intellect /app /workspace \
+    && chmod 0755 /home/intellect \
+    && chmod 1777 /app /workspace
+
+# ── Entrypoint ───────────────────────────────────────────────────────────────
+COPY deploy/docker_init_binary.bash /intellect_init.bash
+RUN chmod 555 /intellect_init.bash
+RUN touch /.within_container
+
+# ── Pre-compiled binary + static assets ──────────────────────────────────────
+# COPY --from=builder — takes the binary from the GLIBC 2.31 build stage.
+# The binary requires GLIBC ≥ 2.31, satisfied by this image's GLIBC 2.36.
+COPY --from=builder /build/server.bin /apptoo/server.bin
+RUN chmod +x /apptoo/server.bin
+
+# static/ is the frontend (JS/CSS/images). If the build stage produces a
+# modified static/ (e.g., symlinks), copy from builder; otherwise use local.
+COPY --from=builder /build/static/ /apptoo/static/
+
+# ── Version tag ──────────────────────────────────────────────────────────────
+ARG INTELLECT_VERSION=unknown
+RUN mkdir -p /apptoo/api \
+    && echo "__version__ = '${INTELLECT_VERSION}'" > /apptoo/api/_version.py
+
+# ── Runtime configuration ────────────────────────────────────────────────────
+ENV INTELLECT_WEBUI_STATE_DIR=/home/intellect/.intellect/webui
+ENV INTELLECT_WEBUI_HOST=0.0.0.0
+ENV INTELLECT_WEBUI_PORT=9119
+
+EXPOSE 9119
+
+HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=2 \
+  CMD sh -c 'curl -fsS "http://localhost:${INTELLECT_WEBUI_PORT:-9119}/health" || exit 1'
+
+# Root for UID/GID alignment; entrypoint drops to intellect before exec.
+USER root
+CMD ["/intellect_init.bash"]

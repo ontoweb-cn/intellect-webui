@@ -4,6 +4,16 @@
 # instead of building from Python source. It produces a smaller image that
 # starts faster and has no Python/pip dependency at runtime.
 #
+# ⚠️  GLIBC COMPATIBILITY WARNING:
+# The server.bin is compiled OUTSIDE this Dockerfile (by ./build.sh). Its
+# minimum GLIBC requirement = the build host's GLIBC version. If the build
+# host has GLIBC 2.39 (Ubuntu 24.04), the binary will NOT run on INTEWELL
+# (GLIBC 2.34) or Debian Bookworm (GLIBC 2.36).
+#
+# → For INTEWELL/old-GLIBC targets, use ./scripts/build-intewell.sh
+#   which builds via Dockerfile.intewell (multi-stage, GLIBC 2.31 build stage).
+# → For modern targets where the host GLIBC ≤ runtime GLIBC, this is fine.
+#
 # Prerequisites:
 #   ./build.sh --onefile --clean   # produces server.bin
 #
