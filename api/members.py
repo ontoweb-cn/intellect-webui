@@ -3141,11 +3141,18 @@ def _post_member_login(handler, body: dict[str, Any]) -> bool:
         if row:
             mid = row["id"]
         else:
-            # Step 2: try as member_id (hex or slug)
+            # Step 2: try as member_id (hex or slug).  Do NOT leak the internal
+            # validation reason (e.g. "member_id 'admin' is reserved") to the
+            # login response — that reserved-word check is meant for member_id
+            # *creation*, and surfacing it here both misleads the user (looks
+            # like a permissions error, not "wrong username") and discloses the
+            # reserved-name list.  Any invalid/rejected input is simply a failed
+            # login, indistinguishable from a wrong username or password.
             try:
                 mid = validate_member_id(member_id_raw)
-            except ValueError as exc:
-                return bad(handler, f"Invalid member id: {exc}")
+            except ValueError:
+                _record_login_attempt(client_ip)
+                return bad(handler, "Invalid member id or password", status=401)
             row = store.get_member(mid)
         if not row:
             _record_login_attempt(client_ip)
