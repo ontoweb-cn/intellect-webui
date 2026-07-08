@@ -1449,6 +1449,27 @@ def create_onboarding_owner(body: dict) -> dict:
 
     from api.members import _store as _member_store
 
+    # ── Pre-flight: verify DB is reachable before attempting writes ──────
+    # If the connection pool is cold (first request after pod restart),
+    # get_member_by_login() and create_member() both fail silently below,
+    # returning {"ok": False} with no actionable message.  A quick liveness
+    # check here lets us tell the user to retry instead of burning attempts.
+    try:
+        _test_store = _member_store()
+        # Lightweight probe — just ask the store to check connectivity
+        _test_store._ensure_schema()  # idempotent; fails fast if DB unreachable
+    except Exception as _db_err:
+        logger.warning("create_onboarding_owner: DB not reachable (%s)", _db_err)
+        return {
+            "ok": False,
+            "error": "database_unavailable",
+            "message": (
+                "Database is not ready yet. This can happen right after "
+                "server startup while the connection pool warms up. "
+                "Please wait a few seconds and try again."
+            ),
+        }
+
     store = _member_store()
     try:
         # Check for duplicates
