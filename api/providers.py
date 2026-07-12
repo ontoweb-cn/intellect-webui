@@ -2390,3 +2390,42 @@ def delete_custom_provider(name: str) -> dict[str, Any]:
     except Exception as exc:
         logger.exception("Failed to delete custom provider %s", name)
         return {"ok": False, "error": str(exc)}
+
+# ── Phase 3: Gateway delegation ─────────────────────────────────────────────
+# When INTELLECT_WEBUI_AGENT_BACKEND=llm-service, provider key management
+# is delegated to the gateway's Admin API.  This keeps the WebUI UI
+# unchanged while the storage backend transparently switches to the gateway.
+
+def _use_gateway():
+    """Return True when the gateway Admin API should be used for key mgmt."""
+    return os.environ.get("INTELLECT_WEBUI_AGENT_BACKEND", "").strip().lower() == "llm-service"
+
+
+def _get_gateway_provider_manager():
+    """Lazy-init the LlmProviderManager for gateway key management.
+    Returns None if the intellect_llm SDK is not installed."""
+    try:
+        from api.llm_bridge import LlmProviderManager
+        return LlmProviderManager()
+    except ImportError:
+        return None
+
+
+def gateway_save_key(provider_id: str, api_key: str, label: str = "default") -> dict:
+    """Save an API key via the gateway Admin API."""
+    return _get_gateway_provider_manager().save_key(provider_id, api_key, label)
+
+
+def gateway_delete_key(provider_id: str, key_id: str) -> dict:
+    """Delete an API key via the gateway Admin API."""
+    return _get_gateway_provider_manager().delete_key(provider_id, key_id)
+
+
+def gateway_list_providers() -> list:
+    """List providers from the gateway Admin API."""
+    return _get_gateway_provider_manager().list_providers()
+
+
+def gateway_verify(provider_id: str) -> dict:
+    """Verify a provider connection via the gateway Admin API."""
+    return _get_gateway_provider_manager().verify(provider_id)

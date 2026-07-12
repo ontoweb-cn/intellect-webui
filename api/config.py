@@ -29,11 +29,12 @@ from urllib.parse import parse_qs, urlparse
 
 # ── Agent backend selection ───────────────────────────────────────────────────
 # Controls which AI agent implementation is used for chat turns.
-#   python — (default) existing Python AIAgent via run_agent.py
-#   rust   — intellect-agent-rust binary via RustAgentBridge
-#   remote — remote Intellect Agent (Gateway) via HTTP/SSE
+#   python     — (default) existing Python AIAgent via run_agent.py
+#   rust       — intellect-agent-rust binary via RustAgentBridge
+#   remote     — remote Intellect Agent (Gateway) via HTTP/SSE
+#   llm-service — Intellect Gateway LLM API via LlmServiceBridge (Phase 3)
 _AGENT_BACKEND_ENV = "INTELLECT_WEBUI_AGENT_BACKEND"
-_VALID_BACKENDS = frozenset({"python", "rust", "remote"})
+_VALID_BACKENDS = frozenset({"python", "rust", "remote", "llm-service"})
 
 
 def agent_backend() -> str:
@@ -5214,3 +5215,22 @@ try:
     init_profile_state()
 except ImportError:
     pass  # intellect_cli not available -- default profile only
+
+# ── Phase 3: Gateway model catalog ──────────────────────────────────────────
+
+def _gateway_models():
+    """Return models from the gateway, or empty list if unavailable."""
+    try:
+        from api.llm_bridge import LlmModelCatalog
+        return LlmModelCatalog().get_models()
+    except Exception:
+        return []
+
+
+def get_available_models():
+    """Return available models, preferring gateway when configured."""
+    gateway = _gateway_models()
+    if gateway:
+        return gateway
+    # Fall back to hardcoded catalog
+    return _PROVIDER_MODELS
