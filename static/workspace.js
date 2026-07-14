@@ -41,7 +41,13 @@ async function api(path,opts={}){
         // re-authenticate. This is especially important for iOS PWA (standalone mode)
         // and for subpath mounts like /intellect/, where /login escapes to the site root.
         if(res.status===401){
-          if(!opts.noAuthRedirect){
+          // During the first-run onboarding wizard the user has not logged in
+          // yet — a 401 means the auth window closed prematurely (e.g. cache
+          // expired after owner creation).  Throw an error so the wizard can
+          // surface it instead of redirecting to /login (which would hide the
+          // wizard and create a confusing redirect loop).
+          const inOnboarding = typeof ONBOARDING !== 'undefined' && ONBOARDING && ONBOARDING.active;
+          if(!opts.noAuthRedirect && !inOnboarding){
             if(!/\/login(?:\?|$)/.test(window.location.pathname||'')){
               if(typeof redirectToMemberLogin==='function') redirectToMemberLogin();
               else window.location.href='login?next='+encodeURIComponent(window.location.pathname+window.location.search);

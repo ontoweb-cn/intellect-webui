@@ -3707,6 +3707,11 @@ def get_available_models() -> dict:
 
         all_env: dict = {}
 
+        # ── Path A: intellect_cli auth module (auth.json, credential pools) ──
+        # Detects providers authenticated via `intellect auth` CLI or OAuth
+        # flows.  This path reads auth.json — it does NOT read .env, so
+        # providers configured via the onboarding wizard or the Providers
+        # settings tab (which write API keys to .env) are not found here.
         _intellect_auth_used = False
         try:
             from intellect_cli.models import list_available_providers as _lap
@@ -3726,95 +3731,104 @@ def get_available_models() -> dict:
         except Exception:
             logger.debug("Failed to detect auth providers from intellect")
 
-        if not _intellect_auth_used:
-            try:
-                from api.profiles import get_active_intellect_home as _gah2
+        # ── Path B: .env + os.environ (ALWAYS runs — #1507) ──────────────
+        # Before #1507 this block was gated on `if not _intellect_auth_used`,
+        # which meant that when intellect_cli was importable, API keys written
+        # to .env by the onboarding wizard were invisible.  The onboarding
+        # wizard writes provider keys to .env (not auth.json), so the
+        # intellect_cli path (Path A) returns authenticated=False for those
+        # providers — but it still set _intellect_auth_used=True, blocking
+        # this fallback entirely.  Providers appeared in the picker only after
+        # a server restart or manual cache invalidation.  Always-populate
+        # ensures onboarding-saved keys are detected immediately.
+        try:
+            from api.profiles import get_active_intellect_home as _gah2
 
-                intellect_env_path = _gah2() / ".env"
-            except ImportError:
-                from api.intellect_home import get_dotenv_path as _gdp
-                intellect_env_path = _gdp()
-            env_keys = {}
-            if intellect_env_path.exists():
-                try:
-                    for line in intellect_env_path.read_text(encoding="utf-8").splitlines():
-                        line = line.strip()
-                        if line and not line.startswith("#") and "=" in line:
-                            k, v = line.split("=", 1)
-                            env_keys[k.strip()] = v.strip().strip('"').strip("'")
-                except Exception:
-                    logger.debug("Failed to parse intellect env file")
-            all_env = {**env_keys}
-            for k in (
-                "ANTHROPIC_API_KEY",
-                "OPENAI_API_KEY",
-                "OPENROUTER_API_KEY",
-                "GOOGLE_API_KEY",
-                "GEMINI_API_KEY",
-                "GLM_API_KEY",
-                "KIMI_API_KEY",
-                "DEEPSEEK_API_KEY",
-                "XIAOMI_API_KEY",
-                "OPENCODE_ZEN_API_KEY",
-                "OPENCODE_GO_API_KEY",
-                "MINIMAX_API_KEY",
-                "MINIMAX_CN_API_KEY",
-                "XAI_API_KEY",
-                "MISTRAL_API_KEY",
-                "AWS_ACCESS_KEY_ID",
-                "AWS_SECRET_ACCESS_KEY",
-                "VOLCENGINE_API_KEY",
-                "VOLCENGINE_CODING_PLAN_API_KEY",
-                "VOLCENGINE_AGENT_PLAN_API_KEY",
-            ):
-                val = os.getenv(k)
-                if val:
-                    all_env[k] = val
-            if all_env.get("ANTHROPIC_API_KEY"):
-                detected_providers.add("anthropic")
-            if all_env.get("OPENAI_API_KEY"):
-                detected_providers.add("openai")
-                # openai-codex uses ChatGPT OAuth (not OPENAI_API_KEY) for its default endpoint.
-                # Detecting it here lets users who have both credentials configured find it in the
-                # picker without a manual config.yaml edit. Users without Codex OAuth will see
-                # picker entries but hit auth errors at inference time (#1189 known limitation).
-                detected_providers.add("openai-codex")
-            if all_env.get("OPENROUTER_API_KEY"):
-                detected_providers.add("openrouter")
-            if all_env.get("GOOGLE_API_KEY"):
-                detected_providers.add("google")
-            if all_env.get("GEMINI_API_KEY"):
-                detected_providers.add("gemini")
-            if all_env.get("GLM_API_KEY"):
-                detected_providers.add("zai")
-            if all_env.get("KIMI_API_KEY"):
-                detected_providers.add("kimi-coding")
-            if all_env.get("MINIMAX_API_KEY"):
-                detected_providers.add("minimax")
-            if all_env.get("MINIMAX_CN_API_KEY"):
-                detected_providers.add("minimax-cn")
-            if all_env.get("DEEPSEEK_API_KEY"):
-                detected_providers.add("deepseek")
-            if all_env.get("XIAOMI_API_KEY"):
-                detected_providers.add("xiaomi")
-            if all_env.get("XAI_API_KEY"):
-                detected_providers.add("x-ai")
-            if all_env.get("MISTRAL_API_KEY"):
-                detected_providers.add("mistralai")
-            if all_env.get("OPENCODE_ZEN_API_KEY"):
-                detected_providers.add("opencode-zen")
-            if all_env.get("OPENCODE_GO_API_KEY"):
-                detected_providers.add("opencode-go")
-            # Volcengine (火山引擎)
-            if all_env.get("VOLCENGINE_CODING_PLAN_API_KEY"):
-                detected_providers.add("volcengine-coding-plan")
-            if all_env.get("VOLCENGINE_AGENT_PLAN_API_KEY"):
-                detected_providers.add("volcengine-agent-plan")
-            if all_env.get("VOLCENGINE_API_KEY"):
-                detected_providers.add("volcengine")
-            # LM Studio: detect via LM_API_KEY + LM_BASE_URL in ~/.intellect/.env
-            if all_env.get("LM_API_KEY") and all_env.get("LM_BASE_URL"):
-                detected_providers.add("lmstudio")
+            intellect_env_path = _gah2() / ".env"
+        except ImportError:
+            from api.intellect_home import get_dotenv_path as _gdp
+            intellect_env_path = _gdp()
+        env_keys = {}
+        if intellect_env_path.exists():
+            try:
+                for line in intellect_env_path.read_text(encoding="utf-8").splitlines():
+                    line = line.strip()
+                    if line and not line.startswith("#") and "=" in line:
+                        k, v = line.split("=", 1)
+                        env_keys[k.strip()] = v.strip().strip('"').strip("'")
+            except Exception:
+                logger.debug("Failed to parse intellect env file")
+        all_env = {**env_keys}
+        for k in (
+            "ANTHROPIC_API_KEY",
+            "OPENAI_API_KEY",
+            "OPENROUTER_API_KEY",
+            "GOOGLE_API_KEY",
+            "GEMINI_API_KEY",
+            "GLM_API_KEY",
+            "KIMI_API_KEY",
+            "DEEPSEEK_API_KEY",
+            "XIAOMI_API_KEY",
+            "OPENCODE_ZEN_API_KEY",
+            "OPENCODE_GO_API_KEY",
+            "MINIMAX_API_KEY",
+            "MINIMAX_CN_API_KEY",
+            "XAI_API_KEY",
+            "MISTRAL_API_KEY",
+            "AWS_ACCESS_KEY_ID",
+            "AWS_SECRET_ACCESS_KEY",
+            "VOLCENGINE_API_KEY",
+            "VOLCENGINE_CODING_PLAN_API_KEY",
+            "VOLCENGINE_AGENT_PLAN_API_KEY",
+        ):
+            val = os.getenv(k)
+            if val:
+                all_env[k] = val
+        if all_env.get("ANTHROPIC_API_KEY"):
+            detected_providers.add("anthropic")
+        if all_env.get("OPENAI_API_KEY"):
+            detected_providers.add("openai")
+            # openai-codex uses ChatGPT OAuth (not OPENAI_API_KEY) for its default endpoint.
+            # Detecting it here lets users who have both credentials configured find it in the
+            # picker without a manual config.yaml edit. Users without Codex OAuth will see
+            # picker entries but hit auth errors at inference time (#1189 known limitation).
+            detected_providers.add("openai-codex")
+        if all_env.get("OPENROUTER_API_KEY"):
+            detected_providers.add("openrouter")
+        if all_env.get("GOOGLE_API_KEY"):
+            detected_providers.add("google")
+        if all_env.get("GEMINI_API_KEY"):
+            detected_providers.add("gemini")
+        if all_env.get("GLM_API_KEY"):
+            detected_providers.add("zai")
+        if all_env.get("KIMI_API_KEY"):
+            detected_providers.add("kimi-coding")
+        if all_env.get("MINIMAX_API_KEY"):
+            detected_providers.add("minimax")
+        if all_env.get("MINIMAX_CN_API_KEY"):
+            detected_providers.add("minimax-cn")
+        if all_env.get("DEEPSEEK_API_KEY"):
+            detected_providers.add("deepseek")
+        if all_env.get("XIAOMI_API_KEY"):
+            detected_providers.add("xiaomi")
+        if all_env.get("XAI_API_KEY"):
+            detected_providers.add("x-ai")
+        if all_env.get("MISTRAL_API_KEY"):
+            detected_providers.add("mistralai")
+        if all_env.get("OPENCODE_ZEN_API_KEY"):
+            detected_providers.add("opencode-zen")
+        if all_env.get("OPENCODE_GO_API_KEY"):
+            detected_providers.add("opencode-go")
+        # Volcengine (火山引擎)
+        if all_env.get("VOLCENGINE_CODING_PLAN_API_KEY"):
+            detected_providers.add("volcengine-coding-plan")
+        if all_env.get("VOLCENGINE_AGENT_PLAN_API_KEY"):
+            detected_providers.add("volcengine-agent-plan")
+        if all_env.get("VOLCENGINE_API_KEY"):
+            detected_providers.add("volcengine")
+        # LM Studio: detect via LM_API_KEY + LM_BASE_URL in ~/.intellect/.env
+        if all_env.get("LM_API_KEY") and all_env.get("LM_BASE_URL"):
+            detected_providers.add("lmstudio")
 
         # Also detect providers explicitly listed in config.yaml providers section.
         # A user may configure a provider key via config.yaml providers.<name>.api_key
@@ -4418,6 +4432,20 @@ def get_available_models() -> dict:
 
                     if not raw_models:
                         raw_models = copy.deepcopy(_PROVIDER_MODELS.get(pid, []))
+
+                    # Merge static _PROVIDER_MODELS entries that are missing
+                    # from the live list.  intellect_cli may not know about
+                    # every model in _PROVIDER_MODELS (e.g. deepseek-v4-pro
+                    # is in the WebUI catalog but not returned by the agent's
+                    # provider_model_ids), and the injection guard below only
+                    # adds the default_model — other static entries would be
+                    # silently dropped, making them invisible in the picker.
+                    _raw_ids = {str(m.get("id", "")).strip() for m in raw_models}
+                    for _pm in _PROVIDER_MODELS.get(pid, []):
+                        _pm_id = str(_pm.get("id", "")).strip()
+                        if _pm_id and _pm_id not in _raw_ids:
+                            raw_models.append(dict(_pm))
+                            _raw_ids.add(_pm_id)
 
                     detected_models = auto_detected_models_by_provider.get(pid, [])
                     if detected_models and not raw_models:
@@ -5215,22 +5243,3 @@ try:
     init_profile_state()
 except ImportError:
     pass  # intellect_cli not available -- default profile only
-
-# ── Phase 3: Gateway model catalog ──────────────────────────────────────────
-
-def _gateway_models():
-    """Return models from the gateway, or empty list if unavailable."""
-    try:
-        from api.llm_bridge import LlmModelCatalog
-        return LlmModelCatalog().get_models()
-    except Exception:
-        return []
-
-
-def get_available_models():
-    """Return available models, preferring gateway when configured."""
-    gateway = _gateway_models()
-    if gateway:
-        return gateway
-    # Fall back to hardcoded catalog
-    return _PROVIDER_MODELS

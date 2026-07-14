@@ -6311,6 +6311,7 @@ async function loadSettingsPanel(){
       let models=null;
       try{
         models=await api('/api/models');
+        const _seenIds=new Set();
         for(const g of ((models||{}).groups||[])){
           const og=document.createElement('optgroup');
           og.label=g.provider;
@@ -6319,8 +6320,43 @@ async function loadSettingsPanel(){
             const opt=document.createElement('option');
             opt.value=m.id;opt.textContent=m.label;
             og.appendChild(opt);
+            _seenIds.add(String(m.id||'').trim().toLowerCase());
           }
           modelSel.appendChild(og);
+        }
+        // Append configured models from config.yaml that aren't already in
+        // provider groups above.  Without this, models configured via the
+        // Providers tab (or directly in config.yaml) are invisible in the
+        // Settings → Preferences → Default Model dropdown — they only
+        // appeared in the group-sourced optgroups if their provider's
+        // /v1/models endpoint returned them.  The composer model dropdown
+        // already handles this case via renderModelDropdown()'s separate
+        // "Configured" section; the settings picker must do the same (#1507).
+        const _badges=models&&models.configured_model_badges||{};
+        const _configuredModels=[];
+        for(const [mid,badge] of Object.entries(_badges)){
+          if(!mid) continue;
+          // Normalise the badge key for dedup: configured_model_badges
+          // carries three forms of each model id (bare, provider/model,
+          // @provider:model).  Strip the @provider: prefix and extract
+          // the last /-segment so all three collapse to the same bare
+          // id the group optgroups use.
+          var _normMid=String(mid).trim();
+          if(_normMid.startsWith('@')&&_normMid.indexOf(':')>-1) _normMid=_normMid.split(':').pop()||_normMid;
+          if(_normMid.indexOf('/')>-1) _normMid=_normMid.split('/').pop()||_normMid;
+          if(!_normMid||_seenIds.has(_normMid.toLowerCase())) continue;
+          _configuredModels.push({id:mid,label:(badge&&badge.label)||(typeof getModelLabel==='function'?getModelLabel(mid):mid)});
+          _seenIds.add(_normMid.toLowerCase());
+        }
+        if(_configuredModels.length){
+          const cg=document.createElement('optgroup');
+          cg.label='Configured';
+          for(const m of _configuredModels){
+            const opt=document.createElement('option');
+            opt.value=m.id;opt.textContent=m.label||m.id;
+            cg.appendChild(opt);
+          }
+          modelSel.appendChild(cg);
         }
         // Append live-fetched models for the active provider, same as the
         // chat-header dropdown does via _fetchLiveModels() (#872).

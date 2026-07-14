@@ -91,6 +91,11 @@ _READ_ONLY_API_PATHS = frozenset({
     '/api/members/status',
     '/api/health',
     '/api/onboarding/status',
+    # Boot sequence needs these during the first-run window (#1507).
+    # Without them, the browser gets a 302 → /login → 302 → / redirect
+    # loop because /login bounces to / when no owner exists yet.
+    '/api/workspaces',
+    '/api/updates/check',
 })
 
 COOKIE_NAME = 'intellect_session'
@@ -590,7 +595,7 @@ def _storage_is_configured() -> bool:
 # the first owner account can be created.  Once an owner exists the window
 # closes and normal member auth applies everywhere.
 _owner_status_cache: tuple[float, dict] | None = None
-_owner_status_cache_ttl: float = 5.0
+_owner_status_cache_ttl: float = 300.0  # 5 min — keeps first-run window open during onboarding
 
 
 def _members_enabled_no_storage() -> bool:
@@ -670,6 +675,16 @@ def _invalidate_owner_cache() -> None:
     """Clear the cached owner-exists check (call after creating/deleting an owner)."""
     global _owner_status_cache
     _owner_status_cache = None
+
+
+def _refresh_owner_cache_ttl() -> None:
+    """Refresh the timestamp on the cached owner-exists check without changing
+    the cached value.  Call this after creating an owner during onboarding to
+    keep the first-run window open for another TTL period — the wizard needs
+    time to finish the remaining steps before the window closes."""
+    global _owner_status_cache
+    if _owner_status_cache is not None:
+        _owner_status_cache = (time.time(), _owner_status_cache[1])
 
 
 def _onboarding_needs_local() -> bool:

@@ -3463,8 +3463,8 @@ def _resolve_runtime_credentials(model, model_provider):
 
         resolved = resolve_runtime_provider_with_anthropic_env_lock(
             resolve_runtime_provider,
-            model=model,
-            provider=model_provider,
+            requested=model_provider,
+            target_model=model,
         )
     except Exception:
         logger.debug(
@@ -3496,6 +3496,33 @@ def _resolve_runtime_credentials(model, model_provider):
             "xai": "XAI_API_KEY",
             "mistral": "MISTRAL_API_KEY",
             "cohere": "COHERE_API_KEY",
+            # Providers added for #1507 — the Rust agent subprocess needs
+            # AGENT_API_KEY set to the correct provider-specific env var
+            # so its PROVIDER_REGISTRY lookup can find credentials.
+            "zai": "GLM_API_KEY",
+            "kimi-coding": "KIMI_API_KEY",
+            "minimax": "MINIMAX_API_KEY",
+            "minimax-cn": "MINIMAX_CN_API_KEY",
+            "xiaomi": "XIAOMI_API_KEY",
+            "volcengine": "VOLCENGINE_API_KEY",
+            "volcengine-coding-plan": "VOLCENGINE_CODING_PLAN_API_KEY",
+            "volcengine-agent-plan": "VOLCENGINE_AGENT_PLAN_API_KEY",
+            "opencode-zen": "OPENCODE_ZEN_API_KEY",
+            "opencode-go": "OPENCODE_GO_API_KEY",
+            "nvidia": "NVIDIA_API_KEY",
+            "lmstudio": "LM_API_KEY",
+            "mistralai": "MISTRAL_API_KEY",
+            "x-ai": "XAI_API_KEY",
+            "openrouter": "OPENROUTER_API_KEY",
+            # Model-prefix aliases — some providers use model IDs that
+            # don't share the provider slug (e.g. glm-5.2 belongs to zai,
+            # kimi-k2.6 belongs to kimi-coding).  The model-prefix
+            # fallback in the candidate loop below splits the model name
+            # on the first "-", so these entries let a model like
+            # "glm-5.2" resolve to GLM_API_KEY.
+            "glm": "GLM_API_KEY",
+            "kimi": "KIMI_API_KEY",
+            "mimo": "XIAOMI_API_KEY",
         }
         provider_key = (
             str(model_provider or "").strip().lower()
@@ -3504,8 +3531,19 @@ def _resolve_runtime_credentials(model, model_provider):
         )
         # Also try model name prefix (e.g. "deepseek-v4-pro" → "deepseek")
         model_prefix = str(model or "").split("-")[0].split("/")[0].strip().lower()
+        # Fall back to config.yaml's model.provider when the session didn't
+        # carry one (e.g. session created from config default before #1507).
+        config_provider = ""
+        if not provider_key:
+            try:
+                from api.config import get_config
+                _cfg = get_config()
+                _m = _cfg.get("model", {}) if isinstance(_cfg.get("model"), dict) else {}
+                config_provider = str(_m.get("provider") or "").strip().lower()
+            except Exception:
+                pass
 
-        for candidate in (provider_key, model_prefix):
+        for candidate in (provider_key, model_prefix, config_provider):
             if candidate in provider_env_map:
                 env_var = provider_env_map[candidate]
                 api_key = os.environ.get(env_var, "").strip()

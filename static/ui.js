@@ -984,9 +984,11 @@ async function populateModelDropdown(opts={}){
 
       for(const [modelId,badge] of Object.entries(badgeMap)){
         const mid=String(modelId||'').trim();
-        // Prefer canonical IDs only; skip derived aliases such as
-        // @provider:model and provider/model to avoid noisy duplicates.
-        if(!mid||mid.startsWith('@')||mid.includes('/')) continue;
+        // Skip @-prefixed internal aliases (e.g. @anthropic:claude-sonnet)
+        // which are handled through _getConfiguredModelBadge() normalization.
+        // Keep provider/model slash-form IDs — they are valid canonical
+        // model identifiers written by the CLI and used throughout the UI.
+        if(!mid||mid.startsWith('@')) continue;
         const provider=(badge&&badge.provider)||'configured';
         addModel(provider,mid);
       }

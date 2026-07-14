@@ -1335,9 +1335,10 @@ def _get_owner_status(cfg: dict | None = None) -> dict:
                 m.get("role") == "owner" for m in (members_list or [])
             )
             # Check config state
-            from agent.membership import members_enabled as check_members_enabled
+            from agent.membership import is_members_enabled
+            from intellect_cli.config import load_config as _load_cfg
 
-            members_enabled = check_members_enabled()
+            members_enabled = is_members_enabled(cfg if cfg is not None else _load_cfg())
         finally:
             store.close()
     except Exception:
@@ -1456,8 +1457,12 @@ def create_onboarding_owner(body: dict) -> dict:
     # check here lets us tell the user to retry instead of burning attempts.
     try:
         _test_store = _member_store()
-        # Lightweight probe — just ask the store to check connectivity
-        _test_store._ensure_schema()  # idempotent; fails fast if DB unreachable
+        # Lightweight probe — use get_member_by_login with a nonexistent
+        # name so the store opens a connection and fails fast if the DB is
+        # unreachable.  _ensure_schema() did not exist on MembershipStore
+        # (AttributeError swallowed below), so every onboarding owner
+        # creation attempt returned "database_unavailable" — #1507.
+        _test_store.get_member_by_login("__onboarding_probe_nonexistent__")
     except Exception as _db_err:
         logger.warning("create_onboarding_owner: DB not reachable (%s)", _db_err)
         return {
@@ -1482,6 +1487,23 @@ def create_onboarding_owner(body: dict) -> dict:
                 }
         except Exception:
             pass  # table may not exist yet — handled below
+
+        # Guard against concurrent owner creation.  After the first owner is
+        # created the auth first-run cache takes up to 5 s to expire; a second
+        # tab or concurrent request could slip through the auth gate before
+        # complete_onboarding() invalidates it.  Check for *any* provisioned
+        # owner (not just a name collision) and reject if one already exists.
+        try:
+            existing = store.list_members(enabled_only=False) or []
+            for m in existing:
+                if m.get("role") == "owner" and m.get("password_hash"):
+                    return {
+                        "ok": False,
+                        "error": "owner_already_exists",
+                        "message": "An owner account already exists. Refresh the page to continue.",
+                    }
+        except Exception:
+            pass  # best-effort; create_member below will catch table errors
 
         mid = store.create_member(
             display_name=display_name,
@@ -1510,14 +1532,12 @@ def create_onboarding_owner(body: dict) -> dict:
         set_config_value("members.enabled", "true")
         reload_config()
 
-        # Invalidate the auth first-run cache so the onboarding window closes
-        # immediately after the first owner is created.
-        try:
-            from api.auth import _invalidate_owner_cache
-
-            _invalidate_owner_cache()
-        except Exception:
-            pass
+        # NOTE: do NOT invalidate the auth first-run owner cache here.
+        # The client still needs to call /api/onboarding/status,
+        # /api/onboarding/setup, and /api/onboarding/complete in the
+        # same wizard flow — all of which require the first-run window
+        # to remain open.  The cache is invalidated in complete_onboarding()
+        # instead, which is the definitive "onboarding is done" signal.
     except Exception as exc:
         logger.debug("create_onboarding_owner failed", exc_info=True)
         return {"ok": False, "error": "create_failed", "message": str(exc)}
@@ -1525,6 +1545,14 @@ def create_onboarding_owner(body: dict) -> dict:
         store.close()
 
     _invalidate_owner_status_cache()
+    _invalidate_owner_provisioned_cache()
+    # Refresh the auth first-run cache timestamp so the window stays open
+    # for another TTL period while the user completes remaining wizard steps.
+    try:
+        from api.auth import _refresh_owner_cache_ttl
+        _refresh_owner_cache_ttl()
+    except Exception:
+        pass
     return {"ok": True, "member_id": mid, "display_name": display_name}
 
 
@@ -1782,6 +1810,12 @@ def _build_setup_catalog(cfg: dict) -> dict:
     }
 
 
+def _invalidate_owner_provisioned_cache() -> None:
+    """Drop the cached owner-provisioned probe so the next call re-queries."""
+    global _owner_provisioned_cache
+    _owner_provisioned_cache = None
+
+
 def _is_owner_provisioned() -> bool:
     """Return True if a provisioned owner (with password) exists, using a
     short-lived cache to avoid repeated DB queries."""
@@ -2024,9 +2058,58 @@ def apply_onboarding_setup(body: dict) -> dict:
         logger.debug("Failed to reload intellect_cli config")
 
     reload_config()
+    # Invalidate the in-memory /api/models cache so the next poll picks up
+    # the provider + model just written to config.yaml / .env.  Without this
+    # the frontend model dropdowns render stale (empty) until the 24 h TTL
+    # expires or the server restarts (#1507).
+    try:
+        from api.config import invalidate_models_cache
+
+        invalidate_models_cache()
+    except Exception:
+        pass
     return get_onboarding_status()
 
 
 def complete_onboarding() -> dict:
+    # Refuse to complete onboarding when multi-user members are enabled in
+    # config.yaml but no provisioned owner exists.  This state would create
+    # a redirect loop: the wizard is hidden (onboarding_completed=true) but
+    # the first-run auth window is open (no owner to authenticate), so /login
+    # redirects to / and API calls that need auth trigger an infinite cycle.
+    # Reject the completion so the wizard stays visible and the user can
+    # either create an owner or disable members.
+    try:
+        from api.auth import _multi_user_members_enabled as _mume
+    except ImportError:
+        _mume = None  # type: ignore[assignment]
+    if _mume:
+        try:
+            owner_status = _get_owner_status()
+            if _mume() and not owner_status.get("owner_provisioned"):
+                return {
+                    "ok": False,
+                    "error": "owner_required",
+                    "message": (
+                        "Multi-user members are enabled in config.yaml but no "
+                        "provisioned owner exists.  Create an owner account "
+                        "before completing onboarding, or set members.enabled "
+                        "to false in config.yaml."
+                    ),
+                }
+        except Exception:
+            pass  # best-effort guard; allow completion on transient errors
+
     save_settings({"onboarding_completed": True})
+    # Close the first-run window now that onboarding is definitively
+    # complete.  The cache was deliberately NOT invalidated in
+    # create_onboarding_owner() so the window stays open while the
+    # client finishes the remaining wizard steps (status poll, setup
+    # save, etc.).
+    try:
+        from api.auth import _invalidate_owner_cache
+
+        _invalidate_owner_cache()
+    except Exception:
+        pass
     return get_onboarding_status()

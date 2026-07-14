@@ -27,7 +27,7 @@ function _t(key, ...args) {
   return key;
 }
 
-const ONBOARDING={status:null,step:0,steps:['database','system','setup','workspace','owner','finish'],form:{provider:'openrouter',workspace:'',model:'',apiKey:'',baseUrl:'',dbMode:'fields',dbDsn:'',dbHost:'localhost',dbPort:5432,dbDatabase:'intellect',dbUser:'intellect',dbPassword:'',dbSslMode:'prefer',skipDatabase:false,dbInitResult:null,ownerName:'',ownerPassword:'',ownerPasswordConfirm:'',skipOwner:false},active:false,probe:{status:'idle',error:null,detail:'',models:null,probedKey:''},dbProbe:{status:'idle',error:null,detail:'',serverVersion:''}};
+const ONBOARDING={status:null,step:0,steps:['database','owner','system','setup','workspace','finish'],form:{provider:'openrouter',workspace:'',model:'',apiKey:'',baseUrl:'',dbMode:'fields',dbDsn:'',dbHost:'localhost',dbPort:5432,dbDatabase:'intellect',dbUser:'intellect',dbPassword:'',dbSslMode:'prefer',skipDatabase:false,dbInitResult:null,ownerName:'',ownerPassword:'',ownerPasswordConfirm:'',skipOwner:false},active:false,probe:{status:'idle',error:null,detail:'',models:null,probedKey:''},dbProbe:{status:'idle',error:null,detail:'',serverVersion:''}};
 
 // ── Database probe ─────────────────────────────────────────────────────────
 function _setDbProbeState(patch){
@@ -135,6 +135,18 @@ function _onboardingSkipDatabase(){
 }
 
 function _onboardingSkipOwner(){
+  // When members.enabled is already true in config.yaml but no
+  // provisioned owner exists, skipping would leave the system in an
+  // invalid state: onboarding_completed=true but the first-run auth
+  // window is open, causing a redirect loop between / and /login.
+  const ownerStatus=((ONBOARDING.status||{}).owner)||{};
+  if(!ownerStatus.owner_exists && ownerStatus.members_enabled){
+    _setOnboardingNotice(
+      _t('onboarding_owner_cannot_skip')||'An owner account is required when members are already enabled.',
+      'warn'
+    );
+    return;
+  }
   ONBOARDING.form.skipOwner=true;
   nextOnboardingStep();
 }
@@ -650,6 +662,7 @@ function _renderOnboardingBody(){
       ownerNotice=_t('onboarding_owner_notice')||'Create the first administrator account. This owner can manage members, teams, and projects.';
       ownerNoticeType='info';
     }
+    const canSkipOwner = ownerExists || !ownerStatus.members_enabled;
     _setOnboardingNotice(ownerNotice,ownerNoticeType);
 
     body.innerHTML=`
@@ -685,7 +698,13 @@ function _renderOnboardingBody(){
         `}
       </div>
       <div class="onboarding-database-footer">
-        <button class="muted-btn" onclick="_onboardingSkipOwner()" type="button">${_t('onboarding_owner_skip')||'Skip — configure later in Settings'}</button>
+        ${canSkipOwner?`
+          <button class="muted-btn" onclick="_onboardingSkipOwner()" type="button">${_t('onboarding_owner_skip')||'Skip — configure later in Settings'}</button>
+        `:`
+          <div class="onboarding-check warn" style="margin-top:0">
+            <span>${_t('onboarding_owner_required_for_skip')||'An owner account is required. Multi-user members are already enabled — you must create an owner to finish onboarding.'}</span>
+          </div>
+        `}
       </div>`;
     return;
   }
@@ -770,6 +789,21 @@ async function loadOnboardingWizard(){
   }
 }
 
+async function refreshOnboardingOAuthStatus(){
+  // Lightweight status refresh called after OAuth success during the setup
+  // step.  Only updates OAuth-relevant sections — does NOT reset form fields
+  // (apiKey, baseUrl, etc.) and does NOT check status.completed (would hide
+  // the wizard prematurely mid-flow).
+  try{
+    const status=await api('/api/onboarding/status');
+    ONBOARDING.status.system=status.system;
+    ONBOARDING.status.setup=status.setup;
+    _renderOnboardingBody();
+  }catch(e){
+    console.warn('onboarding OAuth status refresh failed',e);
+  }
+}
+
 function prevOnboardingStep(){
   if(ONBOARDING.step===0)return;
   ONBOARDING.step--;
@@ -818,10 +852,26 @@ async function _finishOnboarding(){
   await _saveOnboardingProviderSetup();
   await _saveOnboardingDefaults();
   const done=await api('/api/onboarding/complete',{method:'POST',body:'{}'});
+  if(done && done.ok===false){
+    throw new Error(done.message||done.error||_t('onboarding_complete_failed')||'Failed to complete onboarding');
+  }
   ONBOARDING.status=done;
   ONBOARDING.active=false;
   $('onboardingOverlay').style.display='none';
   showToast(_t('onboarding_complete'));
+  // When the owner was just created in this wizard session, the first-run
+  // window closes after complete_onboarding() invalidates the owner cache.
+  // The user needs to log in with their new credentials — redirect to
+  // /login with a short delay so the toast is visible.
+  if(ONBOARDING._ownerJustCreated){
+    ONBOARDING._ownerJustCreated=false;
+    showToast(_t('onboarding_owner_created_login')||'Owner account created. Please log in.');
+    setTimeout(()=>{
+      if(typeof redirectToMemberLogin==='function') redirectToMemberLogin();
+      else window.location.href='login';
+    },1500);
+    return;
+  }
   // Refresh the model dropdown to pick up the provider + model just written
   // to config.yaml by _saveOnboardingProviderSetup.  The dropdown was hydrated
   // during boot BEFORE config.yaml existed, so its active_provider /
@@ -961,19 +1011,46 @@ async function nextOnboardingStep(){
 
         // Create the owner
         _setOnboardingNotice(_t('onboarding_owner_creating')||'Creating owner account…','info');
-        const result=await api('/api/onboarding/create-owner',{
-          method:'POST',
-          body:JSON.stringify({
-            display_name:ONBOARDING.form.ownerName,
-            password:ONBOARDING.form.ownerPassword,
-            password_confirm:ONBOARDING.form.ownerPasswordConfirm,
-          })
-        });
+        let result=null;
+        const maxRetries=3;
+        for(let attempt=0;attempt<maxRetries;attempt++){
+          result=await api('/api/onboarding/create-owner',{
+            method:'POST',
+            body:JSON.stringify({
+              display_name:ONBOARDING.form.ownerName,
+              password:ONBOARDING.form.ownerPassword,
+              password_confirm:ONBOARDING.form.ownerPasswordConfirm,
+            })
+          });
+          if(result&&result.ok) break;
+          // When the DB connection pool is cold (right after server startup),
+          // the server returns error:'database_unavailable'.  Auto-retry with
+          // a short backoff instead of showing the error immediately.
+          if(result&&result.error==='database_unavailable'&&attempt<maxRetries-1){
+            _setOnboardingNotice(
+              _t('onboarding_owner_retrying')||'Database is warming up, retrying…',
+              'info'
+            );
+            await new Promise(r=>setTimeout(r,2000*(attempt+1)));
+            continue;
+          }
+          break;
+        }
         if(!result||!result.ok){
           throw new Error((result&&result.message)||_t('onboarding_db_init_failed')||'Failed to create owner account');
         }
+        // Remember that we created the owner so _finishOnboarding()
+        // can redirect to login instead of calling newSession()
+        // (the first-run window will close after complete_onboarding).
+        // Set BEFORE the status refresh so the flag survives even if
+        // the status call fails (network error, timeout, etc.).
+        ONBOARDING._ownerJustCreated=true;
         // Refresh status so owner_exists is now true
-        ONBOARDING.status=await api('/api/onboarding/status');
+        try{
+          ONBOARDING.status=await api('/api/onboarding/status');
+        }catch(e){
+          console.warn('onboarding status refresh after owner creation failed',e);
+        }
       }else{
         // No members table — can't create owner
         throw new Error(_t('onboarding_owner_no_members_table')||'Cannot create owner: database tables not initialized. Go back to the Database step or skip.');
@@ -1056,7 +1133,7 @@ async function _pollCodexOAuth(){
     if(status==='success'){
       _renderCodexOAuthTerminal('success','Credentials saved to the Intellect credential pool. Refreshing provider status…');
       showToast(_t('oauth_codex_success'));
-      try{await loadOnboardingWizard();}catch(e){}
+      try{await refreshOnboardingOAuthStatus();}catch(e){}
     }else if(status==='expired'){
       _renderCodexOAuthTerminal('expired','The code expired. Start a new login flow to try again.');
     }else if(status==='cancelled'){
@@ -1167,7 +1244,7 @@ async function _pollAnthropicOAuth(){
     if(status==='success'){
       _renderAnthropicOAuthTerminal('success','Intellect is now linked to Claude Code credentials. Refreshing provider status…');
       showToast(_t('onboarding_oauth_anthropic_linked')||'Claude Code OAuth linked');
-      try{await loadOnboardingWizard();}catch(e){}
+      try{await refreshOnboardingOAuthStatus();}catch(e){}
     }else if(status==='expired'){
       _renderAnthropicOAuthTerminal('expired',_t('onboarding_oauth_anthropic_expired_detail')||'Claude Code credentials were not detected before this flow expired. Start a new flow to try again.');
     }else if(status==='cancelled'){
@@ -1203,7 +1280,7 @@ async function startAnthropicOAuth(){
       _setAnthropicOAuthButton(true);
       _renderAnthropicOAuthTerminal('success','Intellect is now linked to Claude Code credentials. Refreshing provider status…');
       showToast(_t('onboarding_oauth_anthropic_linked')||'Claude Code OAuth linked');
-      try{await loadOnboardingWizard();}catch(e){}
+      try{await refreshOnboardingOAuthStatus();}catch(e){}
       return;
     }
     flowDiv.innerHTML=`
