@@ -8,7 +8,7 @@
 
 The WebUI currently depends on Intellect Agent Python source being importable at
 runtime. In local installs this usually means a neighboring checkout; in the
-multi-container Docker setup it means the WebUI reads the `intellect-agent-src`
+multi-container Docker setup it means the WebUI reads the `intellect-team-src`
 volume that the agent container also uses.
 
 That source mount is a compatibility bridge, not the desired long-term contract.
@@ -18,7 +18,7 @@ isolated than it really is.
 
 ## Current safety posture
 
-- The multi-container compose files mount `intellect-agent-src` read-only into the
+- The multi-container compose files mount `intellect-team-src` read-only into the
   WebUI service by default.
 - `docker_init.bash` prunes the agent source subtree from `chown` so read-only
   mounts do not break startup.
@@ -47,7 +47,7 @@ not require mounting the live source checkout.
 
 ## Decoupling task list
 
-1. Keep the Docker default safe: WebUI-side `intellect-agent-src` stays read-only in
+1. Keep the Docker default safe: WebUI-side `intellect-team-src` stays read-only in
    the two-container compose file.
 2. Keep documenting the boundary honestly: multi-container isolates process,
    network, and resources, not filesystem/source compatibility.

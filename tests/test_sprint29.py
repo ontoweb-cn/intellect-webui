@@ -389,7 +389,7 @@ class TestSessionIDValidation:
         assert result is None  # No file, but no error
 
     def test_new_format_session_id_passes_validation(self):
-        """New intellect-agent session IDs (YYYYMMDD_HHMMSS_xxxxxx) must pass validation."""
+        """New intellect-team session IDs (YYYYMMDD_HHMMSS_xxxxxx) must pass validation."""
         from api.models import Session
         # Should pass the validator (returns None only because the file doesn't exist)
         result = Session.load("20260406_164014_74b2d1")
@@ -531,9 +531,9 @@ class TestSkillsPathTraversal:
             "name": "test-security-skill",
             "content": "---\nname: test-security-skill\ndescription: test\n---\n# test",
         })
-        # 500 = skills module not available (intellect-agent not installed) — skip
+        # 500 = skills module not available (intellect-team not installed) — skip
         if status == 500:
-            import pytest; pytest.skip("skills module requires intellect-agent")
+            import pytest; pytest.skip("skills module requires intellect-team")
         # Should succeed (200) or need auth (401/403) — not path error (400)
         assert status in (200, 401, 403, 404), \
             f"Valid skill save got unexpected status {status}: {body}"

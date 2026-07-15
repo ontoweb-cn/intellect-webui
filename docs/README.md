@@ -1,8 +1,8 @@
 # Intellect Web UI
 
-[Intellect Agent](https://intellect-agent.ontoweb.cn/) is a sophisticated autonomous agent that lives on your server, accessed via a terminal or messaging apps, that remembers what it learns and gets more capable the longer it runs.
+[Intellect Agent](https://intellect-team.ontoweb.cn/) is a sophisticated autonomous agent that lives on your server, accessed via a terminal or messaging apps, that remembers what it learns and gets more capable the longer it runs.
 
-Intellect WebUI is a lightweight, dark-themed web app interface in your browser for [Intellect Agent](https://intellect-agent.ontoweb.cn/).
+Intellect WebUI is a lightweight, dark-themed web app interface in your browser for [Intellect Agent](https://intellect-team.ontoweb.cn/).
 Full parity with the CLI experience - everything you can do from a terminal,
 you can do from this UI. No build step, no framework, no bundler. Just Python
 and vanilla JS.
@@ -123,7 +123,7 @@ For self-hosted VM or homelab installs, `ctl.sh` wraps the common daemon lifecyc
 
 The bootstrap will:
 
-1. Detect Intellect Agent and, if missing, attempt the official installer (`curl -fsSL https://gitee.com/ontoweb/intellect-agent/raw/main/scripts/install.sh | bash`).
+1. Detect Intellect Agent and, if missing, attempt the official installer (`curl -fsSL https://gitee.com/wustbd/intellect-team/raw/main/scripts/install.sh | bash`).
 2. Find or create a Python environment with the WebUI dependencies.
 3. Start the web server and wait for `/health`.
 4. Open the browser unless you pass `--no-browser`.
@@ -193,7 +193,7 @@ For the deep dive on each of these, see [`docs/docker.md`](docs/docker.md).
 
 | Thing | How it finds it |
 |---|---|
-| Intellect agent dir | `INTELLECT_WEBUI_AGENT_DIR` env, then `~/.intellect/intellect-agent`, then sibling `../intellect-agent` |
+| Intellect agent dir | `INTELLECT_WEBUI_AGENT_DIR` env, then `~/.intellect/intellect-team`, then sibling `../intellect-team` |
 | Python executable | Agent venv first, then `.venv` in this repo, then system `python3` |
 | State directory | `INTELLECT_WEBUI_STATE_DIR` env, then `~/.intellect/webui` |
 | Default workspace | `INTELLECT_WEBUI_DEFAULT_WORKSPACE` env, then `~/workspace`, then state dir |
@@ -203,16 +203,16 @@ If discovery finds everything, nothing else is required.
 
 ### Intellect Agent version
 
-Use a current **intellect-agent** checkout (May 2026 onward) or any build that includes the upstream v0.14+ agent refactor.
+Use a current **intellect-team** checkout (May 2026 onward) or any build that includes the upstream v0.14+ agent refactor.
 
-Minimum practical requirement: **Python 3.10+** for the agent (3.11+ recommended; match the agent venv when possible). Point `INTELLECT_WEBUI_AGENT_DIR` at your agent tree if auto-discovery does not find `~/.intellect/intellect-agent` or a sibling `../intellect-agent` folder.
+Minimum practical requirement: **Python 3.10+** for the agent (3.11+ recommended; match the agent venv when possible). Point `INTELLECT_WEBUI_AGENT_DIR` at your agent tree if auto-discovery does not find `~/.intellect/intellect-team` or a sibling `../intellect-team` folder.
 
 ---
 
 ## Overrides (only needed if auto-detection misses)
 
 ```bash
-export INTELLECT_WEBUI_AGENT_DIR=/path/to/intellect-agent
+export INTELLECT_WEBUI_AGENT_DIR=/path/to/intellect-team
 export INTELLECT_WEBUI_PYTHON=/path/to/python
 export INTELLECT_WEBUI_PORT=9000
 export INTELLECT_WEBUI_AUTO_INSTALL=1  # enable auto-install of agent deps (disabled by default)
@@ -229,7 +229,7 @@ Full list of environment variables:
 
 | Variable | Default | Description |
 |---|---|---|
-| `INTELLECT_WEBUI_AGENT_DIR` | auto-discovered | Path to the intellect-agent checkout |
+| `INTELLECT_WEBUI_AGENT_DIR` | auto-discovered | Path to the intellect-team checkout |
 | `INTELLECT_WEBUI_PYTHON` | auto-discovered | Python executable |
 | `INTELLECT_WEBUI_HOST` | `127.0.0.1` | Bind address (`0.0.0.0` for all IPv4, `::` for all IPv6, `::1` for IPv6 loopback) |
 | `INTELLECT_WEBUI_PORT` | `9119` | Port |
@@ -306,7 +306,7 @@ for an app-like experience.
 If you prefer to launch the server directly:
 
 ```bash
-cd /path/to/intellect-agent          # or wherever sys.path can find Intellect modules
+cd /path/to/intellect-team          # or wherever sys.path can find Intellect modules
 INTELLECT_WEBUI_PORT=9119 venv/bin/python /path/to/intellect-webui/server.py
 ```
 
@@ -332,7 +332,7 @@ pytest tests/ -v --timeout=60
 Or using the agent venv explicitly:
 
 ```bash
-/path/to/intellect-agent/venv/bin/python -m pytest tests/ -v
+/path/to/intellect-team/venv/bin/python -m pytest tests/ -v
 ```
 
 Tests run against an isolated server with a separate state directory.
@@ -375,7 +375,7 @@ Production data and real cron jobs are never touched. Current snapshot:
 - Download as Markdown transcript, full JSON export, or import from JSON
 - Sessions persist across page reloads and SSH tunnel reconnects
 - Browser tab title reflects the active session name
-- CLI session bridge -- CLI sessions from intellect-agent's SQLite store appear in the sidebar with a gold "cli" badge; click to import with full history and reply normally
+- CLI session bridge -- CLI sessions from intellect-team's SQLite store appear in the sidebar with a gold "cli" badge; click to import with full history and reply normally
 - Token/cost display -- input tokens, output tokens, estimated cost shown per conversation (toggle in Settings or `/usage` command)
 
 ### Workspace file browser

@@ -87,7 +87,7 @@ Bootstrap 后确认 `members.enabled` 仅在 bootstrap 成功时写入（WebUI S
 Agent 单测：`tests/agent/test_members_oauth.py::TestOAuthState::test_state_with_registration_member_id`  
 WebUI 单测：`tests/test_login_oauth_navigation.py::test_oauth_authorize_passes_registration_token`
 
-OAuth DB 弃用联调（与 `auth.json` 无关）：见 agent [`auth-json-deprecation-pr-plan.md`](../../intellect-agent/docs/plans/auth-json-deprecation-pr-plan.md) §9。
+OAuth DB 弃用联调（与 `auth.json` 无关）：见 agent [`auth-json-deprecation-pr-plan.md`](../../intellect-team/docs/plans/auth-json-deprecation-pr-plan.md) §9。
 
 ---
 

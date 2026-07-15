@@ -1,18 +1,18 @@
 # Intellect WebUI Editions (Community & Team)
 
 [简体中文摘要](#简体中文摘要) · Full cross-repo architecture:
-[intellect-agent `webui-editions-community-vs-team.md`](https://gitee.com/ontoweb/intellect-agent/blob/main/docs/plans/webui-editions-community-vs-team.md)
+[intellect-team `webui-editions-community-vs-team.md`](https://gitee.com/wustbd/intellect-team/blob/main/docs/plans/webui-editions-community-vs-team.md)
 
 Intellect WebUI ships as **one MIT repository**. **Community** and **Team** are product Editions — same codebase, different **agent config**, **deployment topology**, and **UI surfaces**. Edition truth comes from the shared `config.yaml` under `INTELLECT_HOME` (same file the agent reads).
 
 | | **WebUI Community** | **WebUI Team** |
 |---|---------------------|----------------|
-| **Pairs with** | [Agent Community](https://intellect-agent.ontoweb.cn/docs/user-guide/editions) | [Agent Team](https://intellect-agent.ontoweb.cn/docs/user-guide/editions) |
+| **Pairs with** | [Agent Community](https://intellect-team.ontoweb.cn/docs/user-guide/editions) | [Agent Team](https://intellect-team.ontoweb.cn/docs/user-guide/editions) |
 | **Primary users** | Personal / homelab; CLI/TUI is the main UI | Self-hosted teams; WebUI is the main UI |
 | **Storage** | SQLite (default) | PostgreSQL |
 | **Members / login** | Off (`members.enabled: false`) | On (`members.enabled: true`) |
 | **Cache / events** | In-process (`memory`) | Redis |
-| **Workers** | `INTELLECT_WEBUI_WORKERS=1` only | `1` for small teams; `>1` requires PG + Redis ([HA gate](https://gitee.com/ontoweb/intellect-agent/blob/main/agent/webui_ha.py)) |
+| **Workers** | `INTELLECT_WEBUI_WORKERS=1` only | `1` for small teams; `>1` requires PG + Redis ([HA gate](https://gitee.com/wustbd/intellect-team/blob/main/agent/webui_ha.py)) |
 | **Docker** | — | [`docker-compose.team.yml`](../docker-compose.team.yml) |
 | **Members / Teams UI** | Hidden | Login, OAuth, invites, teams/projects |
 
@@ -46,7 +46,7 @@ members:
 
 **What is off:** `/login` member flows, Members/Teams/Projects panels, per-member session isolation, multi-worker HA.
 
-**Alternatives:** [Open WebUI](https://intellect-agent.ontoweb.cn/docs/user-guide/messaging/open-webui) and other OpenAI-compatible frontends via the agent API server — good for generic chat, but **no** first-class members/teams UI.
+**Alternatives:** [Open WebUI](https://intellect-team.ontoweb.cn/docs/user-guide/messaging/open-webui) and other OpenAI-compatible frontends via the agent API server — good for generic chat, but **no** first-class members/teams UI.
 
 ---
 
@@ -57,7 +57,7 @@ members:
 **Typical stack**
 
 ```yaml
-# Reference: intellect-agent examples/config-team.yaml
+# Reference: intellect-team examples/config-team.yaml
 storage:
   backend: postgresql
 cache:
@@ -77,7 +77,7 @@ members:
 **Agent setup (host or container)**
 
 ```bash
-pip install "intellect-agent[team]"   # from agent source checkout
+pip install "intellect-team[team]"   # from agent source checkout
 intellect setup --edition team
 intellect db migrate-sqlite-to-pg --apply-config   # if upgrading from SQLite
 intellect members bootstrap
@@ -87,7 +87,7 @@ intellect members bootstrap
 
 ```bash
 cp .env.docker.team.example .env
-# Set UID/GID, POSTGRES_PASSWORD, INTELLECT_AGENT_SRC (path to intellect-agent checkout)
+# Set UID/GID, POSTGRES_PASSWORD, INTELLECT_AGENT_SRC (path to intellect-team checkout)
 docker compose -f docker-compose.team.yml up -d
 open http://localhost:9119
 ```
@@ -154,8 +154,8 @@ See [`webui-vs-dashboard.md`](webui-vs-dashboard.md).
 
 ## 简体中文摘要
 
-- **一个 WebUI 仓库、两个 Edition**，不 fork；与 [intellect-agent Editions](https://intellect-agent.ontoweb.cn/docs/user-guide/editions) 命名对齐。
+- **一个 WebUI 仓库、两个 Edition**，不 fork；与 [intellect-team Editions](https://intellect-team.ontoweb.cn/docs/user-guide/editions) 命名对齐。
 - **Community**：SQLite、无 members，适合个人；`docker compose up`（默认 compose）。
 - **Team**：PostgreSQL + Redis + members，适合自托管多用户；`docker compose -f docker-compose.team.yml up`。
 - Edition 以 **`INTELLECT_HOME/config.yaml`** 为准；`intellect setup --edition team` 与 `intellect doctor` 可检查 agent 侧配置。
-- 完整架构与路线图见 intellect-agent 仓库 [`docs/plans/webui-editions-community-vs-team.md`](https://gitee.com/ontoweb/intellect-agent/blob/main/docs/plans/webui-editions-community-vs-team.md)。
+- 完整架构与路线图见 intellect-team 仓库 [`docs/plans/webui-editions-community-vs-team.md`](https://gitee.com/wustbd/intellect-team/blob/main/docs/plans/webui-editions-community-vs-team.md)。

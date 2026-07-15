@@ -1,7 +1,7 @@
 # Members and OAuth in Intellect WebUI
 
 WebUI implements multi-user / multi-team features by **embedding** the
-intellect-agent membership stack on port **9119**. It does **not** proxy to
+intellect-team membership stack on port **9119**. It does **not** proxy to
 `intellect dashboard` on port 9009.
 
 ## Login and registration
@@ -27,7 +27,7 @@ Separate from **legacy / multi_user** above: **INTELLECT_HOME profiles** (`coder
 
 While disabled, WebUI hides the **Profiles** panel and profile chip, ignores profile switch/create/delete APIs (403), and does not list sessions from other INTELLECT_HOME profiles. **`intellect -p <existing>`** and read-only `intellect profile list|show|…` still work.
 
-Re-enable: `profiles.management_enabled: true` in `config.yaml`, restart WebUI. Full file/function restore list: [`intellect-agent/docs/plans/2026-06-profile-management-disabled-restore.md`](../../intellect-agent/docs/plans/2026-06-profile-management-disabled-restore.md).
+Re-enable: `profiles.management_enabled: true` in `config.yaml`, restart WebUI. Full file/function restore list: [`intellect-team/docs/plans/2026-06-profile-management-disabled-restore.md`](../../intellect-team/docs/plans/2026-06-profile-management-disabled-restore.md).
 
 Public APIs:
 
@@ -92,7 +92,7 @@ After a successful `POST /api/members/me/password` (new password + confirm, no c
 
 Password login (`POST /api/members/login`) always implies the member already has a password; the login response sets `password_change_required: false`.
 
-Minimum length comes from intellect-agent (`min_password_length()`, default **8**). Changing an existing password requires the **current** password (rate-limited like login).
+Minimum length comes from intellect-team (`min_password_length()`, default **8**). Changing an existing password requires the **current** password (rate-limited like login).
 
 ## Enable in `config.yaml`
 
@@ -192,7 +192,7 @@ Example:
 | Teams | **Teams** rail panel — join, active team, admin approve |
 | Chat context | `INTELLECT_MEMBER` / `INTELLECT_TEAM` injected per request |
 
-End-user guide (Docusaurus): [Teams, Projects & Members](https://github.com/ONTOWEB/intellect-agent/blob/main/website/docs/user-guide/features/teams-and-members.md) in the intellect-agent repo.
+End-user guide (Docusaurus): [Teams, Projects & Members](https://github.com/ONTOWEB/intellect-team/blob/main/website/docs/user-guide/features/teams-and-members.md) in the intellect-team repo.
 
 ## OAuth Provider Management (Settings → Auth Services)
 

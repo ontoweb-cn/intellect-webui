@@ -2,7 +2,7 @@
 Tests for #634: CLI sessions not visible when setting is enabled.
 
 Root cause: get_cli_sessions() swallowed all errors silently (bare except → return []).
-Users with older intellect-agent versions (missing 'source' column in state.db) got
+Users with older intellect-team versions (missing 'source' column in state.db) got
 an empty list with no log output, making diagnosis impossible.
 
 Fixes:
@@ -33,8 +33,8 @@ class TestCliSessionsErrorSurface:
         assert "no 'source' column" in combined_src or "has no 'source' column" in combined_src
 
     def test_missing_source_column_suggests_upgrade(self):
-        """Warning message must suggest upgrading intellect-agent."""
-        assert "Upgrade intellect-agent" in combined_src or "upgrade intellect-agent" in combined_src.lower()
+        """Warning message must suggest upgrading intellect-team."""
+        assert "Upgrade intellect-team" in combined_src or "upgrade intellect-team" in combined_src.lower()
 
     def test_exception_path_logs_warning(self):
         """The except clause must call logger.warning, not silently pass."""

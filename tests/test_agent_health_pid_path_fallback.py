@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-pytest.importorskip("intellect_constants", reason="intellect-agent not installed")
+pytest.importorskip("intellect_constants", reason="intellect-team not installed")
 
 
 def _call(monkeypatch, root: Path, profile_dir: Path | None = None) -> Path | None:

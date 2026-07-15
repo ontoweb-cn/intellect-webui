@@ -21,7 +21,7 @@
 cd intellect-webui && python -m pytest tests/test_loopback_sensitive_api.py -q
 ```
 
-（需可导入的 intellect-agent，与 `test_members_webui.py` 相同。）
+（需可导入的 intellect-team，与 `test_members_webui.py` 相同。）
 
 ---
 

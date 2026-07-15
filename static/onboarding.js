@@ -405,7 +405,7 @@ function _renderOnboardingBody(){
     let notice='';
     let noticeType='info';
     if(!dbDepsOk){
-      notice=_t('onboarding_db_deps_missing')||'PostgreSQL dependencies not installed. The agent will use SQLite for data storage. You can skip this step or install: pip install intellect-agent[db-postgresql]';
+      notice=_t('onboarding_db_deps_missing')||'PostgreSQL dependencies not installed. The agent will use SQLite for data storage. You can skip this step or install: pip install intellect-team[db-postgresql]';
       noticeType='warn';
     }else if(ONBOARDING.form.skipDatabase){
       notice=_t('onboarding_db_skipped')||'Skipped. The agent will use SQLite for data storage.';
@@ -438,7 +438,7 @@ function _renderOnboardingBody(){
           ${!dbDepsOk?`
             <div class="onboarding-check warn">
               <strong>${_t('onboarding_db_deps_title')||'PostgreSQL Extras Required'}</strong>
-              <span>${_t('onboarding_db_deps_help')||'Run: pip install "intellect-agent[db-postgresql]"'}</span>
+              <span>${_t('onboarding_db_deps_help')||'Run: pip install "intellect-team[db-postgresql]"'}</span>
             </div>
           `:''}
           ${dbConnected&&!ONBOARDING.form.skipDatabase?`

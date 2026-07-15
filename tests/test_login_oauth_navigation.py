@@ -65,9 +65,9 @@ def test_oauth_authorize_fail_redirects_to_login():
 
 def test_gitee_authorize_url_omits_pkce_when_db_pkce_is_one(tmp_path, monkeypatch):
     """Regression: WebUI authorize must not send PKCE for Gitee (token exchange fails)."""
-    agent_root = REPO.parent / "intellect-agent"
+    agent_root = REPO.parent / "intellect-team"
     if not agent_root.is_dir():
-        pytest.skip("intellect-agent not available")
+        pytest.skip("intellect-team not available")
     import sys
 
     if str(agent_root) not in sys.path:
@@ -112,9 +112,9 @@ def test_gitee_authorize_url_omits_pkce_when_db_pkce_is_one(tmp_path, monkeypatc
 
 def test_oauth_authorize_skips_pkce_state_for_gitee(tmp_path, monkeypatch):
     """Regression: /api/members/oauth/authorize must not store a PKCE verifier for Gitee."""
-    agent_root = REPO.parent / "intellect-agent"
+    agent_root = REPO.parent / "intellect-team"
     if not agent_root.is_dir():
-        pytest.skip("intellect-agent not available")
+        pytest.skip("intellect-team not available")
     import sys
 
     if str(agent_root) not in sys.path:
@@ -166,9 +166,9 @@ def test_oauth_authorize_passes_registration_token(tmp_path, monkeypatch):
     """registration_token query param is forwarded as registration_member_id in OAuth state."""
     import json
 
-    agent_root = REPO.parent / "intellect-agent"
+    agent_root = REPO.parent / "intellect-team"
     if not agent_root.is_dir():
-        pytest.skip("intellect-agent not available")
+        pytest.skip("intellect-team not available")
     import sys
 
     if str(agent_root) not in sys.path:

@@ -1,4 +1,4 @@
-"""WebUI-native members/teams API (embeds intellect-agent membership stack).
+"""WebUI-native members/teams API (embeds intellect-team membership stack).
 
 Routes mirror ``intellect_cli.dashboard_members_api`` but run on the WebUI
 ``http.server`` handler. OAuth callbacks and member sessions use the same
@@ -2054,7 +2054,7 @@ def handle_get(handler, parsed) -> bool:
                 },
             )
             return True
-        return bad(handler, "Members feature requires intellect-agent", status=503)
+        return bad(handler, "Members feature requires intellect-team", status=503)
 
     path = parsed.path
 
@@ -2175,7 +2175,7 @@ def handle_post(handler, parsed) -> bool:
     ):
         return False
     if not agent_membership_available():
-        return bad(handler, "Members feature requires intellect-agent", status=503)
+        return bad(handler, "Members feature requires intellect-team", status=503)
 
     path = parsed.path
     body = _read_members_post_body(handler, path)
@@ -2395,7 +2395,7 @@ def handle_delete(handler, parsed) -> bool:
     if not parsed.path.startswith("/api/members"):
         return False
     if not agent_membership_available():
-        return bad(handler, "Members feature requires intellect-agent", status=503)
+        return bad(handler, "Members feature requires intellect-team", status=503)
 
     path = parsed.path
 

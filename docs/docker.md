@@ -38,7 +38,7 @@ those tools in a dev-only Dockerfile instead of reintroducing passwordless sudo 
 
 ## Team Edition quickstart (`docker-compose.team.yml`)
 
-Use this for **new Team installs** with PostgreSQL, Redis, and `members.enabled: true`. You need a local [intellect-agent](https://gitee.com/ontoweb/intellect-agent) checkout for the mount (`INTELLECT_AGENT_SRC`).
+Use this for **new Team installs** with PostgreSQL, Redis, and `members.enabled: true`. You need a local [intellect-team](https://gitee.com/wustbd/intellect-team) checkout for the mount (`INTELLECT_AGENT_SRC`).
 
 ```bash
 git clone https://gitee.com/ontoweb/intellect-webui

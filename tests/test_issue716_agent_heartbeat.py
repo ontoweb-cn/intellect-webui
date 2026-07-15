@@ -68,7 +68,7 @@ def _runtime_status(**overrides):
         "pid": 12345,
         "argv": ["intellect", "gateway", "--token", "secret-token"],
         "command": "intellect gateway --token secret-token",
-        "executable": "/home/user/.intellect/intellect-agent/venv/bin/python",
+        "executable": "/home/user/.intellect/intellect-team/venv/bin/python",
         "env": {"API_KEY": "secret"},
     }
     payload.update(overrides)

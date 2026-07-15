@@ -17,9 +17,9 @@ import webbrowser
 from pathlib import Path
 
 
-INSTALLER_URL = "https://gitee.com/ontoweb/intellect-agent/raw/main/scripts/install.sh"
+INSTALLER_URL = "https://gitee.com/wustbd/intellect-team/raw/main/scripts/install.sh"
 # Fallback for users outside China where Gitee may be slow
-INSTALLER_URL_FALLBACK = "https://raw.githubusercontent.com/NousResearch/intellect-agent/main/scripts/install.sh"
+INSTALLER_URL_FALLBACK = "https://raw.githubusercontent.com/ontoweb-cn/intellect-team/main/scripts/install.sh"
 REPO_ROOT = Path(__file__).resolve().parent
 
 
@@ -108,15 +108,15 @@ def _agent_dir_from_intellect_cli() -> Path | None:
     The Intellect Agent installer drops a `intellect` console-script in the user's
     PATH whose shebang points at the agent's bundled venv:
 
-        #!/path/to/intellect-agent/venv/bin/python3
+        #!/path/to/intellect-team/venv/bin/python3
 
     Walking up the parents until we find a directory that contains
     `run_agent.py` recovers the install root regardless of where the user
-    chose to clone the agent (e.g. ~/Projects/GitHub/intellect-agent), which
+    chose to clone the agent (e.g. ~/Projects/GitHub/intellect-team), which
     the hard-coded candidate list in :func:`discover_agent_dir` cannot.
 
     Last-resort only: this is invoked after every explicit candidate
-    (`INTELLECT_WEBUI_AGENT_DIR`, `$INTELLECT_HOME/intellect-agent`, etc.) has missed.
+    (`INTELLECT_WEBUI_AGENT_DIR`, `$INTELLECT_HOME/intellect-team`, etc.) has missed.
     A stale clone in a known location still wins over the live `intellect` CLI
     — that's intentional, since the candidate list is treated as
     authoritative when present, and matches existing behavior.
@@ -147,10 +147,10 @@ def discover_agent_dir() -> Path | None:
     home = Path(os.getenv("INTELLECT_HOME", str(Path.home() / ".intellect"))).expanduser()
     candidates = [
         os.getenv("INTELLECT_WEBUI_AGENT_DIR", ""),
-        str(home / "intellect-agent"),
-        str(REPO_ROOT.parent / "intellect-agent"),
-        str(Path.home() / ".intellect" / "intellect-agent"),
-        str(Path.home() / "intellect-agent"),
+        str(home / "intellect-team"),
+        str(REPO_ROOT.parent / "intellect-team"),
+        str(Path.home() / ".intellect" / "intellect-team"),
+        str(Path.home() / "intellect-team"),
     ]
     for raw in candidates:
         if not raw:
@@ -278,7 +278,7 @@ def install_intellect_agent() -> None:
         info("Intellect Agent not found.")
         info(
             "On Windows, use the PowerShell installer instead: "
-            "https://raw.githubusercontent.com/NousResearch/intellect-agent/main/scripts/install.ps1"
+            "https://raw.githubusercontent.com/ontoweb-cn/intellect-team/main/scripts/install.ps1"
         )
         info("Or run: powershell -c \"irm https://... | iex\"")
         raise RuntimeError(

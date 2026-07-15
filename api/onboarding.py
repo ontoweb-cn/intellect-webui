@@ -840,7 +840,7 @@ def test_onboarding_pg_connection(body: dict) -> dict:
     if not _onboarding_pg_deps_available():
         return {
             "ok": False,
-            "message": "PostgreSQL extras not installed. Run: pip install 'intellect-agent[db-postgresql]'",
+            "message": "PostgreSQL extras not installed. Run: pip install 'intellect-team[db-postgresql]'",
             "error": "pg_deps_missing",
         }
     dsn = _build_onboarding_pg_dsn(body)
@@ -934,7 +934,7 @@ def create_onboarding_pg_database(body: dict) -> dict:
             "error": "pg_deps_missing",
             "message": (
                 "PostgreSQL extras not installed. "
-                "Run: pip install 'intellect-agent[db-postgresql]'"
+                "Run: pip install 'intellect-team[db-postgresql]'"
             ),
         }
     db_name = str(body.get("database") or "intellect").strip()
@@ -1200,7 +1200,7 @@ def init_onboarding_pg_database(body: dict) -> dict:
         return {
             "ok": False,
             "error": "pg_deps_missing",
-            "message": "PostgreSQL extras not installed. Run: pip install 'intellect-agent[db-postgresql]'",
+            "message": "PostgreSQL extras not installed. Run: pip install 'intellect-team[db-postgresql]'",
         }
     dsn = _build_onboarding_pg_dsn(body)
     if not dsn:
@@ -1224,7 +1224,7 @@ def init_onboarding_pg_database(body: dict) -> dict:
         return {
             "ok": False,
             "error": "agent_import_failed",
-            "message": "intellect-agent package not found",
+            "message": "intellect-team package not found",
         }
     except Exception as exc:
         logger.debug("init-pg-schema failed", exc_info=True)
@@ -1409,7 +1409,7 @@ def create_onboarding_owner(body: dict) -> dict:
         return {
             "ok": False,
             "error": "agent_not_available",
-            "message": "intellect-agent package not found",
+            "message": "intellect-team package not found",
         }
     except ValueError as exc:
         return {"ok": False, "error": "invalid_display_name", "message": str(exc)}
@@ -1445,7 +1445,7 @@ def create_onboarding_owner(body: dict) -> dict:
         return {
             "ok": False,
             "error": "agent_not_available",
-            "message": "intellect-agent package not found",
+            "message": "intellect-team package not found",
         }
 
     from api.members import _store as _member_store
@@ -1893,7 +1893,7 @@ def get_onboarding_status() -> dict:
     )
 
     # Persist the flag so it survives future transient import failures (e.g. after
-    # a git branch switch in the intellect-agent repo).  Without this, a CLI-configured
+    # a git branch switch in the intellect-team repo).  Without this, a CLI-configured
     # user who never ran the wizard has no onboarding_completed flag — any momentary
     # imports_ok=False during restart makes chat_ready=False, config_auto_completed=False,
     # and the wizard reappears with a broken dropdown that clobbers their config.

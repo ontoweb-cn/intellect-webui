@@ -12,7 +12,7 @@ from urllib.parse import urlparse
 
 import pytest
 
-AGENT_ROOT = Path(os.environ.get("INTELLECT_WEBUI_AGENT_DIR", Path(__file__).resolve().parents[2] / "intellect-agent"))
+AGENT_ROOT = Path(os.environ.get("INTELLECT_WEBUI_AGENT_DIR", Path(__file__).resolve().parents[2] / "intellect-team"))
 _REPO = Path(__file__).resolve().parents[1]
 _LOOPBACK = ("127.0.0.1", 54321)
 _REMOTE = ("203.0.113.50", 54321)
@@ -21,7 +21,7 @@ _REMOTE = ("203.0.113.50", 54321)
 @pytest.fixture(autouse=True)
 def _agent_path(monkeypatch, tmp_path):
     if not (AGENT_ROOT / "run_agent.py").exists():
-        pytest.skip("intellect-agent not available")
+        pytest.skip("intellect-team not available")
     if str(AGENT_ROOT) not in sys.path:
         sys.path.insert(0, str(AGENT_ROOT))
     if str(_REPO) not in sys.path:

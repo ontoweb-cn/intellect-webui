@@ -27,7 +27,7 @@ if str(_TESTS_DIR) not in sys.path:
 def pytest_configure(config):
     config.addinivalue_line(
         "markers",
-        "requires_rust_agent: skip when intellect-agent-rust binary is not found",
+        "requires_rust_agent: skip when intellect-team-rust binary is not found",
     )
 
 

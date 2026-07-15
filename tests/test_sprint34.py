@@ -147,7 +147,7 @@ class TestStatusFromRuntimeOAuth:
         orig_home = _ob._get_active_intellect_home
         orig_found = _ob._INTELLECT_FOUND
         _ob._get_active_intellect_home = lambda: intellect_home
-        # Simulate intellect-agent being available so we reach the provider logic
+        # Simulate intellect-team being available so we reach the provider logic
         # (without this, _status_from_runtime short-circuits to agent_unavailable)
         _ob._INTELLECT_FOUND = True
         try:

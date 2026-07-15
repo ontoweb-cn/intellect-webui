@@ -22,7 +22,7 @@ import api.providers as providers_mod
 
 
 # ---------------------------------------------------------------------------
-# Helpers — lightweight stubs so we don't need a real intellect-agent install
+# Helpers — lightweight stubs so we don't need a real intellect-team install
 # ---------------------------------------------------------------------------
 
 def _install_fake_intellect_cli(monkeypatch):

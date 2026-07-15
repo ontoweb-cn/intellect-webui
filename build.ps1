@@ -9,11 +9,11 @@
   Usage:
     .\build.ps1                         # standalone build → server.dist\
     .\build.ps1 -Onefile                # single-file build → server.exe
-    .\build.ps1 -Onefile -BundleAgent   # release build with intellect-agent[all]
+    .\build.ps1 -Onefile -BundleAgent   # release build with intellect-team[all]
     .\build.ps1 -Clean                  # remove all build artifacts
 
   Environment:
-    INTELLECT_AGENT_REPO    Path to intellect-agent checkout (default: ..\intellect-agent)
+    INTELLECT_AGENT_REPO    Path to intellect-team checkout (default: ..\intellect-team)
     INTELLECT_WEBUI_OUTPUT  Output directory for onefile builds
     HINDSIGHT_CLIENT_VERSION Pin for hindsight-client (default: 0.6.1)
 #>
@@ -49,7 +49,7 @@ $Target = "${Platform}-${Arch}"
 $StaticDir  = if ($env:INTELLECT_WEBUI_STATIC_DIR) { $env:INTELLECT_WEBUI_STATIC_DIR } else { "webui" }
 $OutputDir  = if ($env:INTELLECT_WEBUI_OUTPUT)     { $env:INTELLECT_WEBUI_OUTPUT }     else { "." }
 $ScriptDir  = Split-Path -Parent $MyInvocation.MyCommand.Path
-$AgentRepo  = if ($env:INTELLECT_AGENT_REPO) { $env:INTELLECT_AGENT_REPO } else { Join-Path $ScriptDir "..\intellect-agent" }
+$AgentRepo  = if ($env:INTELLECT_AGENT_REPO) { $env:INTELLECT_AGENT_REPO } else { Join-Path $ScriptDir "..\intellect-team" }
 $BuildVenv  = if ($env:INTELLECT_WEBUI_BUILD_VENV) { $env:INTELLECT_WEBUI_BUILD_VENV } else { Join-Path $env:TEMP "intellect-webui-build-venv" }
 $HindsightVersion = if ($env:HINDSIGHT_CLIENT_VERSION) { $env:HINDSIGHT_CLIENT_VERSION } else { "0.6.1" }
 
@@ -91,7 +91,7 @@ try {
 
         $agentPyproject = Join-Path $AgentRepo "pyproject.toml"
         if (-not (Test-Path $agentPyproject)) {
-            Write-Host "ERROR: intellect-agent not found at $AgentRepo" -ForegroundColor Red
+            Write-Host "ERROR: intellect-team not found at $AgentRepo" -ForegroundColor Red
             exit 1
         }
 

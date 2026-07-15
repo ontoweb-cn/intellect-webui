@@ -1,7 +1,7 @@
 # `auth.json` 全面弃用迁移 PR 计划（W5–W7）
 
-> **Canonical copy lives in intellect-agent:**  
-> [`intellect-agent/docs/plans/auth-json-deprecation-pr-plan.md`](../../../intellect-agent/docs/plans/auth-json-deprecation-pr-plan.md)
+> **Canonical copy lives in intellect-team:**  
+> [`intellect-team/docs/plans/auth-json-deprecation-pr-plan.md`](../../../intellect-team/docs/plans/auth-json-deprecation-pr-plan.md)
 
 本文件为 **intellect-webui** 侧 stub。
 

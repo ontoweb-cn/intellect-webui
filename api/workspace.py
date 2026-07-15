@@ -65,7 +65,7 @@ def _profile_default_workspace() -> str:
     Checks keys in priority order:
       1. 'workspace'         — explicit webui workspace key
       2. 'default_workspace' — alternate explicit key
-      3. 'terminal.cwd'      — intellect-agent terminal working dir (most common)
+      3. 'terminal.cwd'      — intellect-team terminal working dir (most common)
 
     Falls back to the live DEFAULT_WORKSPACE from api.config.
     """

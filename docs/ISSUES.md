@@ -3,10 +3,10 @@
 ## #1256: Browser tools fail with "Playwright not installed"
 
 ### Root Cause
-The check lives in **intellect-agent** (upstream), not intellect-webui:
+The check lives in **intellect-team** (upstream), not intellect-webui:
 
 ```
-intellect-agent/tools/browser_tool.py → check_browser_requirements()
+intellect-team/tools/browser_tool.py → check_browser_requirements()
 ```
 
 `check_browser_requirements()` does not recognize CDP (Chrome DevTools Protocol) mode — it only looks for a local Playwright/Puppeteer install. When the agent runs in CDP mode (connecting to an existing browser), the check still fails.
@@ -15,7 +15,7 @@ intellect-agent/tools/browser_tool.py → check_browser_requirements()
 The WebUI already passes `CLI_TOOLSETS` correctly per-request. The `enabled_toolsets` field in the cron/chat config is dynamic and works as intended.
 
 ### Fix required
-The fix must happen in `intellect-agent/tools/browser_tool.py`:
+The fix must happen in `intellect-team/tools/browser_tool.py`:
 - `check_browser_requirements()` should skip the Playwright check when CDP mode is configured
 - Or add a `BROWSER_MODE=cdp` env var that bypasses the local browser requirement
 

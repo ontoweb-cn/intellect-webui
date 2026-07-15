@@ -30,7 +30,7 @@ from urllib.parse import parse_qs, urlparse
 # ── Agent backend selection ───────────────────────────────────────────────────
 # Controls which AI agent implementation is used for chat turns.
 #   python     — (default) existing Python AIAgent via run_agent.py
-#   rust       — intellect-agent-rust binary via RustAgentBridge
+#   rust       — intellect-team-rust binary via RustAgentBridge
 #   remote     — remote Intellect Agent (Gateway) via HTTP/SSE
 #   llm-service — Intellect Gateway LLM API via LlmServiceBridge (Phase 3)
 _AGENT_BACKEND_ENV = "INTELLECT_WEBUI_AGENT_BACKEND"
@@ -252,30 +252,29 @@ def _env_mb_bytes(name: str, default_mb: int) -> int:
 
 
 # ── Intellect agent directory discovery ─────────────────────────────────────────
-_AGENT_DIR_NAMES = ("intellect-agent", "intellect-team")
+_AGENT_DIR_NAMES = ("intellect-team",)
 
 
 def _candidate_agent_dirs(parent: Path) -> list[Path]:
     """Return all known agent directory names inside *parent*.
 
-    Currently yields ``intellect-agent`` and ``intellect-team`` so the
-    discovery logic works regardless of which name the repo was cloned with.
+    Currently yields ``intellect-team``.
     """
     return [parent / name for name in _AGENT_DIR_NAMES]
 
 
 def _discover_agent_dir() -> Path | None:
     """
-    Locate the intellect-agent checkout using a multi-strategy search.
+    Locate the intellect-team checkout using a multi-strategy search.
 
     Priority:
       1. ``INTELLECT_WEBUI_AGENT_DIR`` env var  -- explicit override always wins
-      2. ``INTELLECT_HOME / {intellect-agent,intellect-team}``
-      3. Sibling of this repo             -- ``../{intellect-agent,intellect-team}``
+      2. ``INTELLECT_HOME / {intellect-team,intellect-team}``
+      3. Sibling of this repo             -- ``../{intellect-team,intellect-team}``
       4. Parent is the agent repo itself (detected via ``run_agent.py``)
-      5. ``~/.intellect / {intellect-agent,intellect-team}``
-      6. ``~/ {intellect-agent,intellect-team}``
-      7. XDG data home                    -- ``~/.local/share/{intellect-agent,intellect-team}``
+      5. ``~/.intellect / {intellect-team,intellect-team}``
+      6. ``~/ {intellect-team,intellect-team}``
+      7. XDG data home                    -- ``~/.local/share/{intellect-team,intellect-team}``
       8. System-wide install paths        -- ``/opt/{...}``, ``/usr/local/{...}``
     """
     candidates: list[Path] = []
@@ -286,24 +285,24 @@ def _discover_agent_dir() -> Path | None:
             Path(os.getenv("INTELLECT_WEBUI_AGENT_DIR")).expanduser().resolve()
         )
 
-    # 2. INTELLECT_HOME / {intellect-agent, intellect-team}
+    # 2. INTELLECT_HOME / {intellect-team, intellect-team}
     intellect_home = get_intellect_home()
     candidates.extend(_candidate_agent_dirs(intellect_home))
 
-    # 3. Sibling: <repo-root>/../{intellect-agent, intellect-team}
+    # 3. Sibling: <repo-root>/../{intellect-team, intellect-team}
     candidates.extend(_candidate_agent_dirs(REPO_ROOT.parent))
 
-    # 4. Parent is the agent repo itself (repo cloned inside intellect-agent/ or intellect-team/)
+    # 4. Parent is the agent repo itself (repo cloned inside intellect-team/ or intellect-team/)
     if (REPO_ROOT.parent / "run_agent.py").exists():
         candidates.append(REPO_ROOT.parent)
 
-    # 5. ~/.intellect/{intellect-agent, intellect-team} (platform-default fallback)
+    # 5. ~/.intellect/{intellect-team, intellect-team} (platform-default fallback)
     candidates.extend(_candidate_agent_dirs(_platform_default_intellect_home()))
 
-    # 6. ~/{intellect-agent, intellect-team}
+    # 6. ~/{intellect-team, intellect-team}
     candidates.extend(_candidate_agent_dirs(Path.home()))
 
-    # 7. XDG_DATA_HOME/{intellect-agent, intellect-team}
+    # 7. XDG_DATA_HOME/{intellect-team, intellect-team}
     xdg_data = Path(os.getenv("XDG_DATA_HOME", str(Path.home() / ".local" / "share")))
     candidates.extend(_candidate_agent_dirs(xdg_data.expanduser()))
 
@@ -385,7 +384,7 @@ else:
 # ── Inject agent dir into sys.path so Intellect modules are importable ──────────
 
 # When users (or CI builds) run `pip install --target .` or
-# `pip install -t .` inside the intellect-agent checkout, third-party
+# `pip install -t .` inside the intellect-team checkout, third-party
 # package directories (openai/, pydantic/, requests/, etc.) end up
 # alongside real Intellect source files.  Putting _AGENT_DIR at the
 # FRONT of sys.path means Python resolves `import pydantic` from that
@@ -686,11 +685,11 @@ def print_startup_config() -> None:
             "      The server will start but agent features will not work.\n"
             "\n"
             "      To fix, set one of:\n"
-            "        export INTELLECT_WEBUI_AGENT_DIR=/path/to/intellect-agent\n"
+            "        export INTELLECT_WEBUI_AGENT_DIR=/path/to/intellect-team\n"
             "        export INTELLECT_HOME=/path/to/.intellect\n"
             "\n"
-            "      Or clone intellect-agent as a sibling of this repo:\n"
-            "        git clone <intellect-agent-repo> ../intellect-agent\n",
+            "      Or clone intellect-team as a sibling of this repo:\n"
+            "        git clone https://gitee.com/wustbd/intellect-team.git ../intellect-team\n",
             flush=True,
         )
 
@@ -937,7 +936,7 @@ _PROVIDER_DISPLAY = {
 # is importable we also merge its ``_PROVIDER_ALIASES`` on top so any
 # new aliases added to the agent automatically apply.  Keeping the local
 # copy means the fix works even in environments where the agent tree is
-# not on ``sys.path`` (CI, installs without intellect-agent cloned
+# not on ``sys.path`` (CI, installs without intellect-team cloned
 # alongside the WebUI).
 _PROVIDER_ALIASES = {
     "glm": "zai",
@@ -2570,7 +2569,7 @@ def set_intellect_default_model(model_id: str) -> dict:
             selected_model
         )
         # Persist the resolved bare/slash form, NOT the `@provider:` prefix. The
-        # prefix is a WebUI-internal routing hint that the intellect-agent CLI does
+        # prefix is a WebUI-internal routing hint that the intellect-team CLI does
         # not understand — if we wrote `@nous:anthropic/claude-opus-4.6` to
         # config.yaml, a user who ran `intellect` in the terminal right after
         # saving via WebUI would have the agent send that literal string to the
@@ -4023,7 +4022,7 @@ def get_available_models() -> dict:
 
                     # Check if user has configured models in config.yaml —
                     # configured models take priority over live /v1/models
-                    # discovery (same as intellect-agent model_switch.py Section 4
+                    # discovery (same as intellect-team model_switch.py Section 4
                     # patch). Without this check, ZenMux and similar aggregator
                     # gateways would show hundreds of online models instead of
                     # the user's curated list.

@@ -2,7 +2,7 @@
 
 > 最后更新: 2026-06-08（**Editions** 用户文档 + `docker-compose.team.yml`；性能优化待开发计划入索引）
 
-**产品 Edition（Community / Team）**：[`../editions.md`](../editions.md) · 跨仓库架构 [agent `webui-editions-community-vs-team.md`](../../intellect-agent/docs/plans/webui-editions-community-vs-team.md)
+**产品 Edition（Community / Team）**：[`../editions.md`](../editions.md) · 跨仓库架构 [agent `webui-editions-community-vs-team.md`](../../intellect-team/docs/plans/webui-editions-community-vs-team.md)
 
 ---
 
@@ -23,23 +23,23 @@
 
 | 计划文档 | 内容 | 状态 |
 |----------|------|:---:|
-| `profile-management-disabled-restore.md` | Profile 管理屏蔽 — **WebUI 索引**；完整文件/函数清单见 intellect-agent 同主题文档 | 📋 参考 |
+| `profile-management-disabled-restore.md` | Profile 管理屏蔽 — **WebUI 索引**；完整文件/函数清单见 intellect-team 同主题文档 | 📋 参考 |
 
-## 跨仓库（intellect-agent + intellect-webui）
+## 跨仓库（intellect-team + intellect-webui）
 
 | 计划文档 | 内容 | 状态 |
 |----------|------|:---:|
-| [intellect-agent: `2026-06-02-multi-database-cache-mq-design.md`](../../intellect-agent/docs/plans/2026-06-02-multi-database-cache-mq-design.md) | 存储 / 缓存 / 事件；§16.6 **迁移 runbook**；§10.3 单用户仅 SQLite | ✅ P1–P4 已落地（含 W4b 完整） |
+| [intellect-team: `2026-06-02-multi-database-cache-mq-design.md`](../../intellect-team/docs/plans/2026-06-02-multi-database-cache-mq-design.md) | 存储 / 缓存 / 事件；§16.6 **迁移 runbook**；§10.3 单用户仅 SQLite | ✅ P1–P4 已落地（含 W4b 完整） |
 | [`../troubleshooting.md`](../troubleshooting.md) § PostgreSQL | PG 依赖安装、`migrate-sqlite-to-pg`、`doctor --storage` | 📋 运维参考 |
 | [`../session-isolation-rollout.md`](../session-isolation-rollout.md) | 多用户会话隔离上线检查（audit-null、migrate、冒烟） | 📋 运维 |
 | [`storage-backend-isolation.md`](storage-backend-isolation.md) | SQLite/PG 互斥隔离；Phase 1–5 + P4 | ✅ 见 agent canonical |
 
 **WebUI 工作包（agent §16.5）：** W1 ✅ → W2 ✅ → W3 ✅ → **W4b** ✅ → **W5** 读副本 + 滞后剔除 ✅ → W6 ✅。
 
-**联合 PR 里程碑：** P1–P4 ✅（`v0.4.2`）。WebUI 近期：`78a98c53` 踢人/管理员 · `23b12a16` SOUL/企微钉钉 E2E · `0f76b0a6` CSP/CI · `9afe875d` i18n。**合并 `main` 门禁：** [oauth-qa-signoff.md](../../intellect-agent/docs/plans/oauth-qa-signoff.md)。
+**联合 PR 里程碑：** P1–P4 ✅（`v0.4.2`）。WebUI 近期：`78a98c53` 踢人/管理员 · `23b12a16` SOUL/企微钉钉 E2E · `0f76b0a6` CSP/CI · `9afe875d` i18n。**合并 `main` 门禁：** [oauth-qa-signoff.md](../../intellect-team/docs/plans/oauth-qa-signoff.md)。
 
-**P2 门禁 M1–M3：** ✅ 已拍板 — [brief](../../intellect-agent/docs/plans/2026-06-05-p2-gates-m1-m3-decision-brief.md)（M1=A hex，M2=B joined_at，M3=strict 默认）。  
-**T1–T12 + M4：** ✅ 已拍板 — [remaining-decisions](../../intellect-agent/docs/plans/2026-06-05-joint-pr-remaining-decisions.md)。  
+**P2 门禁 M1–M3：** ✅ 已拍板 — [brief](../../intellect-team/docs/plans/2026-06-05-p2-gates-m1-m3-decision-brief.md)（M1=A hex，M2=B joined_at，M3=strict 默认）。  
+**T1–T12 + M4：** ✅ 已拍板 — [remaining-decisions](../../intellect-team/docs/plans/2026-06-05-joint-pr-remaining-decisions.md)。  
 **对齐：** `webui-agent-gap-analysis.md`、`session-member-isolation-plan.md`。
 
 ---
@@ -51,7 +51,7 @@
 | `oauth-db-only-migration-pr-plan.md` | OAuth 只配 DB + 内置目录（企微/钉钉/飞书）+ `intellect setup` 种子 | 🔄 Settings DB 面板已落地；文档 stub 待对齐 |
 | `sidebar-avatar-slow-fix.md` | Sidebar + Avatar 更新慢修复 + 团队/项目管理员 | ✅ 管理员 + 踢人 + Projects SOUL/link-team |
 | `webui-agent-gap-analysis.md` | intellect-webui ↔ agent 协议差异分析 | 🔄 存储/HA 已对齐；§9 真机 QA 待签字；i18n teams/projects ✅、全量 parity 待做 |
-| [oauth-device-code-msal-p3.md](../../intellect-agent/docs/plans/oauth-device-code-msal-p3.md) | P3 可选：设备码流统一、Azure MSAL 原生 | 📋 规划参考 |
+| [oauth-device-code-msal-p3.md](../../intellect-team/docs/plans/oauth-device-code-msal-p3.md) | P3 可选：设备码流统一、Azure MSAL 原生 | 📋 规划参考 |
 | `session-member-isolation-plan.md` | 多用户会话隔离加固（A–E + E.6；E.1 暂缓） | ✅ 已落地 |
 | `groovy-jingling-perlis.md` | Obsidian LLM WIKI 多租户隔离 & Quartz-Vault 分站生成 | 🔄 Phase 1–2 ✅ / Phase 3 调度 ✅ / static 迁移待做 |
 | `insights-scoped-analytics.md` | Insights 按个人 / 团队·项目 / Profile / 来源（CLI·Gateway）分层统计 | 📋 设计稿 |
@@ -127,7 +127,7 @@
 - [x] **W5 / P5：** PG 读副本路由 + 滞后剔除（agent `pg_replica_pool`）
 - [x] **R2/R3（P2）：** Bootstrap **默认推荐 PostgreSQL** + 可选 SQLite；迁移 `migrate-sqlite-to-pg`（含 OAuth）— agent §16.6 **W7**（WebUI）+ **W8**（`intellect doctor --storage`）+ CLI `members bootstrap --storage`
   - 本机已验证：`--dry-run` → `--apply-config` → `doctor --storage` 通过；`state.db.pre-pg-migrate.*` 备份保留
-  - PG 依赖须从 **源码 checkout** 安装（见 [`troubleshooting.md`](../troubleshooting.md#postgresql-storage-migration)）；`pip install intellect-agent[db-postgresql]` **无效**（包未上 PyPI）
+  - PG 依赖须从 **源码 checkout** 安装（见 [`troubleshooting.md`](../troubleshooting.md#postgresql-storage-migration)）；`pip install intellect-team[db-postgresql]` **无效**（包未上 PyPI）
 
 ---
 
@@ -198,7 +198,7 @@
 - [x] **Phase 3** — Quartz 定时构建调度器（`scheduled` 模式）→ [`vault-scheduled-build-phase3.md`](vault-scheduled-build-phase3.md)
 
 ### 联合 PR 之后（非 P0 门禁）
-- [ ] **OAuth §9 人工 QA** — [oauth-qa-signoff.md](../../intellect-agent/docs/plans/oauth-qa-signoff.md)（自动化已覆盖子集）
+- [ ] **OAuth §9 人工 QA** — [oauth-qa-signoff.md](../../intellect-team/docs/plans/oauth-qa-signoff.md)（自动化已覆盖子集）
 - [ ] **Profile 管理恢复** — `profile-management-disabled-restore.md`
-- [ ] **OAuth 设备码 / MSAL** — [oauth-device-code-msal-p3.md](../../intellect-agent/docs/plans/oauth-device-code-msal-p3.md)（P3 可选）
+- [ ] **OAuth 设备码 / MSAL** — [oauth-device-code-msal-p3.md](../../intellect-team/docs/plans/oauth-device-code-msal-p3.md)（P3 可选）
 - [ ] **Deferred §17** — RAG / Graphiti / Helm（独立 PR，不进联合 train）

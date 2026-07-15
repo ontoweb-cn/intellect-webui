@@ -59,7 +59,7 @@ def fix_credential_permissions() -> None:
 def _agent_dir() -> Path | None:
     from api.intellect_home import get_intellect_home as _gih2
     intellect_home = _gih2()
-    for raw in [os.environ.get('INTELLECT_WEBUI_AGENT_DIR', '').strip(), str(intellect_home / 'intellect-agent')]:
+    for raw in [os.environ.get('INTELLECT_WEBUI_AGENT_DIR', '').strip(), str(intellect_home / 'intellect-team')]:
         if not raw:
             continue
         p = Path(raw).expanduser()
@@ -74,7 +74,7 @@ def _trusted_agent_dir(agent_dir: Path) -> bool:
     on POSIX systems, is owned by the current process user.
 
     Intentionally does NOT enforce a canonical path (i.e. does not require
-    the dir to be ~/.intellect/intellect-agent), so custom INTELLECT_WEBUI_AGENT_DIR
+    the dir to be ~/.intellect/intellect-team), so custom INTELLECT_WEBUI_AGENT_DIR
     paths work correctly when INTELLECT_WEBUI_AUTO_INSTALL=1 is set.
     """
     try:

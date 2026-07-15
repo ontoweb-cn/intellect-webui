@@ -2,7 +2,7 @@
 
 > 状态：✅ 已批准（2026-06-07 评审闭环；待联合 PR 实施）  
 > 日期：2026-06-07  
-> 关联：`intellect-agent/skills/research/llm-wiki/SKILL.md`、`intellect_cli/wiki_scaffold.py`、`agent/runtime_context.py`、`agent/membership.py`、`docs/plans/llm-wiki-init-vault-routing-ui.md`、`docs/plans/wiki-vault-browser-panel.md`
+> 关联：`intellect-team/skills/research/llm-wiki/SKILL.md`、`intellect_cli/wiki_scaffold.py`、`agent/runtime_context.py`、`agent/membership.py`、`docs/plans/llm-wiki-init-vault-routing-ui.md`、`docs/plans/wiki-vault-browser-panel.md`
 
 ---
 
@@ -262,7 +262,7 @@ Skill 更新分 **两层**，不可混为一谈：
 
 ### 5.1 层 A — Skill 包（SKILL.md / 指令协议）
 
-**来源：** `intellect-agent/skills/research/llm-wiki/`，经 `tools/skills_sync.py` 同步到 `~/.intellect/skills/`。
+**来源：** `intellect-team/skills/research/llm-wiki/`，经 `tools/skills_sync.py` 同步到 `~/.intellect/skills/`。
 
 | 机制 | 行为 |
 |------|------|
@@ -272,7 +272,7 @@ Skill 更新分 **两层**，不可混为一谈：
 | **强制对齐** | `intellect skills reset research/llm-wiki`（或 restore 官方副本） |
 | **版本字段** | frontmatter `version: x.y.z`；运行时注入 `WIKI_SKILL_VERSION` |
 
-**联合发布规则（已拍板 — P0 intellect-agent 联合 PR）：**
+**联合发布规则（已拍板 — P0 intellect-team 联合 PR）：**
 
 1. 改 `SKILL.md` 协议（新 env 变量、步骤变更）→ **同一 release** 必须包含 `runtime_context` / `wiki_scaffold` / `file_tools` guard 等代码。
 2. WebUI 仅消费契约（`WIKI_*` env、`can_write` API 字段），不单独改 skill 语义。
@@ -328,7 +328,7 @@ intellect wiki migrate --apply              # admin；global 需 Action.ADMIN
 
 ## 6. 实施计划（分阶段）
 
-**已拍板：** P0 以 **intellect-agent + intellect-webui 联合 PR** 交付；不单独立 WebUI 修补。
+**已拍板：** P0 以 **intellect-team + intellect-webui 联合 PR** 交付；不单独立 WebUI 修补。
 
 ### Phase 0 — 联合 PR：运行时注入 + Global 路径 + Docker 透传
 
@@ -461,7 +461,7 @@ def resolve_wiki_target(
 | # | 议题 | 决定 |
 |---|------|------|
 | 1 | 目录不存在时是否降级 | **否** — 统一 **intended path**，与 agent 一致 |
-| 2 | P0 实施边界 | **intellect-agent + intellect-webui 联合 PR** |
+| 2 | P0 实施边界 | **intellect-team + intellect-webui 联合 PR** |
 | 3 | Docker terminal | **默认 forward `WIKI_PATH`、`WIKI_SCOPE`、`WIKI_SCOPE_ID`、`WIKI_WRITE_MODE`** |
 | 4 | Global Wiki 写权限 | **仅 Profile `owner` / `admin`**；全员可读 |
 | 5 | Global Wiki 路径 | **`{INTELLECT_HOME}/wiki/global/`**（多租户）；单用户仍可用 legacy |

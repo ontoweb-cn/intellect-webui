@@ -1502,10 +1502,10 @@ B14: `document.addEventListener('keydown', ...)` at global scope catches Cmd/Ctr
 
 Moved <agent-dir>/webui-mvp/ to <repo>/.
 Symlink: <agent-dir>/webui-mvp -> <repo>
-The symlink means all existing import paths (sys.path.insert for intellect-agent modules)
+The symlink means all existing import paths (sys.path.insert for intellect-team modules)
 continue working unchanged. start.sh updated to reference new canonical path.
 
-Safe from: git pull, git reset --hard, git stash on intellect-agent repo.
+Safe from: git pull, git reset --hard, git stash on intellect-team repo.
 NOT safe from: git clean -fd (would delete symlink but not the target).
 Disk failure: still a single-copy risk. Use git init + push when ready.
 

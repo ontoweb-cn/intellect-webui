@@ -5,7 +5,7 @@ Tests the bridge lifecycle, JSON-RPC protocol correctness, and basic RPC methods
 
 Two fixture categories:
   - ``mock_bridge`` — synthetic Python responder, works without the Rust binary.
-  - ``rust_bridge`` — real ``intellect-agent-rust`` binary, skipped when absent.
+  - ``rust_bridge`` — real ``intellect-team-rust`` binary, skipped when absent.
 
 These are the "Type A" tests from the test plan:
     https://github.com/intellect-team/intellect-webui/blob/main/docs/plans/rust-agent-backend-plan.md
@@ -207,7 +207,7 @@ class TestUsage:
 
 
 class TestRealBinaryIntegration:
-    """Tests requiring the actual ``intellect-agent-rust`` binary.
+    """Tests requiring the actual ``intellect-team-rust`` binary.
 
     These validate the real binary's behaviour end-to-end.  Skipped when
     the binary is not available.

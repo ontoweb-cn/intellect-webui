@@ -1,7 +1,7 @@
 """Onboarding MVP tests — first-run wizard and provider config persistence.
 
 Tests that call /api/onboarding/setup require PyYAML in the test server's
-Python environment (the agent venv). They are skipped when intellect-agent is
+Python environment (the agent venv). They are skipped when intellect-team is
 not installed, since the server falls back to system Python which typically
 lacks pyyaml.
 """

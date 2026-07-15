@@ -1,4 +1,4 @@
-# intellect-webui ↔ intellect-agent 协议差异分析报告
+# intellect-webui ↔ intellect-team 协议差异分析报告
 
 > 分析日期: 2026-06-01（**状态更新 2026-06-06**）  
 > 对比基准: agent Schema v18+ ∥ webui `api/members.py` + `api/auth.py`
@@ -12,7 +12,7 @@
 
 ### 1.1 Member ID 格式
 
-| 维度 | intellect-agent | intellect-webui | 差异 |
+| 维度 | intellect-team | intellect-webui | 差异 |
 |------|----------------|-----------------|------|
 | 格式 | `uuid.uuid4().hex[:12]` — 12 位小写 hex | `[a-z0-9][a-z0-9_-]{0,63}` — 用户自定义 slug | **不兼容** |
 | 示例 | `a1b2c3d4e5f6` | `alice`, `zhang-san` | |
@@ -239,7 +239,7 @@ from agent.membership import validate_member_id
 from agent.membership import validate_team_id
 ```
 
-但这两个函数在 intellect-agent (`v0.4.1`, `8fc6aba80`) 代码库中 **完全不存在**（全文搜索 0 结果）。
+但这两个函数在 intellect-team (`v0.4.1`, `8fc6aba80`) 代码库中 **完全不存在**（全文搜索 0 结果）。
 
 导入被 `try/except ImportError` 包裹：
 - `resolve_member_id()` → 导入失败 → 返回 None → 成员解析回退到 cookie 路径

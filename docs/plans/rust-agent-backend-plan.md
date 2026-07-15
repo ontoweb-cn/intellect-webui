@@ -18,7 +18,7 @@
 当前 `intellect-webui` 通过 Python 的 `run_agent.AIAgent` 驱动对话。本方案旨在：
 
 1. 通过 `intellect-webui` 的完整 HTTP + SSE 前端链路 **端到端验证 `intellect-core` (Rust) 模块的正确性**
-2. 产出可直接用于生产的 `intellect-agent-rust` binary
+2. 产出可直接用于生产的 `intellect-team-rust` binary
 3. 通过单环境变量 `INTELLECT_WEBUI_AGENT_BACKEND` 在 Python/Rust 两种模式间切换
 
 ## 二、整体架构
@@ -36,7 +36,7 @@ api/streaming.py: _run_agent_streaming()
   │ Python       │    │ api/agent_bridge │
   │ AIAgent      │    │ .py              │
   │ (现有代码)    │    │  ↓ spawn         │
-  └──────────────┘    │ intellect-agent  │
+  └──────────────┘    │ intellect-team  │
                       │ -rust            │
                       └──────────────────┘
 ```
@@ -49,11 +49,11 @@ api/streaming.py: _run_agent_streaming()
 | Binary 名              | 文件                  | 用途                        | 可生产 |
 |------------------------|-----------------------|-----------------------------|--------|
 | intellect-core         | src/bin/agent.rs      | 现有 CLI (stdin 交互)       | ✅     |
-| intellect-agent-rust   | src/bin/agent_rust.rs | JSON-RPC stdio server (新增) | ✅     |
+| intellect-team-rust   | src/bin/agent_rust.rs | JSON-RPC stdio server (新增) | ✅     |
 | intellect-gateway      | gateway/ 自有 binary  | 多平台消息网关               | ✅     |
 ```
 
-**命名原则**："test" 字眼不出现在 binary 名中 —— `intellect-agent-rust` 即可用于测试验证也可直接进入生产部署。
+**命名原则**："test" 字眼不出现在 binary 名中 —— `intellect-team-rust` 即可用于测试验证也可直接进入生产部署。
 
 ## 四、环境变量设计
 
@@ -67,7 +67,7 @@ api/streaming.py: _run_agent_streaming()
 
 | 变量名 | 说明 |
 |--------|------|
-| `RUST_AGENT_BINARY` | Rust binary 路径，缺省在 `PATH` 中查找 `intellect-agent-rust` |
+| `RUST_AGENT_BINARY` | Rust binary 路径，缺省在 `PATH` 中查找 `intellect-team-rust` |
 
 **Python 端读取逻辑** (`api/config.py`):
 
@@ -210,7 +210,7 @@ WebUI 登录用户
   → HTTP 请求携带 member_id
   → api/streaming.py 的 _run_agent_streaming()
   → 通过 member_context JSON-RPC 参数传递
-  → intellect-agent-rust 构建 MemberContext
+  → intellect-team-rust 构建 MemberContext
   → AgentConfig.member_context = ...
   → run_conversation() 内部 RBAC 检查：
       ├── session.create → check_session_access()
@@ -279,12 +279,12 @@ struct SessionState {
 **验收标准**：
 ```bash
 # 健康检查
-echo '{"id":"1","method":"ping","params":{}}' | ./intellect-agent-rust
+echo '{"id":"1","method":"ping","params":{}}' | ./intellect-team-rust
 # → {"id":"1","result":{"ok":true,"version":"0.6.3"}}
 
 # 创建会话 + 运行对话
-echo '{"id":"2","method":"session.create","params":{"session_id":"s1","member_context":{"member_id":"alice","role":"owner"}}}' | ./intellect-agent-rust
-echo '{"id":"3","method":"run_turn","params":{"session_id":"s1","message":"Hello","member_context":{"member_id":"alice","role":"owner"}}}' | ./intellect-agent-rust
+echo '{"id":"2","method":"session.create","params":{"session_id":"s1","member_context":{"member_id":"alice","role":"owner"}}}' | ./intellect-team-rust
+echo '{"id":"3","method":"run_turn","params":{"session_id":"s1","message":"Hello","member_context":{"member_id":"alice","role":"owner"}}}' | ./intellect-team-rust
 # → 事件行 + {"id":"3","result":{"ok":true,...}}
 ```
 
@@ -308,7 +308,7 @@ echo '{"id":"3","method":"run_turn","params":{"session_id":"s1","message":"Hello
 
 ```python
 class RustAgentBridge:
-    def __init__(self, binary="intellect-agent-rust"):
+    def __init__(self, binary="intellect-team-rust"):
         self._resolve_binary()
         self.proc: Optional[subprocess.Popen] = None
         self._seq = 0
@@ -348,7 +348,7 @@ class RustAgentBridge:
 
 **验收标准**：
 ```bash
-INTELLECT_WEBUI_AGENT_BACKEND=rust RUST_AGENT_BINARY=../intellect-team/target/debug/intellect-agent-rust python server.py
+INTELLECT_WEBUI_AGENT_BACKEND=rust RUST_AGENT_BINARY=../intellect-team/target/debug/intellect-team-rust python server.py
 # → 浏览器中可发起一轮对话，能看到完整的响应
 ```
 

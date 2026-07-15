@@ -6,7 +6,7 @@ to gateway sessions (telegram, discord, slack, etc.). When changes are
 detected, it pushes notifications to all subscribed SSE clients.
 
 This enables real-time session list updates in the sidebar without
-requiring any changes to intellect-agent.
+requiring any changes to intellect-team.
 """
 import hashlib
 import json

@@ -1,7 +1,7 @@
 """Tests for #1695 — diagnostic detail in the "AIAgent not available" ImportError.
 
-Patrick-81 reported a symlinked intellect-agent install that produced a bare
-"AIAgent not available -- check that intellect-agent is on sys.path" error with
+Patrick-81 reported a symlinked intellect-team install that produced a bare
+"AIAgent not available -- check that intellect-team is on sys.path" error with
 no information about which Python was running, where it was looking, or what
 to do next. The maintainer's response (which Patrick confirmed worked)
 amounted to: run three diagnostic commands, then `pip install -e .` in the
@@ -53,7 +53,7 @@ class TestAIAgentImportErrorDetail:
         helper = _import_helper()
         out = helper()
         first = out.splitlines()[0]
-        assert first == "AIAgent not available -- check that intellect-agent is on sys.path", (
+        assert first == "AIAgent not available -- check that intellect-team is on sys.path", (
             f"first line must be the original error message verbatim, got: {first!r}"
         )
 
@@ -114,9 +114,9 @@ class TestAIAgentImportErrorDetail:
         """
         helper = _import_helper()
         # Force at least one relevant entry into sys.path for the test.
-        monkeypatch.syspath_prepend("/fake/intellect-agent")
+        monkeypatch.syspath_prepend("/fake/intellect-team")
         out = helper()
-        assert "/fake/intellect-agent" in out
+        assert "/fake/intellect-team" in out
 
     def test_handles_no_relevant_sys_path_entries(self, monkeypatch):
         """If sys.path has NO intellect/agent-related entries, the diagnostic must

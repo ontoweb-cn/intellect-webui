@@ -85,10 +85,10 @@ spec:
                   key: INTELLECT_WEBUI_DEFAULT_WORKSPACE
 
             # ── Agent source discovery ────────────────────────────────────
-            # The in-process agent looks for intellect-agent source at these paths.
+            # The in-process agent looks for intellect-team source at these paths.
             # Mount the agent source volume at one of them.
             - name: INTELLECT_WEBUI_AGENT_DIR
-              value: /opt/data/intellect-agent
+              value: /opt/data/intellect-team
 
             # ── UID/GID for bind-mount alignment ──────────────────────────
             - name: WANTED_UID
@@ -121,7 +121,7 @@ spec:
               mountPath: /opt/data
             # Agent source (read-only)
             - name: agent-source
-              mountPath: /opt/data/intellect-agent
+              mountPath: /opt/data/intellect-team
               readOnly: true
             # Workspace for file browsing
             - name: workspace
@@ -161,7 +161,7 @@ spec:
         # Agent source — either a subPath on shared-data or a separate PVC
         - name: agent-source
           persistentVolumeClaim:
-            claimName: intellect-agent-src
+            claimName: intellect-team-src
         # Workspace — CHANGE this hostPath to your actual project directory,
         # or replace with a PVC for production use.
         - name: workspace

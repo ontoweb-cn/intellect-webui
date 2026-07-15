@@ -2,7 +2,7 @@
 
 ## 背景
 
-本文档汇总 Rust 后端 `intellect-agent-rust` 对接 WebUI 的全部修改、已修复问题、未完成功能及优先级，作为后续开发的执行依据。
+本文档汇总 Rust 后端 `intellect-team-rust` 对接 WebUI 的全部修改、已修复问题、未完成功能及优先级，作为后续开发的执行依据。
 
 ## 一、已修复问题清单
 
@@ -50,7 +50,7 @@
 ## 二、当前超时链（已对齐）
 
 ```
-浏览器 WebSocket(60s) → SSE 心跳(5s) → WebUI Python → RustAgentBridge(300s) → intellect-agent-rust
+浏览器 WebSocket(60s) → SSE 心跳(5s) → WebUI Python → RustAgentBridge(300s) → intellect-team-rust
                                                                                       │
                      ┌─────────────────────────────────────────────────────────────────┤
                      │                                                                 │

@@ -12,14 +12,14 @@
 #   ./scripts/build-intewell.sh --push                   # build + push to INTEWELL registry
 #   ./scripts/build-intewell.sh --save                   # build + save as tar.gz for air-gapped transfer
 #   ./scripts/build-intewell.sh --tag v1.2.3 --push      # custom tag
-#   ./scripts/build-intewell.sh --bundle-agent           # include intellect-agent in binary
+#   ./scripts/build-intewell.sh --bundle-agent           # include intellect-team in binary
 #
 # Prerequisites:
 #   - Docker with QEMU binfmt for arm64 (if building on amd64)
 #   - Base images available for arm64:
 #       docker pull --platform linux/arm64 python:3.11-slim-bullseye
 #       docker pull --platform linux/arm64 debian:bookworm-slim
-#   - For --bundle-agent: ../intellect-agent/ checkout exists
+#   - For --bundle-agent: ../intellect-team/ checkout exists
 #
 # Environment:
 #   INTELLECT_WEBUI_VERSION    Version override (default: git describe)
@@ -57,7 +57,7 @@ while [[ $# -gt 0 ]]; do
       echo "  --tag TAG         Image tag (default: intewell)"
       echo "  --push            Push to INTEWELL registry after build"
       echo "  --save            Save image as tar.gz for air-gapped transfer"
-      echo "  --bundle-agent    Include intellect-agent[all] in the binary"
+      echo "  --bundle-agent    Include intellect-team[all] in the binary"
       echo "  --version VER     Version string (default: git describe)"
       echo "  --registry REG    INTEWELL registry (default: 127.0.0.1:30050/intellect/ontoweb)"
       echo ""
@@ -118,9 +118,9 @@ mkdir -p "${PROJECT_ROOT}/.build-agent-src"
 touch "${PROJECT_ROOT}/.build-agent-src/.gitkeep"
 
 if [ "$BUNDLE_AGENT" -eq 1 ]; then
-  AGENT_REPO="${INTELLECT_AGENT_REPO:-${PROJECT_ROOT}/../intellect-agent}"
+  AGENT_REPO="${INTELLECT_AGENT_REPO:-${PROJECT_ROOT}/../intellect-team}"
   if [ ! -f "${AGENT_REPO}/pyproject.toml" ]; then
-    echo "ERROR: intellect-agent not found at ${AGENT_REPO}" >&2
+    echo "ERROR: intellect-team not found at ${AGENT_REPO}" >&2
     exit 1
   fi
   echo ""

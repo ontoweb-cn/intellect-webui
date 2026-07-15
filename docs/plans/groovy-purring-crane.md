@@ -1,8 +1,8 @@
-# OAuth System Port: intellect-agent → intellect-webui
+# OAuth System Port: intellect-team → intellect-webui
 
 ## Context
 
-The intellect-webui project is the Dashboard for intellect-agent (Hermes Agent). intellect-agent v0.14.0 added significant OAuth features including:
+The intellect-webui project is the Dashboard for intellect-team (Hermes Agent). intellect-team v0.14.0 added significant OAuth features including:
 
 - **xAI Grok (SuperGrok) PKCE OAuth** — browser-redirect + local-callback flow
 - **Anthropic Claude API PKCE OAuth** — browser-redirect + paste-code flow
@@ -15,7 +15,7 @@ The current webui OAuth implementation is limited to:
 - 3 endpoints under `/api/onboarding/oauth/*`
 - 2 providers (openai-codex, anthropic), with 5 more OAuth providers rejected from onboarding
 
-This plan ports the full OAuth system from intellect-agent to the webui.
+This plan ports the full OAuth system from intellect-team to the webui.
 
 ## Architecture Decision
 

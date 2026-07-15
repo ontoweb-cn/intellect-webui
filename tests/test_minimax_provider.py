@@ -97,7 +97,7 @@ def test_minimax_fallback_provider_label():
 
     NOTE: This filters by `minimax/` ID prefix to scope strictly to the
     direct MiniMax provider routes — `minimax-X` is the canonical pattern
-    for intellect-agent routing to api.minimax.io. OpenRouter free-tier variants
+    for intellect-team routing to api.minimax.io. OpenRouter free-tier variants
     that happen to contain 'minimax' in their ID (e.g.
     `minimax/minimax-m2.5:free`) are routed via OpenRouter, not direct
     MiniMax, and correctly carry provider='OpenRouter'. See #1426.

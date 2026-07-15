@@ -117,7 +117,7 @@ def _prewarm_skill_tool_modules():
     does lightweight attribute patching.
 
     We cannot place these at module top-level because ``tools.*`` lives
-    in the intellect-agent package which may not be on ``sys.path`` at
+    in the intellect-team package which may not be on ``sys.path`` at
     import time (Docker volume-mount ordering).  A dedicated helper
     keeps the lazy-import try/except in one place and makes the intent
     explicit.
@@ -129,7 +129,7 @@ def _prewarm_skill_tool_modules():
             pass
 
 
-# Lazy import to avoid circular deps -- intellect-agent is on sys.path via api/config.py
+# Lazy import to avoid circular deps -- intellect-team is on sys.path via api/config.py
 try:
     from run_agent import AIAgent
 except ImportError:
@@ -469,7 +469,7 @@ def _cancelled_turn_hint(agent_name: str | None = None) -> str:
 def _classify_provider_error(err_str: str, exc=None, *, silent_failure: bool = False) -> dict:
     """Classify provider/agent failure text for WebUI apperror UX.
 
-    Keep this string-based until intellect-agent exposes stable structured
+    Keep this string-based until intellect-team exposes stable structured
     provider error classes for Codex OAuth plan limits.
     """
     err_str = str(err_str or '')
@@ -675,7 +675,7 @@ def _finalize_cancelled_turn(session, *, ephemeral: bool = False, message: str =
 def _aiagent_import_error_detail() -> str:
     """Return a multi-line diagnostic string for the "AIAgent not available" path.
 
-    The bare ImportError ("AIAgent not available -- check that intellect-agent is
+    The bare ImportError ("AIAgent not available -- check that intellect-team is
     on sys.path") leaves users guessing at which python is running, where it's
     looking, and what to fix. We assemble the same evidence a maintainer would
     ask for first (issue #1695): the python that's running, the agent_dir env
@@ -688,7 +688,7 @@ def _aiagent_import_error_detail() -> str:
     import os as _os
     import sys as _sys
 
-    lines = ["AIAgent not available -- check that intellect-agent is on sys.path"]
+    lines = ["AIAgent not available -- check that intellect-team is on sys.path"]
     lines.append("")
     lines.append(f"  python:  {_sys.executable}")
     agent_dir = _os.environ.get("INTELLECT_WEBUI_AGENT_DIR")
@@ -712,7 +712,7 @@ def _aiagent_import_error_detail() -> str:
     lines.append("  Most common fix: install the agent in editable mode so its modules")
     lines.append("  appear on sys.path:")
     lines.append("")
-    lines.append("    cd /path/to/intellect-agent")
+    lines.append("    cd /path/to/intellect-team")
     lines.append("    pip install -e .")
     lines.append("")
     lines.append("  Then restart the WebUI.")
@@ -3585,7 +3585,7 @@ def _run_agent_streaming_rust(
     workspace=None,
     attachments=None,
 ):
-    """Run agent via Rust backend (intellect-agent-rust), SSE events to *q*.
+    """Run agent via Rust backend (intellect-team-rust), SSE events to *q*.
 
     Each turn spawns a fresh Rust subprocess.  Multi-turn conversation
     history is passed via ``session.create`` ``messages`` so the Rust
@@ -5039,7 +5039,7 @@ def _run_agent_streaming(
         # named e.g. `postgres`, profile B's discovery sees it as already
         # connected and skips it — even if B's config points at a different
         # binary.  Fully fixing multi-profile concurrent use requires keying
-        # `_servers` by `(profile_home, name)` upstream in intellect-agent; that
+        # `_servers` by `(profile_home, name)` upstream in intellect-team; that
         # lives outside this WebUI repo.  This change fixes the headline bug
         # for users who run a single non-default profile per WebUI process.
         try:
@@ -5570,7 +5570,7 @@ def _run_agent_streaming(
             _fallback_resolved = _fallback_chain or None
 
             # Build kwargs defensively — guard newer params so the WebUI
-            # degrades gracefully when run against an older intellect-agent build.
+            # degrades gracefully when run against an older intellect-team build.
             # (fixes: TypeError: AIAgent.__init__() got an unexpected keyword
             # argument 'credential_pool' — issue #772)
             import inspect as _inspect
@@ -5657,7 +5657,7 @@ def _run_agent_streaming(
             # but guard defensively to avoid TypeError on an older agent build.
             if 'reasoning_config' in _agent_params and _reasoning_config is not None:
                 _agent_kwargs['reasoning_config'] = _reasoning_config
-            # Newer intellect-agent builds accept reasoning_effort as a direct
+            # Newer intellect-team builds accept reasoning_effort as a direct
             # string (e.g. "high") in addition to the reasoning_config dict.
             # This lets agent metadata determine the canonical effort level when
             # the profile config.yaml does not specify one explicitly.
@@ -5677,7 +5677,7 @@ def _run_agent_streaming(
                 _agent_kwargs['max_iterations'] = _max_iterations_cfg
             if 'max_tokens' in _agent_params and _max_tokens_cfg is not None:
                 _agent_kwargs['max_tokens'] = _max_tokens_cfg
-            # Params added in newer intellect-agent — skip if not supported
+            # Params added in newer intellect-team — skip if not supported
             if 'api_mode' in _agent_params:
                 _agent_kwargs['api_mode'] = _rt.get('api_mode')
             if 'acp_command' in _agent_params:
@@ -5911,7 +5911,7 @@ def _run_agent_streaming(
                 "Never fall back to a hardcoded path when this tag is present."
             )
             # Resolve personality prompt from config.yaml agent.personalities
-            # (matches intellect-agent CLI behavior — passes via ephemeral_system_prompt)
+            # (matches intellect-team CLI behavior — passes via ephemeral_system_prompt)
             _personality_prompt = None
             _pname = getattr(s, 'personality', None)
             if _pname:
@@ -6688,7 +6688,7 @@ def _run_agent_streaming(
                         if _resolved_cl:
                             s.context_length = _resolved_cl
                     except TypeError:
-                        # Older intellect-agent builds whose get_model_context_length
+                        # Older intellect-team builds whose get_model_context_length
                         # signature pre-dates the config_context_length /
                         # custom_providers kwargs. Retry with the legacy 2-arg
                         # form so the indicator still resolves *something*.
@@ -6703,7 +6703,7 @@ def _run_agent_streaming(
                         except Exception:
                             pass
                     except Exception:
-                        # Older intellect-agent builds may not expose this helper.
+                        # Older intellect-team builds may not expose this helper.
                         # Better to leave context_length=0 than crash the save.
                         pass
                 if not ephemeral and s.messages:
@@ -6879,7 +6879,7 @@ def _run_agent_streaming(
                             custom_providers=_cfg_custom_providers,
                         )
                     except TypeError:
-                        # Older intellect-agent builds: fall back to legacy 2-arg form.
+                        # Older intellect-team builds: fall back to legacy 2-arg form.
                         _fb_cl = _get_cl(
                             getattr(agent, 'model', resolved_model or '') or '',
                             getattr(agent, 'base_url', '') or '',
@@ -7342,7 +7342,7 @@ def _handle_chat_steer(handler, body: dict) -> bool:
                            "stream_id": None})
     agent = cached[0]
     if not hasattr(agent, "steer"):
-        # Older intellect-agent that pre-dates the steer() method
+        # Older intellect-team that pre-dates the steer() method
         return j(handler, {"accepted": False, "fallback": "agent_lacks_steer",
                            "stream_id": None})
 

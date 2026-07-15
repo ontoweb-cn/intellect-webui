@@ -5,17 +5,17 @@
 
 .DESCRIPTION
     Mirrors start.sh's discovery: load optional .env, find Python,
-    locate the intellect-agent install, set sensible env defaults, then
+    locate the intellect-team install, set sensible env defaults, then
     invoke server.py directly. The bootstrap.py path is skipped
     because it currently raises on platform.system() == 'Windows';
     server.py itself runs cleanly on native Windows.
 
-    Assumes Python + intellect-agent + the WebUI Python deps are already
+    Assumes Python + intellect-team + the WebUI Python deps are already
     installed natively on Windows - same assumption start.sh makes
     when invoked outside a fresh bootstrap. For first-time setup, the
     native Windows path is to install Python 3.11+, then create a
     Windows venv (`python -m venv venv`) and `pip install -r
-    requirements.txt` from the intellect-agent root in PowerShell - this
+    requirements.txt` from the intellect-team root in PowerShell - this
     script then finds `venv\Scripts\python.exe` automatically. A venv
     created inside WSL2 is a Linux virtual environment (`venv/bin/python`)
     and cannot be used by native Windows Python, so the bootstrap.py-
@@ -108,15 +108,15 @@ if (-not $AgentDir) {
     # stays robust across Windows variants. USERPROFILE is always set so it
     # stays unguarded; the dev-checkout sibling is path-derived, not env-based.
     $candidates = @()
-    $candidates += (Join-Path $env:USERPROFILE '.intellect\intellect-agent')
+    $candidates += (Join-Path $env:USERPROFILE '.intellect\intellect-team')
     foreach ($root in @($env:LOCALAPPDATA, ${env:ProgramW6432}, ${env:ProgramFiles}, ${env:ProgramFiles(x86)})) {
-        if ($root) { $candidates += (Join-Path $root .intellect\intellect-agent') }
+        if ($root) { $candidates += (Join-Path $root .intellect\intellect-team') }
     }
-    $candidates += (Join-Path (Split-Path -Parent $RepoRoot) 'intellect-agent')
+    $candidates += (Join-Path (Split-Path -Parent $RepoRoot) 'intellect-team')
     # De-dup: when running in a WOW64 (32-bit-on-64-bit) PowerShell process,
     # $env:ProgramFiles is redirected to C:\Program Files (x86), so without
     # $env:ProgramW6432 (the canonical 64-bit override) we'd miss the real
-    # C:\Program Files.intellect\intellect-agent AND duplicate the x86 entry.
+    # C:\Program Files.intellect\intellect-team AND duplicate the x86 entry.
     # Select-Object -Unique collapses any collisions regardless of cause.
     $candidates = $candidates | Select-Object -Unique
     foreach ($c in $candidates) {
@@ -125,7 +125,7 @@ if (-not $AgentDir) {
 }
 if (-not $AgentDir) {
     $searched = $candidates -join ', '
-    Write-Error "intellect-agent not found. Searched: $searched. Set INTELLECT_WEBUI_AGENT_DIR explicitly to override."
+    Write-Error "intellect-team not found. Searched: $searched. Set INTELLECT_WEBUI_AGENT_DIR explicitly to override."
     exit 1
 }
 

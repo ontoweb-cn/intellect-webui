@@ -189,10 +189,10 @@ MAX_BODY_BYTES = 20 * 1024 * 1024  # 20MB limit for non-upload POST bodies
 # ── Credential redaction ──────────────────────────────────────────────────────
 
 def _build_redact_fn():
-    """Return a redactor backed by intellect-agent plus local fallback patterns."""
+    """Return a redactor backed by intellect-team plus local fallback patterns."""
     # Fallback mirrors the agent's known credential prefixes so WebUI API
-    # responses remain a hard redaction boundary even without intellect-agent.
-    # Keep this active even when intellect-agent is importable so API responses do
+    # responses remain a hard redaction boundary even without intellect-team.
+    # Keep this active even when intellect-team is importable so API responses do
     # not regress if the agent redactor misses a token shape.
     _CRED_RE = _re.compile(
         r"(?<![A-Za-z0-9_-])("
@@ -272,7 +272,7 @@ def _build_redact_fn():
         try:
             agent_redacted = redact_sensitive_text(text, force=True)
         except TypeError:
-            # Older intellect-agent builds that predate the force kwarg.
+            # Older intellect-team builds that predate the force kwarg.
             agent_redacted = redact_sensitive_text(text)
         return _fallback_redact(agent_redacted)
 

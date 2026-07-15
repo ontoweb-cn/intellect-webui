@@ -1799,7 +1799,7 @@ Each has automated API-level tests in `tests/test_sprint{N}.py`.
 - Create profile → appears in list and dropdown.
 - Delete profile → confirmation modal. Auto-switches to default if deleting active.
 - Attempt switch while agent busy → blocked with toast message.
-- With intellect-agent not installed → only default profile shown, graceful fallback.
+- With intellect-team not installed → only default profile shown, graceful fallback.
 
 ---
 

@@ -2008,7 +2008,7 @@ def _resolve_context_length_for_session_model(
                 custom_providers=_cfg_custom_providers_load,
             ) or 0
         except TypeError:
-            # Older intellect-agent builds: legacy 2-arg form.
+            # Older intellect-team builds: legacy 2-arg form.
             return _get_cl(model_for_lookup, "") or 0
     except Exception:
         return 0
@@ -2869,7 +2869,7 @@ _LOGIN_LOCALE = {
         "register_oauth_pick_provider": "Complete the form, then choose a provider icon.",
         "register_oauth_hint": "Fill in member id, display name, and password, then pick a provider.",
         "or_divider": "or",
-        "members_agent_unavailable": "Members are enabled in config.yaml but intellect-agent is unavailable. Restart WebUI with intellect-agent on PYTHONPATH.",
+        "members_agent_unavailable": "Members are enabled in config.yaml but intellect-team is unavailable. Restart WebUI with intellect-team on PYTHONPATH.",
         "oauth_callback_register": "Register this callback URL in your OAuth app (e.g. Gitee):",
         "login_with_password_title": "Member sign-in",
         "login_with_password_hint": "Sign in with your member id and password.",
@@ -3363,7 +3363,7 @@ def _handle_logs(handler, parsed) -> bool:
 
 # ── Insights endpoint ──────────────────────────────────────────────────────────
 
-_LLM_WIKI_DOCS_URL = "https://docs.ontoweb.cn/intellect-agent/skills/bundled/research/research-llm-wiki"
+_LLM_WIKI_DOCS_URL = "https://docs.ontoweb.cn/intellect-team/skills/bundled/research/research-llm-wiki"
 _LLM_WIKI_PAGE_DIRS = ("entities", "concepts", "comparisons", "queries")
 
 
@@ -6615,7 +6615,7 @@ def handle_get(handler, parsed) -> bool:
 
     if parsed.path == "/api/personalities":
         # Read personalities from config.yaml agent.personalities section
-        # (matches intellect-agent CLI behavior, not filesystem SOUL.md approach)
+        # (matches intellect-team CLI behavior, not filesystem SOUL.md approach)
         from api.config import reload_config as _reload_cfg
 
         _reload_cfg()  # pick up config.yaml changes without server restart
@@ -6697,8 +6697,8 @@ def handle_get(handler, parsed) -> bool:
                         "current_sha": "aaa0001",
                         "latest_sha": "bbb0002",
                         "branch": "master",
-                        "repo_url": "https://github.com/NousResearch/intellect-agent",
-                        "compare_url": "https://github.com/NousResearch/intellect-agent/compare/aaa0001...bbb0002",
+                        "repo_url": "https://github.com/ontoweb-cn/intellect-team",
+                        "compare_url": "https://github.com/ontoweb-cn/intellect-team/compare/aaa0001...bbb0002",
                     },
                     "checked_at": 0,
                 },
@@ -7530,7 +7530,7 @@ def handle_post(handler, parsed) -> bool:
         except KeyError:
             return bad(handler, "Session not found", 404)
         # Resolve personality from config.yaml agent.personalities section
-        # (matches intellect-agent CLI behavior)
+        # (matches intellect-team CLI behavior)
         prompt = ""
         if name:
             from api.config import reload_config as _reload_cfg2
@@ -7546,7 +7546,7 @@ def handle_post(handler, parsed) -> bool:
                     handler, f'Personality "{name}" not found in config.yaml', 404
                 )
             value = raw_personalities[name]
-            # Resolve prompt using the same logic as intellect-agent cli.py
+            # Resolve prompt using the same logic as intellect-team cli.py
             if isinstance(value, dict):
                 parts = [value.get("system_prompt", "") or value.get("prompt", "")]
                 if value.get("tone"):
@@ -10919,7 +10919,7 @@ def _handle_live_models(handler, parsed):
         try:
             import sys as _sys
             from api.intellect_home import get_default_intellect_root as _gdir_models
-            _agent_dir = str(_gdir_models() / "intellect-agent")
+            _agent_dir = str(_gdir_models() / "intellect-team")
             if _agent_dir not in _sys.path:
                 _sys.path.insert(0, _agent_dir)
             from intellect_cli.models import provider_model_ids as _pmi
@@ -11414,7 +11414,7 @@ def _handle_memory_providers_list(handler):
             "providers": [],
             "active_provider": None,
             "configured": False,
-            "error": "intellect-agent not found",
+            "error": "intellect-team not found",
         })
 
     try:
@@ -11453,7 +11453,7 @@ def _handle_memory_provider_get(handler, provider_name):
         from intellect_cli.config import load_config, get_env_value
         from api.profiles import get_active_intellect_home
     except ImportError:
-        return j(handler, {"error": "intellect-agent not found"}, status=503)
+        return j(handler, {"error": "intellect-team not found"}, status=503)
 
     provider = load_memory_provider(provider_name)
     if not provider:
@@ -11514,7 +11514,7 @@ def _handle_memory_provider_set_active(handler, body):
     try:
         from intellect_cli.config import load_config, save_config
     except ImportError:
-        return j(handler, {"error": "intellect-agent not found"}, status=503)
+        return j(handler, {"error": "intellect-team not found"}, status=503)
 
     provider = body.get("provider", "") if body else ""
 
@@ -11549,7 +11549,7 @@ def _handle_memory_provider_save(handler, body, provider_name):
         from plugins.memory import load_memory_provider
         from intellect_cli.config import load_config, save_config, save_env_value
     except ImportError:
-        return j(handler, {"error": "intellect-agent not found"}, status=503)
+        return j(handler, {"error": "intellect-team not found"}, status=503)
 
     if not body:
         return j(handler, {"error": "request body is required"}, status=400)
@@ -11614,7 +11614,7 @@ def _handle_rag_providers_list(handler):
             "providers": [],
             "active_provider": None,
             "rag_enabled": False,
-            "error": "intellect-agent not found",
+            "error": "intellect-team not found",
         })
 
     try:
@@ -11653,7 +11653,7 @@ def _handle_rag_provider_get(handler, provider_name):
         from plugins.rag import load_rag_provider
         from api.profiles import get_active_intellect_home
     except ImportError:
-        return j(handler, {"error": "intellect-agent not found"}, status=503)
+        return j(handler, {"error": "intellect-team not found"}, status=503)
 
     provider = load_rag_provider(provider_name)
     if not provider:
@@ -11749,7 +11749,7 @@ def _handle_rag_provider_save(handler, body, provider_name):
         from plugins.rag import load_rag_provider
         from api.profiles import get_active_intellect_home
     except ImportError:
-        return j(handler, {"error": "intellect-agent not found"}, status=503)
+        return j(handler, {"error": "intellect-team not found"}, status=503)
 
     if not body:
         return j(handler, {"error": "request body is required"}, status=400)
@@ -11793,7 +11793,7 @@ def _handle_rag_agent_config_get(handler):
     try:
         from intellect_cli.config import load_config
     except ImportError:
-        return j(handler, {"error": "intellect-agent not found"}, status=503)
+        return j(handler, {"error": "intellect-team not found"}, status=503)
 
     try:
         config = load_config()

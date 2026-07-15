@@ -1,7 +1,7 @@
 # OAuth「只配 DB、不配 YAML」迁移 PR 计划
 
-> **Canonical copy lives in intellect-agent:**  
-> [`intellect-agent/docs/plans/oauth-db-only-migration-pr-plan.md`](../../../intellect-agent/docs/plans/oauth-db-only-migration-pr-plan.md)
+> **Canonical copy lives in intellect-team:**  
+> [`intellect-team/docs/plans/oauth-db-only-migration-pr-plan.md`](../../../intellect-team/docs/plans/oauth-db-only-migration-pr-plan.md)
 
 本文件为 **intellect-webui** 侧 stub。
 
@@ -46,4 +46,4 @@ Agent 主文档新增：
 
 ## 后续：`auth.json` 弃用
 
-见 [**auth-json-deprecation-pr-plan.md**](auth-json-deprecation-pr-plan.md)（WebUI stub；canonical 在 intellect-agent）。
+见 [**auth-json-deprecation-pr-plan.md**](auth-json-deprecation-pr-plan.md)（WebUI stub；canonical 在 intellect-team）。

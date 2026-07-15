@@ -21,7 +21,7 @@ import pytest
 
 REPO = pathlib.Path(__file__).parent.parent
 sys.path.insert(0, str(REPO))
-sys.path.insert(0, str(REPO.parent / ".intellect" / "intellect-agent"))
+sys.path.insert(0, str(REPO.parent / ".intellect" / "intellect-team"))
 
 
 def read(rel):
@@ -394,7 +394,7 @@ class TestKnownProvidersUnaffected:
                 "'custom' must not be aliased to anything — it's a special sentinel"
             )
         except ImportError:
-            pass  # intellect-agent not available in this env — skip
+            pass  # intellect-team not available in this env — skip
 
 
 # ── Source-level: active_provider returned to browser is canonical ─────────────
@@ -478,7 +478,7 @@ class TestOllamaAliasEdgeCase:
                 f"Unexpected ollama alias: {ollama_target}"
             )
         except ImportError:
-            pass  # intellect-agent not available
+            pass  # intellect-team not available
 
 
 class TestGetAvailableModelsReturnsCanonicalProvider:

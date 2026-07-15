@@ -3209,7 +3209,7 @@ function _renderLlmWikiStatus(d, buildStatus) {
   const isError = status.status === 'error';
   const badgeClass = isReady ? 'ok' : isError ? 'err' : isEmpty ? 'warn' : 'muted';
   const badgeText = isReady ? 'Available' : isError ? 'Error' : isEmpty ? 'Empty' : 'Unavailable';
-  const rawDocsUrl = status.docs_url || 'https://docs.ontoweb.cn/intellect-agent/skills/bundled/research/research-llm-wiki';
+  const rawDocsUrl = status.docs_url || 'https://docs.ontoweb.cn/intellect-team/skills/bundled/research/research-llm-wiki';
   // Guard against unsafe URL schemes (e.g. js: / data:) if docs_url ever
   // becomes config-driven. esc() HTML-escapes but doesn't validate URL scheme.
   const docsUrl = /^https?:\/\//i.test(rawDocsUrl) ? rawDocsUrl : '#';
@@ -8297,7 +8297,7 @@ async function loadMemoryProviders(){
     _memoryProviderCache=data;
     renderMemoryProviderCard(card,data);
   }catch(e){
-    card.innerHTML='<div style="color:var(--muted);font-size:12px">'+esc(t('memory_provider_unavailable')||'Memory provider API unavailable (intellect-agent required).')+'</div>';
+    card.innerHTML='<div style="color:var(--muted);font-size:12px">'+esc(t('memory_provider_unavailable')||'Memory provider API unavailable (intellect-team required).')+'</div>';
   }
 }
 
@@ -8604,7 +8604,7 @@ async function loadMembersSetupCard(){
     ]);
     renderMembersSetupCard(card,s);
   }catch(e){
-    card.innerHTML=`<div style="color:var(--muted);font-size:12px">${esc(t('members_setup_unavailable')||'Members API unavailable (intellect-agent required).')}</div>`;
+    card.innerHTML=`<div style="color:var(--muted);font-size:12px">${esc(t('members_setup_unavailable')||'Members API unavailable (intellect-team required).')}</div>`;
   }
 }
 
@@ -8612,7 +8612,7 @@ function renderMembersSetupCard(card,s){
   // Show/hide Members/Teams sidebar tabs
   _syncMemberTabsVisibility(s);
   if(!s||!s.agent_available){
-    card.innerHTML=`<div style="color:var(--muted);font-size:12px">${esc(t('members_setup_unavailable')||'Members API unavailable (intellect-agent required).')}</div>`;
+    card.innerHTML=`<div style="color:var(--muted);font-size:12px">${esc(t('members_setup_unavailable')||'Members API unavailable (intellect-team required).')}</div>`;
     return;
   }
   const teamsOn=s.teams_enabled===true;

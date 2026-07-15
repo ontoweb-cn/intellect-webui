@@ -1,6 +1,6 @@
 # OAuth 后续任务清单（WebUI）
 
-> Agent 主清单：[intellect-agent/docs/plans/oauth-follow-up-tasks.md](../../../intellect-agent/docs/plans/oauth-follow-up-tasks.md)
+> Agent 主清单：[intellect-team/docs/plans/oauth-follow-up-tasks.md](../../../intellect-team/docs/plans/oauth-follow-up-tasks.md)
 
 **基线：** `v0.4.2` @ `9afe875d`+（团队/项目管理员、企业 OAuth E2E、CSP、CI session sync、teams/projects i18n）
 
@@ -17,7 +17,7 @@
 | 企业 OAuth E2E | `test_login_feishu_oauth_e2e.py`、`test_login_enterprise_oauth_e2e.py` |
 | 注册 OAuth | `registration_token` → `create_oauth_state(registration_member_id=…)` |
 | 踢人 / 管理员 UI | `POST …/remove`；`teams.js` / `projects.js` 管理员名册、SOUL、link-team |
-| CI | `test_member_db_session_sync.py` — workflow shard-0 + `ONTOWEB/intellect-agent` checkout |
+| CI | `test_member_db_session_sync.py` — workflow shard-0 + `ONTOWEB/intellect-team` checkout |
 | CSP | `helpers.py` + `server.py` — `font-src` 含 `https://cdn.jsdelivr.net` |
 | i18n | teams/projects 块：ja/ko/es/ru/tr/de/it/pt/fr（`test_teams_projects_locale.py`） |
 | 测试 | `test_oauth_disconnect_pool.py`、`test_oauth_model_tokens_webui.py`、`test_oauth_yaml_migration_banner.py` |
@@ -30,7 +30,7 @@
 
 | 任务 | 说明 |
 |------|------|
-| **联调 §9** | 与 agent 对照 [oauth-qa-signoff.md](../../../intellect-agent/docs/plans/oauth-qa-signoff.md) — **人工 8 项 + 真机 E1–E3** 📋 |
+| **联调 §9** | 与 agent 对照 [oauth-qa-signoff.md](../../../intellect-team/docs/plans/oauth-qa-signoff.md) — **人工 8 项 + 真机 E1–E3** 📋 |
 | **i18n 全量 parity** | teams/projects 已补；ja/ko 等仍缺 ~53 个 4 空格 key（成员审计/列表等） |
 | **环境** | 修复本地 `~/.intellect/webui-test-*/config.yaml` YAML 错误以免 members 测试 ERROR |
 | **规划文档** | `oauth-db-only-migration-pr-plan.md` WebUI stub 与 Settings 现状对齐（文档级） |
@@ -39,7 +39,7 @@
 
 ## P3 可选（不挡发版）
 
-见 agent：[oauth-device-code-msal-p3.md](../../../intellect-agent/docs/plans/oauth-device-code-msal-p3.md) — 设备码流统一、Azure MSAL 原生。
+见 agent：[oauth-device-code-msal-p3.md](../../../intellect-team/docs/plans/oauth-device-code-msal-p3.md) — 设备码流统一、Azure MSAL 原生。
 
 ---
 

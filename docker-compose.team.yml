@@ -11,7 +11,7 @@
 #   redis           — cache + events (required for INTELLECT_WEBUI_WORKERS>1)
 #   intellect-webui — browser UI (agent in-process) on port 9119
 #
-# Requires a local intellect-agent source checkout mounted at
+# Requires a local intellect-team source checkout mounted at
 # INTELLECT_AGENT_SRC so docker_init.bash can install agent deps (incl. PG/Redis).
 #
 # After first boot: complete provider onboarding in the UI, then Members bootstrap
@@ -71,7 +71,7 @@ services:
       # Team Edition config (overrides config.yaml inside the named volume)
       - ./deploy/config-team.docker.yaml:/home/intellect/.intellect/config.yaml:ro
       # Agent source for in-process agent + pip install extras (required)
-      - ${INTELLECT_AGENT_SRC:?Set INTELLECT_AGENT_SRC in .env to your intellect-agent checkout}:/home/intellect/.intellect/intellect-agent:ro
+      - ${INTELLECT_AGENT_SRC:?Set INTELLECT_AGENT_SRC in .env to your intellect-team checkout}:/home/intellect/.intellect/intellect-team:ro
       - ${INTELLECT_WORKSPACE:-${HOME}/workspace}:/workspace
     environment:
       - WANTED_UID=${UID:-1000}

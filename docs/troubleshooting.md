@@ -6,23 +6,23 @@ If your symptom isn't listed and the diagnostics don't narrow it down, file a bu
 
 ---
 
-## "AIAgent not available -- check that intellect-agent is on sys.path"
+## "AIAgent not available -- check that intellect-team is on sys.path"
 
 **Symptom.** WebUI starts, shows the chat interface, but every chat request fails immediately with this error in the response or the server log. As of v0.51.6 the error includes a diagnostic block with the running Python interpreter, the relevant `sys.path` entries, and the most-common fix; on older versions the message is bare.
 
-**Why it happens.** The WebUI imports the agent class at chat time via `from run_agent import AIAgent`. That import only succeeds if the running Python's `sys.path` contains either the intellect-agent checkout or a pip-installed copy of the agent. Three common failure modes:
+**Why it happens.** The WebUI imports the agent class at chat time via `from run_agent import AIAgent`. That import only succeeds if the running Python's `sys.path` contains either the intellect-team checkout or a pip-installed copy of the agent. Three common failure modes:
 
-1. **Agent installed but not on `sys.path`.** Most common. The agent is checked out somewhere (e.g. `~/Programmes/intellect-agent`), the WebUI was launched with a Python that doesn't know about it, and there's no `pip install -e .` linking the two.
+1. **Agent installed but not on `sys.path`.** Most common. The agent is checked out somewhere (e.g. `~/Programmes/intellect-team`), the WebUI was launched with a Python that doesn't know about it, and there's no `pip install -e .` linking the two.
 2. **Symlink with a typo or wrong target.** A symlink to the agent looks correct on `ls`, but `readlink` resolves to a path that doesn't exist or doesn't contain `agent/__init__.py`.
 3. **`INTELLECT_WEBUI_AGENT_DIR` set to the wrong directory.** Override env var beats auto-discovery and points at a directory that has no agent code.
 
 ### Step 1 — confirm the agent location
 
 ```bash
-# If you have ~/intellect-agent (the default location):
-ls -la ~/intellect-agent
-readlink ~/intellect-agent          # if it's a symlink, where does it resolve?
-ls ~/intellect-agent/agent/__init__.py 2>&1
+# If you have ~/intellect-team (the default location):
+ls -la ~/intellect-team
+readlink ~/intellect-team          # if it's a symlink, where does it resolve?
+ls ~/intellect-team/agent/__init__.py 2>&1
 ```
 
 The third command must succeed (the file must exist). If it fails, your symlink is broken or pointing at a directory that's missing the agent module — fix that first.
@@ -36,7 +36,7 @@ cd ~/intellect-webui && ./start.sh 2>&1 | grep -iE 'agent|python|intellect_webui
 The startup banner prints which Python and agent dir it resolved. If the agent dir is empty or the Python is the wrong one, set the override:
 
 ```bash
-export INTELLECT_WEBUI_AGENT_DIR=/absolute/path/to/intellect-agent
+export INTELLECT_WEBUI_AGENT_DIR=/absolute/path/to/intellect-team
 export INTELLECT_WEBUI_PYTHON=/absolute/path/to/agent/venv/bin/python
 ./start.sh
 ```
@@ -46,7 +46,7 @@ export INTELLECT_WEBUI_PYTHON=/absolute/path/to/agent/venv/bin/python
 This is the most common fix and resolves the original issue #1695:
 
 ```bash
-cd /path/to/intellect-agent          # the directory holding pyproject.toml + the agent/ module
+cd /path/to/intellect-team          # the directory holding pyproject.toml + the agent/ module
 pip install -e .                  # use the same python that runs the WebUI
 ```
 
@@ -70,7 +70,7 @@ $INTELLECT_WEBUI_PYTHON -c "from run_agent import AIAgent; print('ok')" 2>&1
 If this fails, `import run_agent` itself is broken — check that the agent's pyproject.toml lists `run_agent` as a top-level module or that the agent dir is on PYTHONPATH:
 
 ```bash
-PYTHONPATH=/path/to/intellect-agent $INTELLECT_WEBUI_PYTHON -c "from run_agent import AIAgent; print('ok')"
+PYTHONPATH=/path/to/intellect-team $INTELLECT_WEBUI_PYTHON -c "from run_agent import AIAgent; print('ok')"
 ```
 
 If adding PYTHONPATH fixes it, persist the path either via `pip install -e .` (preferred) or by setting `INTELLECT_WEBUI_AGENT_DIR` to that directory.
@@ -164,16 +164,16 @@ sessions, memories, profiles, cron, logs, checkpoints, backups
 
 ## PostgreSQL storage migration
 
-**Symptom.** `intellect db migrate-sqlite-to-pg` fails with `ImportError` / missing `sqlalchemy`, or `pip install 'intellect-agent[db-postgresql]'` returns `No matching distribution found`.
+**Symptom.** `intellect db migrate-sqlite-to-pg` fails with `ImportError` / missing `sqlalchemy`, or `pip install 'intellect-team[db-postgresql]'` returns `No matching distribution found`.
 
-**Why.** PostgreSQL support is an optional extra defined in the **intellect-agent source tree** (`pyproject.toml` → `[project.optional-dependencies] db-postgresql`). **`intellect-agent` is not published to PyPI** in this release train, so pip cannot resolve the package name from the internet.
+**Why.** PostgreSQL support is an optional extra defined in the **intellect-team source tree** (`pyproject.toml` → `[project.optional-dependencies] db-postgresql`). **`intellect-team` is not published to PyPI** in this release train, so pip cannot resolve the package name from the internet.
 
 ### Install PG dependencies
 
-From your intellect-agent checkout (use the **same Python/venv** that runs `intellect`):
+From your intellect-team checkout (use the **same Python/venv** that runs `intellect`):
 
 ```bash
-cd /path/to/intellect-agent
+cd /path/to/intellect-team
 uv pip install -e ".[db-postgresql]"
 ```
 

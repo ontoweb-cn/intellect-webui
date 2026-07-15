@@ -1,11 +1,11 @@
-# Migration Plan: hermes-agent → intellect-agent
+# Migration Plan: hermes-agent → intellect-team
 
 ## Context
 
-将 `hermes-agent` 项目整体迁移到 `~/workspace/intellect-agent`，执行四项命名规则变更：
+将 `hermes-agent` 项目整体迁移到 `~/workspace/intellect-team`，执行四项命名规则变更：
 1. **产品名**: `hermes` → `intellect`（含文件/目录名、包名、导入路径、环境变量、CLI命令、配置路径）
 2. **公司名**: `Nous Research` / `NousResearch` / `Nous` → `ONTOWEB`（含文件/目录名、类名、函数名）
-3. **代码网站**: `github.com/NousResearch/hermes-agent` → `gitee.com/ontoweb/intellect-agent`
+3. **代码网站**: `github.com/NousResearch/hermes-agent` → `gitee.com/wustbd/intellect-team`
 4. **公司网站**: `nousresearch.com` → `ontoweb.cn`（子域名不变）
 
 ### 关键数字
@@ -33,8 +33,8 @@
 
 1. Clone 到新位置:
    ```bash
-   git clone /Users/simon/workspace/hermes-agent /Users/simon/workspace/intellect-agent
-   cd /Users/simon/workspace/intellect-agent
+   git clone /Users/simon/workspace/hermes-agent /Users/simon/workspace/intellect-team
+   cd /Users/simon/workspace/intellect-team
    ```
 2. 创建迁移分支: `git checkout -b migration/hermes-to-intellect`
 3. 清理生成文件: 删除 `venv/`、`__pycache__/`、`hermes_agent.egg-info/`、`uv.lock`、`.env`
@@ -73,9 +73,9 @@ git mv docker/hermes-exec-shim.sh                     docker/intellect-exec-shim
 git mv docker/s6-rc.d/main-hermes                     docker/s6-rc.d/main-intellect
 git mv docker/s6-rc.d/user/contents.d/main-hermes      docker/s6-rc.d/user/contents.d/main-intellect
 # Nix
-git mv nix/hermes-agent.nix                           nix/intellect-agent.nix
+git mv nix/hermes-agent.nix                           nix/intellect-team.nix
 # Homebrew
-git mv packaging/homebrew/hermes-agent.rb              packaging/homebrew/intellect-agent.rb
+git mv packaging/homebrew/hermes-agent.rb              packaging/homebrew/intellect-team.rb
 # Scripts
 git mv scripts/hermes-gateway                          scripts/intellect-gateway
 # Plugins
@@ -83,9 +83,9 @@ git mv plugins/hermes-achievements                     plugins/intellect-achieve
 git mv plugins/kanban/systemd/hermes-kanban-dispatcher.service  plugins/kanban/systemd/intellect-kanban-dispatcher.service
 # Skills
 git mv skills/software-development/debugging-hermes-tui-commands    skills/software-development/debugging-intellect-tui-commands
-git mv skills/software-development/hermes-agent-skill-authoring     skills/software-development/intellect-agent-skill-authoring
+git mv skills/software-development/hermes-agent-skill-authoring     skills/software-development/intellect-team-skill-authoring
 git mv skills/software-development/hermes-s6-container-supervision  skills/software-development/intellect-s6-container-supervision
-git mv skills/autonomous-ai-agents/hermes-agent                     skills/autonomous-ai-agents/intellect-agent
+git mv skills/autonomous-ai-agents/hermes-agent                     skills/autonomous-ai-agents/intellect-team
 git mv skills/productivity/google-workspace/scripts/_hermes_home.py skills/productivity/google-workspace/scripts/_intellect_home.py
 # Optional skills
 git mv optional-skills/migration/openclaw-migration/scripts/openclaw_to_hermes.py  optional-skills/migration/openclaw-migration/scripts/openclaw_to_intellect.py
@@ -97,7 +97,7 @@ git mv .github/actions/hermes-smoke-test                .github/actions/intellec
 # Docs
 git mv docs/hermes-kanban-v1-spec.pdf                   docs/intellect-kanban-v1-spec.pdf
 # Assets
-git mv website/static/img/hermes-agent-banner.png        website/static/img/intellect-agent-banner.png
+git mv website/static/img/hermes-agent-banner.png        website/static/img/intellect-team-banner.png
 ```
 
 ### Phase 4: 网站文档重命名
@@ -137,7 +137,7 @@ git mv website/static/img/nous-logo.png                website/static/img/ontowe
 **Step 6.1 — 精确产品名替换**:
 | 搜索 | 替换 |
 |------|------|
-| `hermes-agent` | `intellect-agent` |
+| `hermes-agent` | `intellect-team` |
 | `hermes_agent` | `intellect_agent` |
 | `hermes_cli` | `intellect_cli` |
 | `hermes_bootstrap` | `intellect_bootstrap` |
@@ -157,9 +157,9 @@ git mv website/static/img/nous-logo.png                website/static/img/ontowe
 `Nous Research` → `ONTOWEB`, `NousResearch` → `ONTOWEB`, `nousresearch` → `ontoweb`
 
 **Step 6.5 — URL 替换**:
-`github.com/NousResearch/hermes-agent` → `gitee.com/ontoweb/intellect-agent`
+`github.com/NousResearch/hermes-agent` → `gitee.com/wustbd/intellect-team`
 `nousresearch.com` → `ontoweb.cn`
-`nousresearch/hermes-agent` → `ontoweb/intellect-agent`
+`nousresearch/hermes-agent` → `ontoweb/intellect-team`
 
 **Step 6.6 — Python 标识符替换** (类名/函数名/变量名):
 - `set_hermes_home_override` → `set_intellect_home_override`（及所有相似函数名）
@@ -180,24 +180,24 @@ git mv website/static/img/nous-logo.png                website/static/img/ontowe
 ## Phase 7: 构建系统配置文件更新
 
 ### pyproject.toml
-- `name = "intellect-agent"`
+- `name = "intellect-team"`
 - `authors = [{ name = "ONTOWEB" }]`
-- `[project.scripts]`: `intellect`, `intellect-agent`, `intellect-acp`
+- `[project.scripts]`: `intellect`, `intellect-team`, `intellect-acp`
 - `py-modules`: 所有 `hermes_*` → `intellect_*`
 - `package-data`: `intellect_cli`
 - `packages.find.include`: `intellect_cli`
-- 所有 `hermes-agent[extras]` → `intellect-agent[extras]`
+- 所有 `hermes-agent[extras]` → `intellect-team[extras]`
 
 ### flake.nix
 - `description = "Intellect Agent - AI agent framework by ONTOWEB"`
 
-### nix/intellect-agent.nix
-- `pname = "intellect-agent"`, `homepage`, `mainProgram = "intellect"`
+### nix/intellect-team.nix
+- `pname = "intellect-team"`, `homepage`, `mainProgram = "intellect"`
 - 所有 `HERMES_*` → `INTELLECT_*`
 
-### packaging/homebrew/intellect-agent.rb
+### packaging/homebrew/intellect-team.rb
 - `class IntellectAgent < Formula`
-- `homepage "https://intellect-agent.ontoweb.cn"`
+- `homepage "https://intellect-team.ontoweb.cn"`
 
 ### Dockerfile
 - 所有 `/opt/hermes` → `/opt/intellect`
@@ -211,8 +211,8 @@ git mv website/static/img/nous-logo.png                website/static/img/ontowe
 
 ## Phase 8: CI/CD 工作流更新
 
-- `.github/workflows/docker-publish.yml`: `IMAGE_NAME: ontoweb/intellect-agent`
-- `.github/workflows/upload_to_pypi.yml`: `url: https://pypi.org/p/intellect-agent`
+- `.github/workflows/docker-publish.yml`: `IMAGE_NAME: ontoweb/intellect-team`
+- `.github/workflows/upload_to_pypi.yml`: `url: https://pypi.org/p/intellect-team`
 - 所有 workflow 中 `hermes-smoke-test` → `intellect-smoke-test`
 - 所有 `NOUS_API_KEY` → `ONTOWEB_API_KEY`
 - **注**: `.github/` 目录保留，Gitee CI 适配作为后续独立任务
@@ -284,7 +284,7 @@ grep -r "github.com/NousResearch" . | grep -v ".git/"
 
 ```bash
 git add -A
-git commit -m "Migrate from hermes-agent to intellect-agent
+git commit -m "Migrate from hermes-agent to intellect-team
 
 - Rename all hermes_* modules/packages/dirs to intellect_*
 - Rename all nous_* files and directories to ontoweb_*
@@ -294,7 +294,7 @@ git commit -m "Migrate from hermes-agent to intellect-agent
 - Update GitHub URLs → Gitee equivalents
 - Update domains: nousresearch.com → ontoweb.cn
 - Update Docker images: nousresearch/* → ontoweb/*
-- Update PyPI project: hermes-agent → intellect-agent
+- Update PyPI project: hermes-agent → intellect-team
 - Rename CLI entry points: hermes → intellect
 - Update config paths: ~/.hermes → ~/.intellect
 - Update all class/function/variable names

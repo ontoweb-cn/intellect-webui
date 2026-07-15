@@ -193,7 +193,7 @@ class TestDetectAgentVersion:
             mock_run_git=lambda args, cwd, timeout: ('', False),
             tmp_path=tmp_path,
         )
-        # Test env may have intellect-agent installed; accept metadata or not detected.
+        # Test env may have intellect-team installed; accept metadata or not detected.
         assert result in ('not detected',) or result[0].isdigit()
 
     def test_metadata_fallback_when_git_fails(self, tmp_path):

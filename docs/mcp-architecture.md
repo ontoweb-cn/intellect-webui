@@ -1,6 +1,6 @@
 # Intellect Agent MCP 架构与实现机制
 
-本文档梳理 **intellect-agent** 的 MCP（Model Context Protocol）客户端/服务端实现，以及 **intellect-webui** 的 MCP 管理 API 与 UI 集成。代码路径以 `~/workspace/intellect-agent` 与 `~/workspace/intellect-webui` 为准。
+本文档梳理 **intellect-team** 的 MCP（Model Context Protocol）客户端/服务端实现，以及 **intellect-webui** 的 MCP 管理 API 与 UI 集成。代码路径以 `~/workspace/intellect-team` 与 `~/workspace/intellect-webui` 为准。
 
 ---
 
@@ -8,7 +8,7 @@
 
 ```mermaid
 flowchart TB
-    subgraph Agent["intellect-agent 进程"]
+    subgraph Agent["intellect-team 进程"]
         MT["model_tools.py<br/>get_tool_definitions / handle_function_call"]
         REG["tools/registry.py<br/>统一工具注册表"]
         MCP["tools/mcp_tool.py<br/>MCP Client"]
@@ -44,9 +44,9 @@ flowchart TB
 
 | 方向 | 模块 | 作用 |
 |------|------|------|
-| **Client（主路径）** | `intellect-agent/tools/mcp_tool.py` | 连接外部 MCP server，发现工具，注册进 registry，运行时转发调用 |
-| **Server（消息桥）** | `intellect-agent/mcp_serve.py` | `intellect mcp serve`，把会话/消息能力暴露给 Claude Code、Cursor 等 |
-| **Server（Codex 桥接）** | `intellect-agent/agent/transports/intellect_tools_mcp_server.py` | codex_app_server 运行时暴露 web_search、browser 等无状态工具 |
+| **Client（主路径）** | `intellect-team/tools/mcp_tool.py` | 连接外部 MCP server，发现工具，注册进 registry，运行时转发调用 |
+| **Server（消息桥）** | `intellect-team/mcp_serve.py` | `intellect mcp serve`，把会话/消息能力暴露给 Claude Code、Cursor 等 |
+| **Server（Codex 桥接）** | `intellect-team/agent/transports/intellect_tools_mcp_server.py` | codex_app_server 运行时暴露 web_search、browser 等无状态工具 |
 | **Server（WebUI）** | `intellect-webui/mcp_server.py` | 暴露项目/会话管理工具（独立实现，配置方式相同） |
 
 ---
@@ -78,7 +78,7 @@ mcp_servers:
 
 - 加载：`_load_mcp_config()`（`tools/mcp_tool.py`）读 config，解析 `${ENV_VAR}`。
 - CLI 管理：`intellect_cli/mcp_config.py`（`intellect mcp add/remove/list/test/configure`）。
-- 用户文档：`intellect-agent/website/docs/user-guide/features/mcp.md`。
+- 用户文档：`intellect-team/website/docs/user-guide/features/mcp.md`。
 
 ---
 
@@ -490,14 +490,14 @@ sequenceDiagram
 
 | 主题 | 路径 |
 |------|------|
-| MCP Client | `intellect-agent/tools/mcp_tool.py` |
-| OAuth Manager | `intellect-agent/tools/mcp_oauth_manager.py` |
-| OAuth Storage | `intellect-agent/tools/mcp_oauth.py` |
-| Registry | `intellect-agent/tools/registry.py` |
-| Tool 编排 | `intellect-agent/model_tools.py` |
-| Toolset 解析 | `intellect-agent/toolsets.py` |
-| Platform MCP 策略 | `intellect-agent/intellect_cli/tools_config.py` |
-| MCP CLI | `intellect-agent/intellect_cli/mcp_config.py` |
+| MCP Client | `intellect-team/tools/mcp_tool.py` |
+| OAuth Manager | `intellect-team/tools/mcp_oauth_manager.py` |
+| OAuth Storage | `intellect-team/tools/mcp_oauth.py` |
+| Registry | `intellect-team/tools/registry.py` |
+| Tool 编排 | `intellect-team/model_tools.py` |
+| Toolset 解析 | `intellect-team/toolsets.py` |
+| Platform MCP 策略 | `intellect-team/intellect_cli/tools_config.py` |
+| MCP CLI | `intellect-team/intellect_cli/mcp_config.py` |
 | WebUI 发现 | `intellect-webui/api/streaming.py` |
 | WebUI API | `intellect-webui/api/routes.py` |
 | WebUI UI | `intellect-webui/static/panels.js` |

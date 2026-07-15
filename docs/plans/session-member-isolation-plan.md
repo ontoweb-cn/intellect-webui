@@ -2,7 +2,7 @@
 
 > 日期: 2026-06-02（跟进全面代码分析）  
 > 状态: ✅ 阶段 A–E 已落地；2026-06-05 加固 CLI 缓存/SSE/list_dir/import 旁路（E.1 物理分目录仍为可选）  
-> 范围: `intellect-agent` + `intellect-webui`  
+> 范围: `intellect-team` + `intellect-webui`  
 > 背景: v0.4.1 已落地 `session_visibility`、`list_sessions_rich(member_id)`、WebUI `apply_member_scope`（见 agent `2026-06-02-members-webui-hardening-design.md` §17），但生产仍可能出现「不同用户看到同一会话」——本计划补齐遗留策略、写路径与并发/前端缺口。
 
 **用户文档（目标态）:** `docs/members-oauth-webui.md` § Loopback-only sensitive endpoints 旁将增 **Session isolation** 专节（阶段 D）。
@@ -173,7 +173,7 @@
 
 | 模块 | 路径 |
 |------|------|
-| 可见性核心 | `intellect-agent/agent/session_visibility.py` |
+| 可见性核心 | `intellect-team/agent/session_visibility.py` |
 | WebUI 过滤 | `intellect-webui/api/session_visibility.py` |
 | 会话模型 | `intellect-webui/api/models.py` |
 | state.db 同步 | `intellect-webui/api/state_sync.py` |

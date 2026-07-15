@@ -909,7 +909,7 @@ def test_skills_slash_command_defined():
 
     Pre-Task 2 (slash-command-parity batch 1) this checked for the
     hardcoded ``name:'skills'`` entry in the COMMANDS array. The COMMANDS
-    array is now sourced from intellect-agent's ``COMMAND_REGISTRY`` at boot
+    array is now sourced from intellect-team's ``COMMAND_REGISTRY`` at boot
     via ``GET /api/commands``, so the literal string is gone. The handler
     must still exist and be registered, otherwise ``/skills`` would fall
     through to \"not yet supported\".

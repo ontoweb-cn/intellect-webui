@@ -90,13 +90,13 @@ intellect-webui/
 
 **`--bundle-agent` 模式的额外要求：**
 - `uv` 工具已安装
-- `intellect-agent` 源码仓库位于 `../intellect-agent`（或通过 `INTELLECT_AGENT_REPO` 指定）
+- `intellect-team` 源码仓库位于 `../intellect-team`（或通过 `INTELLECT_AGENT_REPO` 指定）
 
 **环境变量：**
 
 | 变量 | 说明 | 默认值 |
 |------|------|--------|
-| `INTELLECT_AGENT_REPO` | intellect-agent 源码路径 | `../intellect-agent` |
+| `INTELLECT_AGENT_REPO` | intellect-team 源码路径 | `../intellect-team` |
 | `INTELLECT_WEBUI_OUTPUT` | 单文件输出目录 | `.`（当前目录） |
 | `INTELLECT_WEBUI_STATIC_DIR` | 静态文件目录 | `webui` |
 | `HINDSIGHT_CLIENT_VERSION` | hindsight-client 版本 | `0.6.1` |
@@ -347,7 +347,7 @@ docker build \
 完整的 Team Edition 部署栈，包含 PostgreSQL、Redis 和 WebUI。
 
 **前置条件：**
-- `intellect-agent` 源码仓库在本地检出
+- `intellect-team` 源码仓库在本地检出
 - Docker 和 Docker Compose 已安装
 
 **快速启动：**
@@ -358,7 +358,7 @@ cp .env.docker.team.example .env
 
 # 2. 编辑 .env（必须修改的值）
 #    - POSTGRES_PASSWORD=<强密码>
-#    - INTELLECT_AGENT_SRC=/path/to/intellect-agent
+#    - INTELLECT_AGENT_SRC=/path/to/intellect-team
 #    - UID=$(id -u)
 #    - GID=$(id -g)
 
@@ -400,7 +400,7 @@ docker compose -f docker-compose.team.yml logs -f intellect-webui
 |---------|-----------|------|
 | `intellect-home` | `/home/intellect/.intellect` | Team 状态（config、sessions、数据） |
 | `config-team.docker.yaml` | `$INTELLECT_HOME/config.yaml:ro` | Team Edition 配置（只读） |
-| `$INTELLECT_AGENT_SRC` | `$INTELLECT_HOME/intellect-agent:ro` | Agent 源码（只读，供 pip install） |
+| `$INTELLECT_AGENT_SRC` | `$INTELLECT_HOME/intellect-team:ro` | Agent 源码（只读，供 pip install） |
 | `$INTELLECT_WORKSPACE` | `/workspace` | 工作目录（文件浏览） |
 
 **`.env` 核心配置项：**
@@ -409,7 +409,7 @@ docker compose -f docker-compose.team.yml logs -f intellect-webui
 |------|------|------|
 | `UID` / `GID` | 主机用户 UID/GID（用于卷权限对齐） | 是 |
 | `POSTGRES_PASSWORD` | PostgreSQL 密码 | 是 |
-| `INTELLECT_AGENT_SRC` | intellect-agent 本地仓库路径 | 是 |
+| `INTELLECT_AGENT_SRC` | intellect-team 本地仓库路径 | 是 |
 | `POSTGRES_USER` | PG 用户名 | 否（默认 `intellect`） |
 | `POSTGRES_DB` | PG 数据库名 | 否（默认 `intellect`） |
 | `INTELLECT_WORKSPACE` | 工作目录 | 否（默认 `$HOME/workspace`） |
@@ -509,7 +509,7 @@ WebUI 与 intellect-team 共享 PVC，Agent 在 WebUI 容器内以 in-process �
 │     │  PVC (ReadWriteOnce)    │          │
 │     └─────────────────────────┘          │
 │     ┌─────────────────────────┐          │
-│     │  intellect-agent-src    │          │
+│     │  intellect-team-src    │          │
 │     │  PVC (ReadWriteOnce)    │          │
 │     └─────────────────────────┘          │
 └─────────────────────────────────────────┘
@@ -518,7 +518,7 @@ WebUI 与 intellect-team 共享 PVC，Agent 在 WebUI 容器内以 in-process �
 **关键特性：**
 - Pod 亲和性：确保 WebUI 和 intellect-team 调度到同一节点（ReadWriteOnce PVC）
 - 共享 `/opt/data` 数据目录
-- Agent 源码通过 `intellect-agent-src` PVC 挂载（只读）
+- Agent 源码通过 `intellect-team-src` PVC 挂载（只读）
 - 资源配置：256Mi/250m 请求，1Gi/1000m 限制
 
 **部署命令：**
@@ -724,7 +724,7 @@ kubectl logs -n intellect <pod-name> -f
 | `INTELLECT_WEBUI_AGENT_BACKEND` | Agent 后端模式 | `python`（shared）/ `remote`（sse） |
 | `INTELLECT_REMOTE_AGENT_URL` | Gateway SSE 地址 | `http://intellect-gateway.intellect.svc:9091` |
 | `INTELLECT_REMOTE_AGENT_TOKEN` | Gateway 鉴权 Token | 从 Secret 注入 |
-| `INTELLECT_WEBUI_AGENT_DIR` | Agent 源码路径 | `/opt/data/intellect-agent` |
+| `INTELLECT_WEBUI_AGENT_DIR` | Agent 源码路径 | `/opt/data/intellect-team` |
 | `DOCKER_REGISTRY` | 镜像仓库 | 阿里云 ACR |
 | `NAMESPACE` | K8S 命名空间 | `intellect` |
 
@@ -756,12 +756,12 @@ pip3 install nuitka
 pip3 install -r requirements.txt
 ```
 
-**问题：`intellect-agent not found`（`--bundle-agent` 模式）**
+**问题：`intellect-team not found`（`--bundle-agent` 模式）**
 ```bash
-# 确保 intellect-agent 仓库在相邻目录
-ls ../intellect-agent/pyproject.toml
+# 确保 intellect-team 仓库在相邻目录
+ls ../intellect-team/pyproject.toml
 # 或指定路径
-INTELLECT_AGENT_REPO=/path/to/intellect-agent ./build.sh --onefile --bundle-agent
+INTELLECT_AGENT_REPO=/path/to/intellect-team ./build.sh --onefile --bundle-agent
 ```
 
 ### 7.2 Docker 问题
@@ -807,7 +807,7 @@ echo "POSTGRES_PASSWORD=your-strong-password" >> .env
 **问题：`INTELLECT_AGENT_SRC is not set`**
 ```bash
 # 必须在 .env 中指定 agent 仓库路径
-echo "INTELLECT_AGENT_SRC=/home/me/workspace/intellect-agent" >> .env
+echo "INTELLECT_AGENT_SRC=/home/me/workspace/intellect-team" >> .env
 ```
 
 **问题：容器内 `/workspace` 为空**

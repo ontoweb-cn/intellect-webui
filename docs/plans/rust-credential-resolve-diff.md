@@ -1,13 +1,13 @@
 # Rust vs Python LLM Credential Resolution 差异对照
 
-> 目标：Rust 端 `intellect-agent-rust` 按 Python 路径的能力补全凭据解析功能。
+> 目标：Rust 端 `intellect-team-rust` 按 Python 路径的能力补全凭据解析功能。
 >
 > 当前状态：**P1-P2 已完成（2026-06-21）**，Rust 端凭据解析与 Python 在常用 api_key 类 provider 上已对齐。
 
 ## 一、当前 Rust 实现路径
 
 ```
-Rust 进程 (intellect-agent-rust)
+Rust 进程 (intellect-team-rust)
   │
   ├── AgentConfig::load()
   │     └── IntellectConfig::load()

@@ -1,4 +1,4 @@
-"""Tests for GET /api/commands -- exposes intellect-agent COMMAND_REGISTRY."""
+"""Tests for GET /api/commands -- exposes intellect-team COMMAND_REGISTRY."""
 import json
 import urllib.request
 

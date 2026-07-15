@@ -19,7 +19,7 @@ try:  # Exposed as a module attribute so tests can monkeypatch it directly.
         GoalState,
         judge_goal,
     )
-except Exception:  # pragma: no cover - depends on installed intellect-agent
+except Exception:  # pragma: no cover - depends on installed intellect-team
     CONTINUATION_PROMPT_TEMPLATE = ""  # type: ignore
     DEFAULT_MAX_TURNS = 20  # type: ignore
     _NativeGoalManager = None  # type: ignore

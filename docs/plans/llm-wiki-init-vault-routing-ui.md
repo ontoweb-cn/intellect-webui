@@ -2,7 +2,7 @@
 
 > 状态：✅ 已实施（2026-06-07）  
 > 日期：2026-06-07  
-> 关联：`docs/plans/README.md`（LLM Wiki / Quartz Vault Phase 2–3）、`intellect-agent/skills/research/llm-wiki/SKILL.md`
+> 关联：`docs/plans/README.md`（LLM Wiki / Quartz Vault Phase 2–3）、`intellect-team/skills/research/llm-wiki/SKILL.md`
 
 ---
 
@@ -178,7 +178,7 @@ def _llm_wiki_intended_path(
 
 **实现位置（已拍板：共享 scaffold）**：
 
-- **Canonical 实现**：`intellect-agent/intellect_cli/wiki_scaffold.py`（或 `intellect_cli/wiki/scaffold.py`）
+- **Canonical 实现**：`intellect-team/intellect_cli/wiki_scaffold.py`（或 `intellect_cli/wiki/scaffold.py`）
   - 导出 `init_wiki(path: Path, *, domain: str = "General knowledge") -> InitResult`
   - 内含目录树创建 + `SCHEMA.md` / `index.md` / `log.md` starter 模板（与 `llm-wiki` SKILL.md 对齐）
   - 幂等：已存在的关键文件不覆盖
@@ -363,7 +363,7 @@ sequenceDiagram
 | 区域 | 文件 | 改动 |
 |------|------|------|
 | API | `api/routes.py` | `POST /api/wiki/init`；`GET/PATCH /api/vault/config`；扩展 `_build_llm_wiki_status` |
-| Agent | `intellect-agent/intellect_cli/wiki_scaffold.py` | **共享** `init_wiki()` + starter 模板 |
+| Agent | `intellect-team/intellect_cli/wiki_scaffold.py` | **共享** `init_wiki()` + starter 模板 |
 | API | `api/routes.py` 或薄封装 `api/wiki_init.py` | `_llm_wiki_intended_path`；init 路由委托 agent scaffold |
 | UI | `static/panels.js` | `_renderLlmWikiStatus` init 按钮；`initLlmWiki()`；`loadVaultConfig()` / `saveVaultRouting()` |
 | UI | `static/index.html` | Settings System 新 section `#vaultConfigCard` |
@@ -417,7 +417,7 @@ sequenceDiagram
 3. **`vault.routing` 修改权限**  
    - 建议首版：任意已登录用户（与 toggle 一致）；若 multi-tenant 上线后收紧为 owner/admin。
 
-4. **是否与 intellect-agent 共享 init 模块？**  
+4. **是否与 intellect-team 共享 init 模块？**  
    - ✅ **已实施**：`intellect_cli/wiki_scaffold.py` + `tests/intellect_cli/test_wiki_scaffold.py`；WebUI `POST /api/wiki/init` 调用 `init_wiki()`。
 
 ---

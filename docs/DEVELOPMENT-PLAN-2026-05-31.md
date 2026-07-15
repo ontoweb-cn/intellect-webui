@@ -61,17 +61,17 @@
 
 | 文件 | 当前 | 应改为 | 状态 |
 |------|------|--------|------|
-| `docker-compose.three-container.yml:38,73` | `image: nousresearch/intellect-agent:latest` | `image: ontoweb/intellect-agent:latest` | ✅ |
-| `docker-compose.two-container.yml:50` | `image: nousresearch/intellect-agent:latest` | `image: ontoweb/intellect-agent:latest` | ✅ |
+| `docker-compose.three-container.yml:38,73` | `image: nousresearch/intellect-team:latest` | `image: ontoweb/intellect-team:latest` | ✅ |
+| `docker-compose.two-container.yml:50` | `image: nousresearch/intellect-team:latest` | `image: ontoweb/intellect-team:latest` | ✅ |
 | `.github/workflows/docker-smoke.yml:100–136` | 多处 `hermes-smoke` 项目名和标签 | `intellect-smoke` | ✅ |
 
 ### 0.4 URL 引用
 
 | 文件 | 当前 URL | 应改为 | 状态 |
 |------|---------|--------|------|
-| `api/routes.py:3294` | `https://intellect-agent.nousresearch.com/docs/...` | `https://docs.ontoweb.cn/intellect-agent/...` | ✅ |
+| `api/routes.py:3294` | `https://intellect-team.nousresearch.com/docs/...` | `https://docs.ontoweb.cn/intellect-team/...` | ✅ |
 | `api/routes.py:8509` | `inference-api.nousresearch.com/v1/models` | `inference-api.ontoweb.cn/v1/models` | ✅ |
-| `static/panels.js:3102` | `https://intellect-agent.nousresearch.com/docs/...` | `https://docs.ontoweb.cn/intellect-agent/...` | ✅ |
+| `static/panels.js:3102` | `https://intellect-team.nousresearch.com/docs/...` | `https://docs.ontoweb.cn/intellect-team/...` | ✅ |
 
 ### 0.5 国际化翻译（Turkish/其他语言）中的品牌名
 
@@ -366,7 +366,7 @@
 | `Hermes Agent` | `Intellect Agent` | ✅ |
 | `Hermes CLI` | `Intellect CLI` | ✅ |
 | `Hermes Control Center` | `Intellect Control Center` | ✅ |
-| `nousresearch/intellect-agent` | `ontoweb/intellect-agent` | ✅ |
+| `nousresearch/intellect-team` | `ontoweb/intellect-team` | ✅ |
 | `nousresearch.com` | `ontoweb.cn` | ✅ |
 | `X-Hermes-CSRF-Token` | `X-Intellect-CSRF-Token` | ✅（之前已完成） |
 

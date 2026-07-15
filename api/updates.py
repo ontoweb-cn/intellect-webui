@@ -1,7 +1,7 @@
 """
 Intellect Web UI -- Self-update checker.
 
-Checks if the webui and intellect-agent git repos are behind their upstream
+Checks if the webui and intellect-team git repos are behind their upstream
 branches. Results are cached server-side (30-min TTL) so git fetch runs
 at most twice per hour regardless of client count.
 
@@ -176,9 +176,9 @@ def _detect_webui_version() -> str:
 
 
 def _detect_agent_version_from_metadata() -> str | None:
-    """Return the pip-installed intellect-agent version, if any.
+    """Return the pip-installed intellect-team version, if any.
 
-    Docker images pre-build a venv with ``intellect-agent[all]`` but often have
+    Docker images pre-build a venv with ``intellect-team[all]`` but often have
     no agent *source* checkout on disk — ``_discover_agent_dir()`` is None and
     git-based detection fails.  ``importlib.metadata`` reads the installed
     distribution version instead.
@@ -186,7 +186,7 @@ def _detect_agent_version_from_metadata() -> str | None:
     try:
         from importlib.metadata import PackageNotFoundError, version
 
-        v = version("intellect-agent")
+        v = version("intellect-team")
         return v.strip() if v and v.strip() else None
     except PackageNotFoundError:
         return None

@@ -178,7 +178,7 @@ document.addEventListener('DOMContentLoaded', function () {
     if (ctx.mode === 'legacy') {
       if (multiEl) multiEl.classList.add('hidden');
       if (ctx.members && ctx.members.config_enabled && ctx.agent_available === false) {
-        showErr(L('members_agent_unavailable', 'Members are enabled in config.yaml but intellect-agent is unavailable. Restart WebUI with intellect-agent on PYTHONPATH.'));
+        showErr(L('members_agent_unavailable', 'Members are enabled in config.yaml but intellect-team is unavailable. Restart WebUI with intellect-team on PYTHONPATH.'));
       }
       if (!ctx.webui_auth_enabled) {
         if (!loginSignedOut && ctx.login_complete) {

@@ -142,7 +142,7 @@ def handle_get(handler, parsed) -> bool:
     if not _require_loopback(handler):
         return True
     if not agent_storage_available():
-        return bad(handler, "Storage API requires intellect-agent", 503)
+        return bad(handler, "Storage API requires intellect-team", 503)
     return j(handler, storage_status_payload())
 
 
@@ -153,7 +153,7 @@ def handle_post(handler, parsed, body: dict[str, Any] | None) -> bool:
     if not _require_loopback(handler):
         return True
     if not agent_storage_available():
-        return bad(handler, "Storage API requires intellect-agent", 503)
+        return bad(handler, "Storage API requires intellect-team", 503)
 
     payload = body if isinstance(body, dict) else {}
 
@@ -161,7 +161,7 @@ def handle_post(handler, parsed, body: dict[str, Any] | None) -> bool:
         if not _pg_deps_available():
             return bad(
                 handler,
-                "PostgreSQL extras not installed (pip install 'intellect-agent[db-postgresql]')",
+                "PostgreSQL extras not installed (pip install 'intellect-team[db-postgresql]')",
                 503,
             )
         dsn = build_dsn_from_body(payload)
@@ -194,7 +194,7 @@ def handle_post(handler, parsed, body: dict[str, Any] | None) -> bool:
         if not _pg_deps_available():
             return bad(
                 handler,
-                "PostgreSQL extras not installed (pip install 'intellect-agent[db-postgresql]')",
+                "PostgreSQL extras not installed (pip install 'intellect-team[db-postgresql]')",
                 503,
             )
         dsn = build_dsn_from_body(payload)
@@ -224,7 +224,7 @@ def handle_post(handler, parsed, body: dict[str, Any] | None) -> bool:
         if not dry_run and not _pg_deps_available():
             return bad(
                 handler,
-                "PostgreSQL extras not installed (pip install 'intellect-agent[db-postgresql]')",
+                "PostgreSQL extras not installed (pip install 'intellect-team[db-postgresql]')",
                 503,
             )
         dsn = build_dsn_from_body(payload)

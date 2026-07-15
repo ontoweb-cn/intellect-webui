@@ -904,7 +904,7 @@ async function cmdInterrupt(args){
  * next iteration — same pathway as the CLI's /steer command.
  *
  * Falls back to interrupt mode when the agent isn't running, isn't cached,
- * or doesn't support steer (older intellect-agent versions).
+ * or doesn't support steer (older intellect-team versions).
  */
 async function cmdSteer(args){
   const msg=(args||'').trim();

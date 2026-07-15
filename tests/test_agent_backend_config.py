@@ -79,7 +79,7 @@ class TestIntellectFound:
 
     def test_rust_mode_with_agent_dir(self, tmp_path):
         """When an agent checkout IS present in Rust mode, _AGENT_DIR is still set."""
-        agent_dir = tmp_path / "intellect-agent"
+        agent_dir = tmp_path / "intellect-team"
         agent_dir.mkdir()
         (agent_dir / "run_agent.py").write_text("# stub")
         home = tmp_path / "intellect_home"
@@ -90,7 +90,7 @@ class TestIntellectFound:
         assert result["backend"] == "rust"
         assert result["found"] is True
         assert result["dir"] is not None
-        assert "intellect-agent" in result["dir"]
+        assert "intellect-team" in result["dir"]
 
     def test_python_mode_found_depends_on_discovery(self, tmp_path):
         """Python mode _INTELLECT_FOUND mirrors whether _discover_agent_dir() succeeds.
@@ -119,7 +119,7 @@ class TestIntellectFound:
             assert result_no_dir["found"] is True
 
         # With a valid agent dir: _INTELLECT_FOUND must be True
-        agent_dir = tmp_path / "intellect-agent"
+        agent_dir = tmp_path / "intellect-team"
         agent_dir.mkdir()
         (agent_dir / "run_agent.py").write_text("# stub")
         result = _run("python", agent_dir=str(agent_dir), intellect_home=str(home))
@@ -164,7 +164,7 @@ class TestVerifyIntellectImports:
 
     def test_python_mode_imports_run_agent(self, tmp_path):
         """Python mode with a checkout imports run_agent successfully."""
-        agent_dir = tmp_path / "intellect-agent"
+        agent_dir = tmp_path / "intellect-team"
         agent_dir.mkdir()
         (agent_dir / "run_agent.py").write_text("")
         home = tmp_path / "intellect_home"

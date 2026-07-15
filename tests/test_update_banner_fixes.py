@@ -69,16 +69,16 @@ class TestUpdateChecker:
             if args[:3] == ['rev-parse', '--short', 'origin/master']:
                 return 'def5678', True
             if args[:2] == ['remote', 'get-url']:
-                return 'git@github.com:NousResearch/intellect-agent.git', True
+                return 'git@github.com:ontoweb-cn/intellect-team.git', True
             return '', True
 
         monkeypatch.setattr(upd, '_run_git', fake_run)
         result = upd._check_repo(tmp_path, 'agent')
 
-        assert result['repo_url'] == 'https://github.com/NousResearch/intellect-agent'
+        assert result['repo_url'] == 'https://github.com/ontoweb-cn/intellect-team'
         assert result['current_sha'] == 'abcdef1'
         assert result['latest_sha'] == 'def5678'
-        assert result['compare_url'] == 'https://github.com/NousResearch/intellect-agent/compare/abcdef1...def5678'
+        assert result['compare_url'] == 'https://github.com/ontoweb-cn/intellect-team/compare/abcdef1...def5678'
 
     def test_check_repo_omits_compare_url_when_merge_base_missing(self, tmp_path, monkeypatch):
         import api.updates as upd
@@ -149,13 +149,13 @@ class TestUpdateChecker:
             if args[:2] == ['rev-parse', '--short']:
                 return 'abcdef1', True
             if args[:2] == ['remote', 'get-url']:
-                return 'git@github.com:NousResearch/intellect-agent.git', True
+                return 'git@github.com:ontoweb-cn/intellect-team.git', True
             return '', True
 
         monkeypatch.setattr(upd, '_run_git', fake_run)
         result = upd._check_repo(tmp_path, 'agent')
 
-        assert result['repo_url'] == 'https://github.com/NousResearch/intellect-agent'
+        assert result['repo_url'] == 'https://github.com/ontoweb-cn/intellect-team'
 
     def test_repo_url_strips_dot_git_before_trailing_slashes(self, tmp_path, monkeypatch):
         import api.updates as upd
@@ -918,8 +918,8 @@ class TestUpdateCompareSource:
         src = read('api/routes.py')
         assert '"repo_url": "https://gitee.com/ontoweb/intellect-webui"' in src
         assert '"compare_url": "https://gitee.com/ontoweb/intellect-webui/compare/abc1234...def5678"' in src
-        assert '"repo_url": "https://github.com/NousResearch/intellect-agent"' in src
-        assert '"compare_url": "https://github.com/NousResearch/intellect-agent/compare/aaa0001...bbb0002"' in src
+        assert '"repo_url": "https://github.com/ontoweb-cn/intellect-team"' in src
+        assert '"compare_url": "https://github.com/ontoweb-cn/intellect-team/compare/aaa0001...bbb0002"' in src
 
     def test_update_banner_html_uses_multi_target_links_container(self):
         src = read('static/index.html')

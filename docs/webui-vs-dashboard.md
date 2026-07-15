@@ -4,7 +4,7 @@
 
 This document compares **Intellect WebUI** (this repository, default `http://127.0.0.1:9119`)
 with the **Intellect Agent web dashboard** shipped in
-[intellect-agent](https://gitee.com/ontoweb/intellect-agent) under `web/`
+[intellect-team](https://gitee.com/wustbd/intellect-team) under `web/`
 (`intellect dashboard`, default `http://127.0.0.1:9009`).
 
 They are complementary products, not replacements. WebUI is the primary **chat + workspace**
@@ -13,7 +13,7 @@ gateway overview, plugin tabs, optional embedded TUI). Open the agent dashboard 
 `http://127.0.0.1:9009` when you need it — WebUI does not embed or link to it.
 
 For agent-side dashboard behavior, see the upstream guide:
-[Web Dashboard](https://intellect-agent.ontoweb.cn/docs/user-guide/features/web-dashboard).
+[Web Dashboard](https://intellect-team.ontoweb.cn/docs/user-guide/features/web-dashboard).
 
 **Legend**
 
@@ -163,8 +163,8 @@ flowchart LR
 Update this file when:
 
 - WebUI adds or removes a nav panel or major API surface.
-- intellect-agent changes dashboard routes, plugin tabs, or default ports.
+- intellect-team changes dashboard routes, plugin tabs, or default ports.
 - Shared backends diverge (e.g. kanban contract changes).
 
-Agent dashboard source of truth for built-in routes: `web/src/App.tsx` in the intellect-agent
+Agent dashboard source of truth for built-in routes: `web/src/App.tsx` in the intellect-team
 repository. WebUI panels: `static/index.html`, `static/panels.js`, and `api/routes.py`.

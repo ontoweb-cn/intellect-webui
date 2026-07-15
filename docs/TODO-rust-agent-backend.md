@@ -16,8 +16,8 @@
   - [ ] 实现 `get_usage` 方法（`CostTracker` 数据）
   - [ ] 实现 RBAC：`session.create` → `check_session_access()`、`run_turn` → `authorize_role(Chat)`
   - [ ] 实现工具调用时的 `required_action_for_tool()` + `authorize()` RBAC 检查
-  - [ ] 编译验证：`cargo build -p intellect-core --bin intellect-agent-rust`
-  - [ ] 手动测试：`echo '{"id":"1","method":"ping","params":{}}' | ./intellect-agent-rust`
+  - [ ] 编译验证：`cargo build -p intellect-core --bin intellect-team-rust`
+  - [ ] 手动测试：`echo '{"id":"1","method":"ping","params":{}}' | ./intellect-team-rust`
 
 ## P1 — Python 端代理层（intellect-webui 侧）
 
@@ -154,15 +154,15 @@
   - [ ] 统一版本号或建立同步机制
   - [ ] `release.py` 增加 `--bump-cargo` 选项同时更新 Cargo.toml
 
-- [ ] **intellect-agent-rust binary 未加入 CI 打包**
+- [ ] **intellect-team-rust binary 未加入 CI 打包**
   - CI 只编译 `intellect-core`/`intellect-gateway`/`intellect-tui`
-  - `intellect-agent-rust` JSON-RPC binary 是 WebUI `rust` backend 的核心入口
-  - [ ] `release.yml` 的 `rust-binaries` job 中增加 `-p intellect-agent-rust`
+  - `intellect-team-rust` JSON-RPC binary 是 WebUI `rust` backend 的核心入口
+  - [ ] `release.yml` 的 `rust-binaries` job 中增加 `-p intellect-team-rust`
   - [ ] 确保 binary 放入 `.tar.gz` 打包
 
 - [ ] **二进制平台矩阵窄** — 仅 Linux amd64 + arm64
   - 缺失: macOS arm64 (Apple Silicon), macOS x86_64, Windows x86_64
-  - macOS 本地编译: `target/debug/intellect-agent-rust` 已可用
+  - macOS 本地编译: `target/debug/intellect-team-rust` 已可用
   - [ ] CI 增加 `x86_64-apple-darwin` target (需 macOS runner 或交叉编译)
   - [ ] CI 增加 `aarch64-apple-darwin` target
   - [ ] 评估 Windows `x86_64-pc-windows-msvc` target
@@ -182,7 +182,7 @@
 
 - [ ] **无版本化二进制下载 URL**
   - 当前 GitHub Release 附件需手动页面下载
-  - 缺少固定 URL: `https://releases.example.com/latest/intellect-agent-rust-linux-amd64`
+  - 缺少固定 URL: `https://releases.example.com/latest/intellect-team-rust-linux-amd64`
   - [ ] 利用 GitHub `latest` redirect: `https://github.com/ontoweb-cn/intellect-team/releases/latest/download/intellect-linux-amd64.tar.gz`
   - [ ] 文档化下载链接
 

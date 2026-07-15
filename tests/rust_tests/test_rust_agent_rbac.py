@@ -165,7 +165,7 @@ class TestRbacProtocol:
 
 
 class TestRbacWithRealBinary:
-    """RBAC integration tests against the real intellect-agent-rust binary.
+    """RBAC integration tests against the real intellect-team-rust binary.
 
     These tests validate the Rust binary's actual RBAC logic:
       - Role hierarchy (owner > admin > member > viewer)

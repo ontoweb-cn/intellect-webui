@@ -12,7 +12,7 @@
 
 ```
 ┌─ Members & OAuth ─────────────────────────────────────┐
-│  Multi-user mode uses the same intellect-agent         │
+│  Multi-user mode uses the same intellect-team         │
 │  membership database. ...                              │
 │                                                        │
 │  ┌─ Multi-User Mode ─────────────────── [======○] ─┐  │

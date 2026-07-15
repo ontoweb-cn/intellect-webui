@@ -1,8 +1,8 @@
 # [WebUI] Settings「模型」— DB 真源实施 Issue 模板
 
 **日期：** 2026-06-02  
-**设计（agent 仓）：** `intellect-agent/docs/plans/2026-06-02-provider-registry-db-unification-design.md`  
-**Runbook：** `intellect-agent/docs/plans/2026-06-02-model-registry-migration-runbook.md`  
+**设计（agent 仓）：** `intellect-team/docs/plans/2026-06-02-provider-registry-db-unification-design.md`  
+**Runbook：** `intellect-team/docs/plans/2026-06-02-model-registry-migration-runbook.md`  
 **仓库：** intellect-webui
 
 ---

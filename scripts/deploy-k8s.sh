@@ -145,7 +145,7 @@ if [ "$DELETE" -eq 1 ]; then
     kubectl delete pvc intellect-webui-data -n "$NAMESPACE" --ignore-not-found
   elif [ "$MODE" = "shared" ]; then
     kubectl delete pvc intellect-shared-data -n "$NAMESPACE" --ignore-not-found
-    kubectl delete pvc intellect-agent-src -n "$NAMESPACE" --ignore-not-found
+    kubectl delete pvc intellect-team-src -n "$NAMESPACE" --ignore-not-found
   fi
   echo "[delete] Done."
   exit 0
@@ -157,7 +157,7 @@ fi
 if [ "$DRY_RUN" -eq 0 ]; then
   if [ "$MODE" = "sse" ]; then
     # Switching to SSE: remove shared-mode PVCs if they exist
-    for pvc in intellect-shared-data intellect-agent-src; do
+    for pvc in intellect-shared-data intellect-team-src; do
       if kubectl get pvc "$pvc" -n "$NAMESPACE" >/dev/null 2>&1; then
         echo "[cleanup] Removing stale shared-mode PVC: $pvc"
         kubectl delete pvc "$pvc" -n "$NAMESPACE" --ignore-not-found

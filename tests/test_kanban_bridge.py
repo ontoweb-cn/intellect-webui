@@ -4,7 +4,7 @@ The first upstream WebUI Kanban integration is intentionally read-only: it
 surfaces Intellect Agent Kanban data under /api/kanban/* while keeping the Agent
 kanban database as the only source of truth.
 
-CI for intellect-webui does not install intellect-agent, so these tests inject a tiny
+CI for intellect-webui does not install intellect-team, so these tests inject a tiny
 fake ``intellect_cli.kanban_db`` module and verify the bridge contract without
 requiring the external package.
 """

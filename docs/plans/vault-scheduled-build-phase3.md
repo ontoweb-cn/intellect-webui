@@ -2,7 +2,7 @@
 
 > 状态：✅ 已实施（2026-06-07）  
 > 日期：2026-06-07  
-> 关联：`docs/plans/README.md` §LLM WIKI Phase 3、`docs/plans/llm-wiki-init-vault-routing-ui.md`、`intellect-agent/plugins/vault-builder/`、`quartz/build.sh`
+> 关联：`docs/plans/README.md` §LLM WIKI Phase 3、`docs/plans/llm-wiki-init-vault-routing-ui.md`、`intellect-team/plugins/vault-builder/`、`quartz/build.sh`
 
 ---
 
@@ -103,7 +103,7 @@ WebUI `bootstrap.py` 启动时开线程跑 croniter。
 
 ### 3.1 模块划分（共享构建核心）
 
-将构建逻辑从 `vault-builder` 与 WebUI `api/routes.py` 抽到 **intellect-agent**：
+将构建逻辑从 `vault-builder` 与 WebUI `api/routes.py` 抽到 **intellect-team**：
 
 ```
 intellect_cli/
@@ -413,7 +413,7 @@ sequenceDiagram
 
 ## 8. 测试计划
 
-### 8.1 单元测试（intellect-agent）
+### 8.1 单元测试（intellect-team）
 
 - `discover_vault_build_targets`：project/team/member/global 各一 fixture  
 - `should_build_vault`：节流、无 mtime 变更跳过、force 覆盖  

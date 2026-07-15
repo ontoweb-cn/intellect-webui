@@ -67,7 +67,7 @@ def _configure_isolated_sources(tmp_path, monkeypatch, provider_id: str) -> None
     monkeypatch.setattr(profiles, "get_active_intellect_home", lambda: intellect_home)
     monkeypatch.setattr(config, "_models_cache_path", cache_path)
 
-    # Keep the test hermetic without requiring intellect-agent to be installed in
+    # Keep the test hermetic without requiring intellect-team to be installed in
     # CI: inject the tiny intellect_cli surface get_available_models() imports.
     fake_pkg = types.ModuleType("intellect_cli")
     fake_pkg.__path__ = []

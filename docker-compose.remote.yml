@@ -11,7 +11,7 @@
 #   intellect-webui — browser UI in REMOTE mode (connects to Gateway)
 #
 # The Gateway image can be provided in two ways:
-#   1. Pre-built: set GATEWAY_IMAGE=ontoweb/intellect-agent:latest
+#   1. Pre-built: set GATEWAY_IMAGE=ontoweb/intellect-team:latest
 #   2. Local build: set INTELLECT_TEAM_SRC to build from source (default)
 
 services:

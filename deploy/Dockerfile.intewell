@@ -100,21 +100,21 @@ RUN _http_proxy="${HTTP_PROXY:-}"; \
 COPY . /build
 WORKDIR /build
 
-# ── Optional: bundle intellect-agent ────────────────────────────────────────
+# ── Optional: bundle intellect-team ────────────────────────────────────────
 # To embed the agent: set --build-arg BUNDLE_AGENT=true and ensure
 # .build-agent-src/ contains a pyproject.toml (run build-intewell.sh --bundle-agent).
 # The directory always exists (build script creates it with .gitkeep).
 ARG BUNDLE_AGENT=false
-COPY .build-agent-src /tmp/intellect-agent-src
-RUN if [ "$BUNDLE_AGENT" = "true" ] && [ -f /tmp/intellect-agent-src/pyproject.toml ]; then \
-      echo "== Bundling intellect-agent[all] into binary"; \
+COPY .build-agent-src /tmp/intellect-team-src
+RUN if [ "$BUNDLE_AGENT" = "true" ] && [ -f /tmp/intellect-team-src/pyproject.toml ]; then \
+      echo "== Bundling intellect-team[all] into binary"; \
       pip install --no-cache-dir \
-        "/tmp/intellect-agent-src[all]" \
+        "/tmp/intellect-team-src[all]" \
         "hindsight-client>=0.4.22"; \
-      rm -rf /tmp/intellect-agent-src; \
+      rm -rf /tmp/intellect-team-src; \
     else \
       echo "== Skipping agent bundle (BUNDLE_AGENT=$BUNDLE_AGENT)"; \
-      rm -rf /tmp/intellect-agent-src; \
+      rm -rf /tmp/intellect-team-src; \
     fi
 
 # ── Nuitka compilation ──────────────────────────────────────────────────────

@@ -3,7 +3,7 @@
 The gateway's ``get_running_pid()`` uses ``fcntl.flock`` and ``os.kill(pid, 0)``,
 both of which require the caller to share a PID namespace with the gateway
 process. In multi-container deployments (gateway in one container, WebUI in
-another, no ``pid: "service:intellect-agent"`` workaround) those checks always
+another, no ``pid: "service:intellect-team"`` workaround) those checks always
 fail and the dashboard incorrectly reports "Gateway not running".
 
 The fix in ``api/agent_health.py`` adds a freshness fallback: when

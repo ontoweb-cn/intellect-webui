@@ -1,4 +1,4 @@
-# Team Edition — joint runbook (intellect-agent + intellect-webui)
+# Team Edition — joint runbook (intellect-team + intellect-webui)
 
 Operational checklist for **self-hosted multi-user** Team deployments. Edition overview: [`editions.md`](editions.md).
 
@@ -10,12 +10,12 @@ Operational checklist for **self-hosted multi-user** Team deployments. Edition o
 
 | Item | Notes |
 |------|--------|
-| **intellect-agent** source | `pip install -e ".[team]"` from checkout (PyPI may not ship the package yet) |
+| **intellect-team** source | `pip install -e ".[team]"` from checkout (PyPI may not ship the package yet) |
 | **intellect-webui** | This repo; Team Docker needs `INTELLECT_AGENT_SRC` mount |
 | **Secrets** | Model provider keys in `~/.intellect/.env`; `POSTGRES_PASSWORD` for compose |
 | **Ports** | WebUI `9119`; Postgres/Redis internal to compose unless you expose them |
 
-Reference config: [intellect-agent `examples/config-team.yaml`](https://gitee.com/ontoweb/intellect-agent/blob/main/examples/config-team.yaml).
+Reference config: [intellect-team `examples/config-team.yaml`](https://gitee.com/wustbd/intellect-team/blob/main/examples/config-team.yaml).
 
 ---
 
@@ -61,7 +61,7 @@ Session isolation details: [`session-isolation-rollout.md`](session-isolation-ro
 ## 3. Path B — Host install (upgrade from Community)
 
 ```bash
-cd intellect-agent
+cd intellect-team
 pip install -e ".[team]"
 intellect setup --edition team
 # Edit storage.postgresql.dsn / INTELLECT_PG_DSN and Redis URLs in config.yaml
@@ -138,5 +138,5 @@ If startup fails, read container logs for `WebUI multi-worker startup blocked`.
 |-----|------|
 | [`editions.md`](editions.md) | webui |
 | [`docker.md`](docker.md) | webui |
-| [Agent Editions](https://intellect-agent.ontoweb.cn/docs/user-guide/editions) | agent |
-| [Multi-DB design](https://gitee.com/ontoweb/intellect-agent/blob/main/docs/plans/2026-06-02-multi-database-cache-mq-design.md) §16 | agent |
+| [Agent Editions](https://intellect-team.ontoweb.cn/docs/user-guide/editions) | agent |
+| [Multi-DB design](https://gitee.com/wustbd/intellect-team/blob/main/docs/plans/2026-06-02-multi-database-cache-mq-design.md) §16 | agent |

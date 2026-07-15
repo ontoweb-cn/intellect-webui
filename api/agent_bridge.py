@@ -1,6 +1,6 @@
-"""RustAgentBridge — JSON-RPC over stdio proxy for intellect-agent-rust.
+"""RustAgentBridge — JSON-RPC over stdio proxy for intellect-team-rust.
 
-Provides a thin async-compatible wrapper around the ``intellect-agent-rust``
+Provides a thin async-compatible wrapper around the ``intellect-team-rust``
 subprocess, exposing synchronous RPC calls (``call``) and streaming RPC
 (``start_streaming``) with event-to-SSE conversion.
 
@@ -13,8 +13,8 @@ Usage::
     bridge.stop()
 
 Environment variables:
-    RUST_AGENT_BINARY      — Path to intellect-agent-rust binary
-                             (default: ``intellect-agent-rust`` on PATH)
+    RUST_AGENT_BINARY      — Path to intellect-team-rust binary
+                             (default: ``intellect-team-rust`` on PATH)
     RUST_AGENT_STARTUP_S   — Max seconds to wait for ready event (default: 15)
 """
 from __future__ import annotations
@@ -34,7 +34,7 @@ logger = logging.getLogger(__name__)
 # ── Constants ──────────────────────────────────────────────────────────────────
 
 _RUST_AGENT_BINARY_ENV = "RUST_AGENT_BINARY"
-_DEFAULT_BINARY = "intellect-agent-rust"
+_DEFAULT_BINARY = "intellect-team-rust"
 _STARTUP_TIMEOUT_S = int(os.environ.get("RUST_AGENT_STARTUP_S", "15"))
 _READY_TIMEOUT_S = int(os.environ.get("RUST_AGENT_READY_TIMEOUT_S", "30"))
 
@@ -66,7 +66,7 @@ _RUST_TO_SSE_FIELDS = {
 
 
 def _resolve_binary_path() -> str:
-    """Resolve the intellect-agent-rust binary path.
+    """Resolve the intellect-team-rust binary path.
 
     Order: environment override → sibling target/debug → PATH lookup → default.
     """
@@ -135,7 +135,7 @@ def _to_sse_event(raw: dict) -> dict:
 
 
 class RustAgentBridge:
-    """JSON-RPC over stdio proxy for the ``intellect-agent-rust`` subprocess.
+    """JSON-RPC over stdio proxy for the ``intellect-team-rust`` subprocess.
 
     Manages the subprocess lifecycle, sends JSON-RPC requests via stdin,
     and reads responses / streaming events from stdout.
@@ -196,13 +196,13 @@ class RustAgentBridge:
                 self._binary, _RUST_AGENT_BINARY_ENV,
             )
             raise RuntimeError(
-                f"intellect-agent-rust binary not found: '{self._binary}'. "
+                f"intellect-team-rust binary not found: '{self._binary}'. "
                 f"Set {_RUST_AGENT_BINARY_ENV} or ensure it is on PATH."
             ) from None
         except OSError as e:
             logger.error("RustAgentBridge: failed to launch %s: %s", self._binary, e)
             raise RuntimeError(
-                f"Failed to launch intellect-agent-rust: {e}"
+                f"Failed to launch intellect-team-rust: {e}"
             ) from None
 
         # Stderr drainer (best-effort logging)

@@ -45,7 +45,7 @@ def test_discover_mcp_tools_called_after_intellect_home_mutation():
 def test_discover_mcp_tools_called_after_env_lock_release():
     """`discover_mcp_tools()` should run AFTER the `_ENV_LOCK` block releases —
     discovery itself can take up to 120s (per `_run_on_mcp_loop` timeout in
-    intellect-agent), and holding the env lock across that would serialize all
+    intellect-team), and holding the env lock across that would serialize all
     concurrent sessions through MCP discovery.
 
     Lexical check: the discover call must come after the `# Lock released` marker

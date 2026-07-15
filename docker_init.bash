@@ -317,7 +317,7 @@ echo ""; echo "== Activating pre-installed virtual environment for intellect-web
 # The venv is pre-built at /apptoo/venv/ during docker build and seeded into
 # /app/ by the K8S init container (seed-app) or by the root-phase rsync
 # (non-K8S docker run).  No internet/PyPI access is needed at runtime —
-# all deps (WebUI + intellect-agent[all] + hindsight-client) are pre-installed.
+# all deps (WebUI + intellect-team[all] + hindsight-client) are pre-installed.
 #
 # Fix relocated paths: the venv was built at /apptoo/venv/ but the runtime
 # path is /app/venv/.  Hardcoded paths in activate scripts and entry-point

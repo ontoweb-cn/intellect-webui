@@ -1,7 +1,7 @@
-"""Expose intellect-agent's COMMAND_REGISTRY to the webui frontend.
+"""Expose intellect-team's COMMAND_REGISTRY to the webui frontend.
 
 This module is the single integration point with intellect_cli.commands.
-If intellect-agent is unavailable the endpoint degrades to an empty list
+If intellect-team is unavailable the endpoint degrades to an empty list
 so the frontend can still load with WEBUI_ONLY commands.
 """
 from __future__ import annotations

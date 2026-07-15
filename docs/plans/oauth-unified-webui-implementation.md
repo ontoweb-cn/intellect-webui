@@ -4,7 +4,7 @@
 
 ## 概述
 
-基于 `intellect-agent/docs/plans/oauth-unified-platform.md` 的统一 OAuth 平台设计，WebUI 完成了成员 OAuth 的紧急修复、平台对接、以及 Settings 管理面板的完整实现。
+基于 `intellect-team/docs/plans/oauth-unified-platform.md` 的统一 OAuth 平台设计，WebUI 完成了成员 OAuth 的紧急修复、平台对接、以及 Settings 管理面板的完整实现。
 
 ## 当前架构
 
@@ -106,4 +106,4 @@
 2. ~~`registration_token` 未传递~~ — ✅ `create_oauth_state(registration_member_id=…)` + WebUI authorize query param
 3. ~~模型 OAuth (`api/oauth.py`) 未与 `oauth_providers` 表集成~~ → **W4** ✅；全面弃用 `auth.json` → [**auth-json-deprecation-pr-plan.md**](auth-json-deprecation-pr-plan.md)（W5–W7）
 
-**后续：** 成员登录 OAuth 迁为 DB 唯一真源（内置企微/钉钉/飞书目录 + `intellect setup` 种子 + 废弃 YAML `providers`）见 [`oauth-db-only-migration-pr-plan.md`](oauth-db-only-migration-pr-plan.md)（stub → intellect-agent 主文档 §3–§4、PR-A0）。
+**后续：** 成员登录 OAuth 迁为 DB 唯一真源（内置企微/钉钉/飞书目录 + `intellect setup` 种子 + 废弃 YAML `providers`）见 [`oauth-db-only-migration-pr-plan.md`](oauth-db-only-migration-pr-plan.md)（stub → intellect-team 主文档 §3–§4、PR-A0）。

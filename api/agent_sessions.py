@@ -419,8 +419,8 @@ def read_importable_agent_session_rows(
         if 'source' not in session_cols:
             log.warning(
                 "agent session listing skipped: session store at %s has no 'source' column "
-                "(older intellect-agent?). Agent sessions unavailable. "
-                "Upgrade intellect-agent to fix this.",
+                "(older intellect-team?). Agent sessions unavailable. "
+                "Upgrade intellect-team to fix this.",
                 db_path,
             )
             return []

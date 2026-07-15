@@ -88,13 +88,13 @@ RUN if [ -n "${HTTP_PROXY}" ]; then \
 # resolves in-container. Nuitka builds (build.sh) also default to static.
 COPY --chown=root:root . /apptoo
 
-# Copy intellect-agent source for BUILD-TIME dependency installation.
+# Copy intellect-team source for BUILD-TIME dependency installation.
 # Stage the agent source into .build-agent-src/ before building:
 #   rsync -a --exclude '.git' --exclude 'target' --exclude 'dist' \
 #       ../intellect-team/ .build-agent-src/
 # The agent source is removed after venv creation — it is NOT shipped in the
 # final image; only the pre-built /apptoo/venv/ is retained.
-COPY --chown=root:root .build-agent-src /tmp/intellect-agent-src
+COPY --chown=root:root .build-agent-src /tmp/intellect-team-src
 
 # ── Pre-install ALL Python dependencies at BUILD TIME ──────────────────────
 # The venv is placed under /apptoo/ so the K8S seed-app init container copies
@@ -105,7 +105,7 @@ COPY --chown=root:root .build-agent-src /tmp/intellect-agent-src
 # Dependencies installed:
 #   1. requirements.txt        — WebUI direct deps (pyyaml, cryptography)
 #   2. hindsight-client        — memory provider
-#   3. intellect-agent[all]    — full agent suite (~220 transitive deps)
+#   3. intellect-team[all]    — full agent suite (~220 transitive deps)
 #
 RUN set -eux; \
     _http_proxy="${HTTP_PROXY:-}"; \
@@ -124,10 +124,10 @@ RUN set -eux; \
     uv pip install \
         --requirement /apptoo/requirements.txt \
         "hindsight-client>=0.4.22"; \
-    echo "== Installing intellect-agent[all]"; \
-    uv pip install "/tmp/intellect-agent-src[all]"; \
+    echo "== Installing intellect-team[all]"; \
+    uv pip install "/tmp/intellect-team-src[all]"; \
     echo "== Cleaning up agent source (not needed at runtime)"; \
-    rm -rf /tmp/intellect-agent-src; \
+    rm -rf /tmp/intellect-team-src; \
     echo "== Marking deps as pre-installed (fast-restart path)"; \
     touch /apptoo/venv/.deps_installed; \
     echo "== Setting ownership"; \

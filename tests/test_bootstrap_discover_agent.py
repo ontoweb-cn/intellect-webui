@@ -1,7 +1,7 @@
 """Tests for `discover_agent_dir` shebang-based fallback.
 
-When the standard candidate paths (`~/.intellect/intellect-agent`, `~/intellect-agent`,
-`<webui-parent>/intellect-agent`, `INTELLECT_WEBUI_AGENT_DIR`) don't match, bootstrap
+When the standard candidate paths (`~/.intellect/intellect-team`, `~/intellect-team`,
+`<webui-parent>/intellect-team`, `INTELLECT_WEBUI_AGENT_DIR`) don't match, bootstrap
 should fall back to introspecting the `intellect` console-script's shebang —
 that's a reliable pointer to the install root because the installer writes the
 venv-relative interpreter path there.
@@ -15,7 +15,7 @@ import bootstrap
 
 
 def _make_agent_install(tmp_path, *, with_run_agent: bool = True):
-    """Build a fake intellect-agent install with venv/bin/python3 + run_agent.py."""
+    """Build a fake intellect-team install with venv/bin/python3 + run_agent.py."""
     install = tmp_path / "agent"
     venv_python = install / "venv" / "bin" / "python3"
     venv_python.parent.mkdir(parents=True)
@@ -52,11 +52,11 @@ def _isolate_discover_agent_dir(monkeypatch, tmp_path, intellect_path):
     monkeypatch.setenv("INTELLECT_HOME", str(tmp_path / "no-such-intellect-home"))
     monkeypatch.delenv("INTELLECT_WEBUI_AGENT_DIR", raising=False)
     # Force REPO_ROOT.parent to a dir that won't accidentally contain a
-    # `intellect-agent` sibling on the dev machine running these tests.
+    # `intellect-team` sibling on the dev machine running these tests.
     monkeypatch.setattr(bootstrap, "REPO_ROOT", tmp_path / "isolated-repo-root")
-    # Pin Path.home() to a directory with no `.intellect/intellect-agent` or
-    # `intellect-agent` so the hard-coded `Path.home() / ".intellect" / "intellect-agent"`
-    # / `Path.home() / "intellect-agent"` candidates in `discover_agent_dir()`
+    # Pin Path.home() to a directory with no `.intellect/intellect-team` or
+    # `intellect-team` so the hard-coded `Path.home() / ".intellect" / "intellect-team"`
+    # / `Path.home() / "intellect-team"` candidates in `discover_agent_dir()`
     # cannot pick up the dev machine's real install. Stage-313 absorbed
     # this in-stage after the original test file isolated only env vars
     # and REPO_ROOT, missing the Path.home() leakage.

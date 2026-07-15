@@ -19,7 +19,7 @@ a user dogfooded the workspace panel:
     The `defaultValue` parameter was silently dropped; only the placeholder
     showed (the "ghost" name the user described).
 
-Run: /root/intellect-agent/venv/bin/python -m pytest tests/test_workspace_context_menu_and_rename.py -v
+Run: /root/intellect-team/venv/bin/python -m pytest tests/test_workspace_context_menu_and_rename.py -v
 """
 
 from __future__ import annotations

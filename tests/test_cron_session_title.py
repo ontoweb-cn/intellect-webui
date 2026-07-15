@@ -4,7 +4,7 @@ When a CLI session originates from cron and has no title in state.db, the
 WebUI sidebar should display the human-friendly job name from cron/jobs.json
 instead of a generic "Cron Session" label.
 
-Session ID format produced by intellect-agent: cron_<job_id>_<YYYYMMDD>_<HHMMSS>
+Session ID format produced by intellect-team: cron_<job_id>_<YYYYMMDD>_<HHMMSS>
 """
 import json
 import sqlite3

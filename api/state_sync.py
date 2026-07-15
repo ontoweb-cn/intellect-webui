@@ -2,7 +2,7 @@
 Intellect Web UI -- Optional session store sync bridge.
 
 Mirrors WebUI session metadata (token usage, title, model) into the
-intellect-agent state.db so that /insights, session lists, and cost
+intellect-team state.db so that /insights, session lists, and cost
 tracking include WebUI activity.
 
 This is opt-in via the 'sync_to_insights' setting (default: off).

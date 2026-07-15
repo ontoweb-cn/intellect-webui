@@ -21,7 +21,7 @@ from urllib.request import Request, urlopen
 
 import pytest
 
-AGENT_ROOT = Path(os.environ.get("INTELLECT_AGENT_ROOT", Path.home() / "workspace" / "intellect-agent"))
+AGENT_ROOT = Path(os.environ.get("INTELLECT_AGENT_ROOT", Path.home() / "workspace" / "intellect-team"))
 
 _LOOPBACK = ("127.0.0.1", 54321)
 _REMOTE = ("203.0.113.50", 54321)
@@ -29,7 +29,7 @@ _REMOTE = ("203.0.113.50", 54321)
 
 def _ensure_agent_on_path() -> None:
     if not AGENT_ROOT.is_dir():
-        pytest.skip("intellect-agent not available")
+        pytest.skip("intellect-team not available")
     agent_src = str(AGENT_ROOT)
     if agent_src not in sys.path:
         sys.path.insert(0, agent_src)
@@ -98,7 +98,7 @@ def _members_post(path: str, body: dict[str, Any], *, client_address: tuple[str,
     from api import members as members_api
 
     _ensure_agent_on_path()
-    assert agent_membership_available(), "intellect-agent membership stack required"
+    assert agent_membership_available(), "intellect-team membership stack required"
 
     handler = _FakeHandler(client_address=client_address, body=body, path=path)
     parsed = urlparse(path)

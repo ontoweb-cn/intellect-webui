@@ -1,6 +1,6 @@
 # Storage backend isolation — WebUI stub
 
-> **Canonical:** [`intellect-agent/docs/plans/storage-backend-isolation.md`](../../../intellect-agent/docs/plans/storage-backend-isolation.md)
+> **Canonical:** [`intellect-team/docs/plans/storage-backend-isolation.md`](../../../intellect-team/docs/plans/storage-backend-isolation.md)
 
 ## WebUI storage bridge status
 
@@ -23,4 +23,4 @@
 
 **Canonical callers:** `get_session_db(profile)` / `open_session_db(profile)` — never `sqlite3.connect(…/state.db)` in production paths.
 
-**Next (P5):** read-replica routing for sidebar / session list reads — see agent [storage-backend-isolation.md](../../../intellect-agent/docs/plans/storage-backend-isolation.md) §6.2.
+**Next (P5):** read-replica routing for sidebar / session list reads — see agent [storage-backend-isolation.md](../../../intellect-team/docs/plans/storage-backend-isolation.md) §6.2.

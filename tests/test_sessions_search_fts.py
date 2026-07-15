@@ -9,12 +9,12 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-AGENT_ROOT = Path(os.environ.get("INTELLECT_AGENT_ROOT", Path.home() / "workspace" / "intellect-agent"))
+AGENT_ROOT = Path(os.environ.get("INTELLECT_AGENT_ROOT", Path.home() / "workspace" / "intellect-team"))
 
 
 def _ensure_agent_on_path() -> None:
     if not AGENT_ROOT.is_dir():
-        pytest.skip("intellect-agent not available")
+        pytest.skip("intellect-team not available")
     agent_src = str(AGENT_ROOT)
     if agent_src not in sys.path:
         sys.path.insert(0, agent_src)

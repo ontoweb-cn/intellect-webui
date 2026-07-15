@@ -3,7 +3,7 @@
 [English](webui-vs-dashboard.md)
 
 本文对比 **Intellect WebUI**（本仓库，默认 `http://127.0.0.1:9119`）与
-[intellect-agent](https://gitee.com/ontoweb/intellect-agent) 中 `web/` 自带的
+[intellect-team](https://gitee.com/wustbd/intellect-team) 中 `web/` 自带的
 **Intellect Agent 网页控制台**（`intellect dashboard`，默认 `http://127.0.0.1:9009`）。
 
 二者是**互补**关系，而非互相替代：WebUI 是主要的 **聊天 + 工作区** 客户端；Agent Dashboard 是
@@ -11,7 +11,7 @@
 需要时请直接访问 `http://127.0.0.1:9009` — WebUI 不会嵌入或链接到 Dashboard。
 
 Agent 侧 Dashboard 行为详见上游文档：
-[Web Dashboard](https://intellect-agent.ontoweb.cn/docs/user-guide/features/web-dashboard)。
+[Web Dashboard](https://intellect-team.ontoweb.cn/docs/user-guide/features/web-dashboard)。
 
 **图例**
 
@@ -156,8 +156,8 @@ flowchart LR
 在以下情况请同步更新本文（及英文版）：
 
 - WebUI 增删导航面板或主要 API；
-- intellect-agent 调整 Dashboard 路由、插件 Tab 或默认端口；
+- intellect-team 调整 Dashboard 路由、插件 Tab 或默认端口；
 - 共有后端发生分歧（例如 Kanban 合同变更）。
 
-Agent Dashboard 内置路由以 intellect-agent 仓库中 `web/src/App.tsx` 为准；WebUI 面板见
+Agent Dashboard 内置路由以 intellect-team 仓库中 `web/src/App.tsx` 为准；WebUI 面板见
 `static/index.html`、`static/panels.js`、`api/routes.py`。

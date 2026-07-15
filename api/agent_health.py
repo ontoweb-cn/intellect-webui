@@ -9,10 +9,10 @@ heartbeat without shelling out or adding psutil as a hard dependency.
 Cross-container note (#1879): ``gateway.status.get_running_pid()`` uses
 ``fcntl.flock`` and ``os.kill(pid, 0)``, both of which require the caller to
 share a PID namespace with the gateway process. In multi-container deployments
-where the WebUI runs separately from ``intellect-agent`` and only a Intellect data
+where the WebUI runs separately from ``intellect-team`` and only a Intellect data
 volume is shared, those checks always return ``None`` and the dashboard
 incorrectly shows "Gateway not running". To stay accurate without forcing a
-``pid: "service:intellect-agent"`` compose workaround, we accept a recent
+``pid: "service:intellect-team"`` compose workaround, we accept a recent
 ``updated_at`` timestamp on ``gateway_state.json`` (combined with
 ``gateway_state == "running"``) as an equivalent live-process signal.  Older
 gateway builds do not refresh that file periodically, so a stale

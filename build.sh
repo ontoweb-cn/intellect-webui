@@ -4,12 +4,12 @@
 # Usage:
 #   ./build.sh                         # standalone build → server.dist/
 #   ./build.sh --onefile               # single-file build → server.bin
-#   ./build.sh --onefile --bundle-agent  # release build with intellect-agent[all]
+#   ./build.sh --onefile --bundle-agent  # release build with intellect-team[all]
 #   ./build.sh --clean                 # remove all build artifacts
 #
 # Environment:
 #   INTELLECT_WEBUI_VERSION  Version override (default: auto-detect from git/VERSION file)
-#   INTELLECT_AGENT_REPO      Path to intellect-agent checkout (default: ../intellect-agent)
+#   INTELLECT_AGENT_REPO      Path to intellect-team checkout (default: ../intellect-team)
 #   INTELLECT_WEBUI_OUTPUT    Output directory for onefile builds
 #   INTELLECT_WEBUI_STATIC_DIR Static assets directory (default: static)
 #   INTELLECT_WEBUI_BUILD_VENV Build virtualenv path (default: /tmp/intellect-webui-build-venv)
@@ -52,7 +52,7 @@ STATIC_DIR="${INTELLECT_WEBUI_STATIC_DIR:-static}"
 OUTPUT_DIR="${INTELLECT_WEBUI_OUTPUT:-.}"
 TARGET="${PLATFORM}-${NORM_ARCH}"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-AGENT_REPO="${INTELLECT_AGENT_REPO:-${SCRIPT_DIR}/../intellect-agent}"
+AGENT_REPO="${INTELLECT_AGENT_REPO:-${SCRIPT_DIR}/../intellect-team}"
 BUILD_VENV="${INTELLECT_WEBUI_BUILD_VENV:-${TMPDIR:-/tmp}/intellect-webui-build-venv}"
 
 # Detect version: INTELLECT_WEBUI_VERSION → git describe → VERSION file → "unknown"
@@ -101,7 +101,7 @@ if [ "$BUNDLE_AGENT" -eq 1 ]; then
     exit 1
   fi
   if [ ! -f "${AGENT_REPO}/pyproject.toml" ]; then
-    echo "ERROR: intellect-agent not found at ${AGENT_REPO}" >&2
+    echo "ERROR: intellect-team not found at ${AGENT_REPO}" >&2
     exit 1
   fi
   uv venv "$BUILD_VENV"

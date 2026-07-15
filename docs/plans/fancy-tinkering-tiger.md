@@ -1,4 +1,4 @@
-# Plan: 从 intellect-agent 项目中移除 Dashboard
+# Plan: 从 intellect-team 项目中移除 Dashboard
 
 ## Context
 
@@ -74,7 +74,7 @@ Dashboard 是一个内嵌的 Web SPA（FastAPI 后端 + React 前端），提供
 
 #### 3.5 构建配置 — `pyproject.toml`
 - 删除 `[web]` extra（fastapi、uvicorn、starlette 依赖）
-- 从 `[all]` extra 中移除 `"intellect-agent[web]"`
+- 从 `[all]` extra 中移除 `"intellect-team[web]"`
 - 从 `package-data` 中移除 3 行 dashboard manifest/dist 通配符
 - 移除 `intellect_cli` 包数据中的 `"web_dist/**/*"`（如果 web_dist 仅用于 dashboard，需确认）
 
@@ -112,5 +112,5 @@ Dashboard 是一个内嵌的 Web SPA（FastAPI 后端 + React 前端），提供
 2. `python -m intellect_cli.main --help` 确认 `dashboard` 子命令已移除
 3. `python -m intellect_cli.main gateway run --help` 确认 Gateway 功能正常
 4. 运行现有测试：`python -m pytest tests/ -x --timeout=60`（排除已删除的 dashboard 测试）
-5. Docker 构建验证：`docker build -t intellect-agent .` 确认镜像构建成功
+5. Docker 构建验证：`docker build -t intellect-team .` 确认镜像构建成功
 6. `pyproject.toml` 语法检查：`python -c "import tomllib; tomllib.load(open('pyproject.toml','rb'))"`

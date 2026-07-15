@@ -5,7 +5,7 @@ Wraps intellect_cli.profiles to provide profile switching for the web UI.
 The web UI maintains a process-level "active profile" that determines which
 INTELLECT_HOME directory is used for config, skills, memory, cron, and API keys.
 Profile switches update os.environ['INTELLECT_HOME'] and monkey-patch module-level
-cached paths in intellect-agent modules (skills_tool, skill_manager_tool,
+cached paths in intellect-team modules (skills_tool, skill_manager_tool,
 cron/jobs) that snapshot INTELLECT_HOME at import time.
 """
 import json

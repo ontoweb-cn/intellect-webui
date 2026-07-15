@@ -1,4 +1,4 @@
-# Plan: Remove Ontoweb Portal OAuth from intellect-webui and intellect-agent
+# Plan: Remove Ontoweb Portal OAuth from intellect-webui and intellect-team
 
 ## Context
 
@@ -8,7 +8,7 @@ The Ontoweb Portal (formerly Nous Portal) has been decommissioned as an active p
 
 ### intellect-webui: ~12 source files + ~11 test files
 
-### intellect-agent: ~12 source files deleted/modified + ~6 test files
+### intellect-team: ~12 source files deleted/modified + ~6 test files
 
 ---
 
@@ -128,7 +128,7 @@ The Ontoweb Portal (formerly Nous Portal) has been decommissioned as an active p
 
 ---
 
-## Phase 3: intellect-agent Source Files
+## Phase 3: intellect-team Source Files
 
 ### 3.1 Delete entirely:
 
@@ -200,7 +200,7 @@ The Ontoweb Portal (formerly Nous Portal) has been decommissioned as an active p
 
 ---
 
-## Phase 4: intellect-agent Test Files
+## Phase 4: intellect-team Test Files
 
 ### 4.1 Delete entirely:
 
@@ -223,5 +223,5 @@ The Ontoweb Portal (formerly Nous Portal) has been decommissioned as an active p
 ## Verification
 
 1. **intellect-webui**: Run `python -m pytest tests/ -x -q` and verify all tests pass
-2. **intellect-agent**: Run `python -m pytest tests/ -x -q --ignore=tests/agent/test_portal_tags.py --ignore=tests/intellect_cli/test_ontoweb_not_in_model_picker.py --ignore=tests/intellect_cli/test_ontoweb_not_in_oauth_catalog.py --ignore=tests/intellect_cli/test_ontoweb_not_in_provider_registry.py` and verify tests pass
+2. **intellect-team**: Run `python -m pytest tests/ -x -q --ignore=tests/agent/test_portal_tags.py --ignore=tests/intellect_cli/test_ontoweb_not_in_model_picker.py --ignore=tests/intellect_cli/test_ontoweb_not_in_oauth_catalog.py --ignore=tests/intellect_cli/test_ontoweb_not_in_provider_registry.py` and verify tests pass
 3. Manual verification: grep for remaining `ontoweb`, `nous`, `_PORTAL_PROVIDER`, `_ONTOWEB`, `normalize_portal`, `_format_ontoweb`, `_build_ontoweb`, `portal_tags`, `raise_ontoweb_removed` across both projects to confirm no dead references remain

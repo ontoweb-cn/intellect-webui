@@ -35,7 +35,7 @@ def _run_agent_python(code: str) -> None:
     from tests.conftest import INTELLECT_AGENT, VENV_PYTHON
 
     if not INTELLECT_AGENT or not Path(VENV_PYTHON).exists():
-        pytest.skip("intellect-agent python not available")
+        pytest.skip("intellect-team python not available")
     subprocess.run(
         [VENV_PYTHON, "-c", code],
         env=_agent_env(),
@@ -85,7 +85,7 @@ def default_team_id() -> str:
     from tests.conftest import INTELLECT_AGENT, VENV_PYTHON
 
     if not INTELLECT_AGENT or not Path(VENV_PYTHON).exists():
-        pytest.skip("intellect-agent python not available")
+        pytest.skip("intellect-team python not available")
     result = subprocess.run(
         [VENV_PYTHON, "-c", (
             "from agent.teams import TeamDB\n"

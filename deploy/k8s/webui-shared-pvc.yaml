@@ -29,13 +29,13 @@ spec:
   # Leave empty to use the cluster default StorageClass.
   # storageClassName: local-path
 ---
-# Separate PVC for intellect-agent source (optional, mounted read-only by webui).
-# If agent source is already on the shared-data PVC under intellect-agent/,
+# Separate PVC for intellect-team source (optional, mounted read-only by webui).
+# If agent source is already on the shared-data PVC under intellect-team/,
 # this PVC is not needed — remove it and use subPath in the Deployment instead.
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
-  name: intellect-agent-src
+  name: intellect-team-src
   namespace: intellect
   labels:
     app: intellect-webui

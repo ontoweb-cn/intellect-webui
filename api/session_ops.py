@@ -1,9 +1,9 @@
 """Session-mutation operations for slash commands (/retry, /undo) and
 read-only aggregators (/status, /usage). Operates on the webui's own
-JSON Session store (api/models.py), not on intellect-agent's SQLite.
+JSON Session store (api/models.py), not on intellect-team's SQLite.
 
 Behavior parity reference: gateway/run.py:_handle_*_command in
-the intellect-agent repo.
+the intellect-team repo.
 """
 from __future__ import annotations
 import logging
