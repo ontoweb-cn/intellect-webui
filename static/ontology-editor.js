@@ -31,6 +31,7 @@
   var _midView = { classes: 'props', properties: 'props', individuals: 'props' }; // props|vis
   var _searchQuery = '';
   var _annotationsCache = [];    // v3: 缓存当前选中实体的 annotations（含 comments）
+  var _individualPropertiesCache = []; // 缓存当前选中individual的属性值
 
   // v3: 可选 annotation predicate（与后端 _EMBEDDED_ANN_PREDICATES 对应）
   var _ANN_PREDICATES = [
@@ -114,11 +115,16 @@
 
   // ── Public API: render ───────────────────────────────────────────────────
   function render(tab, state) {
+    console.log('OntologyEditor.render called with tab:', tab, 'state:', state);
     _tab = tab;
     if (state) Object.assign(_state, state);
     _loadMidView();
     var el = document.getElementById('ontologyTabContent');
-    if (!el) return;
+    console.log('ontologyTabContent element:', el);
+    if (!el) {
+      console.error('ontologyTabContent element not found!');
+      return;
+    }
 
     // v3: Two-pane shell (left 30% / mid 70%, no right pane)
     el.innerHTML =
@@ -132,27 +138,40 @@
             '<button class="' + (_midView[tab] === 'props' ? 'active' : '') + '" onclick="OntologyEditor.setMidView(\'props\')">' + _esc(_t('ontology_view_props', '属性')) + '</button>' +
             '<button class="' + (_midView[tab] === 'vis' ? 'active' : '') + '" onclick="OntologyEditor.setMidView(\'vis\')">' + _esc(_t('ontology_view_vis', '可视化')) + '</button>' +
             (!_state.readonly ? '<button class="onto-mid-action" onclick="OntologyEditor.addChildNode()">+ 子节点</button>' : '') +
+            (!_state.readonly && tab === 'individuals' ? '<button class="onto-mid-action" onclick="OntologyEditor.addIndividual()">+ 新建 Individual</button>' : '') +
           '</div>' +
           '<div id="ontoMidBody"></div>' +
         '</div>' +
       '</div>';
     // Load data then render panes
+    console.log('Calling _loadDataAndRender...');
     _loadDataAndRender();
   }
 
   async function _loadDataAndRender() {
     try {
+      console.log('_loadDataAndRender: _tab=', _tab, '_state=', _state);
       if (_tab === 'classes') {
         var d = await _api('/api/ontology/classes' + _qs());
+        console.log('API response:', d);
         _data.classes = d.classes || [];
+        console.log('_data.classes length:', _data.classes.length);
       } else if (_tab === 'properties') {
         var d = await _api('/api/ontology/properties' + _qs());
         _data.properties = d.properties || [];
       } else if (_tab === 'individuals') {
-        var d = await _api('/api/ontology/individuals' + _qs());
-        _data.individuals = d.individuals || [];
+        var promises = [
+          _api('/api/ontology/individuals' + _qs()),
+          _api('/api/ontology/classes' + _qs()),
+          _api('/api/ontology/properties' + _qs())
+        ];
+        var results = await Promise.all(promises);
+        _data.individuals = results[0].individuals || [];
+        _data.classes = results[1].classes || [];
+        _data.properties = results[2].properties || [];
       }
     } catch (e) {
+      console.error('_loadDataAndRender error:', e);
       var treeEl = document.getElementById('ontoTree');
       if (treeEl) treeEl.innerHTML = '<div class="ontology-error">' + _esc(e.message) + '</div>';
       return;
@@ -289,17 +308,37 @@
 
   // v3: selectNode 时同步加载 annotations（用于属性面板的 annotations/comments 区）
   async function _loadAnnotationsForSelected() {
-    if (!_selectedUri) { _annotationsCache = []; return; }
+    if (!_selectedUri) { _annotationsCache = []; _individualPropertiesCache = []; return; }
     try {
       var data = await _api('/api/ontology/annotations?uri=' + encodeURIComponent(_selectedUri));
       _annotationsCache = data.annotations || [];
     } catch (e) { _annotationsCache = []; }
-    // 仅当当前仍在属性视图时刷新 annotations/comments 区
+    
+    if (_tab === 'individuals') {
+      try {
+        var propsData = await _api('/api/ontology/individuals/' + encodeURIComponent(_selectedUri) + '/properties' + _qs());
+        _individualPropertiesCache = propsData.properties || [];
+      } catch (e) { _individualPropertiesCache = []; }
+    } else {
+      _individualPropertiesCache = [];
+    }
+    
     if (_midView[_tab] === 'props') {
       var annEl = document.getElementById('ontoAnnotationsSection');
       var cmtEl = document.getElementById('ontoCommentsSection');
       if (annEl) annEl.innerHTML = _renderAnnotationsList();
       if (cmtEl) cmtEl.innerHTML = _renderCommentsList();
+      if (_tab === 'individuals') {
+        var propEl = document.getElementById('ontoIndividualPropertiesSection');
+        if (propEl) propEl.innerHTML = _renderIndividualPropertiesList();
+        var propTitleEl = document.querySelector('.onto-section-title');
+        if (propTitleEl && propTitleEl.textContent.indexOf('PROPERTY VALUES') >= 0) {
+          propTitleEl.textContent = 'PROPERTY VALUES (' + (_individualPropertiesCache || []).length + ')';
+        }
+      }
+    } else if (_midView[_tab] === 'vis') {
+      // 可视化视图：属性数据加载完成后重新渲染
+      _renderMidPane();
     }
   }
 
@@ -313,6 +352,7 @@
   }
 
   function _renderPropertyForm(el) {
+    console.log('_renderPropertyForm called: _tab=', _tab, '_selectedUri=', _selectedUri);
     var item = _currentItem();
     if (!item) {
       el.innerHTML = '<div class="ontology-empty">' + _esc(_t('ontology_select_node', 'Select a node from the left tree.')) + '</div>';
@@ -348,6 +388,47 @@
     }
     html += '</div>';
 
+    var currentTab = (typeof OntologyEditor !== 'undefined' && OntologyEditor.getState) ? OntologyEditor.getState().tab : (_tab || '');
+
+    if (currentTab === 'classes') {
+      var rels = item.relationships || [];
+      html += '<div class="onto-section onto-section-v3">';
+      html += '<div class="onto-section-title">RELATIONSHIPS (' + rels.length + ')</div>';
+      html += '<div id="ontoRelationshipsSection">' + _renderRelationshipsList(rels) + '</div>';
+      if (!readonly) {
+        html += '<div class="onto-add-row">';
+        html += '<input id="ontoRelPropInput" placeholder="属性" style="flex:1">';
+        html += '<input id="ontoRelValueInput" placeholder="值" style="flex:1">';
+        html += '<button class="btn-sm btn-primary" onclick="OntologyEditor.addRelationship()">+ 添加</button>';
+        html += '</div>';
+      }
+      html += '</div>';
+    }
+    
+    if (currentTab === 'individuals') {
+      html += '<div class="onto-section onto-section-v3">';
+      html += '<div class="onto-section-title">PROPERTY VALUES (' + (_individualPropertiesCache || []).length + ')</div>';
+      html += '<div id="ontoIndividualPropertiesSection">' + _renderIndividualPropertiesList() + '</div>';
+      if (!readonly) {
+        html += '<div class="onto-add-row">';
+        html += '<select id="ontoIndPropInput" style="flex:1">';
+        html += '<option value="">请选择属性</option>';
+        (_data.properties || []).forEach(function (p) {
+          var label = p.label || p.prop.split('/').pop();
+          html += '<option value="' + _esc(p.prop) + '">' + _esc(label) + '</option>';
+        });
+        html += '</select>';
+        html += '<input id="ontoIndValueInput" placeholder="值" style="flex:1">';
+        html += '<select id="ontoIndValueType" style="width:120px">';
+        html += '<option value="true">文本</option>';
+        html += '<option value="false">URI</option>';
+        html += '</select>';
+        html += '<button class="btn-sm btn-primary" onclick="OntologyEditor.addIndividualProperty()">+ 添加</button>';
+        html += '</div>';
+      }
+      html += '</div>';
+    }
+
     // v3: Annotations 区（合入属性面板）— 选 predicate + 填值
     var annos = _annotationsCache.filter(function (a) { return a.type !== 'comment'; });
     html += '<div class="onto-section onto-section-v3">';
@@ -378,8 +459,33 @@
     html += '</div>';
 
     el.innerHTML = html;
-    // 异步加载 annotations 并刷新两个区
+    
+    var relInput = document.getElementById('ontoRelPropInput');
+    if (relInput) {
+      relInput.addEventListener('keypress', function(e) {
+        if (e.key === 'Enter') {
+          addRelationship();
+        }
+      });
+    }
+    
     _loadAnnotationsForSelected();
+  }
+
+  function _renderRelationshipsList(rels) {
+    if (!rels || !rels.length) return '<div class="ontology-empty-mini">无 relationship</div>';
+    var html = '<div class="onto-anno-list">';
+    rels.forEach(function (rel) {
+      var propLabel = rel.label || _shortUri(rel.prop);
+      var rangeLabel = rel.range ? _shortUri(rel.range) : '';
+      html += '<div class="onto-anno-item">' +
+        '<div class="pred">' + _esc(propLabel) + '</div>' +
+        '<div class="val">' + _esc(rangeLabel) + '</div>' +
+        (!_state.readonly ? '<div class="actions"><button class="danger" onclick="OntologyEditor.deleteRelationship(\'' + _escAttr(rel.prop) + '\')">🗑</button></div>' : '') +
+      '</div>';
+    });
+    html += '</div>';
+    return html;
   }
 
   function _renderAnnotationsList() {
@@ -455,7 +561,12 @@
       var canvas = document.getElementById('ontoVisCanvas');
       var limitEl = document.getElementById('ontoVisLimit');
       var limit = limitEl ? parseInt(limitEl.value, 10) || 50 : 50;
-      window.OntologyNeighborVis.render(canvas, _tab, item, _data, { limit: limit });
+      var extraData = {};
+      if (_tab === 'individuals') {
+        extraData.individualProperties = _individualPropertiesCache || [];
+      }
+      var visData = Object.assign({}, _data, extraData);
+      window.OntologyNeighborVis.render(canvas, _tab, item, visData, { limit: limit });
     } else {
       var canvas2 = document.getElementById('ontoVisCanvas');
       if (canvas2) canvas2.innerHTML = '<div class="onto-vis-empty">可视化组件未加载</div>';
@@ -473,9 +584,11 @@
 
   function selectNode(uri) {
     _selectedUri = uri;
-    _annotationsCache = []; // 重置缓存，_renderPropertyForm 会触发异步加载
+    _annotationsCache = [];
+    _individualPropertiesCache = [];
     _renderLeftTree();
     _renderMidPane();
+    _loadAnnotationsForSelected();
   }
 
   function setTab(tab) {
@@ -504,6 +617,20 @@
         items.push({ label: _t('ontology_add_subclass', 'Add subclass'), action: function () {
           var newUri = prompt('New subclass URI:');
           if (newUri) _addChildClass(uri, newUri);
+        } });
+      } else if (_tab === 'properties') {
+        items.push({ label: 'Add subproperty', action: function () {
+          var newUri = prompt('New subproperty URI:');
+          if (newUri) {
+            _api('/api/ontology/properties', { method: 'POST', body: {
+              scope: _state.scope, namespace: _state.namespace, topic: _state.sub_scope || undefined,
+              uri: newUri, parent: uri,
+            } }).then(_loadDataAndRender).catch(function (e) { alert(e.message); });
+          }
+        } });
+      } else if (_tab === 'individuals') {
+        items.push({ label: 'Add property value', action: function () {
+          _addIndividualProperty(uri);
         } });
       }
       items.push({ divider: true });
@@ -571,7 +698,7 @@
     var body = Object.assign({ scope: _state.scope, namespace: _state.namespace, topic: _state.sub_scope || undefined, uri: uri }, values);
     try {
       var endpoint = _tab === 'classes' ? '/api/ontology/classes' : (_tab === 'properties' ? '/api/ontology/properties' : '/api/ontology/individuals');
-      await _api(endpoint, { method: 'POST', body: body });
+      await _api(endpoint + _qs(), { method: 'POST', body: body });
       await _loadDataAndRender();
     } catch (e) { alert(e.message); }
   }
@@ -635,6 +762,49 @@
       .catch(function (e) { alert(e.message); });
   }
 
+  function addRelationship() {
+    if (!_selectedUri) return;
+    var propEl = document.getElementById('ontoRelPropInput');
+    var rangeEl = document.getElementById('ontoRelValueInput');
+    var propUri = propEl ? propEl.value.trim() : '';
+    var range = rangeEl ? rangeEl.value.trim() : '';
+    if (!propUri) { alert('请输入属性'); return; }
+    
+    var prop_full_uri = propUri;
+    if (!propUri.startsWith('http://') && !propUri.startsWith('https://')) {
+      prop_full_uri = _state.naming_prefix + propUri;
+    }
+    
+    var body = {
+      prop_uri: prop_full_uri,
+      domain_uri: _selectedUri,
+      namespace: _state.namespace,
+      scope: _state.scope,
+      topic: _state.sub_scope || undefined,
+    };
+    if (range) {
+      var range_full_uri = range;
+      if (!range.startsWith('http://') && !range.startsWith('https://')) {
+        range_full_uri = _state.naming_prefix + range;
+      }
+      body.range_uri = range_full_uri;
+    }
+    _api('/api/ontology/property/domain', { method: 'POST', body: body }).then(function () {
+      if (rangeEl) rangeEl.value = '';
+      _reloadCurrentTab();
+    }).catch(function (e) { alert(e.message); });
+  }
+
+  function deleteRelationship(propUri) {
+    if (!_selectedUri) return;
+    if (!confirm('删除此关系？')) return;
+    var del = 'DELETE WHERE { GRAPH ?g { <' + propUri + '> <http://www.w3.org/2000/01/rdf-schema#domain> <' + _selectedUri + '> } }';
+    _api('/api/ontology/sparql/update', { method: 'POST', body: {
+      update: del, namespace: _state.namespace, scope: _state.scope, topic: _state.sub_scope || undefined,
+    } }).then(function () { _reloadCurrentTab(); })
+      .catch(function (e) { alert(e.message); });
+  }
+
   function addComment() {
     if (!_selectedUri) return;
     var inputEl = document.getElementById('ontoCommentInput');
@@ -659,40 +829,243 @@
       .catch(function (e) { alert(e.message); });
   }
 
-  // v3: 添加子节点（子类/子属性）— 弹窗输入 localName 或完整 URI，验证后入库
+  function _renderIndividualPropertiesList() {
+    var props = _individualPropertiesCache || [];
+    if (!props.length) {
+      return '<div class="ontology-empty">No property values.</div>';
+    }
+    var html = '<table class="onto-rel-table">';
+    html += '<thead><tr><th>Property</th><th>Value</th><th>Type</th><th></th></tr></thead>';
+    html += '<tbody>';
+    props.forEach(function (p) {
+      html += '<tr>';
+      html += '<td><span title="' + _esc(p.predicate) + '">' + _esc(_shortUri(p.predicate)) + '</span></td>';
+      html += '<td>' + _esc(p.value) + '</td>';
+      html += '<td>' + _esc(p.is_literal ? 'Literal' : 'URI') + '</td>';
+      html += '<td><button class="btn-sm btn-danger" onclick="OntologyEditor.removeIndividualProperty(\'' + _escAttr(p.predicate) + '\', \'' + _escAttr(p.value) + '\', ' + p.is_literal + ')">🗑</button></td>';
+      html += '</tr>';
+    });
+    html += '</tbody></table>';
+    return html;
+  }
+
+  function removeIndividualProperty(predicate, value, isLiteral) {
+    if (!_selectedUri) return;
+    if (!confirm('Remove property value?')) return;
+    var body = {
+      namespace: _state.namespace,
+      topic: _state.sub_scope || undefined,
+      predicate: predicate,
+      value: value,
+      is_literal: isLiteral
+    };
+    var endpoint = '/api/ontology/individuals/' + encodeURIComponent(_selectedUri) + '/properties';
+    var qs = '?scope=' + encodeURIComponent(_state.scope) + '&namespace=' + encodeURIComponent(_state.namespace);
+    if (_state.sub_scope) qs += '&topic=' + encodeURIComponent(_state.sub_scope);
+    _api(endpoint + qs, { method: 'DELETE', body: body }).then(function () {
+      _loadAnnotationsForSelected();
+    }).catch(function (e) { alert(e.message); });
+  }
+
+  // v3: 添加子节点（子类/子属性）或为 individual 添加属性值
   function addChildNode() {
     if (!_selectedUri) { alert('请先在左侧树选择一个父节点'); return; }
     var parentUri = _selectedUri;
+    
+    if (_tab === 'individuals') {
+      _addIndividualProperty(parentUri);
+      return;
+    }
+    
     var kind = _tab === 'classes' ? 'subclass' : (_tab === 'properties' ? 'subproperty' : null);
-    if (!kind) { alert('Individuals 不支持添加子节点'); return; }
+    if (!kind) { alert('不支持的操作'); return; }
     var localName = prompt('新建' + (kind === 'subclass' ? '子类' : '子属性') + '名称（localName 或完整 URI）：');
     if (!localName) return;
     localName = localName.trim();
-    // 验证：完整 URI 或 localName
     var newUri = '';
     var isFullUri = /^https?:\/\/[^\s<>]+$/.test(localName);
     if (isFullUri) {
       newUri = localName;
-    } else if (/^[A-Za-z][A-Za-z0-9_-]*$/.test(localName)) {
-      // 用 naming_prefix 拼接
+    } else if (/^[A-Za-z\u4e00-\u9fff][A-Za-z0-9_\u4e00-\u9fff-]*$/.test(localName)) {
       var prefix = _state.naming_prefix || '';
       newUri = prefix + localName;
     } else {
-      alert('名称格式无效：需为合法 localName（字母开头，仅含字母数字_-）或完整 http(s):// URI');
+      alert('名称格式无效：需为合法 localName（字母或中文开头，可含字母数字中文_-）或完整 http(s):// URI');
       return;
     }
     var label = prompt('Label（可选，回车跳过）：') || '';
     var body = {
-      scope: _state.scope, namespace: _state.namespace, topic: _state.sub_scope || undefined,
+      namespace: _state.namespace, topic: _state.sub_scope || undefined,
       uri: newUri, label: label,
     };
     if (kind === 'subclass') body.parent = parentUri;
     else body.parent = parentUri; // subproperty 也用 parent 字段
     var endpoint = kind === 'subclass' ? '/api/ontology/classes' : '/api/ontology/properties';
-    _api(endpoint, { method: 'POST', body: body }).then(function () {
+    var qs = '?scope=' + encodeURIComponent(_state.scope);
+    _api(endpoint + qs, { method: 'POST', body: body }).then(function () {
       _selectedUri = newUri; // 选中新节点
       _loadDataAndRender();
     }).catch(function (e) { alert(e.message); });
+  }
+
+  function _addIndividualProperty(individualUri) {
+    var propOptions = _data.properties.map(function (p) {
+      return { value: p.prop, label: p.label || p.prop.split('/').pop() };
+    });
+    
+    _showSimpleDialog({
+      title: '添加属性值',
+      fields: [
+        { name: 'predicate', label: '属性', type: 'select', options: propOptions, allowEmpty: false },
+        { name: 'value', label: '属性值', required: true, placeholder: '如：Bob' },
+        { name: 'is_literal', label: '值类型', type: 'select', options: [
+          { value: 'true', label: '文本 (Literal)' },
+          { value: 'false', label: 'URI 引用' }
+        ], value: 'true' }
+      ]
+    }).then(function (values) {
+      if (!values) return;
+      
+      var body = {
+        namespace: _state.namespace,
+        topic: _state.sub_scope || undefined,
+        predicate: values.predicate,
+        value: values.value,
+        is_literal: values.is_literal === 'true'
+      };
+      
+      var endpoint = '/api/ontology/individuals/' + encodeURIComponent(individualUri) + '/properties';
+      var qs = '?scope=' + encodeURIComponent(_state.scope) + '&namespace=' + encodeURIComponent(_state.namespace);
+      if (_state.sub_scope) qs += '&topic=' + encodeURIComponent(_state.sub_scope);
+      _api(endpoint + qs, { method: 'POST', body: body }).then(async function () {
+        await _loadAnnotationsForSelected();
+        _renderMidPane();
+      }).catch(function (e) { alert(e.message); });
+    });
+  }
+
+  function addIndividualProperty() {
+    if (!_selectedUri) { alert('请先选择一个 individual'); return; }
+    var propInput = document.getElementById('ontoIndPropInput');
+    var valueInput = document.getElementById('ontoIndValueInput');
+    var propUri = propInput ? propInput.value.trim() : '';
+    var value = valueInput ? valueInput.value.trim() : '';
+    
+    if (!propUri) { alert('请选择或输入属性'); return; }
+    if (!value) { alert('请输入属性值'); return; }
+    
+    var isLiteral = true;
+    var typeSelect = document.getElementById('ontoIndValueType');
+    if (typeSelect) {
+      isLiteral = typeSelect.value === 'true';
+    }
+    
+    var body = {
+      namespace: _state.namespace,
+      topic: _state.sub_scope || undefined,
+      predicate: propUri,
+      value: value,
+      is_literal: isLiteral
+    };
+    
+    var endpoint = '/api/ontology/individuals/' + encodeURIComponent(_selectedUri) + '/properties';
+    var qs = '?scope=' + encodeURIComponent(_state.scope) + '&namespace=' + encodeURIComponent(_state.namespace);
+    if (_state.sub_scope) qs += '&topic=' + encodeURIComponent(_state.sub_scope);
+    _api(endpoint + qs, { method: 'POST', body: body }).then(async function () {
+      if (propInput) propInput.value = '';
+      if (valueInput) valueInput.value = '';
+      await _loadAnnotationsForSelected();
+      _renderMidPane();
+    }).catch(function (e) { alert(e.message); });
+  }
+
+  function _showSimpleDialog(opts) {
+    return new Promise(function (resolve) {
+      var overlay = document.createElement('div');
+      overlay.className = 'ontology-dialog-overlay';
+      var html = '<div class="ontology-dialog"><div class="ontology-dialog-title">' + _esc(opts.title) + '</div><div class="ontology-dialog-body">';
+      opts.fields.forEach(function (f) {
+        html += '<label class="ontology-dialog-field"><span>' + _esc(f.label) + (f.required ? ' *' : '') + '</span>';
+        if (f.type === 'select') {
+          html += '<select name="' + _esc(f.name) + '">';
+          if (f.allowEmpty) html += '<option value="">' + _esc(f.emptyText || '请选择') + '</option>';
+          (f.options || []).forEach(function (opt) {
+            var val = typeof opt === 'object' ? opt.value : opt;
+            var lbl = typeof opt === 'object' ? opt.label : opt;
+            html += '<option value="' + _esc(val) + '"' + (val === f.value ? ' selected' : '') + '>' + _esc(lbl) + '</option>';
+          });
+          html += '</select>';
+        } else if (f.type === 'textarea') {
+          html += '<textarea name="' + _esc(f.name) + '" rows="3">' + _esc(f.value || '') + '</textarea>';
+        } else {
+          html += '<input name="' + _esc(f.name) + '" value="' + _escAttr(f.value || '') + '" placeholder="' + _esc(f.placeholder || '') + '"' + (f.required ? ' required' : '') + '>';
+        }
+        html += '</label>';
+      });
+      html += '</div><div class="ontology-dialog-actions">' +
+        '<button class="btn-sm" id="ontologyDialogCancel">取消</button>' +
+        '<button class="btn-primary" id="ontologyDialogSave">保存</button>' +
+        '</div></div>';
+      overlay.innerHTML = html;
+      document.body.appendChild(overlay);
+      overlay.querySelector('#ontologyDialogSave').addEventListener('click', function () {
+        var values = {};
+        opts.fields.forEach(function (f) {
+          var el = overlay.querySelector('[name="' + f.name + '"]');
+          values[f.name] = el ? el.value.trim() : '';
+        });
+        for (var i = 0; i < opts.fields.length; i++) {
+          if (opts.fields[i].required && !values[opts.fields[i].name]) {
+            alert(opts.fields[i].label + ' 是必填项');
+            return;
+          }
+        }
+        overlay.remove();
+        resolve(values);
+      });
+      var cancelBtn = overlay.querySelector('#ontologyDialogCancel');
+      cancelBtn.addEventListener('click', function () {
+        overlay.remove();
+        resolve(null);
+      });
+    });
+  }
+
+  // ── Individual creation ─────────────────────────────────────────────────
+  function addIndividual() {
+    var classOptions = _data.classes.map(function (c) {
+      return { value: c.class, label: c.label || c.class.split('/').pop() };
+    });
+    
+    _showSimpleDialog({
+      title: '新建 Individual',
+      fields: [
+        { name: 'label', label: 'Label', required: true, placeholder: '如：Bob' },
+        { name: 'type', label: '所属类', type: 'select', options: classOptions, allowEmpty: true, emptyText: '不选择（无类型）' }
+      ]
+    }).then(function (values) {
+      if (!values) return;
+      
+      var prefix = _state.naming_prefix || '';
+      var uri = prefix + values.label.replace(/\s+/g, '_');
+      
+      var body = {
+        namespace: _state.namespace,
+        topic: _state.sub_scope || undefined,
+        uri: uri,
+        label: values.label,
+        type: values.type || '',
+        comment: ''
+      };
+      
+      var qs = '?scope=' + encodeURIComponent(_state.scope);
+      _api('/api/ontology/individuals' + qs, { method: 'POST', body: body }).then(function (result) {
+        if (result && result.uri) {
+          _selectedUri = result.uri;
+        }
+        _loadDataAndRender();
+      }).catch(function (e) { alert(e.message); });
+    });
   }
 
   // ── Vis actions (placeholder, real impl in Phase 5) ─────────────────────
@@ -724,9 +1097,14 @@
     addAnnotation: addAnnotation,
     editAnnotation: editAnnotation,
     deleteAnnotation: deleteAnnotation,
+    addRelationship: addRelationship,
+    deleteRelationship: deleteRelationship,
     addComment: addComment,
     deleteComment: deleteComment,
     addChildNode: addChildNode,
+    addIndividual: addIndividual,
+    addIndividualProperty: addIndividualProperty,
+    removeIndividualProperty: removeIndividualProperty,
     resetVis: resetVis,
     refreshVis: refreshVis,
     // Test/debug exposure
@@ -739,7 +1117,7 @@
     style.id = '_ontologyEditorV3Styles';
     style.textContent = [
       '.ontology-workspace-v3 { display: grid; grid-template-columns: 30% 70%; gap: 0; height: 100%; }',
-      '.ontology-workspace-v3 #ontoLeftPane { border-right: 1px solid var(--border); overflow-y: auto; }',
+      '.ontology-workspace-v3 #ontoLeftPane { border-right: 1px solid var(--border); overflow-y: auto; padding: 6px; }',
       '.ontology-workspace-v3 #ontoMidPane { overflow-y: auto; }',
       '.onto-mid-tabs { display: flex; align-items: center; gap: 4px; border-bottom: 1px solid var(--border); padding: 4px 8px; }',
       '.onto-mid-tabs button { background: none; border: none; border-bottom: 2px solid transparent; padding: 6px 12px; cursor: pointer; color: var(--muted); font-size: 12px; }',

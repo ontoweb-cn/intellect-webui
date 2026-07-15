@@ -240,8 +240,20 @@
     _state.graph_uri = '';
     _state.namespace = 'schema-kg';
     _state.sub_scope = '';
-    if (_callbacks.onScopeChange) _callbacks.onScopeChange(_state);
-    refreshGraphTree();
+    console.log('onScopeChange: scope=', _state.scope);
+    refreshGraphTree().then(function () {
+      console.log('refreshGraphTree done, _graphs.length=', _graphs.length);
+      if (_graphs.length > 0) {
+        var firstGraph = _graphs[0];
+        console.log('selecting first graph:', firstGraph.uri, 'sub_scope:', firstGraph.sub_scope);
+        selectGraph(firstGraph.uri);
+        console.log('after selectGraph, _state.sub_scope=', _state.sub_scope);
+        if (_callbacks.onScopeChange) _callbacks.onScopeChange(_state);
+        if (_callbacks.onGraphSelect) _callbacks.onGraphSelect(_state);
+      } else {
+        if (_callbacks.onScopeChange) _callbacks.onScopeChange(_state);
+      }
+    });
   }
 
   function onSearch(q) {
@@ -363,10 +375,13 @@
           body: { namespace: ns, sub_scope: topic || undefined, template: tpl || 'empty' },
         }).then(function (data) {
           if (data && data.uri) {
-            selectGraph(data.uri);
-            if (_callbacks.onGraphSelect) _callbacks.onGraphSelect(_state);
+            refreshGraphTree().then(function () {
+              selectGraph(data.uri);
+              if (_callbacks.onGraphSelect) _callbacks.onGraphSelect(_state);
+            });
+          } else {
+            refreshGraphTree();
           }
-          refreshGraphTree();
         }).catch(function (e) { alert(e.message); });
       },
     });

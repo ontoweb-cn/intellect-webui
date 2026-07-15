@@ -236,11 +236,7 @@
       _renderSidebar(health); // fallback to v1 sidebar if new module not loaded
     }
 
-    // v3: 主工作区顶部新增副标题栏，显示「命名图名称 + 资源命名规范前缀」
-    // 移除标题下重复的 "ontology" 副标题行；SPARQL 合并进 Graph Overview tab
-    var subtitle = _renderSubtitle();
     container.innerHTML =
-      '<div class="ontology-subtitle" id="ontologySubtitle">' + subtitle + '</div>' +
       '<div class="ontology-tabbar">' +
         '<button class="ontology-tab' + (_currentTab === 'classes' ? ' active' : '') + '" onclick="_ontologySwitchTab(\'classes\')">' + _esc(_t('ontology_tab_classes', 'Classes')) + '</button>' +
         '<button class="ontology-tab' + (_currentTab === 'properties' ? ' active' : '') + '" onclick="_ontologySwitchTab(\'properties\')">' + _esc(_t('ontology_tab_properties', 'Properties')) + '</button>' +
@@ -251,29 +247,14 @@
         '<div style="padding:12px;color:var(--muted);font-size:12px">' + _esc(_t('ontology_loading', 'Loading...')) + '</div>' +
       '</div>';
     await _loadNamespaces();
-    _refreshSubtitle();
     _loadTabContent();
   }
 
   // v3: 计算资源命名规范前缀
   function _computeNamingPrefix() {
-    var base = 'http://intellect.local/kg/' + encodeURIComponent(_currentScope) + '/' + encodeURIComponent(_currentNamespace) + '/';
-    if (_currentTopic) base += encodeURIComponent(_currentTopic) + '/';
+    var base = 'http://intellect.local/kg/' + _currentScope + '/' + _currentNamespace + '/';
+    if (_currentTopic) base += 'topic/' + _currentTopic + '/';
     return base;
-  }
-
-  // v3: 渲染副标题栏内容
-  function _renderSubtitle() {
-    var ns = _currentNamespace || '';
-    var prefix = _computeNamingPrefix();
-    return '<span class="ontology-subtitle-ns">📁 ' + _esc(ns || '-') + '</span>' +
-      '<span class="ontology-subtitle-sep">·</span>' +
-      '<span class="ontology-subtitle-prefix">命名规范: ' + _esc(prefix) + '</span>';
-  }
-
-  function _refreshSubtitle() {
-    var el = document.getElementById('ontologySubtitle');
-    if (el) el.innerHTML = _renderSubtitle();
   }
 
   // ── Sidebar (catalog): graph DB status + scope/namespace/topic selectors ─
@@ -352,7 +333,7 @@
   }
 
   function _isReadonly() {
-    return _currentNamespace === 'skills-kg';
+    return _currentNamespace === 'skills-kg' || _currentScope === 'global';
   }
 
   // ── Tab switching ────────────────────────────────────────────────────────
@@ -363,16 +344,16 @@
     var btns = document.querySelectorAll('.ontology-tab');
     var idx = ['classes', 'properties', 'individuals', 'graph-overview'].indexOf(tab);
     if (idx >= 0 && btns[idx]) btns[idx].classList.add('active');
-    _refreshSubtitle();
     _loadTabContent();
   };
 
   function _loadTabContent() {
     var el = document.getElementById('ontologyTabContent');
+    console.log('_loadTabContent: el=', el, 'window.OntologyEditor=', !!window.OntologyEditor, '_currentTab=', _currentTab);
     if (!el) return;
-    _refreshSubtitle();
     // v3: classes/properties/individuals tabs use two-pane editor (property panel 70%)
     if (window.OntologyEditor && (_currentTab === 'classes' || _currentTab === 'properties' || _currentTab === 'individuals')) {
+      console.log('Calling OntologyEditor.render with tab:', _currentTab);
       window.OntologyEditor.render(_currentTab, {
         scope: _currentScope,
         namespace: _currentNamespace,
@@ -382,6 +363,7 @@
       });
       return;
     }
+    console.log('OntologyEditor.render not called, falling back to legacy tabs');
     // v3: Graph Overview tab（合并 SPARQL）
     if (window.OntologyGraphOverview && _currentTab === 'graph-overview') {
       window.OntologyGraphOverview.render(el, {
@@ -832,20 +814,18 @@
   window._ontologyOnScopeChange = function () {
     var sel = document.getElementById('ontologyScopeSelect');
     _currentScope = sel ? sel.value : 'global';
-    _loadNamespaces().then(function () { _refreshSubtitle(); _loadTabContent(); });
+    _loadNamespaces().then(function () { _loadTabContent(); });
   };
 
   window._ontologyOnNsChange = function () {
     var sel = document.getElementById('ontologyNsSelect');
     _currentNamespace = sel ? sel.value : 'schema-kg';
-    _refreshSubtitle();
     _loadTabContent();
   };
 
   window._ontologyOnTopicChange = function () {
     var inp = document.getElementById('ontologyTopicInput');
     _currentTopic = inp ? inp.value.trim() : '';
-    _refreshSubtitle();
     _loadTabContent();
   };
 
@@ -967,10 +947,6 @@
       '.ontology-tab { background:none; border:none; border-bottom:2px solid transparent; padding:8px 12px; cursor:pointer; color:var(--muted); font-size:12px; }',
       '.ontology-tab.active { color:var(--text); border-bottom-color:var(--accent); }',
       '.ontology-tab:hover { color:var(--text); }',
-      '.ontology-subtitle { display:flex; align-items:center; gap:8px; padding:6px 12px; background:var(--bg); border-bottom:1px solid var(--border); font-size:12px; color:var(--muted); flex-wrap:wrap; }',
-      '.ontology-subtitle-ns { color:var(--text); font-weight:600; }',
-      '.ontology-subtitle-sep { color:var(--muted); }',
-      '.ontology-subtitle-prefix { color:var(--muted); font-family:monospace; font-size:11px; }',
       '.ontology-tab-content { flex:1; overflow-y:auto; padding:0; }',
       '.ontology-list-header { display:flex; justify-content:space-between; align-items:center; padding:8px 12px; }',
       '.ontology-count { color:var(--muted); font-size:11px; }',

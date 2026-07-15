@@ -328,7 +328,22 @@ class Handler(BaseHTTPRequestHandler):
             if not check_member_access(self, parsed): return
             result = handle_get(self, parsed)
             if result is False:
-                return j(self, {'error': 'not found'}, status=404)
+                if parsed.path.startswith('/api/'):
+                    return j(self, {'error': 'not found'}, status=404)
+                else:
+                    static_root = os.path.join(os.path.dirname(__file__), 'static')
+                    index_path = os.path.join(static_root, 'index.html')
+                    if os.path.exists(index_path):
+                        with open(index_path, 'rb') as f:
+                            content = f.read()
+                        self.send_response(200)
+                        self.send_header('Content-Type', 'text/html; charset=utf-8')
+                        self.send_header('Content-Length', len(content))
+                        self.end_headers()
+                        self.wfile.write(content)
+                        return
+                    else:
+                        return j(self, {'error': 'not found'}, status=404)
         except _CLIENT_DISCONNECT_ERRORS:
             # The browser/client closed the socket while we were writing the
             # response. This is expected for probes, tab closes, and SSE

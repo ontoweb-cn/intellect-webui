@@ -354,7 +354,6 @@
           <button class="panel-head-btn has-tooltip has-tooltip--bottom" onclick="loadOntologyPanel(true)" data-tooltip="Refresh" aria-label="Refresh"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg></button>
         </div>
       </div>
-      <div class="panel-head-sub" data-i18n="ontology_sidebar_hint">Select a scope & namespace, then edit in the main area.</div>
     </div>
     <!-- Insights panel -->
     <div class="panel-view" id="panelInsights">
@@ -1044,6 +1043,7 @@
       </div>
     </div>
     <div id="mainOntology" class="main-view">
+      <div class="main-view-header" style="display:none;"></div>
       <div id="ontologyContent" class="main-view-content" style="flex:1;overflow-y:auto;display:flex;flex-direction:column"><div style="padding:12px;color:var(--muted);font-size:12px" data-i18n="ontology_loading">Loading ontology...</div></div>
     </div>
     <div id="mainInsights" class="main-view">
@@ -1658,11 +1658,11 @@
 <script src="static/projects.js?v=__WEBUI_VERSION__" defer></script>
 <script src="static/teams.js?v=__WEBUI_VERSION__" defer></script>
 <script src="static/wiki-panel.js?v=__WEBUI_VERSION__" defer></script>
-<script src="static/ontology-panel.js?v=__WEBUI_VERSION__" defer></script>
-<script src="static/ontology-sidebar.js?v=__WEBUI_VERSION__" defer></script>
-<script src="static/ontology-editor.js?v=__WEBUI_VERSION__" defer></script>
-<script src="static/ontology-neighbor-vis.js?v=__WEBUI_VERSION__" defer></script>
-<script src="static/ontology-graph-overview.js?v=__WEBUI_VERSION__" defer></script>
+<script src="static/ontology-panel.js?v=20260714a" defer></script>
+<script src="static/ontology-sidebar.js?v=20260714a" defer></script>
+<script src="static/ontology-editor.js?v=20260714b" defer></script>
+<script src="static/ontology-neighbor-vis.js?v=20260714a" defer></script>
+<script src="static/ontology-graph-overview.js?v=20260714b" defer></script>
 <script src="static/panels.js?v=__WEBUI_VERSION__" defer></script>
 <script src="static/plugins-manage.js?v=__WEBUI_VERSION__" defer></script>
 <script src="static/onboarding.js?v=__WEBUI_VERSION__" defer></script>

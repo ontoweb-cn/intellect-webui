@@ -573,9 +573,11 @@
     html += '<button class="onto-edit-btn" onclick="OntologyGraphOverview.editNode(\'' + _escAttr(node.uri) + '\')">✏ 编辑</button>';
     html += '</div>';
     html += '<div class="onto-go-prop"><span class="k">URI</span><span class="v uri-readonly" title="' + _esc(node.uri) + '">' + _esc(node.uri) + '</span></div>';
-    html += '<div class="onto-go-prop"><span class="k">Label</span><span class="v">' + _esc(node.label || '(none)') + '</span></div>';
+    var nodeLabel = (node.label || '').trim().toLowerCase() === 'none' ? '' : (node.label || '');
+    var nodeComment = (node.comment || '').trim().toLowerCase() === 'none' ? '' : (node.comment || '');
+    html += '<div class="onto-go-prop"><span class="k">Label</span><span class="v">' + _esc(nodeLabel || '(none)') + '</span></div>';
     html += '<div class="onto-go-prop"><span class="k">Type</span><span class="v">' + _esc(node.type || 'other') + '</span></div>';
-    html += '<div class="onto-go-prop"><span class="k">Comment</span><span class="v">' + _esc(node.comment || '(none)') + '</span></div>';
+    html += '<div class="onto-go-prop"><span class="k">Comment</span><span class="v">' + _esc(nodeComment || '(none)') + '</span></div>';
     html += '<div class="onto-go-prop"><span class="k">Degree</span><span class="v">' + _esc(node.degree || 0) + '</span></div>';
     html += '<div id="ontoGoNodeDetails" style="margin-top:8px"><div class="ontology-empty-mini">加载详细属性...</div></div>';
     html += '<div class="onto-go-actions" style="margin-top:10px">';
@@ -591,8 +593,9 @@
     html += '<span>EDGE</span>';
     html += '<button class="onto-edit-btn" onclick="OntologyGraphOverview.editEdge(\'' + _escAttr(edge.predicate) + '\')">✏ 编辑</button>';
     html += '</div>';
+    var edgeLabel = (edge.label || '').trim().toLowerCase() === 'none' ? '' : (edge.label || '');
     html += '<div class="onto-go-prop"><span class="k">Predicate</span><span class="v" title="' + _esc(edge.predicate) + '">' + _esc(edge.predicate) + '</span></div>';
-    html += '<div class="onto-go-prop"><span class="k">Label</span><span class="v">' + _esc(edge.label || '(none)') + '</span></div>';
+    html += '<div class="onto-go-prop"><span class="k">Label</span><span class="v">' + _esc(edgeLabel || '(none)') + '</span></div>';
     html += '<div class="onto-go-prop"><span class="k">Source</span><span class="v" title="' + _esc(edge.source) + '">' + _esc(_shortUri(edge.source)) + '</span></div>';
     html += '<div class="onto-go-prop"><span class="k">Target</span><span class="v" title="' + _esc(edge.target) + '">' + _esc(_shortUri(edge.target)) + '</span></div>';
     html += '<div id="ontoGoEdgeDetails" style="margin-top:8px"><div class="ontology-empty-mini">点击边以查看其作为谓词的三元组列表...</div></div>';
