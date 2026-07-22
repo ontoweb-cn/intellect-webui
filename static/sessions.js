@@ -32,6 +32,8 @@ function _resetSessionsForMemberContextChange(){
   _contentSearchResults=[];
   _otherProfileCount=0;
   _renderSessionListGen++;
+  _activeChannel=null;
+  try{localStorage.removeItem(CHANNEL_FILTER_KEY);}catch(_e){}
   if(typeof S!=='undefined'){
     if(typeof cancelStream==='function'&&S.activeStreamId){try{void cancelStream();}catch(_){}}
     S.session=null;
@@ -1039,8 +1041,12 @@ const _CHANNEL_META = {
 };
 function _channelKeyForSession(session) {
   if (!session) return null;
-  if (session.session_source !== 'messaging') return null;
   var raw = (session.raw_source || session.source_tag || session.source || '').toLowerCase();
+  if (session.session_source !== 'messaging') {
+    // Legacy fallback: rows pre-source-normalization may not have session_source set
+    // but still carry a known messaging raw_source.
+    return _MESSAGING_RAW_SOURCES.has(raw) ? raw : null;
+  }
   return _MESSAGING_RAW_SOURCES.has(raw) ? raw : null;
 }
 
@@ -3643,9 +3649,10 @@ function renderSessionListFromCache(){
   const sourceFiltered = _sessionSourceFilter==='cli'
     ? withMessages.filter(s=>_isCliSession(s))
     : withMessages.filter(s=>!_isCliSession(s));
-  // Channel filter (chip bar): sub-filter non-CLI sessions by messaging channel
+  // Channel filter (chip bar): filter messaging sessions by channel while
+  // always letting non-messaging sessions (WebUI, etc.) pass through.
   const channelFiltered = (_sessionSourceFilter !== 'cli' && _activeChannel)
-    ? sourceFiltered.filter(function(s) { return _channelKeyForSession(s) === _activeChannel; })
+    ? sourceFiltered.filter(function(s) { var k = _channelKeyForSession(s); return k === null || k === _activeChannel; })
     : sourceFiltered;
   // The server is authoritative for profile scoping (#1611): it filters by
   // active profile when no query param is set, and returns the aggregate when

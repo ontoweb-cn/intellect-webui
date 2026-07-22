@@ -8581,7 +8581,7 @@ function loadGatewayStatus(){
       card.innerHTML=`<div style="color:var(--muted);font-size:12px;display:flex;align-items:center;gap:6px"><span style="width:8px;height:8px;border-radius:50%;background:#ef4444;display:inline-block"></span>Gateway not running</div>`;
       return;
     }
-    const platformIcons={telegram:'💬',discord:'🎮',slack:'📝',web:'🌐',api:'🔌'};
+    const platformIcons={telegram:'💬',discord:'🎮',slack:'📝',weixin:'💚',dingtalk:'📌',feishu:'🐦',email:'📧',web:'🌐',api:'🔌'};
     let badges='';
     if(r.platforms&&r.platforms.length){
       badges=r.platforms.map(p=>{

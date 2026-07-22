@@ -34,14 +34,16 @@ function membersLoginUrl() {
   catch (e) { return '/login'; }
 }
 
-async function membersUnlinkIdentity(provider) {
+async function membersUnlinkLinkedAccount(el) {
+  var provider = el.getAttribute('data-provider') || '';
+  if (!provider) return;
   if (!confirm('Unlink ' + provider + ' identity? You may not be able to log in with this provider afterwards.')) return;
   try {
     await membersApi('/api/members/me/identities?provider=' + encodeURIComponent(provider), { method: 'DELETE' });
     location.reload();
   } catch (e) { alert('Failed to unlink: ' + (e.message || e)); }
 }
-window.membersUnlinkIdentity = membersUnlinkIdentity;
+window.membersUnlinkLinkedAccount = membersUnlinkLinkedAccount;
 
 function membersOAuthReturnPath(extra) {
   var q = new URLSearchParams({ panel: 'members', membersSection: 'identities' });
@@ -303,7 +305,7 @@ async function membersLoadLinkProviders(status) {
     linked.forEach(function(providerId) {
       linkedList += '<li style="padding:4px 0;display:flex;align-items:center;gap:8px">'
         + '<span>' + esc(providerId) + '</span>'
-        + '<button onclick="membersUnlinkIdentity(\'' + esc(providerId) + '\')" '
+        + '<button data-provider="' + esc(providerId) + '" onclick="membersUnlinkLinkedAccount(this)" '
         + 'style="font-size:10px;padding:2px 8px;border:1px solid var(--border2);border-radius:8px;cursor:pointer;background:var(--input-bg);color:var(--muted)">Unlink</button>'
         + '</li>';
     });
@@ -317,7 +319,7 @@ async function membersLoadLinkProviders(status) {
     return;
   }
   var returnTo = membersOAuthReturnPath();
-  host.innerHTML = '<p class="members-hint" style="margin-bottom:8px">' + esc(t('members_link_provider_hint') || 'Link another sign-in method to this member:') + '</p>'
+  host.innerHTML += '<p class="members-hint" style="margin-bottom:8px">' + esc(t('members_link_provider_hint') || 'Link another sign-in method to this member:') + '</p>'
     + '<div class="members-link-providers" id="membersLinkProvidersGrid"></div>';
   var row = document.getElementById('membersLinkProvidersGrid');
   if (row && typeof renderMemberOAuthProviders === 'function') {
