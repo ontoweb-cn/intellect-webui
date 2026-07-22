@@ -56,3 +56,24 @@ def test_bootstrap_script_contains_official_installer_and_windows_guard():
         in src
     )
     assert "Native Windows support is experimental" in src
+
+
+def test_configured_postgres_reuses_existing_connection():
+    """When PostgreSQL is already connected and members tables exist at
+    wizard load time, the onboarding flow must reuse the existing DSN
+    instead of calling /api/onboarding/database/init with an empty
+    browser-form password."""
+    js = read("static/onboarding.js")
+
+    # 1. dbUseExisting field is part of the form initialiser.
+    assert "dbUseExisting:false" in js or "dbUseExisting: false" in js
+
+    # 2. The guard that skips _initOnboardingPgDatabase.
+    assert "if(!ONBOARDING.form.dbUseExisting)" in js
+
+    # 3. dbUseExisting is set true when pg_connected AND members_table_exists.
+    assert "dbUseExisting=true" in js or "dbUseExisting = true" in js
+    assert "members_table_exists" in js
+
+    # 4. User-triggered connection test resets dbUseExisting.
+    assert "form.dbUseExisting=false" in js or "form.dbUseExisting = false" in js

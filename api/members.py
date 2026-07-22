@@ -1783,6 +1783,23 @@ def _member_delete(handler, parsed, actor: str, member_id: str) -> None:
         ):
             return bad(handler, "Member not found", status=404)
         json_response(handler, {"ok": True, "member_id": member_id, "status": "deleted"})
+        # Invalidate the auth first-run owner cache so deleting the last
+        # owner immediately re-opens the onboarding window.  Without this,
+        # the 300 s TTL keeps the window closed for up to 5 minutes (#1507).
+        try:
+            from api.auth import _invalidate_owner_cache
+            _invalidate_owner_cache()
+        except Exception:
+            pass
+        try:
+            from api.onboarding import (
+                _invalidate_owner_provisioned_cache,
+                _invalidate_owner_status_cache,
+            )
+            _invalidate_owner_status_cache()
+            _invalidate_owner_provisioned_cache()
+        except Exception:
+            pass
     except ValueError as exc:
         bad(handler, str(exc))
     except Exception as exc:

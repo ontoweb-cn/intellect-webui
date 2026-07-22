@@ -982,15 +982,23 @@ async function populateModelDropdown(opts={}){
         arr.push({id:mid,label:getModelLabel(mid)});
       };
 
+      // Track normalized IDs to avoid duplicates from badgeMap key variants.
+      // configured_model_badges carries three forms of each model id:
+      // bare (deepseek-v4-pro), slash (deepseek/deepseek-v4-pro), and
+      // @-prefixed (@deepseek:deepseek-v4-pro).  The @-prefixed form is
+      // skipped below; the slash form must be normalized to bare so the
+      // addModel exact-id dedup can catch the duplicate.
+      var _seenConfigured=new Set();
       for(const [modelId,badge] of Object.entries(badgeMap)){
         const mid=String(modelId||'').trim();
-        // Skip @-prefixed internal aliases (e.g. @anthropic:claude-sonnet)
-        // which are handled through _getConfiguredModelBadge() normalization.
-        // Keep provider/model slash-form IDs — they are valid canonical
-        // model identifiers written by the CLI and used throughout the UI.
         if(!mid||mid.startsWith('@')) continue;
+        // Normalize provider/model → model for dedup
+        var _norm=mid;
+        if(_norm.indexOf('/')>-1) _norm=_norm.split('/').pop()||_norm;
+        if(!_norm||_seenConfigured.has(_norm.toLowerCase())) continue;
+        _seenConfigured.add(_norm.toLowerCase());
         const provider=(badge&&badge.provider)||'configured';
-        addModel(provider,mid);
+        addModel(provider,_norm);
       }
 
       if(grouped.size===0&&data&&data.default_model){

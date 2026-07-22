@@ -27,7 +27,7 @@ function _t(key, ...args) {
   return key;
 }
 
-const ONBOARDING={status:null,step:0,steps:['database','owner','system','setup','workspace','finish'],form:{provider:'openrouter',workspace:'',model:'',apiKey:'',baseUrl:'',dbMode:'fields',dbDsn:'',dbHost:'localhost',dbPort:5432,dbDatabase:'intellect',dbUser:'intellect',dbPassword:'',dbSslMode:'prefer',skipDatabase:false,dbInitResult:null,ownerName:'',ownerPassword:'',ownerPasswordConfirm:'',skipOwner:false},active:false,probe:{status:'idle',error:null,detail:'',models:null,probedKey:''},dbProbe:{status:'idle',error:null,detail:'',serverVersion:''}};
+const ONBOARDING={status:null,step:0,steps:['database','owner','system','setup','workspace','finish'],form:{provider:'openrouter',workspace:'',model:'',apiKey:'',baseUrl:'',dbMode:'fields',dbDsn:'',dbHost:'localhost',dbPort:5432,dbDatabase:'intellect',dbUser:'intellect',dbPassword:'',dbSslMode:'prefer',skipDatabase:false,dbInitResult:null,dbUseExisting:false,ownerName:'',ownerPassword:'',ownerPasswordConfirm:'',skipOwner:false},active:false,probe:{status:'idle',error:null,detail:'',models:null,probedKey:''},dbProbe:{status:'idle',error:null,detail:'',serverVersion:''}};
 
 // ── Database probe ─────────────────────────────────────────────────────────
 function _setDbProbeState(patch){
@@ -42,6 +42,9 @@ function _setDbProbeState(patch){
 
 async function _testOnboardingPgConnection(){
   const form=ONBOARDING.form;
+  // User is actively testing new connection parameters — do not reuse
+  // the existing server-side DSN even if one was detected at load time.
+  form.dbUseExisting=false;
   const body={};
   if(form.dbMode==='dsn'){
     body.dsn=form.dbDsn.trim();
@@ -763,9 +766,17 @@ async function loadOnboardingWizard(){
     ONBOARDING.form.dbDsn=dbStatus.pg_connected?(dbStatus.storage_backend==='postgresql'?'':''):'';
     ONBOARDING.form.dbSslMode='prefer';
     ONBOARDING.form.skipDatabase=false;
+    ONBOARDING.form.dbUseExisting=false;
     ONBOARDING.dbProbe={status:'idle',error:null,detail:'',serverVersion:''};
     if(dbStatus.pg_connected){
       ONBOARDING.dbProbe={status:'ok',error:null,detail:'Already connected',serverVersion:''};
+      // When the database is already connected AND the members core table
+      // exists, the system was configured before the wizard started (e.g.
+      // via Docker env vars). Reuse the existing connection instead of
+      // re-initialising with an empty password from the browser form.
+      if((status.owner||{}).members_table_exists){
+        ONBOARDING.form.dbUseExisting=true;
+      }
     }
     // Populate owner step defaults from status
     const ownerStatus=status.owner||{};
@@ -935,11 +946,17 @@ async function nextOnboardingStep(){
         throw new Error(_t('onboarding_db_test_required')||'Please test the database connection before continuing.');
       }
       // Run the schema init + OAuth seeding
-      _setOnboardingNotice(_t('onboarding_db_initializing')||'Initializing database schema...','info');
-      const initResult=await _initOnboardingPgDatabase();
-      ONBOARDING.form.dbInitResult=initResult;
-      if(!initResult||!initResult.ok){
-        throw new Error((initResult&&initResult.message)||_t('onboarding_db_init_failed')||'Database initialization failed.');
+      // When dbUseExisting is set, the server-side DSN (e.g. from Docker
+      // env vars) already points to a live database with members tables —
+      // skip re-initialisation so the empty browser-form password is never
+      // sent to /api/onboarding/database/init.
+      if(!ONBOARDING.form.dbUseExisting){
+        _setOnboardingNotice(_t('onboarding_db_initializing')||'Initializing database schema...','info');
+        const initResult=await _initOnboardingPgDatabase();
+        ONBOARDING.form.dbInitResult=initResult;
+        if(!initResult||!initResult.ok){
+          throw new Error((initResult&&initResult.message)||_t('onboarding_db_init_failed')||'Database initialization failed.');
+        }
       }
       // Reset skipDatabase so users can change their mind
       ONBOARDING.form.skipDatabase=false;

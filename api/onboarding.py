@@ -1494,14 +1494,13 @@ def create_onboarding_owner(body: dict) -> dict:
         # complete_onboarding() invalidates it.  Check for *any* provisioned
         # owner (not just a name collision) and reject if one already exists.
         try:
-            existing = store.list_members(enabled_only=False) or []
-            for m in existing:
-                if m.get("role") == "owner" and m.get("password_hash"):
-                    return {
-                        "ok": False,
-                        "error": "owner_already_exists",
-                        "message": "An owner account already exists. Refresh the page to continue.",
-                    }
+            _invalidate_owner_provisioned_cache()
+            if _is_owner_provisioned():
+                return {
+                    "ok": False,
+                    "error": "owner_already_exists",
+                    "message": "An owner account already exists. Refresh the page to continue.",
+                }
         except Exception:
             pass  # best-effort; create_member below will catch table errors
 

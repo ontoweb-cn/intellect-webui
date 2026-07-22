@@ -3783,49 +3783,35 @@ def get_available_models() -> dict:
             val = os.getenv(k)
             if val:
                 all_env[k] = val
-        if all_env.get("ANTHROPIC_API_KEY"):
-            detected_providers.add("anthropic")
-        if all_env.get("OPENAI_API_KEY"):
-            detected_providers.add("openai")
-            # openai-codex uses ChatGPT OAuth (not OPENAI_API_KEY) for its default endpoint.
-            # Detecting it here lets users who have both credentials configured find it in the
-            # picker without a manual config.yaml edit. Users without Codex OAuth will see
-            # picker entries but hit auth errors at inference time (#1189 known limitation).
-            detected_providers.add("openai-codex")
-        if all_env.get("OPENROUTER_API_KEY"):
-            detected_providers.add("openrouter")
-        if all_env.get("GOOGLE_API_KEY"):
-            detected_providers.add("google")
-        if all_env.get("GEMINI_API_KEY"):
-            detected_providers.add("gemini")
-        if all_env.get("GLM_API_KEY"):
-            detected_providers.add("zai")
-        if all_env.get("KIMI_API_KEY"):
-            detected_providers.add("kimi-coding")
-        if all_env.get("MINIMAX_API_KEY"):
-            detected_providers.add("minimax")
-        if all_env.get("MINIMAX_CN_API_KEY"):
-            detected_providers.add("minimax-cn")
-        if all_env.get("DEEPSEEK_API_KEY"):
-            detected_providers.add("deepseek")
-        if all_env.get("XIAOMI_API_KEY"):
-            detected_providers.add("xiaomi")
-        if all_env.get("XAI_API_KEY"):
-            detected_providers.add("x-ai")
-        if all_env.get("MISTRAL_API_KEY"):
-            detected_providers.add("mistralai")
-        if all_env.get("OPENCODE_ZEN_API_KEY"):
-            detected_providers.add("opencode-zen")
-        if all_env.get("OPENCODE_GO_API_KEY"):
-            detected_providers.add("opencode-go")
-        # Volcengine (火山引擎)
-        if all_env.get("VOLCENGINE_CODING_PLAN_API_KEY"):
-            detected_providers.add("volcengine-coding-plan")
-        if all_env.get("VOLCENGINE_AGENT_PLAN_API_KEY"):
-            detected_providers.add("volcengine-agent-plan")
-        if all_env.get("VOLCENGINE_API_KEY"):
-            detected_providers.add("volcengine")
-        # LM Studio: detect via LM_API_KEY + LM_BASE_URL in ~/.intellect/.env
+        # Map env var → provider slug.  Each env var may map to one or more
+        # providers.  Keep this mapping in one place so adding a provider
+        # does not require edits in two disconnected blocks.
+        _ENV_VAR_TO_PROVIDERS = (
+            ("ANTHROPIC_API_KEY",         ("anthropic",)),
+            ("OPENAI_API_KEY",            ("openai", "openai-codex")),
+            ("OPENROUTER_API_KEY",        ("openrouter",)),
+            ("GOOGLE_API_KEY",            ("google",)),
+            ("GEMINI_API_KEY",            ("gemini",)),
+            ("GLM_API_KEY",               ("zai",)),
+            ("KIMI_API_KEY",              ("kimi-coding",)),
+            ("MINIMAX_API_KEY",           ("minimax",)),
+            ("MINIMAX_CN_API_KEY",        ("minimax-cn",)),
+            ("DEEPSEEK_API_KEY",          ("deepseek",)),
+            ("XIAOMI_API_KEY",            ("xiaomi",)),
+            ("XAI_API_KEY",               ("x-ai",)),
+            ("MISTRAL_API_KEY",           ("mistralai",)),
+            ("OPENCODE_ZEN_API_KEY",      ("opencode-zen",)),
+            ("OPENCODE_GO_API_KEY",       ("opencode-go",)),
+            # Volcengine (火山引擎)
+            ("VOLCENGINE_CODING_PLAN_API_KEY", ("volcengine-coding-plan",)),
+            ("VOLCENGINE_AGENT_PLAN_API_KEY",  ("volcengine-agent-plan",)),
+            ("VOLCENGINE_API_KEY",             ("volcengine",)),
+        )
+        for env_var, providers in _ENV_VAR_TO_PROVIDERS:
+            if all_env.get(env_var):
+                for pid in providers:
+                    detected_providers.add(pid)
+        # LM Studio: requires both LM_API_KEY + LM_BASE_URL
         if all_env.get("LM_API_KEY") and all_env.get("LM_BASE_URL"):
             detected_providers.add("lmstudio")
 

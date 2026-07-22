@@ -6342,7 +6342,17 @@ async function loadSettingsPanel(){
           // the last /-segment so all three collapse to the same bare
           // id the group optgroups use.
           var _normMid=String(mid).trim();
-          if(_normMid.startsWith('@')&&_normMid.indexOf(':')>-1) _normMid=_normMid.split(':').pop()||_normMid;
+          if(_normMid.startsWith('@')&&_normMid.indexOf(':')>-1){
+            var _rest=_normMid.slice(1);
+            // Custom providers use custom:host:port format; the provider
+            // portion is 3 colon-segments, not 1.  Skip them to get the
+            // model id (which may include :free/:beta tag suffixes).
+            if(_rest.startsWith('custom:')&&_rest.split(':').length>3){
+              _normMid=_rest.split(':').slice(3).join(':');
+            }else{
+              _normMid=_rest.slice(_rest.indexOf(':')+1);
+            }
+          }
           if(_normMid.indexOf('/')>-1) _normMid=_normMid.split('/').pop()||_normMid;
           if(!_normMid||_seenIds.has(_normMid.toLowerCase())) continue;
           _configuredModels.push({id:mid,label:(badge&&badge.label)||(typeof getModelLabel==='function'?getModelLabel(mid):mid)});

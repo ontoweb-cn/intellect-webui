@@ -2411,21 +2411,32 @@ def _get_gateway_provider_manager():
         return None
 
 
+def _require_gateway_provider_manager():
+    """Return LlmProviderManager or raise a descriptive error if unavailable."""
+    mgr = _get_gateway_provider_manager()
+    if mgr is None:
+        raise RuntimeError(
+            "Gateway provider management requires the intellect_llm SDK. "
+            "Install it with: pip install intellect-llm"
+        )
+    return mgr
+
+
 def gateway_save_key(provider_id: str, api_key: str, label: str = "default") -> dict:
     """Save an API key via the gateway Admin API."""
-    return _get_gateway_provider_manager().save_key(provider_id, api_key, label)
+    return _require_gateway_provider_manager().save_key(provider_id, api_key, label)
 
 
 def gateway_delete_key(provider_id: str, key_id: str) -> dict:
     """Delete an API key via the gateway Admin API."""
-    return _get_gateway_provider_manager().delete_key(provider_id, key_id)
+    return _require_gateway_provider_manager().delete_key(provider_id, key_id)
 
 
 def gateway_list_providers() -> list:
     """List providers from the gateway Admin API."""
-    return _get_gateway_provider_manager().list_providers()
+    return _require_gateway_provider_manager().list_providers()
 
 
 def gateway_verify(provider_id: str) -> dict:
     """Verify a provider connection via the gateway Admin API."""
-    return _get_gateway_provider_manager().verify(provider_id)
+    return _require_gateway_provider_manager().verify(provider_id)
