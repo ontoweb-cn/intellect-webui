@@ -34,6 +34,15 @@ function membersLoginUrl() {
   catch (e) { return '/login'; }
 }
 
+async function membersUnlinkIdentity(provider) {
+  if (!confirm('Unlink ' + provider + ' identity? You may not be able to log in with this provider afterwards.')) return;
+  try {
+    await membersApi('/api/members/me/identities?provider=' + encodeURIComponent(provider), { method: 'DELETE' });
+    location.reload();
+  } catch (e) { alert('Failed to unlink: ' + (e.message || e)); }
+}
+window.membersUnlinkIdentity = membersUnlinkIdentity;
+
 function membersOAuthReturnPath(extra) {
   var q = new URLSearchParams({ panel: 'members', membersSection: 'identities' });
   if (extra && extra.oauth) q.set('oauth', extra.oauth);
@@ -288,9 +297,23 @@ async function membersLoadLinkProviders(status) {
       if (slug) linked.add(slug);
     }
   } catch (e) { /* ignore */ }
+  // Show linked accounts with unlink option
+  if (linked.size > 0) {
+    var linkedList = '<div style="margin-bottom:10px"><strong>Linked Accounts</strong><ul style="list-style:none;padding:0;margin:5px 0">';
+    linked.forEach(function(providerId) {
+      linkedList += '<li style="padding:4px 0;display:flex;align-items:center;gap:8px">'
+        + '<span>' + esc(providerId) + '</span>'
+        + '<button onclick="membersUnlinkIdentity(\'' + esc(providerId) + '\')" '
+        + 'style="font-size:10px;padding:2px 8px;border:1px solid var(--border2);border-radius:8px;cursor:pointer;background:var(--input-bg);color:var(--muted)">Unlink</button>'
+        + '</li>';
+    });
+    linkedList += '</ul></div>';
+    host.innerHTML = linkedList;
+  }
+
   var linkable = providers.filter(function (p) { return p.id && !linked.has(p.id); });
   if (!linkable.length) {
-    host.innerHTML = '<p class="members-hint">' + esc(t('members_all_providers_linked') || 'All configured providers are already linked.') + '</p>';
+    host.innerHTML += '<p class="members-hint">' + esc(t('members_all_providers_linked') || 'All configured providers are already linked.') + '</p>';
     return;
   }
   var returnTo = membersOAuthReturnPath();

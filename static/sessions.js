@@ -1017,14 +1017,32 @@ const _HANDOFF_THRESHOLD = 10;  // conversation rounds
 const _HANDOFF_STORAGE_PREFIX = 'handoff:';
 const _HANDOFF_SUFFIX_DISMISSED_AT = 'dismissed_at';
 const _HANDOFF_SUFFIX_SUMMARY_HANDLED_AT = 'summary_handled_at';
-const _MESSAGING_RAW_SOURCES = new Set(['weixin', 'telegram', 'discord', 'slack', 'email']);
+const _MESSAGING_RAW_SOURCES = new Set(['dingtalk', 'discord', 'email', 'feishu', 'slack', 'telegram', 'weixin']);
 const _MESSAGING_SOURCE_LABELS = {
-  weixin: 'WeChat',
-  telegram: 'Telegram',
+  dingtalk: '钉钉',
   discord: 'Discord',
-  slack: 'Slack',
   email: 'Email',
+  feishu: '飞书',
+  slack: 'Slack',
+  telegram: 'Telegram',
+  weixin: 'WeChat',
 };
+// Channel metadata for filter chip bar: emoji, label, display order
+const _CHANNEL_META = {
+  telegram:  { emoji: '✈️', label: 'Telegram', order: 1 },
+  discord:   { emoji: '🎮', label: 'Discord',  order: 2 },
+  slack:     { emoji: '💬', label: 'Slack',    order: 3 },
+  weixin:    { emoji: '💚', label: '微信', order: 4 },
+  dingtalk:  { emoji: '📌', label: '钉钉', order: 5 },
+  feishu:    { emoji: '🐦', label: '飞书', order: 6 },
+  email:     { emoji: '📧', label: 'Email',    order: 7 },
+};
+function _channelKeyForSession(session) {
+  if (!session) return null;
+  if (session.session_source !== 'messaging') return null;
+  var raw = (session.raw_source || session.source_tag || session.source || '').toLowerCase();
+  return _MESSAGING_RAW_SOURCES.has(raw) ? raw : null;
+}
 
 function _isMessagingSession(session) {
   if (!session) return false;
@@ -1734,7 +1752,18 @@ let _activeProject = null;  // project_id filter (null = show all, NO_PROJECT_FI
 let _showAllProfiles = false;  // false = filter to active profile only
 let _otherProfileCount = 0;       // count of sessions from other profiles (server-reported)
 let _sessionSourceFilter = 'webui';  // 'webui' keeps WebUI chats separate from read-only CLI sessions
-_restoreSessionSourceFilter();
+let _activeChannel = null;   // null = all, string = raw_source filter (e.g. "dingtalk")
+const CHANNEL_FILTER_KEY = 'intellect-channel-filter';
+function _setChannelFilter(channelKey) {
+  if (_activeChannel === (channelKey || null)) return;
+  _activeChannel = channelKey || null;
+  try { if (_activeChannel) localStorage.setItem(CHANNEL_FILTER_KEY, _activeChannel); else localStorage.removeItem(CHANNEL_FILTER_KEY); } catch (_e) {}
+  renderSessionListFromCache();
+}
+function _restoreChannelFilter() {
+  try { var raw = localStorage.getItem(CHANNEL_FILTER_KEY); if (raw && _MESSAGING_RAW_SOURCES.has(raw)) _activeChannel = raw; } catch (_e) {}
+}
+_restoreSessionSourceFilter(); _restoreChannelFilter();
 let _sessionActionMenu = null;
 let _sessionActionAnchor = null;
 let _sessionActionSessionId = null;
@@ -3614,6 +3643,10 @@ function renderSessionListFromCache(){
   const sourceFiltered = _sessionSourceFilter==='cli'
     ? withMessages.filter(s=>_isCliSession(s))
     : withMessages.filter(s=>!_isCliSession(s));
+  // Channel filter (chip bar): sub-filter non-CLI sessions by messaging channel
+  const channelFiltered = (_sessionSourceFilter !== 'cli' && _activeChannel)
+    ? sourceFiltered.filter(function(s) { return _channelKeyForSession(s) === _activeChannel; })
+    : sourceFiltered;
   // The server is authoritative for profile scoping (#1611): it filters by
   // active profile when no query param is set, and returns the aggregate when
   // we send ?all_profiles=1. The renamed-root cross-alias (a row tagged
@@ -3621,7 +3654,7 @@ function renderSessionListFromCache(){
   // in _profiles_match, and a strict-equality client filter would reject those
   // rows incorrectly. So we trust the wire data and skip the redundant client
   // filter entirely.
-  const profileFiltered=sourceFiltered;
+  const profileFiltered=channelFiltered;
   // Filter by active project. NO_PROJECT_FILTER sentinel asks for sessions
   // with no project_id; otherwise filter to the matching project_id, or
   // pass through when no filter is active.
@@ -3675,6 +3708,40 @@ function renderSessionListFromCache(){
       sourceTabs.appendChild(btn);
     }
     list.appendChild(sourceTabs);
+  }
+  // Channel filter chip bar — show when 2+ messaging channels active
+  if (_sessionSourceFilter !== 'cli') {
+    var activeChannels = new Map();
+    for (var i = 0; i < sourceFiltered.length; i++) {
+      var ch = _channelKeyForSession(sourceFiltered[i]);
+      if (ch && !activeChannels.has(ch)) {
+        activeChannels.set(ch, {
+          key: ch, count: 0,
+          meta: _CHANNEL_META[ch] || { emoji: '', label: _MESSAGING_SOURCE_LABELS[ch] || ch, order: 99 }
+        });
+      }
+      if (ch) activeChannels.get(ch).count++;
+    }
+    if (activeChannels.size >= 2) {
+      var channelBar = document.createElement('div');
+      channelBar.className = 'channel-bar';
+      var allChip = document.createElement('span');
+      allChip.className = 'project-chip' + (!_activeChannel ? ' active' : '');
+      allChip.textContent = 'All';
+      allChip.onclick = function() { _setChannelFilter(null); };
+      channelBar.appendChild(allChip);
+      var sorted = Array.from(activeChannels.values()).sort(function(a, b) { return a.meta.order - b.meta.order; });
+      for (var j = 0; j < sorted.length; j++) {
+        var ch2 = sorted[j];
+        var chip = document.createElement('span');
+        chip.className = 'project-chip' + (_activeChannel === ch2.key ? ' active' : '');
+        chip.textContent = (ch2.meta.emoji ? ch2.meta.emoji + ' ' : '') + ch2.meta.label + ' (' + ch2.count + ')';
+        chip.title = 'Show only ' + ch2.meta.label + ' conversations';
+        chip.onclick = (function(key) { return function() { _setChannelFilter(key); }; })(ch2.key);
+        channelBar.appendChild(chip);
+      }
+      list.appendChild(channelBar);
+    }
   }
   // Project filter bar — show when there are real projects OR there are
   // unassigned sessions (so the Unassigned chip has something to filter to).

@@ -3486,6 +3486,7 @@ main.main.showing-plugins > #mainPlugins{display:flex;}
 .session-source-tab.active{background:var(--accent-bg);color:var(--accent-text);border-color:var(--accent-bg);}
 .session-empty-note{padding:20px 14px;color:var(--muted);font-size:12px;text-align:center;opacity:.7;}
 .project-bar{display:flex;gap:4px;padding:4px 10px 8px;flex-wrap:wrap;align-items:center;flex-shrink:0;}
+.channel-bar{display:flex;gap:4px;padding:4px 10px 4px;flex-wrap:wrap;align-items:center;flex-shrink:0;}
 .project-chip{font-size:10px;font-weight:600;padding:3px 8px;border-radius:12px;cursor:pointer;border:1px solid var(--border2);background:var(--input-bg);color:var(--muted);transition:all .15s;white-space:nowrap;display:inline-flex;align-items:center;gap:4px;}
 .project-chip:hover{background:rgba(255,255,255,.08);color:var(--text);}
 .project-chip.active{background:var(--accent-bg);color:var(--accent-text);border-color:var(--accent-bg);}
@@ -3564,6 +3565,10 @@ main.main.showing-plugins > #mainPlugins{display:flex;}
 .session-item.cli-session[data-source-key="discord"]::after { color: #5865F2; }
 .session-item.cli-session[data-source-key="slack"] { border-left-color: #4A154B; }
 .session-item.cli-session[data-source-key="slack"]::after { color: #4A154B; }
+.session-item.cli-session[data-source-key="dingtalk"] { border-left-color: #0089FF; }
+.session-item.cli-session[data-source-key="dingtalk"]::after { color: #0089FF; }
+.session-item.cli-session[data-source-key="feishu"] { border-left-color: #3370FF; }
+.session-item.cli-session[data-source-key="feishu"]::after { color: #3370FF; }
 .session-item.cli-session[data-source-key="claude_code"] { border-left-color: rgba(217, 119, 6, 0.65); }
 .session-item.cli-session[data-source-key="claude_code"]::after { color: rgba(217, 119, 6, 0.85); }
 

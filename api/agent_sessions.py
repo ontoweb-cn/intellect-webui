@@ -51,8 +51,10 @@ def _conn_from_db_path(db_path: Path) -> tuple[_LegacyPathDbHandle, Any]:
 
 
 MESSAGING_SOURCES = {
+    'dingtalk',
     'discord',
     'email',
+    'feishu',
     'slack',
     'telegram',
     'weixin',
@@ -65,8 +67,10 @@ SOURCE_LABELS = {
     'api_server': 'API',
     'cli': 'CLI',
     'cron': 'Cron',
+    'dingtalk': '钉钉',
     'discord': 'Discord',
     'email': 'Email',
+    'feishu': '飞书',
     'slack': 'Slack',
     'telegram': 'Telegram',
     'tool': 'Tool',
