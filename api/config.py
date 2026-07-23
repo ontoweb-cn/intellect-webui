@@ -40,20 +40,46 @@ _VALID_BACKENDS = frozenset({"python", "rust", "remote", "llm-service"})
 def agent_backend() -> str:
     """Return the active agent backend mode.
 
-    Reads from the ``INTELLECT_WEBUI_AGENT_BACKEND`` environment variable.
-    Falls back to ``"python"`` when unset or invalid.
+    Resolution order (first wins):
+    1. ``INTELLECT_WEBUI_AGENT_BACKEND`` environment variable (explicit override)
+    2. ``config.yaml`` key ``webui.agent_backend`` (persistent, single source)
+    3. Default: ``"python"``
     """
-    raw = os.environ.get(_AGENT_BACKEND_ENV, "python").strip().lower()
-    if raw in _VALID_BACKENDS:
+    # 1. Environment variable override (backward compatible)
+    raw = os.environ.get(_AGENT_BACKEND_ENV, "").strip().lower()
+    if raw and raw in _VALID_BACKENDS:
         return raw
-    if raw != "python":
+    if raw and raw != "python":
         logger.warning(
-            "Unsupported %s=%r; falling back to 'python'. "
-            "Valid values: %s",
+            "Unsupported %s=%r; falling back. Valid values: %s",
             _AGENT_BACKEND_ENV,
             raw,
             ", ".join(sorted(_VALID_BACKENDS)),
         )
+
+    # 2. config.yaml — single source of truth for persistent config.
+    # Uses get_config() (mtime-cached) when available; falls back to
+    # direct YAML read during early import before get_config is defined.
+    try:
+        try:
+            cfg = get_config()
+        except NameError:
+            # get_config not yet defined (module-level call during import)
+            cfg = _load_yaml_config_file(_get_config_path())
+        cfg_backend = cfg.get("webui", {}).get("agent_backend") if cfg else None
+        raw = (cfg_backend or "").strip().lower()
+        if raw and raw in _VALID_BACKENDS:
+            return raw
+        if raw and raw != "python":
+            logger.warning(
+                "Unsupported config.yaml webui.agent_backend=%r; falling back. Valid values: %s",
+                raw,
+                ", ".join(sorted(_VALID_BACKENDS)),
+            )
+    except Exception:
+        pass  # config file missing or unreadable — use default
+
+    # 3. Default
     return "python"
 
 

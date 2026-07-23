@@ -3604,6 +3604,18 @@ def _run_agent_streaming_rust(
     _sys.stderr.write(f"[rust-stream] _run_agent_streaming_rust START session={session_id} stream={stream_id}\n")
     _sys.stderr.flush()
 
+    # ── Persistent bridge cache ──────────────────────────────────────
+    # Reuse the Rust binary + MCP server across turns within the same
+    # session.  One bridge per session_id; different sessions get
+    # separate bridges (serialized via stdin/stdout lock).
+    _RUST_BRIDGE_LOCK = getattr(_run_agent_streaming_rust, '_bridge_lock', None)
+    if _RUST_BRIDGE_LOCK is None:
+        import threading as _thr
+        _RUST_BRIDGE_LOCK = _thr.Lock()
+        _run_agent_streaming_rust._bridge_lock = _RUST_BRIDGE_LOCK
+        _run_agent_streaming_rust._bridge_cache: dict[str, RustAgentBridge] = {}
+    _bridge_cache = _run_agent_streaming_rust._bridge_cache
+
     # Resolve runtime credentials from webui config for the Rust subprocess.
     # The Rust process also has its own PROVIDER_REGISTRY fallback, but this
     # ensures webui-side credential resolution (OAuth, credential_pool, etc.)
@@ -3617,13 +3629,29 @@ def _run_agent_streaming_rust(
         )
         extra_env = {}
 
-    bridge = RustAgentBridge()
-    try:
-        bridge.start(extra_env=extra_env or None)
-    except RuntimeError as e:
-        _write_to_queue(q, {"type": "error", "message": f"Rust agent start failed: {e}"})
-        _write_to_queue(q, {"type": "done", "text": ""})
-        return
+    # Get or create a persistent bridge for this session.
+    # Reuses the Rust binary + MCP server across turns.
+    _bridge_key = _cache_key = f"{session_id}:{model or ''}:{model_provider or ''}"
+    with _RUST_BRIDGE_LOCK:
+        bridge = _bridge_cache.get(session_id)
+        needs_create = True
+        if bridge is not None and bridge.is_running():
+            _sys.stderr.write(f"[rust-stream] reusing persistent bridge session={session_id[:12]}\n")
+            _sys.stderr.flush()
+            needs_create = False  # session.create is idempotent; skip to save RTT
+        else:
+            bridge = RustAgentBridge()
+            _bridge_cache[session_id] = bridge
+
+    if needs_create or not bridge.is_running():
+        try:
+            bridge.start(extra_env=extra_env or None)
+        except RuntimeError as e:
+            _write_to_queue(q, {"type": "error", "message": f"Rust agent start failed: {e}"})
+            _write_to_queue(q, {"type": "done", "text": ""})
+            with _RUST_BRIDGE_LOCK:
+                _bridge_cache.pop(session_id, None)
+            return
 
     # ── Run journal ────────────────────────────────────────────────────
     # Mirrors the Python path (L3854): records every SSE event so the
@@ -3861,6 +3889,14 @@ def _run_agent_streaming_rust(
             _put("stream_end", {"type": "stream_end"})
     except Exception as e:
         logger.exception("RustAgentBridge: run_turn failed for stream=%s", stream_id)
+        # Unrecoverable error — clean up bridge so next turn gets a fresh one
+        with _RUST_BRIDGE_LOCK:
+            old = _bridge_cache.pop(session_id, None)
+            if old is not None:
+                try:
+                    old.stop()
+                except Exception:
+                    pass
         if not ephemeral and 's' in locals() and s is not None:
             try:
                 from api.helpers import redact_session_data
@@ -3885,7 +3921,9 @@ def _run_agent_streaming_rust(
         _put("error", {"type": "error", "message": f"Rust agent error: {e}"})
         _put("stream_end", {"type": "stream_end"})
     finally:
-        bridge.stop()
+        # Keep the bridge alive for reuse across turns.  Only stop on
+        # unrecoverable errors or when the session is explicitly closed.
+        # bridge.stop() is called by handle_session_close when needed.
         # Clean up run journal side-channel (stage-364)
         STREAM_LAST_EVENT_ID.pop(stream_id, None)
         with STREAMS_LOCK:
@@ -3893,6 +3931,22 @@ def _run_agent_streaming_rust(
             CANCEL_FLAGS.pop(stream_id, None)
         unregister_active_run(stream_id)
 
+
+def cleanup_rust_bridge(session_id: str) -> None:
+    """Stop and remove the persistent Rust bridge for a session."""
+    try:
+        # Access the module-level cache via the function attribute
+        cache = getattr(_run_agent_streaming_rust, '_bridge_cache', {})
+        lock = getattr(_run_agent_streaming_rust, '_bridge_lock', None)
+        if lock:
+            with lock:
+                bridge = cache.pop(session_id, None)
+        else:
+            bridge = cache.pop(session_id, None) if cache else None
+        if bridge is not None:
+            bridge.stop()
+    except Exception:
+        pass
 
 def _run_agent_streaming_remote(
     session_id,
