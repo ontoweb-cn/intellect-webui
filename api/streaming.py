@@ -3658,7 +3658,6 @@ def _run_agent_streaming_rust(
     # Reuse the Rust binary + MCP server across turns.  Keyed by
     # (session_id, model, provider) so model switches get fresh creds.
     # Capped at 8 bridges with LRU eviction to bound memory.
-    import threading as _thr
     _RUST_BRIDGE_LOCK = _rust_bridge_init_lock()
     _bridge_cache = _rust_bridge_init_cache()
 
@@ -3677,6 +3676,7 @@ def _run_agent_streaming_rust(
     with _RUST_BRIDGE_LOCK:
         bridge = _bridge_cache.get(_bridge_key)
         if bridge is not None and bridge.is_running():
+            _bridge_cache.move_to_end(_bridge_key)  # bump LRU position
             _sys.stderr.write(f"[rust-stream] reusing persistent bridge key={_bridge_key[:40]}\n")
             _sys.stderr.flush()
         else:
@@ -3685,7 +3685,7 @@ def _run_agent_streaming_rust(
                 try: bridge.stop()
                 except Exception: pass
             bridge = RustAgentBridge()
-            _evict_lru_bridge(_bridge_cache, _RUST_BRIDGE_LOCK, max_size=8)
+            _evict_lru_bridge(_bridge_cache, _RUST_BRIDGE_LOCK, max_size=_BRIDGE_CACHE_MAX)
             _bridge_cache[_bridge_key] = bridge
 
     # Start if needed (first use or dead bridge restart).
