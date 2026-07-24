@@ -39,6 +39,16 @@
       .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   }
 
+  function _resolveUrl(path) {
+    // Strip leading slash so the URL resolves relative to the document base URI,
+    // which may include a subpath mount like /intellect/.  Using a bare absolute
+    // path with fetch() would escape the subpath on K8s ingress deployments.
+    var p = String(path || '');
+    if (/^https?:\/\//i.test(p)) return p;
+    if (p.charAt(0) === '/') p = p.slice(1);
+    return new URL(p, document.baseURI || window.location.href).href;
+  }
+
   async function _api(path, opts) {
     opts = opts || {};
     var fetchOpts = { method: opts.method || 'GET', headers: {} };
@@ -46,7 +56,7 @@
       fetchOpts.headers['Content-Type'] = 'application/json';
       fetchOpts.body = JSON.stringify(opts.body);
     }
-    var r = await fetch(path, fetchOpts);
+    var r = await fetch(_resolveUrl(path), fetchOpts);
     var data;
     try { data = await r.json(); } catch (e) { data = {}; }
     if (!r.ok) {
@@ -62,7 +72,7 @@
 
   async function _checkHealth() {
     try {
-      var r = await fetch('/api/ontology/health');
+      var r = await fetch(_resolveUrl('/api/ontology/health'));
       var data;
       try { data = await r.json(); } catch (e) { data = { status: 'plugin_broken', detail: 'invalid response' }; }
       _healthStatus = data;

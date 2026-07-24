@@ -49,7 +49,11 @@ function membersOAuthReturnPath(extra) {
   var q = new URLSearchParams({ panel: 'members', membersSection: 'identities' });
   if (extra && extra.oauth) q.set('oauth', extra.oauth);
   if (extra && extra.oauth_error) q.set('oauth_error', extra.oauth_error);
-  return '/?' + q.toString();
+  // Use document.baseURI so return_to stays within the subpath mount (e.g. /intellect/).
+  var basePath;
+  try { basePath = new URL('.', document.baseURI || window.location.href).pathname; }
+  catch (_) { basePath = '/'; }
+  return (basePath === '/' ? '/' : basePath) + '?' + q.toString();
 }
 
 function membersOAuthLinkUrl(providerId) {

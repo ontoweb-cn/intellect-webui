@@ -330,7 +330,8 @@ async function cmdModel(args){
   // Resolve alias before fuzzy matching the dropdown.
   // Fetch /api/models which now includes an "aliases" key.
   try {
-    const resp=await fetch('/api/models');
+    const modelsUrl = new URL('api/models', document.baseURI || window.location.href).href;
+    const resp=await fetch(modelsUrl);
     if(resp.ok){
       const data=await resp.json();
       const aliases=data.aliases||{};
@@ -368,7 +369,8 @@ async function cmdModel(args){
     if(!match && S&&S.session&&S.session.session_id){
       const provider=q.slice(0,q.indexOf('/'));
       try{
-        const resp=await fetch('/api/session/update',{
+        const sessionUrl = new URL('api/session/update', document.baseURI || window.location.href).href;
+        const resp=await fetch(sessionUrl,{
           method:'POST',
           headers:{'Content-Type':'application/json'},
           body:JSON.stringify({

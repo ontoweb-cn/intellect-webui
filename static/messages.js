@@ -57,7 +57,8 @@ window.addEventListener('pagehide', ()=>{
   const cfg = window.__INTELLECT_CONFIG__ || {};
   if(sid && cfg.agent_backend === 'remote'){
     try{
-      fetch('/api/session/release', {
+      var releaseUrl = new URL('api/session/release', document.baseURI || window.location.href).href;
+      fetch(releaseUrl, {
         method: 'POST',
         headers: {'Content-Type':'application/json'},
         body: JSON.stringify({session_id: sid}),

@@ -158,7 +158,7 @@ def _build_csp_report_only_policy() -> str:
         "font-src 'self' data: https://fonts.gstatic.com https://cdn.jsdelivr.net; "
         "media-src 'self' data: blob:; "
         f"connect-src {connect_src}; "
-        "report-uri /api/csp-report; report-to csp-endpoint"
+        "report-uri api/csp-report; report-to csp-endpoint"
     )
 
 from api.auth import check_auth
@@ -259,7 +259,7 @@ class Handler(BaseHTTPRequestHandler):
                 pass
     _ver_suffix = WEBUI_VERSION.removeprefix('v')
     server_version = ('IntellectWebUI/' + _ver_suffix) if _ver_suffix != 'unknown' else 'IntellectWebUI'
-    _CSP_REPORT_TO = '{"group":"csp-endpoint","max_age":10886400,"endpoints":[{"url":"/api/csp-report"}]}'
+    _CSP_REPORT_TO = '{"group":"csp-endpoint","max_age":10886400,"endpoints":[{"url":"api/csp-report"}]}'
 
     @classmethod
     def csp_report_only_policy(cls) -> str:

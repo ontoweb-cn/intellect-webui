@@ -62,6 +62,12 @@
   function _escAttr(s) {
     return String(s == null ? '' : s).replace(/'/g, "\\'").replace(/"/g, '&quot;');
   }
+  function _resolveUrl(path) {
+    var p = String(path || '');
+    if (/^https?:\/\//i.test(p)) return p;
+    if (p.charAt(0) === '/') p = p.slice(1);
+    return new URL(p, document.baseURI || window.location.href).href;
+  }
   async function _api(path, opts) {
     opts = opts || {};
     var fetchOpts = { method: opts.method || 'GET', headers: {} };
@@ -69,7 +75,7 @@
       fetchOpts.headers['Content-Type'] = 'application/json';
       fetchOpts.body = JSON.stringify(opts.body);
     }
-    var r = await fetch(path, fetchOpts);
+    var r = await fetch(_resolveUrl(path), fetchOpts);
     var data;
     try { data = await r.json(); } catch (e) { data = {}; }
     if (!r.ok) {

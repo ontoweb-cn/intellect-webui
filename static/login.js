@@ -37,8 +37,12 @@ document.addEventListener('DOMContentLoaded', function () {
   function _loginApi(path) {
     var p = String(path || '');
     if (/^https?:\/\//i.test(p)) return p;
-    if (p.charAt(0) !== '/') p = '/' + p;
-    return new URL(p, window.location.origin).href;
+    // Strip leading slash so the URL resolves against the document base URI,
+    // which may include a subpath mount like /intellect/. Using
+    // window.location.origin would escape the subpath and cause 404s on K8s
+    // ingress-rewrite deployments.
+    if (p.charAt(0) === '/') p = p.slice(1);
+    return new URL(p, document.baseURI || window.location.href).href;
   }
 
   function showErr(msg) {
@@ -311,7 +315,9 @@ document.addEventListener('DOMContentLoaded', function () {
           showErr(L('login_pending_approval', data.error || 'Your account is pending admin approval.'));
         } else if (data.error_code === 'oauth_host_mismatch' && data.oauth_canonical_origin) {
           showErr(data.error || L('oauth_host_mismatch_login', 'Use the OAuth callback host to sign in.'));
-          window.location.href = data.oauth_canonical_origin + '/login';
+          // Use URL constructor so a canonical origin that already includes a
+          // subpath (e.g. https://host/intellect) is preserved correctly.
+          window.location.href = new URL('login', data.oauth_canonical_origin + '/').href;
         } else {
           showErr(data.error || invalidPw);
         }

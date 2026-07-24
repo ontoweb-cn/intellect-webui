@@ -1873,8 +1873,8 @@ function _sessionIdFromLocation(){
 function _sessionUrlForSid(sid){
   const encoded=encodeURIComponent(sid);
   let base;
-  try{base=new URL(`session/${encoded}`, document.baseURI||window.location.origin+'/');}
-  catch(_e){base=new URL(`/session/${encoded}`, window.location.origin);}
+  try{base=new URL(`session/${encoded}`, document.baseURI||window.location.href);}
+  catch(_e){base=new URL(`session/${encoded}`, window.location.href);}
   try{
     const current=new URL(window.location.href);
     current.searchParams.delete('session');
@@ -2490,12 +2490,19 @@ function _abandonInaccessibleSession(sid, opts={}){
     const path=window.location.pathname||'';
     if(path.indexOf('/session/')>=0){
       try{
-        const next=new URL('/', window.location.origin);
+        // Resolve against document.baseURI to stay inside a subpath mount (e.g. /intellect/).
+        const homePath = new URL('.', document.baseURI || window.location.href).pathname;
+        const next=new URL(homePath, window.location.origin);
         next.search=window.location.search;
         next.hash=window.location.hash;
         window.history.replaceState({}, '', next.pathname+next.search+next.hash);
       }catch(_){
-        window.history.replaceState({}, '', '/');
+        try {
+          var _hp = new URL('.', document.baseURI || window.location.href).pathname;
+          window.history.replaceState({}, '', _hp);
+        } catch(__) {
+          window.history.replaceState({}, '', '/');
+        }
       }
     }
   }

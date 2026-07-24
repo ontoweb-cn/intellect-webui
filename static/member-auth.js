@@ -202,10 +202,12 @@ async function memberSignOut() {
     invalidateMembersStatusCache();
     hideMemberPasswordOverlay();
     // Use raw fetch() to avoid api()'s built-in 401 → redirectToMemberLogin()
-    // which would race with the explicit redirect below.
+    // which would race with the explicit redirect below.  Resolve against
+    // document.baseURI so the paths stay correct under subpath mounts.
+    var baseUri = document.baseURI || window.location.href;
     await Promise.allSettled([
-        fetch('/api/members/session', { method: 'DELETE', credentials: 'include' }),
-        fetch('/api/auth/logout', { method: 'POST', credentials: 'include',
+        fetch(new URL('api/members/session', baseUri).href, { method: 'DELETE', credentials: 'include' }),
+        fetch(new URL('api/auth/logout', baseUri).href, { method: 'POST', credentials: 'include',
             headers: { 'Content-Type': 'application/json' }, body: '{}' }),
     ]);
     redirectToMemberLogin();

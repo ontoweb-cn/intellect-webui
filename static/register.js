@@ -32,8 +32,12 @@ document.addEventListener('DOMContentLoaded', function () {
   function _api(path) {
     var p = String(path || '');
     if (/^https?:\/\//i.test(p)) return p;
-    if (p.charAt(0) !== '/') p = '/' + p;
-    return new URL(p, window.location.origin).href;
+    // Strip leading slash so the URL resolves against the document base URI,
+    // which may include a subpath mount like /intellect/. Using
+    // window.location.origin would escape the subpath and cause 404s on K8s
+    // ingress-rewrite deployments.
+    if (p.charAt(0) === '/') p = p.slice(1);
+    return new URL(p, document.baseURI || window.location.href).href;
   }
 
   function showErr(msg) {
