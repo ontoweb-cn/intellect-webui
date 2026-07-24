@@ -39,15 +39,7 @@
       .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   }
 
-  function _resolveUrl(path) {
-    // Strip leading slash so the URL resolves relative to the document base URI,
-    // which may include a subpath mount like /intellect/.  Using a bare absolute
-    // path with fetch() would escape the subpath on K8s ingress deployments.
-    var p = String(path || '');
-    if (/^https?:\/\//i.test(p)) return p;
-    if (p.charAt(0) === '/') p = p.slice(1);
-    return new URL(p, document.baseURI || window.location.href).href;
-  }
+  var _resolveUrl = window._resolveUrl;
 
   async function _api(path, opts) {
     opts = opts || {};

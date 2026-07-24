@@ -1873,8 +1873,13 @@ function _sessionIdFromLocation(){
 function _sessionUrlForSid(sid){
   const encoded=encodeURIComponent(sid);
   let base;
-  try{base=new URL(`session/${encoded}`, document.baseURI||window.location.href);}
-  catch(_e){base=new URL(`session/${encoded}`, window.location.href);}
+  // Resolve against baseURI for subpath safety.  When baseURI is absent the
+  // fallback must end with '/' — otherwise new URL('session/X', '/p') strips
+  // the last path segment, escaping the subpath mount.
+  var _base = document.baseURI || window.location.href;
+  if (!/\/$/.test(_base)) _base += '/';
+  try{base=new URL(`session/${encoded}`, _base);}
+  catch(_e){base=new URL(`session/${encoded}`, window.location.origin+'/');}
   try{
     const current=new URL(window.location.href);
     current.searchParams.delete('session');
@@ -2489,20 +2494,17 @@ function _abandonInaccessibleSession(sid, opts={}){
   if(typeof window!=='undefined'&&window.history&&window.location){
     const path=window.location.pathname||'';
     if(path.indexOf('/session/')>=0){
+      // Resolve the home-path base once to stay inside a subpath mount.
+      var _hp;
+      try { _hp = new URL('.', document.baseURI || window.location.href).pathname; }
+      catch(__) { _hp = '/'; }
       try{
-        // Resolve against document.baseURI to stay inside a subpath mount (e.g. /intellect/).
-        const homePath = new URL('.', document.baseURI || window.location.href).pathname;
-        const next=new URL(homePath, window.location.origin);
+        const next=new URL(_hp, window.location.origin);
         next.search=window.location.search;
         next.hash=window.location.hash;
         window.history.replaceState({}, '', next.pathname+next.search+next.hash);
       }catch(_){
-        try {
-          var _hp = new URL('.', document.baseURI || window.location.href).pathname;
-          window.history.replaceState({}, '', _hp);
-        } catch(__) {
-          window.history.replaceState({}, '', '/');
-        }
+        window.history.replaceState({}, '', _hp);
       }
     }
   }

@@ -1,3 +1,13 @@
+// Shared URL resolver — strips leading / so the path resolves against the
+// document base URI (supports subpath mounts like /intellect/).  Defined once
+// on window so every module that needs it shares the same implementation.
+window._resolveUrl = function(path) {
+  var p = String(path || '');
+  if (/^https?:\/\//i.test(p)) return p;
+  if (p.charAt(0) === '/') p = p.slice(1);
+  return new URL(p, document.baseURI || window.location.href).href;
+};
+
 (function(){
   // Clear stale stop-server flag on successful page load (server is reachable)
   localStorage.removeItem('intellect-webui-server-stopped');

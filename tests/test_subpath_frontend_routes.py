@@ -57,17 +57,19 @@ def test_direct_frontend_fetches_are_relative_to_current_mount():
             f"{path} must not fetch root /api/* because /intellect/ is subpath mounted."
         )
         assert 'fetch("/api/' not in src
-    # Ontology files must resolve paths through _resolveUrl() or baseURI
+    # Ontology files must resolve paths through the shared _resolveUrl() helper
     for path in ("static/ontology-panel.js", "static/ontology-sidebar.js",
                  "static/ontology-graph-overview.js", "static/ontology-editor.js"):
         src = read(path)
-        assert "function _resolveUrl" in src, (
-            f"{path} must define _resolveUrl() to resolve API paths under subpath mounts."
+        assert "window._resolveUrl" in src, (
+            f"{path} must delegate to window._resolveUrl for subpath-safe URL resolution."
         )
         assert "fetch(_resolveUrl(" in src, (
             f"{path} must route fetch() through _resolveUrl() for subpath safety."
         )
-        assert "document.baseURI" in src
+    # boot.js defines the canonical window._resolveUrl shared by all modules
+    assert "window._resolveUrl" in read("static/boot.js")
+    assert "document.baseURI" in read("static/boot.js")
     assert "fetch('/health'" not in read("static/ui.js")
     assert "new URL('health'" in read("static/ui.js")
 

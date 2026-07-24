@@ -45,12 +45,7 @@
   function _escAttr(s) {
     return String(s == null ? '' : s).replace(/'/g, "\\'").replace(/"/g, '&quot;');
   }
-  function _resolveUrl(path) {
-    var p = String(path || '');
-    if (/^https?:\/\//i.test(p)) return p;
-    if (p.charAt(0) === '/') p = p.slice(1);
-    return new URL(p, document.baseURI || window.location.href).href;
-  }
+  var _resolveUrl = window._resolveUrl;
   async function _api(path, opts) {
     opts = opts || {};
     var fetchOpts = { method: opts.method || 'GET', headers: {} };
