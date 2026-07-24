@@ -5554,6 +5554,82 @@ def _serve_manifest(handler) -> bool:
     return j(handler, {"error": "not found"}, status=404)
 
 
+def _merge_remote_model_catalog(local_catalog, remote_catalog):
+    local = local_catalog if isinstance(local_catalog, dict) else {}
+    remote = remote_catalog if isinstance(remote_catalog, dict) else {}
+    groups = []
+    groups_by_id = {}
+
+    def add_group(group):
+        if not isinstance(group, dict):
+            return
+        provider_id = str(group.get("provider_id") or group.get("id") or "").strip()
+        provider_name = str(
+            group.get("provider")
+            or group.get("label")
+            or group.get("display_name")
+            or provider_id
+        ).strip()
+        key = provider_id.lower() or provider_name.lower()
+        models = []
+        seen_models = set()
+        for model in group.get("models", []):
+            if not isinstance(model, dict):
+                continue
+            model_id = str(model.get("id") or "").strip()
+            if not model_id or model_id in seen_models:
+                continue
+            seen_models.add(model_id)
+            models.append({
+                "id": model_id,
+                "label": str(model.get("label") or model.get("name") or model_id),
+            })
+
+        existing = groups_by_id.get(key)
+        if existing is None:
+            existing = {
+                "provider": provider_name,
+                "provider_id": provider_id,
+                "models": models,
+            }
+            groups.append(existing)
+            groups_by_id[key] = existing
+        else:
+            existing_ids = {model["id"] for model in existing["models"]}
+            existing["models"].extend(
+                model for model in models if model["id"] not in existing_ids
+            )
+
+        if group.get("has_token") is not None:
+            existing["has_token"] = bool(group["has_token"])
+        if group.get("auth_flow"):
+            existing["auth_flow"] = str(group["auth_flow"])
+
+    for group in local.get("groups", []):
+        add_group(group)
+    for provider in remote.get("providers", []):
+        add_group(provider)
+
+    default_model = str(local.get("default_model") or "").strip()
+    if not default_model:
+        default_model = next(
+            (
+                model["id"]
+                for group in groups
+                for model in group.get("models", [])
+                if model.get("id")
+            ),
+            "",
+        )
+
+    return {
+        "active_provider": local.get("active_provider"),
+        "default_model": default_model,
+        "configured_model_badges": local.get("configured_model_badges", {}),
+        "groups": groups,
+    }
+
+
 def handle_get(handler, parsed) -> bool:
     """Handle all GET routes. Returns True if handled, False for 404."""
 
@@ -5941,42 +6017,16 @@ def handle_get(handler, parsed) -> bool:
     if parsed.path == "/api/models":
         # ── P5: remote mode — enrich with Gateway model catalog ──────────
         if is_remote_mode():
+            _local_catalog = get_available_models()
             try:
                 _rc = _get_remote_client()
                 if _rc is not None:
                     _cat = _rc.get_model_catalog()
-                    # T10: get_model_catalog() normalizes providers to list format
-                    _providers = _cat.get("providers", [])
-                    if _providers:
-                        _groups = []
-                        for _pdata in _providers:
-                            if not isinstance(_pdata, dict):
-                                continue
-                            _pid = _pdata.get("id", "")
-                            _models = _pdata.get("models", [])
-                            _group = {
-                                "provider": _pdata.get("label") or _pdata.get("display_name", _pid),
-                                "provider_id": _pid,
-                                "models": [
-                                    {"id": m.get("id", ""), "label": m.get("label", m.get("id", ""))}
-                                    for m in _models if isinstance(m, dict)
-                                ],
-                            }
-                            # T10: forward OAuth token/flow info if present
-                            _has_token = _pdata.get("has_token")
-                            if _has_token is not None:
-                                _group["has_token"] = bool(_has_token)
-                            if _pdata.get("auth_flow"):
-                                _group["auth_flow"] = str(_pdata["auth_flow"])
-                            _groups.append(_group)
-                        if _groups:
-                            return j(handler, {
-                                "active_provider": None,
-                                "default_model": _groups[0]["models"][0]["id"] if _groups and _groups[0]["models"] else "",
-                                "groups": _groups,
-                            })
+                    if _cat.get("providers"):
+                        return j(handler, _merge_remote_model_catalog(_local_catalog, _cat))
             except Exception:
                 logger.debug("Gateway model.catalog failed, falling back to local", exc_info=True)
+            return j(handler, _local_catalog)
         return j(handler, get_available_models())
 
     if parsed.path == "/api/models/live":

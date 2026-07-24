@@ -652,6 +652,7 @@ class RemoteAgentClient:
         """Single HTTP request attempt (no retry logic)."""
         url = f"{self._base_url}/v1/agent/{method}"
         body = json.dumps({
+            "id": uuid.uuid4().hex,
             "params": params or {},
         }).encode("utf-8")
 
@@ -978,6 +979,7 @@ class RemoteAgentClient:
         """
         url = f"{self._base_url}/v1/agent/{method}"
         body = json.dumps({
+            "id": uuid.uuid4().hex,
             "params": params,
         }).encode("utf-8")
 
