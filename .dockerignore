@@ -28,7 +28,9 @@ server.onefile-build
 dist/
 
 # ── Deployment configs (not needed inside the container) ─────────────
-deploy/
+# Binary image builds require this entrypoint from deploy/Dockerfile.binary.
+deploy/*
+!deploy/docker_init_binary.bash
 
 # ── Dev/test files ──────────────────────────────────────────────────
 test_ontology_standalone.py

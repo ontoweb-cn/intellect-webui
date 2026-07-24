@@ -76,6 +76,7 @@ RUN touch /.within_container
 COPY server.bin /apptoo/server.bin
 RUN chmod +x /apptoo/server.bin
 COPY static/ /apptoo/static/
+RUN chmod -R a+rX /apptoo
 
 # ── Version tag ──────────────────────────────────────────────────────────────
 ARG INTELLECT_VERSION=unknown
