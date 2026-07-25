@@ -211,19 +211,60 @@
     canvas.style.touchAction = 'none';
     canvas.style.overflow = 'hidden';
     canvas.style.position = 'relative';
-    
-    canvas.addEventListener('mousedown', function(e) {
-      if (e.button !== 0) return;
-      var target = e.target;
-      if (target.closest('[data-uri]')) return;
-      
-      _isDragging = true;
-      _dragStartX = e.clientX;
-      _dragStartY = e.clientY;
-      _initialTranslateX = _translateX;
-      _initialTranslateY = _translateY;
-    });
-    
+
+    // Guard against listener accumulation on repeated renders:
+    // attach canvas-level pan/zoom handlers only once per canvas lifetime.
+    if (!canvas._dragHandlersAttached) {
+      canvas._dragHandlersAttached = true;
+
+      canvas.addEventListener('mousedown', function(e) {
+        if (e.button !== 0) return;
+        var target = e.target;
+        if (target.closest('[data-uri]')) return;
+
+        _isDragging = true;
+        _dragStartX = e.clientX;
+        _dragStartY = e.clientY;
+        _initialTranslateX = _translateX;
+        _initialTranslateY = _translateY;
+      });
+
+      canvas.addEventListener('wheel', function(e) {
+        console.log('CANVAS WHEEL HANDLER CALLED! deltaY=' + e.deltaY);
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+
+        var rect = canvas.getBoundingClientRect();
+        var mouseX = e.clientX - rect.left;
+        var mouseY = e.clientY - rect.top;
+
+        var delta = e.deltaY || e.detail || e.wheelDelta;
+
+        var container = _svgContainer;
+        if (!container) return;
+
+        var currentTransform = container.style.transform;
+        var scaleMatch = currentTransform.match(/scale\(([^)]+)\)/);
+        var translateXMatch = currentTransform.match(/translate\(([^,]+)px/);
+        var translateYMatch = currentTransform.match(/,\s*([^,]+)px/);
+
+        var currentScale = scaleMatch ? parseFloat(scaleMatch[1]) : 1;
+        var currentTx = translateXMatch ? parseFloat(translateXMatch[1]) : 0;
+        var currentTy = translateYMatch ? parseFloat(translateYMatch[1]) : 0;
+
+        var scaleFactor = delta < 0 ? 1.1 : 0.9;
+        var newScale = Math.max(0.1, Math.min(5, currentScale * scaleFactor));
+        var scaleDiff = newScale / currentScale;
+
+        var newTx = mouseX - (mouseX - currentTx) * scaleDiff;
+        var newTy = mouseY - (mouseY - currentTy) * scaleDiff;
+
+        container.style.transform = 'translate(' + newTx + 'px, ' + newTy + 'px) scale(' + newScale + ')';
+        console.log('CANVAS WHEEL HANDLER: transform set to ' + container.style.transform);
+      }, { passive: false, capture: true });
+    }
+
     var container = document.createElement('div');
     container.style.position = 'relative';
     container.style.width = _width + 'px';
@@ -232,51 +273,16 @@
     container.style.transform = 'translate(' + _translateX + 'px, ' + _translateY + 'px) scale(' + _scale + ')';
     canvas.appendChild(container);
     _svgContainer = container;
-    
-    canvas.addEventListener('wheel', function(e) {
-      console.log('CANVAS WHEEL HANDLER CALLED! deltaY=' + e.deltaY);
-      e.preventDefault();
-      e.stopPropagation();
-      e.stopImmediatePropagation();
-      
-      var rect = canvas.getBoundingClientRect();
-      var mouseX = e.clientX - rect.left;
-      var mouseY = e.clientY - rect.top;
-      
-      var delta = e.deltaY || e.detail || e.wheelDelta;
-      
-      var container = _svgContainer;
-      if (!container) return;
-      
-      var currentTransform = container.style.transform;
-      var scaleMatch = currentTransform.match(/scale\(([^)]+)\)/);
-      var translateXMatch = currentTransform.match(/translate\(([^,]+)px/);
-      var translateYMatch = currentTransform.match(/,\s*([^,]+)px/);
-      
-      var currentScale = scaleMatch ? parseFloat(scaleMatch[1]) : 1;
-      var currentTx = translateXMatch ? parseFloat(translateXMatch[1]) : 0;
-      var currentTy = translateYMatch ? parseFloat(translateYMatch[1]) : 0;
-      
-      var scaleFactor = delta < 0 ? 1.1 : 0.9;
-      var newScale = Math.max(0.1, Math.min(5, currentScale * scaleFactor));
-      var scaleDiff = newScale / currentScale;
-      
-      var newTx = mouseX - (mouseX - currentTx) * scaleDiff;
-      var newTy = mouseY - (mouseY - currentTy) * scaleDiff;
-      
-      container.style.transform = 'translate(' + newTx + 'px, ' + newTy + 'px) scale(' + newScale + ')';
-      console.log('CANVAS WHEEL HANDLER: transform set to ' + container.style.transform);
-    }, { passive: false, capture: true });
-    
+
     var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     svg.setAttribute('width', _width);
     svg.setAttribute('height', _height);
     svg.setAttribute('style', 'overflow:visible;');
     container.appendChild(svg);
     _svg = svg;
-    
+
     console.log('renderVisualization: _svgGroup set, scale=' + _scale + ', translateX=' + _translateX + ', translateY=' + _translateY);
-    
+
     _ensureGlobalDragHandlers();
 
     var nodes = _graphData.nodes || [];
@@ -1253,10 +1259,11 @@
     if (download === undefined) download = true;
     var formatEl = document.getElementById('exportFormat');
     var format = formatEl ? formatEl.value : 'turtle';
-    var url = '/api/ontology/export?scope=' + encodeURIComponent(_state.scope || 'personal/test') +
+    var query = 'scope=' + encodeURIComponent(_state.scope || 'personal/test') +
       '&namespace=' + encodeURIComponent(_state.namespace || 'schema-kg') +
       '&format=' + encodeURIComponent(format);
-    if (download) url += '&download=1';
+    if (download) query += '&download=1';
+    var url = _resolveUrl('/api/ontology/export?' + query);
     try {
       var r = await fetch(url);
       if (!r.ok) {
@@ -1344,11 +1351,10 @@
   }
 
   async function runReasoning() {
-    var url = '/api/ontology/reason';
     try {
-      var r = await fetch(url, { 
-        method: 'POST', 
-        headers: { 'Content-Type': 'application/json' }, 
+      var r = await fetch(_resolveUrl('/api/ontology/reason'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           scope: _state.scope || 'personal/test',
           namespace: _state.namespace || 'schema-kg'
@@ -1628,10 +1634,10 @@
     }
   }
 
-  function _buildClassTree(nodes) {
+  function _buildLayoutClassTree(nodes) {
     var root = { uri: 'owl:Thing', label: 'owl:Thing', children: [], node: null };
     var nodeMap = {};
-    
+
     nodes.forEach(function(n) {
       if (n.type !== 'class') return;
       nodeMap[n.uri] = { uri: n.uri, label: n.label, children: [], node: n };

@@ -293,10 +293,14 @@ _AUTH_HASH_CACHE: str | None = None
 def _invalidate_password_hash_cache() -> None:
     """Invalidate the in-process password hash cache so the next call to
     get_password_hash() re-reads from settings.json or the env var."""
-    global _AUTH_HASH_COMPUTED, _AUTH_HASH_CACHE
+    global _AUTH_HASH_COMPUTED, _AUTH_HASH_CACHE, _auth_enabled_cache
     with _AUTH_HASH_LOCK:
         _AUTH_HASH_COMPUTED = False
         _AUTH_HASH_CACHE = None
+    # Auth-state depends on the password hash; if the password changes
+    # (set/removed via Settings), the cached is_auth_enabled() result
+    # must be cleared so the next check_auth() reflects reality.
+    _auth_enabled_cache = None
 
 
 def get_password_hash() -> str | None:
@@ -398,8 +402,12 @@ def is_auth_enabled() -> bool:
     """
     global _auth_enabled_cache
     now = time.time()
-    if _auth_enabled_cache and (now - _auth_enabled_cache[0]) < _AUTH_ENABLED_CACHE_TTL:
-        return _auth_enabled_cache[1]
+    # Snapshot the global to avoid a TOCTOU race with invalidation:
+    # if another thread sets _auth_enabled_cache = None between the
+    # truthiness check and the subscript, we'd get a TypeError on None[0].
+    cache = _auth_enabled_cache
+    if cache and (now - cache[0]) < _AUTH_ENABLED_CACHE_TTL:
+        return cache[1]
     result = False
     if is_password_auth_enabled() or are_passkeys_enabled():
         result = True

@@ -474,6 +474,17 @@ def _check_readonly(handler, namespace: str) -> bool:
     return False
 
 
+def _clean_val(v):
+    """Normalize a SPARQL result value: convert rdflib terms to strings,
+    treat empty/whitespace-only/string-'None' as empty string."""
+    if v is None:
+        return ""
+    val_str = str(v).strip()
+    if val_str.lower() == "none":
+        return ""
+    return val_str
+
+
 def _sparql_escape(s: str) -> str:
     """转义 SPARQL 字符串字面量中的特殊字符。"""
     return s.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\r", "\\r")
@@ -761,14 +772,6 @@ def _handle_get_classes(handler, parsed) -> bool:
             data = r.get("data", {})
             class_uri = str(data.get("class", ""))
             if class_uri not in classes_data:
-                def _clean_val(v):
-                    if v is None:
-                        return ""
-                    val_str = str(v).strip()
-                    if val_str.lower() == "none":
-                        return ""
-                    return val_str
-                
                 classes_data[class_uri] = {
                     "class": class_uri,
                     "label": _clean_val(data.get("label")),
@@ -899,7 +902,7 @@ def _handle_get_properties(handler, parsed) -> bool:
     if _require_kg_ready(handler):
         return True
     qs = parse_qs(parsed.query or "")
-    scope = (qs.get("scope", ["global"])[0] or "global").strip()
+    scope = resolve_scope_ontology(handler, parsed)
     namespace = (qs.get("namespace", ["schema-kg"])[0] or "schema-kg").strip()
     topic = (qs.get("topic", [""])[0] or "").strip() or None
 
@@ -945,14 +948,6 @@ def _handle_get_properties(handler, parsed) -> bool:
         data = r.get("data", {})
         prop_uri = str(data.get("prop", ""))
         if prop_uri not in props_data:
-            def _clean_val(v):
-                if v is None:
-                    return ""
-                val_str = str(v).strip()
-                if val_str.lower() == "none":
-                    return ""
-                return val_str
-            
             props_data[prop_uri] = {
                 "prop": prop_uri,
                 "label": _clean_val(data.get("label")),
@@ -1134,7 +1129,7 @@ def _handle_get_individuals(handler, parsed) -> bool:
     if _require_kg_ready(handler):
         return True
     qs = parse_qs(parsed.query or "")
-    scope = (qs.get("scope", ["global"])[0] or "global").strip()
+    scope = resolve_scope_ontology(handler, parsed)
     namespace = (qs.get("namespace", ["business-kg"])[0] or "business-kg").strip()
     topic = (qs.get("topic", [""])[0] or "").strip() or None
 
@@ -1156,15 +1151,7 @@ def _handle_get_individuals(handler, parsed) -> bool:
     }} LIMIT 500
     """
     rows = _sparql_select_graph(store, graph_uri, sparql)
-    
-    def _clean_val(v):
-        if v is None:
-            return ""
-        val_str = str(v).strip()
-        if val_str.lower() == "none":
-            return ""
-        return val_str
-    
+
     individuals = []
     for r in rows:
         data = r.get("data", {})
@@ -1303,7 +1290,13 @@ def _handle_get_individual_properties(handler, parsed) -> bool:
         data = row.get("data", {})
         p = str(data.get("p")) if data.get("p") else ""
         o = str(data.get("o")) if data.get("o") else ""
-        is_literal = not (o.startswith("http://") or o.startswith("urn:"))
+        # Prefer the SPARQL ISLITERAL() binding; fall back to string
+        # heuristic only when the binding is absent.
+        raw_is_literal = data.get("is_literal")
+        if raw_is_literal is not None:
+            is_literal = str(raw_is_literal).lower() == "true"
+        else:
+            is_literal = not (o.startswith("http://") or o.startswith("urn:"))
         properties.append({
             "predicate": p,
             "value": o,
@@ -1448,8 +1441,37 @@ def _handle_sparql_query(handler, parsed=None) -> bool:
 
         # 使用与 graph-overview 相同的查询方式
         rows = _sparql_select_graph(store, graph_uri, query)
-        
-        from rdflib import URIRef, BNode, Literal
+
+        # Determine result format from the SPARQL query keywords rather
+        # than from data-shape heuristics, which would misdetect SELECT
+        # queries whose column names happen to be "result", "s"/"p"/"o".
+        qtype = query.strip().upper()
+        is_ask = qtype.startswith("ASK")
+        is_construct = qtype.startswith("CONSTRUCT") or qtype.startswith("DESCRIBE")
+
+        if is_ask and rows:
+            data = rows[0].get("data", {})
+            j(handler, {"head": {}, "boolean": bool(data.get("result", False))})
+            return True
+
+        if is_construct:
+            triples = []
+            for row in rows:
+                data = row.get("data", {})
+                s_val = str(data.get("s", ""))
+                p_val = str(data.get("p", ""))
+                o_val = str(data.get("o", ""))
+                s_type = "uri" if (s_val.startswith("http://") or s_val.startswith("urn:")) else "bnode"
+                o_type = "uri" if (o_val.startswith("http://") or o_val.startswith("urn:")) else ("bnode" if o_val.startswith("_:") else "literal")
+                triples.append({
+                    "s": {"type": s_type, "value": s_val},
+                    "p": {"type": "uri", "value": p_val},
+                    "o": {"type": o_type, "value": o_val},
+                })
+            j(handler, {"head": {}, "results": {"bindings": triples}})
+            return True
+
+        # SELECT query (default) — standard SPARQL JSON bindings
         var_names = []
         bindings = []
         for row in rows:
@@ -1461,15 +1483,16 @@ def _handle_sparql_query(handler, parsed=None) -> bool:
                 val = data.get(name)
                 if val is None:
                     continue
-                if val.startswith("http://") or val.startswith("urn:"):
-                    binding[name] = {"type": "uri", "value": val}
-                elif val.startswith("_:"):
-                    binding[name] = {"type": "bnode", "value": val}
+                val_str = str(val)
+                if val_str.startswith("http://") or val_str.startswith("urn:"):
+                    binding[name] = {"type": "uri", "value": val_str}
+                elif val_str.startswith("_:"):
+                    binding[name] = {"type": "bnode", "value": val_str}
                 else:
-                    binding[name] = {"type": "literal", "value": val}
+                    binding[name] = {"type": "literal", "value": val_str}
             bindings.append(binding)
-        
-        j(handler, {"head": {"vars": var_names}, "results": {"bindings": bindings}})
+
+        j(handler, {"head": {"vars": [str(v) for v in var_names]}, "results": {"bindings": bindings}})
         return True
     except Exception as e:
         import traceback
@@ -1801,76 +1824,84 @@ def _handle_reason(handler, parsed) -> bool:
     if _require_kg_ready(handler):
         return True
     body = read_body(handler)
-    scope = body.get("scope", "personal/test")
+    scope = resolve_scope_ontology(handler, parsed)
     namespace = body.get("namespace", "schema-kg")
-    topic = body.get("topic", "")
+    topic = body.get("topic")
 
     store = _get_store()
     graph_uri = _get_graph_uri(namespace, scope, topic)
 
     from rdflib import Graph, URIRef, Literal
     from rdflib.namespace import RDF, RDFS, OWL
-    import owlrl
+    try:
+        import owlrl
+    except ImportError:
+        return bad(handler, "OWL RL reasoning is not available: owlrl package is not installed", 503) and True
 
-    rdflib_store = store._get_store()
-    g = Graph()
-    if hasattr(rdflib_store, 'query') and not hasattr(rdflib_store, 'endpoint'):
-        query_graph = f'SELECT ?s ?p ?o WHERE {{ GRAPH <{graph_uri}> {{ ?s ?p ?o }} }}'
-        qres = rdflib_store.query(query_graph)
-        rows = list(qres)
-        for row in rows:
-            s, p, o = row
-            g.add((s, p, o))
-    else:
-        for triple in rdflib_store:
-            g.add(triple)
+    try:
+        rdflib_store = store._get_store()
+        g = Graph()
+        if hasattr(rdflib_store, 'query') and not hasattr(rdflib_store, 'endpoint'):
+            query_graph = f'SELECT ?s ?p ?o WHERE {{ GRAPH <{graph_uri}> {{ ?s ?p ?o }} }}'
+            qres = rdflib_store.query(query_graph)
+            rows = list(qres)
+            for row in rows:
+                s, p, o = row
+                g.add((s, p, o))
+        else:
+            for triple in rdflib_store:
+                g.add(triple)
 
-    initial_count = len(g)
-    owlrl.DeductiveClosure(owlrl.OWLRL_Semantics).expand(g)
-    new_triples_count = len(g) - initial_count
+        initial_count = len(g)
+        owlrl.DeductiveClosure(owlrl.OWLRL_Semantics).expand(g)
+        new_triples_count = len(g) - initial_count
 
-    class_hierarchy = {}
-    for s, p, o in g:
-        if p == RDFS.subClassOf and str(s).startswith("http://intellect.local/") and str(o).startswith("http://intellect.local/"):
-            s_name = s.split("/")[-1] if "/" in str(s) else str(s)
-            o_name = o.split("/")[-1] if "/" in str(o) else str(o)
-            if s_name not in class_hierarchy:
-                class_hierarchy[s_name] = []
-            if o_name != s_name and o_name not in class_hierarchy[s_name]:
-                class_hierarchy[s_name].append(o_name)
+        class_hierarchy = {}
+        for s, p, o in g:
+            if p == RDFS.subClassOf and str(s).startswith("http://intellect.local/") and str(o).startswith("http://intellect.local/"):
+                s_name = str(s).split("/")[-1] if "/" in str(s) else str(s)
+                o_name = str(o).split("/")[-1] if "/" in str(o) else str(o)
+                if s_name not in class_hierarchy:
+                    class_hierarchy[s_name] = []
+                if o_name != s_name and o_name not in class_hierarchy[s_name]:
+                    class_hierarchy[s_name].append(o_name)
 
-    type_inferences = {}
-    for s, p, o in g:
-        if p == RDF.type and str(s).startswith("http://intellect.local/") and str(o).startswith("http://intellect.local/"):
-            ind_name = s.split("/")[-1] if "/" in str(s) else str(s)
-            type_name = o.split("/")[-1] if "/" in str(o) else str(o)
-            if ind_name not in type_inferences:
-                type_inferences[ind_name] = []
-            if type_name not in type_inferences[ind_name]:
-                type_inferences[ind_name].append(type_name)
+        type_inferences = {}
+        for s, p, o in g:
+            if p == RDF.type and str(s).startswith("http://intellect.local/") and str(o).startswith("http://intellect.local/"):
+                ind_name = str(s).split("/")[-1] if "/" in str(s) else str(s)
+                type_name = str(o).split("/")[-1] if "/" in str(o) else str(o)
+                if ind_name not in type_inferences:
+                    type_inferences[ind_name] = []
+                if type_name not in type_inferences[ind_name]:
+                    type_inferences[ind_name].append(type_name)
 
-    inconsistencies = []
-    disjoint_pairs = set()
-    for s, p, o in g:
-        if p == OWL.disjointWith:
-            pair = tuple(sorted([str(s), str(o)]))
-            disjoint_pairs.add(pair)
+        inconsistencies = []
+        disjoint_pairs = set()
+        for s, p, o in g:
+            if p == OWL.disjointWith:
+                pair = tuple(sorted([str(s), str(o)]))
+                disjoint_pairs.add(pair)
 
-    for pair in disjoint_pairs:
-        cls1, cls2 = pair
-        common_individuals = []
-        for s1, p1, o1 in g:
-            if p1 == RDF.type and o1 == URIRef(cls1):
-                for s2, p2, o2 in g:
-                    if s2 == s1 and p2 == RDF.type and o2 == URIRef(cls2):
-                        common_individuals.append(str(s1))
-        if common_individuals:
-            inconsistencies.append({
-                "type": "disjoint_classes_violation",
-                "severity": "ERROR",
-                "message": f"以下个体同时是不相交类 {cls1.split('/')[-1]} 和 {cls2.split('/')[-1]} 的实例",
-                "individuals": common_individuals
-            })
+        for pair in disjoint_pairs:
+            cls1, cls2 = pair
+            common_individuals = []
+            for s1, p1, o1 in g:
+                if p1 == RDF.type and o1 == URIRef(cls1):
+                    for s2, p2, o2 in g:
+                        if s2 == s1 and p2 == RDF.type and o2 == URIRef(cls2):
+                            common_individuals.append(str(s1))
+            if common_individuals:
+                inconsistencies.append({
+                    "type": "disjoint_classes_violation",
+                    "severity": "ERROR",
+                    "message": f"以下个体同时是不相交类 {cls1.split('/')[-1]} 和 {cls2.split('/')[-1]} 的实例",
+                    "individuals": common_individuals
+                })
+    except Exception as e:
+        import traceback
+        logger.exception("OWL RL reasoning failed: %s", e)
+        return bad(handler, f"OWL RL reasoning error: {str(e)}", 500) and True
 
     j(handler, {
         "ok": True,

@@ -8035,7 +8035,17 @@ startCronPolling();
 // ── URL-based panel routing ──────────────────────────────────────────────────
 function _initUrlBasedPanel(){
   if(typeof document==='undefined') return;
-  var path=location.pathname;
+  // Strip the subpath prefix so routing works under subpath deployments
+  // (e.g. /intellect/chat → /chat, /intellect/ontology → /ontology).
+  var path = location.pathname;
+  var basePath = '';
+  try {
+    var baseUrl = new URL(document.baseURI || location.origin);
+    basePath = baseUrl.pathname.replace(/\/+$/, '');
+  } catch (_) {}
+  if (basePath && basePath !== '/' && path.indexOf(basePath) === 0) {
+    path = path.slice(basePath.length) || '/';
+  }
   var panelMap={
     '/chat':'chat',
     '/tasks':'tasks',
