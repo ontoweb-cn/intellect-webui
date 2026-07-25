@@ -554,6 +554,20 @@ def _extract_current_provider(cfg: dict) -> str:
         provider = str(model_cfg.get("provider") or "").strip().lower()
         if provider:
             return provider
+        # Fallback: when model.default is set but model.provider is missing,
+        # try to infer the provider from known model→provider mappings.
+        # This handles configs written by older CLI versions or manual edits.
+        default_model = str(model_cfg.get("default") or "").strip()
+        if default_model:
+            try:
+                from api.config import _PROVIDER_MODELS as _PM
+                for _pid, _models in _PM.items():
+                    if isinstance(_models, list):
+                        for _m in _models:
+                            if isinstance(_m, dict) and _m.get("id") == default_model:
+                                return str(_pid).strip().lower()
+            except Exception:
+                pass
     return ""
 
 
@@ -1186,6 +1200,70 @@ def _pg_permission_denied_response(body: dict) -> dict:
     }
 
 
+def _try_run_db_migration(dsn: str) -> bool:
+    """Run pending PostgreSQL schema migrations via the ``intellect-migrate`` binary.
+
+    Returns True on success (exit code 0), False otherwise.
+    This mirrors the auto-migration logic in ``intellect_cli.setup._run_db_migration``.
+    """
+    import shutil
+    import subprocess
+
+    # Locate the binary — same resolution order as _find_migrate_binary in db_cmd.py.
+    binary = os.environ.get("INTELLECT_MIGRATE_BIN", "").strip()
+    if binary and Path(binary).is_file():
+        pass
+    else:
+        binary = shutil.which("intellect-migrate") or ""
+    if not binary:
+        # Resolve the intellect-team directory from the already-importable
+        # `agent` package, NOT from this file's location (this file lives in
+        # intellect-webui/, a separate repo from intellect-team/).
+        try:
+            import agent
+
+            _agent_dir = Path(agent.__path__[0]).resolve().parent
+        except Exception:
+            _agent_dir = None
+        if _agent_dir is not None:
+            for suffix in (
+                "target/release/intellect-migrate",
+                "target/debug/intellect-migrate",
+            ):
+                p = _agent_dir / suffix
+                if p.is_file():
+                    binary = str(p)
+                    break
+    if not binary:
+        logger.warning("onboarding: intellect-migrate binary not found")
+        return False
+
+    logger.info("onboarding: running %s --dsn <masked>", binary)
+    try:
+        result = subprocess.run(
+            [binary, "--dsn", dsn],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        if result.returncode == 0:
+            logger.info("onboarding: migration completed successfully")
+            return True
+        else:
+            logger.warning(
+                "onboarding: migration exited with code %d: %s",
+                result.returncode,
+                (result.stderr or "").strip()[-500:],
+            )
+            return False
+    except subprocess.TimeoutExpired:
+        logger.warning("onboarding: migration timed out after 120 s")
+        return False
+    except Exception:
+        logger.debug("onboarding: migration failed", exc_info=True)
+        return False
+
+
 def init_onboarding_pg_database(body: dict) -> dict:
     """Initialize PostgreSQL schema and seed built-in OAuth providers.
 
@@ -1238,12 +1316,60 @@ def init_onboarding_pg_database(body: dict) -> dict:
         agent_err = str(schema_result.get("error") or "")
         if agent_err == "public_schema_no_create" or _is_pg_permission_denied(msg):
             return _pg_permission_denied_response(body)
-        return {
-            "ok": False,
-            "error": "schema_init_failed",
-            "message": msg,
-            "schema_result": schema_result,
-        }
+
+        # ── auto-migration: if the oauth_providers table is missing because
+        # the Rust migration runner hasn't been applied yet, try running it
+        # now so the onboarding wizard doesn't dead-end with a cryptic error.
+        if agent_err == "migration_not_run":
+            logger.info("onboarding: migration_not_run — attempting auto-migration")
+            migration_ok = _try_run_db_migration(dsn)
+            if migration_ok:
+                logger.info("onboarding: migration succeeded — retrying schema init")
+                try:
+                    schema_result = init_postgresql_schema(
+                        dsn=dsn,
+                        config=load_config(),
+                        update_config=True,
+                        enable_redis=False,
+                        verify_only=False,
+                    )
+                except Exception:
+                    logger.debug("init-pg-schema retry failed", exc_info=True)
+                    schema_result = {"ok": False, "error": "retry_failed"}
+
+                if schema_result.get("ok"):
+                    # Fall through to the success path below.
+                    pass
+                else:
+                    return {
+                        "ok": False,
+                        "error": "migration_applied_but_schema_init_failed",
+                        "message": (
+                            "Database migration completed, but the schema "
+                            "check still failed.  Try re-running the "
+                            "onboarding wizard or contact support."
+                        ),
+                        "schema_result": schema_result,
+                    }
+            else:
+                return {
+                    "ok": False,
+                    "error": "migration_not_run",
+                    "message": (
+                        "Database migration has not been applied and "
+                        "could not be run automatically.  Run "
+                        "'intellect db migrate' manually (or ensure the "
+                        "K8S db-migrate init container has executed) "
+                        "before re-running the onboarding wizard."
+                    ),
+                }
+        else:
+            return {
+                "ok": False,
+                "error": "schema_init_failed",
+                "message": msg,
+                "schema_result": schema_result,
+            }
 
     # Reload config so the newly-persisted PG DSN is visible to downstream code
     # (same pattern as apply_onboarding_setup).
