@@ -367,6 +367,8 @@ def test_run_turn_streaming_with_member_context(client):
         None,
     )
     assert run_turn_req is not None
+    assert isinstance(run_turn_req["body"]["id"], str)
+    assert len(run_turn_req["body"]["id"]) == 32
     assert run_turn_req["body"]["params"].get("member_context") == {
         "member_id": "u1",
         "team_id": "t1",
@@ -620,6 +622,8 @@ def test_request_log_captures_all_calls(client):
         None,
     )
     assert session_req is not None
+    assert isinstance(session_req["body"]["id"], str)
+    assert len(session_req["body"]["id"]) == 32
     assert session_req["body"]["params"]["session_id"] == "log-test"
     assert len(session_req["body"]["params"]["messages"]) == 1
 
