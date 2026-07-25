@@ -4460,7 +4460,7 @@ def _handle_vault_serve(handler, parsed) -> bool:
 
     # Cache: static assets long, HTML short
     is_html = suffix == ".html"
-    cache_control = "no-cache" if is_html else "public, max-age=86400"
+    cache_control = "no-cache"
 
     data = target.read_bytes()
     handler.send_response(200)

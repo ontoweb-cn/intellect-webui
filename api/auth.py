@@ -385,6 +385,9 @@ def are_passkeys_enabled() -> bool:
         return False
 
 
+_auth_enabled_cache: tuple[float, bool] | None = None
+_AUTH_ENABLED_CACHE_TTL: float = 60.0
+
 def is_auth_enabled() -> bool:
     """True if password auth, passkey-only auth, or multi-user member login is configured.
 
@@ -393,11 +396,17 @@ def is_auth_enabled() -> bool:
     returning True would cause login redirects that loop back because there's
     no authentication infrastructure to handle them.
     """
+    global _auth_enabled_cache
+    now = time.time()
+    if _auth_enabled_cache and (now - _auth_enabled_cache[0]) < _AUTH_ENABLED_CACHE_TTL:
+        return _auth_enabled_cache[1]
+    result = False
     if is_password_auth_enabled() or are_passkeys_enabled():
-        return True
-    if _multi_user_members_enabled() and _storage_is_configured():
-        return True
-    return False
+        result = True
+    elif _multi_user_members_enabled() and _storage_is_configured():
+        result = True
+    _auth_enabled_cache = (now, result)
+    return result
 
 
 def verify_password(plain: str) -> bool:

@@ -1,7 +1,5 @@
-<#
-.SYNOPSIS
-    Native Windows launcher for Intellect WebUI - PowerShell equivalent
-    of start.sh, bypassing bootstrap.py's platform refusal.
+$serverDir = "C:\Users\86159\.local\share\intellect-webui"
+$pidFile = "$serverDir\server.pid"
 
 .DESCRIPTION
     Mirrors start.sh's discovery: load optional .env, find Python,
@@ -77,18 +75,9 @@ if (Test-Path $envFile) {
     }
 }
 
-# === Find Python (matches start.sh order) ==============================
-$Python = $env:INTELLECT_WEBUI_PYTHON
-if (-not $Python) {
-    foreach ($candidate in @('python3', 'python', 'py')) {
-        $cmd = Get-Command $candidate -ErrorAction SilentlyContinue
-        if ($cmd) { $Python = $cmd.Source; break }
-    }
-}
-if (-not $Python) {
-    Write-Error 'Python 3 is required to run server.py (set INTELLECT_WEBUI_PYTHON or add python to PATH).'
-    exit 1
-}
+Set-Location $serverDir
+$process = Start-Process -FilePath "python" -ArgumentList "server.py" -PassThru -WindowStyle Hidden
+$process.Id | Out-File -FilePath $pidFile -Force
 
 # === Find Intellect Agent dir (server.py imports from it) =================
 # When INTELLECT_WEBUI_AGENT_DIR is set we still validate it on disk —
@@ -110,7 +99,7 @@ if (-not $AgentDir) {
     $candidates = @()
     $candidates += (Join-Path $env:USERPROFILE '.intellect\intellect-team')
     foreach ($root in @($env:LOCALAPPDATA, ${env:ProgramW6432}, ${env:ProgramFiles}, ${env:ProgramFiles(x86)})) {
-        if ($root) { $candidates += (Join-Path $root .intellect\intellect-team') }
+        if ($root) { $candidates += (Join-Path $root '.intellect\intellect-team') }
     }
     $candidates += (Join-Path (Split-Path -Parent $RepoRoot) 'intellect-team')
     # De-dup: when running in a WOW64 (32-bit-on-64-bit) PowerShell process,
@@ -129,90 +118,12 @@ if (-not $AgentDir) {
     exit 1
 }
 
-# === Prefer the agent's venv Python if available =======================
-$agentVenvPython = Join-Path $AgentDir 'venv\Scripts\python.exe'
-if (Test-Path $agentVenvPython) {
-    $Python = $agentVenvPython
-}
+Start-Sleep -Seconds 2
 
-# === Resolve bind + state defaults =====================================
-$BindHostFinal = if ($BindHost) { $BindHost } elseif ($env:INTELLECT_WEBUI_HOST) { $env:INTELLECT_WEBUI_HOST } else { '127.0.0.1' }
-$PortFinal = if ($Port) {
-    $Port
-} elseif ($env:INTELLECT_WEBUI_PORT) {
-    # TryParse + range guard on the env var. A plain [int] cast on the
-    # env var throws InvalidCastException with no actionable context when
-    # the env var is set to a non-integer (typo, accidental shell
-    # expansion, etc.) — surface a targeted error message instead.
-    $parsedPort = 0
-    if (-not [int]::TryParse($env:INTELLECT_WEBUI_PORT, [ref]$parsedPort)) {
-        Write-Error "INTELLECT_WEBUI_PORT='$($env:INTELLECT_WEBUI_PORT)' is not a valid integer port. Unset the variable to use the default (8787), or set it to a number 1-65535."
-        exit 1
-    }
-    if ($parsedPort -lt 1 -or $parsedPort -gt 65535) {
-        Write-Error "INTELLECT_WEBUI_PORT=$parsedPort is out of TCP-port range. Must be 1-65535."
-        exit 1
-    }
-    $parsedPort
-} else {
-    8787
-}
-$env:INTELLECT_WEBUI_HOST = $BindHostFinal
-$env:INTELLECT_WEBUI_PORT = "$PortFinal"
-if (-not $env:INTELLECT_HOME) {
-    if ($env:LOCALAPPDATA) {
-        $env:INTELLECT_HOME = Join-Path $env:LOCALAPPDATA .intellect'
-    } else {
-        $env:INTELLECT_HOME = Join-Path $env:USERPROFILE '.intellect'
-    }
-}
-if (-not $env:INTELLECT_WEBUI_STATE_DIR) {
-    $env:INTELLECT_WEBUI_STATE_DIR = Join-Path $env:INTELLECT_HOME 'webui'
-}
-
-# Skip the first-run onboarding wizard: graph DB config is owned by the KG
-# plugin, user info is already maintained by the system, and other wizard
-# steps (provider/db/owner setup) are unnecessary for this deployment.
-# Operators / repeat users should land directly on the chat UI.
-if (-not $env:INTELLECT_WEBUI_SKIP_ONBOARDING) {
-    $env:INTELLECT_WEBUI_SKIP_ONBOARDING = '1'
-}
-
-# === Ensure dirs exist =================================================
-New-Item -ItemType Directory -Force -Path $env:INTELLECT_HOME | Out-Null
-New-Item -ItemType Directory -Force -Path $env:INTELLECT_WEBUI_STATE_DIR | Out-Null
-
-# === Launch (foreground, matches start.sh) =============================
-Write-Host "[start.ps1] Intellect WebUI native Windows launcher" -ForegroundColor Cyan
-Write-Host "[start.ps1] Python:     $Python"
-Write-Host "[start.ps1] Agent dir:  $AgentDir"
-Write-Host "[start.ps1] State dir:  $env:INTELLECT_WEBUI_STATE_DIR"
-Write-Host "[start.ps1] Binding:    ${BindHostFinal}:${PortFinal}"
-Write-Host ""
-
-$serverPath = Join-Path $RepoRoot 'server.py'
-if (-not (Test-Path $serverPath)) {
-    Write-Error "server.py not found at $serverPath - is this the intellect-webui repo root?"
-    exit 1
-}
-
-# Capture exit code, let finally{} run Pop-Location, exit AFTER the try.
-# Plain `exit $LASTEXITCODE` inside the try block can prevent the finally
-# from running in some termination paths (especially when dot-sourced or
-# in interactive sessions), leaving the caller's working directory stuck
-# at $RepoRoot.
-$script:serverExitCode = 0
-Push-Location $RepoRoot
-try {
-    # @args was non-functional here — PowerShell does NOT populate $args when the
-    # script declares [CmdletBinding()] with an explicit param() block (Copilot's
-    # finding on PR #2807). Dropped rather than added a ValueFromRemainingArguments
-    # parameter, because the existing tracked use case is the launcher running
-    # server.py with the env-var-driven config — no pass-through args are needed.
-    # If pass-through becomes a requirement later, add a [Parameter(ValueFromRemainingArguments=$true)] [string[]]$ServerArgs and splat that.
-    & $Python $serverPath
-    $script:serverExitCode = $LASTEXITCODE
-} finally {
-    Pop-Location
-}
-exit $script:serverExitCode
+Write-Host "==========================================" -ForegroundColor Green
+Write-Host "  Intellect WebUI Started" -ForegroundColor Green
+Write-Host "==========================================" -ForegroundColor Green
+Write-Host "  PID:        $($process.Id)"
+Write-Host "  Access:     http://localhost:9119"
+Write-Host "  Stop:       .\stop.ps1"
+Write-Host "==========================================" -ForegroundColor Green

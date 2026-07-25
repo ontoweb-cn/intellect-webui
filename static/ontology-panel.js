@@ -130,7 +130,7 @@
 
   function _startHealthPoll() {
     _stopHealthPoll();
-    // Poll every 15 seconds when panel is active
+    // Poll every 60 seconds when panel is active
     _healthPollTimer = setInterval(function () {
       if (!_isPanelActive()) { _stopHealthPoll(); return; }
       _checkHealth().then(function (health) {
@@ -140,7 +140,7 @@
         }
         _healthStatus = health;
       });
-    }, 15000);
+    }, 60000);
   }
 
   function _stopHealthPoll() {
@@ -238,11 +238,7 @@
       _renderSidebar(health); // fallback to v1 sidebar if new module not loaded
     }
 
-    // v3: 主工作区顶部新增副标题栏，显示「命名图名称 + 资源命名规范前缀」
-    // 移除标题下重复的 "ontology" 副标题行；SPARQL 合并进 Graph Overview tab
-    var subtitle = _renderSubtitle();
     container.innerHTML =
-      '<div class="ontology-subtitle" id="ontologySubtitle">' + subtitle + '</div>' +
       '<div class="ontology-tabbar">' +
         '<button class="ontology-tab' + (_currentTab === 'classes' ? ' active' : '') + '" onclick="_ontologySwitchTab(\'classes\')">' + _esc(_t('ontology_tab_classes', 'Classes')) + '</button>' +
         '<button class="ontology-tab' + (_currentTab === 'properties' ? ' active' : '') + '" onclick="_ontologySwitchTab(\'properties\')">' + _esc(_t('ontology_tab_properties', 'Properties')) + '</button>' +
@@ -253,29 +249,14 @@
         '<div style="padding:12px;color:var(--muted);font-size:12px">' + _esc(_t('ontology_loading', 'Loading...')) + '</div>' +
       '</div>';
     await _loadNamespaces();
-    _refreshSubtitle();
     _loadTabContent();
   }
 
   // v3: 计算资源命名规范前缀
   function _computeNamingPrefix() {
-    var base = 'http://intellect.local/kg/' + encodeURIComponent(_currentScope) + '/' + encodeURIComponent(_currentNamespace) + '/';
-    if (_currentTopic) base += encodeURIComponent(_currentTopic) + '/';
+    var base = 'http://intellect.local/kg/' + _currentScope + '/' + _currentNamespace + '/';
+    if (_currentTopic) base += 'topic/' + _currentTopic + '/';
     return base;
-  }
-
-  // v3: 渲染副标题栏内容
-  function _renderSubtitle() {
-    var ns = _currentNamespace || '';
-    var prefix = _computeNamingPrefix();
-    return '<span class="ontology-subtitle-ns">📁 ' + _esc(ns || '-') + '</span>' +
-      '<span class="ontology-subtitle-sep">·</span>' +
-      '<span class="ontology-subtitle-prefix">命名规范: ' + _esc(prefix) + '</span>';
-  }
-
-  function _refreshSubtitle() {
-    var el = document.getElementById('ontologySubtitle');
-    if (el) el.innerHTML = _renderSubtitle();
   }
 
   // ── Sidebar (catalog): graph DB status + scope/namespace/topic selectors ─
@@ -354,7 +335,7 @@
   }
 
   function _isReadonly() {
-    return _currentNamespace === 'skills-kg';
+    return _currentNamespace === 'skills-kg' || _currentScope === 'global';
   }
 
   // ── Tab switching ────────────────────────────────────────────────────────
@@ -365,16 +346,16 @@
     var btns = document.querySelectorAll('.ontology-tab');
     var idx = ['classes', 'properties', 'individuals', 'graph-overview'].indexOf(tab);
     if (idx >= 0 && btns[idx]) btns[idx].classList.add('active');
-    _refreshSubtitle();
     _loadTabContent();
   };
 
   function _loadTabContent() {
     var el = document.getElementById('ontologyTabContent');
+    console.log('_loadTabContent: el=', el, 'window.OntologyEditor=', !!window.OntologyEditor, '_currentTab=', _currentTab);
     if (!el) return;
-    _refreshSubtitle();
     // v3: classes/properties/individuals tabs use two-pane editor (property panel 70%)
     if (window.OntologyEditor && (_currentTab === 'classes' || _currentTab === 'properties' || _currentTab === 'individuals')) {
+      console.log('Calling OntologyEditor.render with tab:', _currentTab);
       window.OntologyEditor.render(_currentTab, {
         scope: _currentScope,
         namespace: _currentNamespace,
@@ -384,6 +365,7 @@
       });
       return;
     }
+    console.log('OntologyEditor.render not called, falling back to legacy tabs');
     // v3: Graph Overview tab（合并 SPARQL）
     if (window.OntologyGraphOverview && _currentTab === 'graph-overview') {
       window.OntologyGraphOverview.render(el, {
@@ -461,7 +443,6 @@
   window._ontologyEditClass = function (uri) {
     var cls = null;
     if (uri) {
-      // 从最近一次加载的列表数据中回填（避免每次编辑都额外发一次请求）
       for (var i = 0; i < _lastClasses.length; i++) {
         if (_lastClasses[i].class === uri) { cls = _lastClasses[i]; break; }
       }
@@ -473,8 +454,13 @@
         { name: 'label', label: _t('ontology_label', 'Label'), value: cls ? (cls.label || '') : '' },
         { name: 'parent', label: _t('ontology_parent', 'Parent'), value: cls ? (cls.parent || '') : '' },
         { name: 'comment', label: _t('ontology_comment', 'Comment'), value: cls ? (cls.comment || '') : '' },
+        { name: 'definition', label: _t('ontology_definition', 'Definition'), type: 'textarea', value: cls ? (cls.definition || '') : '' },
+        { name: 'altLabels', label: _t('ontology_alt_labels', 'Alt Labels (comma-separated)'), value: cls ? (cls.altLabels ? cls.altLabels.join(', ') : '') : '' },
       ],
       onSubmit: function (values) {
+        if (values.altLabels) {
+          values.altLabels = values.altLabels.split(',').map(function(s) { return s.trim(); }).filter(function(s) { return s; });
+        }
         return _api('/api/ontology/classes', {
           method: 'POST',
           body: Object.assign({ scope: _currentScope, namespace: _currentNamespace, topic: _currentTopic || undefined }, values),
@@ -555,8 +541,28 @@
         { name: 'domain', label: _t('ontology_domain', 'Domain'), value: p ? (p.domain || '') : '' },
         { name: 'range', label: _t('ontology_range', 'Range'), value: p ? (p.range || '') : '' },
         { name: 'comment', label: _t('ontology_comment', 'Comment'), value: p ? (p.comment || '') : '' },
+        { name: 'definition', label: _t('ontology_definition', 'Definition'), type: 'textarea', value: p ? (p.definition || '') : '' },
+        { name: 'altLabels', label: _t('ontology_alt_labels', 'Alt Labels (comma-separated)'), value: p ? (p.altLabels ? p.altLabels.join(', ') : '') : '' },
+        { type: 'separator', label: _t('ontology_property_features', 'Property Features') },
+        { name: 'transitive', label: _t('ontology_transitive', 'Transitive'), type: 'checkbox', value: p ? p.transitive : false },
+        { name: 'symmetric', label: _t('ontology_symmetric', 'Symmetric'), type: 'checkbox', value: p ? p.symmetric : false },
+        { name: 'reflexive', label: _t('ontology_reflexive', 'Reflexive'), type: 'checkbox', value: p ? p.reflexive : false },
+        { name: 'functional', label: _t('ontology_functional', 'Functional'), type: 'checkbox', value: p ? p.functional : false },
+        { name: 'inverseFunctional', label: _t('ontology_inverse_functional', 'Inverse Functional'), type: 'checkbox', value: p ? p.inverseFunctional : false },
+        { name: 'inverseOf', label: _t('ontology_inverse_of', 'Inverse Of'), value: p ? (p.inverseOf || '') : '' },
+        { type: 'separator', label: _t('ontology_cardinality', 'Cardinality Constraints') },
+        { name: 'minCardinality', label: _t('ontology_min_cardinality', 'Min Cardinality'), type: 'number', min: 0, value: p ? (p.minCardinality || '') : '' },
+        { name: 'maxCardinality', label: _t('ontology_max_cardinality', 'Max Cardinality'), type: 'number', min: 0, value: p ? (p.maxCardinality || '') : '' },
+        { name: 'cardinality', label: _t('ontology_cardinality_exact', 'Exact Cardinality'), type: 'number', min: 0, value: p ? (p.cardinality || '') : '' },
       ],
       onSubmit: function (values) {
+        if (values.altLabels) {
+          values.altLabels = values.altLabels.split(',').map(function(s) { return s.trim(); }).filter(function(s) { return s; });
+        }
+        ['minCardinality', 'maxCardinality', 'cardinality'].forEach(function(k) {
+          if (values[k] === '' || values[k] === null) delete values[k];
+          else values[k] = parseInt(values[k], 10);
+        });
         return _api('/api/ontology/properties', {
           method: 'POST',
           body: Object.assign({ scope: _currentScope, namespace: _currentNamespace, topic: _currentTopic || undefined }, values),
@@ -675,7 +681,23 @@
       method: 'POST',
       body: { query: query, scope: _currentScope, namespace: _currentNamespace },
     }).then(function (data) {
-      _renderSparqlResult(resultEl, data.rows || []);
+      var rows = [];
+      if (data.results && data.results.bindings) {
+        var vars = data.head ? data.head.vars : [];
+        data.results.bindings.forEach(function (binding) {
+          var row = { data: {} };
+          vars.forEach(function (v) {
+            var val = binding[v];
+            if (val) {
+              row.data[v] = val.value;
+            }
+          });
+          rows.push(row);
+        });
+      } else if (data.rows) {
+        rows = data.rows;
+      }
+      _renderSparqlResult(resultEl, rows);
     }).catch(function (e) {
       resultEl.innerHTML = '<div class="ontology-error">' + _esc(e.message) + '</div>';
     });
@@ -794,20 +816,18 @@
   window._ontologyOnScopeChange = function () {
     var sel = document.getElementById('ontologyScopeSelect');
     _currentScope = sel ? sel.value : 'global';
-    _loadNamespaces().then(function () { _refreshSubtitle(); _loadTabContent(); });
+    _loadNamespaces().then(function () { _loadTabContent(); });
   };
 
   window._ontologyOnNsChange = function () {
     var sel = document.getElementById('ontologyNsSelect');
     _currentNamespace = sel ? sel.value : 'schema-kg';
-    _refreshSubtitle();
     _loadTabContent();
   };
 
   window._ontologyOnTopicChange = function () {
     var inp = document.getElementById('ontologyTopicInput');
     _currentTopic = inp ? inp.value.trim() : '';
-    _refreshSubtitle();
     _loadTabContent();
   };
 
@@ -818,6 +838,10 @@
     overlay.className = 'ontology-dialog-overlay';
     var html = '<div class="ontology-dialog"><div class="ontology-dialog-title">' + _esc(opts.title) + '</div><div class="ontology-dialog-body">';
     opts.fields.forEach(function (f) {
+      if (f.type === 'separator') {
+        html += '<div class="ontology-dialog-separator"><span>' + _esc(f.label) + '</span></div>';
+        return;
+      }
       html += '<label class="ontology-dialog-field"><span>' + _esc(f.label) + (f.required ? ' *' : '') + '</span>';
       if (f.type === 'select') {
         html += '<select name="' + _esc(f.name) + '">';
@@ -825,6 +849,12 @@
           html += '<option value="' + _esc(opt) + '"' + (opt === f.value ? ' selected' : '') + '>' + _esc(opt) + '</option>';
         });
         html += '</select>';
+      } else if (f.type === 'textarea') {
+        html += '<textarea name="' + _esc(f.name) + '" rows="3"' + (f.required ? ' required' : '') + '>' + _esc(f.value || '') + '</textarea>';
+      } else if (f.type === 'checkbox') {
+        html += '<input type="checkbox" name="' + _esc(f.name) + '"' + (f.value ? ' checked' : '') + '>';
+      } else if (f.type === 'number') {
+        html += '<input type="number" name="' + _esc(f.name) + '" value="' + _escAttr(f.value || '') + '" min="' + (f.min != null ? f.min : '') + '"' + (f.required ? ' required' : '') + '>';
       } else {
         html += '<input name="' + _esc(f.name) + '" value="' + _escAttr(f.value || '') + '"' + (f.required ? ' required' : '') + '>';
       }
@@ -839,10 +869,14 @@
     overlay.querySelector('#ontologyDialogSave').addEventListener('click', function () {
       var values = {};
       opts.fields.forEach(function (f) {
+        if (f.type === 'separator') return;
         var el = overlay.querySelector('[name="' + f.name + '"]');
-        values[f.name] = el ? el.value.trim() : '';
+        if (f.type === 'checkbox') {
+          values[f.name] = el ? el.checked : false;
+        } else {
+          values[f.name] = el ? el.value.trim() : '';
+        }
       });
-      // Validate required
       for (var i = 0; i < opts.fields.length; i++) {
         if (opts.fields[i].required && !values[opts.fields[i].name]) {
           alert(opts.fields[i].label + ' is required');
@@ -915,10 +949,6 @@
       '.ontology-tab { background:none; border:none; border-bottom:2px solid transparent; padding:8px 12px; cursor:pointer; color:var(--muted); font-size:12px; }',
       '.ontology-tab.active { color:var(--text); border-bottom-color:var(--accent); }',
       '.ontology-tab:hover { color:var(--text); }',
-      '.ontology-subtitle { display:flex; align-items:center; gap:8px; padding:6px 12px; background:var(--bg); border-bottom:1px solid var(--border); font-size:12px; color:var(--muted); flex-wrap:wrap; }',
-      '.ontology-subtitle-ns { color:var(--text); font-weight:600; }',
-      '.ontology-subtitle-sep { color:var(--muted); }',
-      '.ontology-subtitle-prefix { color:var(--muted); font-family:monospace; font-size:11px; }',
       '.ontology-tab-content { flex:1; overflow-y:auto; padding:0; }',
       '.ontology-list-header { display:flex; justify-content:space-between; align-items:center; padding:8px 12px; }',
       '.ontology-count { color:var(--muted); font-size:11px; }',
@@ -948,7 +978,10 @@
       '.ontology-dialog-title { font-size:14px; font-weight:600; margin-bottom:12px; }',
       '.ontology-dialog-body { display:flex; flex-direction:column; gap:8px; }',
       '.ontology-dialog-field { display:flex; flex-direction:column; gap:2px; font-size:11px; color:var(--muted); }',
-      '.ontology-dialog-field input, .ontology-dialog-field select { background:var(--input-bg); color:var(--text); border:1px solid var(--border); border-radius:4px; padding:6px 8px; font-size:12px; }',
+      '.ontology-dialog-field input, .ontology-dialog-field select, .ontology-dialog-field textarea { background:var(--input-bg); color:var(--text); border:1px solid var(--border); border-radius:4px; padding:6px 8px; font-size:12px; }',
+      '.ontology-dialog-field textarea { resize:vertical; }',
+      '.ontology-dialog-field input[type="checkbox"] { width:auto; padding:0; }',
+      '.ontology-dialog-separator { padding:8px 0 4px; font-size:12px; font-weight:600; color:var(--text); border-top:1px solid var(--border); margin-top:4px; }',
       '.ontology-dialog-actions { display:flex; justify-content:flex-end; gap:8px; margin-top:12px; }',
     ].join('\n');
     document.head.appendChild(style);

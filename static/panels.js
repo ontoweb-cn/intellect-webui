@@ -262,6 +262,7 @@ async function switchPanel(name, opts = {}) {
       mainEl.classList.toggle('showing-' + p, nextPanel === p);
     });
   }
+  
   // Lazy-load panel data
   if (nextPanel === 'tasks') await loadCrons();
   if (nextPanel === 'kanban') await loadKanban();
@@ -8030,6 +8031,45 @@ switchPanel=async function(name,opts){ return _origSwitchPanel(name,opts); };
 
 // Start polling on page load
 startCronPolling();
+
+// ── URL-based panel routing ──────────────────────────────────────────────────
+function _initUrlBasedPanel(){
+  if(typeof document==='undefined') return;
+  var path=location.pathname;
+  var panelMap={
+    '/chat':'chat',
+    '/tasks':'tasks',
+    '/skills':'skills',
+    '/memory':'memory',
+    '/workspaces':'workspaces',
+    '/profiles':'profiles',
+    '/members':'members',
+    '/teams':'teams',
+    '/projects':'projects',
+    '/todos':'todos',
+    '/wiki':'wiki',
+    '/ontology':'ontology',
+    '/insights':'insights',
+    '/logs':'logs',
+    '/settings':'settings'
+  };
+  var panel=panelMap[path];
+  if(panel&&typeof switchPanel==='function'){
+    switchPanel(panel);
+  }
+}
+function _scheduleUrlBasedPanel(){
+  if(typeof S!=='undefined'&&S._bootReady){
+    _initUrlBasedPanel();
+  }else{
+    setTimeout(_scheduleUrlBasedPanel,100);
+  }
+}
+if(document.readyState==='complete'||document.readyState==='interactive'){
+  _scheduleUrlBasedPanel();
+}else{
+  document.addEventListener('DOMContentLoaded',_scheduleUrlBasedPanel);
+}
 
 // ── Background agent error tracking ──────────────────────────────────────────
 

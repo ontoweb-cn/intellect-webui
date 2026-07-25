@@ -175,7 +175,8 @@ class QuietHTTPServer(ThreadingHTTPServer):
     """Custom HTTP server that silently handles common network errors."""
     allow_reuse_address = True
     daemon_threads = True
-    request_queue_size = 64
+    request_queue_size = 128
+    timeout = 10
 
     def __init__(self, *args, **kwargs):
         server_address = args[0] if args else kwargs.get('server_address', None)
@@ -321,12 +322,33 @@ class Handler(BaseHTTPRequestHandler):
             )
             if maybe_redirect_oauth_canonical_host(self, parsed):
                 return
+            if parsed.path.startswith('/static/') or parsed.path.startswith('/api/health/'):
+                result = handle_get(self, parsed)
+                if result is False:
+                    return j(self, {'error': 'not found'}, status=404)
+                return
+            
             bind_request_member_context(self, parsed)
             if not check_auth(self, parsed): return
             if not check_member_access(self, parsed): return
             result = handle_get(self, parsed)
             if result is False:
-                return j(self, {'error': 'not found'}, status=404)
+                if parsed.path.startswith('/api/'):
+                    return j(self, {'error': 'not found'}, status=404)
+                else:
+                    static_root = os.path.join(os.path.dirname(__file__), 'static')
+                    index_path = os.path.join(static_root, 'index.html')
+                    if os.path.exists(index_path):
+                        with open(index_path, 'rb') as f:
+                            content = f.read()
+                        self.send_response(200)
+                        self.send_header('Content-Type', 'text/html; charset=utf-8')
+                        self.send_header('Content-Length', len(content))
+                        self.end_headers()
+                        self.wfile.write(content)
+                        return
+                    else:
+                        return j(self, {'error': 'not found'}, status=404)
         except _CLIENT_DISCONNECT_ERRORS:
             # The browser/client closed the socket while we were writing the
             # response. This is expected for probes, tab closes, and SSE

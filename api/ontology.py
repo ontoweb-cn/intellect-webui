@@ -57,7 +57,7 @@ _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 _KG_PLUGIN_DIR = _PROJECT_ROOT / "intellect-team" / "plugins" / "knowledge-graph"
 
 # 缓存已加载的 KG 插件模块，避免每次请求重复 import
-_KG_MODULES_LOCK = threading.Lock()
+_KG_MODULES_LOCK = threading.RLock()
 _KG_MODULES_CACHE: Optional[Dict[str, Any]] = None
 _KG_STORE_CACHE: Any = None
 
@@ -149,6 +149,8 @@ def _is_plugin_enabled() -> bool:
     异常时 fail-open（返回 True）：config 加载失败不应阻断已安装的插件。
     Layer 2 的 import 检测会捕获真正的损坏。
     """
+    import time
+    t0 = time.time()
     try:
         from intellect_cli.plugins_cmd import _get_enabled_set, _get_disabled_set
         enabled = _get_enabled_set()
@@ -160,26 +162,41 @@ def _is_plugin_enabled() -> bool:
     except Exception as exc:
         logger.debug("Cannot check KG plugin enabled state (fail-open): %s", exc)
         return True
+    finally:
+        logger.info("_is_plugin_enabled took %.2f ms", (time.time() - t0) * 1000)
 
 
 def _check_plugin_exists() -> bool:
     """Layer 1: 检查 KG 插件目录存在且无 .disabled 标记。"""
-    plugin_dir = _kg_plugin_dir()
-    if not plugin_dir.is_dir():
-        return False
-    if (plugin_dir / ".disabled").exists():
-        return False
-    return True
+    import time
+    t0 = time.time()
+    try:
+        plugin_dir = _kg_plugin_dir()
+        if not plugin_dir.is_dir():
+            return False
+        if (plugin_dir / ".disabled").exists():
+            return False
+        return True
+    finally:
+        logger.info("_check_plugin_exists took %.2f ms", (time.time() - t0) * 1000)
 
 
 def _check_plugin_importable() -> Tuple[bool, str]:
     """Layer 2: 检查 KG 插件核心模块能否 import。返回 (ok, error_detail)。"""
+    import time
+    t0 = time.time()
     try:
         _load_kg_modules()
         return True, ""
     except Exception as exc:
         return False, str(exc)
+    finally:
+        logger.info("_check_plugin_importable took %.2f ms", (time.time() - t0) * 1000)
 
+
+_health_cache_status = None
+_health_cache_result = None
+_health_cache_timestamp = 0
 
 def _health_check(handler=None) -> Dict[str, Any]:
     """健康检查：仅校验 KG 插件存在且可导入。
@@ -189,19 +206,42 @@ def _health_check(handler=None) -> Dict[str, Any]:
     Ontology 面板不应重复校验这些底层细节——若插件存在且可导入，即视为
     可用；具体 API 调用失败时由各自的 try/except 返回错误信息。
     """
+    import time
+    global _health_cache_status, _health_cache_result, _health_cache_timestamp
+    now = time.time()
+    if _health_cache_status and now - _health_cache_timestamp < 60:
+        logger.info("_health_check using cache, age=%.2fs", now - _health_cache_timestamp)
+        return _health_cache_result
+    logger.info("_health_check cache miss, recalculating...")
+    
     # Layer 1: 插件存在性
     if not _check_plugin_exists():
-        return {"status": "plugin_missing"}
+        result = {"status": "plugin_missing"}
+        _health_cache_status = "plugin_missing"
+        _health_cache_result = result
+        _health_cache_timestamp = now
+        return result
     # 检查插件是否已启用（enabled 列表）
     if not _is_plugin_enabled():
-        return {"status": "plugin_disabled"}
+        result = {"status": "plugin_disabled"}
+        _health_cache_status = "plugin_disabled"
+        _health_cache_result = result
+        _health_cache_timestamp = now
+        return result
     # Layer 2: 插件模块可导入性
     ok, detail = _check_plugin_importable()
     if not ok:
-        return {"status": "plugin_broken", "detail": detail}
+        result = {"status": "plugin_broken", "detail": detail}
+        _health_cache_status = "plugin_broken"
+        _health_cache_result = result
+        _health_cache_timestamp = now
+        return result
     # 全部通过：图数据库与命名图的可访问性交给 KG 插件与各 API 路由的运行时检查
-    scopes = _list_scopes(handler)
-    return {"status": "ok", "scopes": scopes}
+    result = {"status": "ok", "scopes": _list_scopes(handler)}
+    _health_cache_status = "ok"
+    _health_cache_result = result
+    _health_cache_timestamp = now
+    return result
 
 
 def _require_kg_ready(handler):
@@ -370,7 +410,31 @@ def _get_store():
         mods = _load_kg_modules()
         cfg = mods["config"].load_config()
         _KG_STORE_CACHE = mods["stores"].create_store(cfg)
+        _initialize_skill_ontology(_KG_STORE_CACHE, mods)
         return _KG_STORE_CACHE
+
+
+def _initialize_skill_ontology(store, mods):
+    """初始化技能知识本体到 schema-kg 命名图。"""
+    try:
+        plugin_dir = _kg_plugin_dir()
+        ontology_file = plugin_dir / "schemas" / "skill-ontology.ttl"
+        if not ontology_file.exists():
+            logger.info("Skill ontology file not found: %s", ontology_file)
+            return
+
+        schema_uri = mods["scope"].graph_uri("schema-kg", scope="global", sub_scope="skill-ontology")
+        g = store._graph_for("schema-kg", "global", "skill-ontology")
+
+        existing_triples = list(g)
+        if existing_triples:
+            logger.info("Skill ontology already loaded (%d triples), skipping", len(existing_triples))
+            return
+
+        g.parse(str(ontology_file), format="turtle")
+        logger.info("Loaded skill ontology: %d triples into %s", len(g), schema_uri)
+    except Exception as exc:
+        logger.warning("Failed to initialize skill ontology: %s", exc)
 
 
 def _get_graph_uri(namespace: str, scope: str, topic: Optional[str] = None) -> str:
@@ -469,31 +533,39 @@ def _sparql_select_graph(store, graph_uri: str, sparql: str) -> List[Dict[str, A
 
     对于 MemoryStore（本地存储），直接使用 store.query() 执行查询。
     """
-    rdflib_store = store._get_store()
-    # 检查是否是本地 Dataset（MemoryStore），如果是直接查询
-    if hasattr(rdflib_store, 'query') and not hasattr(rdflib_store, 'endpoint'):
-        qres = rdflib_store.query(sparql)
-    else:
-        # SPARQLUpdateStore（远程端点），构造不限定上下文的 Graph
-        from rdflib import Graph
-        g = Graph(store=rdflib_store)
-        qres = g.query(sparql)
+    ds = None
+    if hasattr(store, '_ds'):
+        ds = store._ds
+    elif hasattr(store, '_dataset'):
+        ds = store._dataset
+    elif hasattr(store, 'graph') and callable(getattr(store, 'graph', None)):
+        from rdflib import Dataset
+        ds = Dataset(store=store)
+    
+    if ds is not None:
+        qres = ds.query(sparql)
+        rows: List[Dict[str, Any]] = []
+        rtype = getattr(qres, "type", "SELECT")
+        if rtype == "SELECT":
+            var_names = list(qres.vars) if hasattr(qres, "vars") and qres.vars else []
+            for i, row in enumerate(qres):
+                row_dict = {}
+                for name in var_names:
+                    val = row[name]
+                    row_dict[str(name)] = val if val is not None else None
+                rows.append({"row": i, "data": row_dict})
+        elif rtype == "ASK":
+            rows.append({"row": 0, "data": {"result": bool(getattr(qres, "askAnswer", False))}})
+        elif rtype in ("CONSTRUCT", "DESCRIBE"):
+            for i, triple in enumerate(qres):
+                s, p, o = triple
+                rows.append({"row": i, "data": {"s": str(s), "p": str(p), "o": str(o)}})
+        return rows
+    
+    if hasattr(store, 'query') and not isinstance(getattr(store, 'query', None), str):
+        return store.query(sparql, language="sparql")
+
     rows: List[Dict[str, Any]] = []
-    rtype = getattr(qres, "type", "SELECT")
-    if rtype == "SELECT":
-        var_names = list(qres.vars) if hasattr(qres, "vars") and qres.vars else []
-        for i, row in enumerate(qres):
-            row_dict = {}
-            for name in var_names:
-                val = row[name]
-                row_dict[str(name)] = str(val) if val is not None else None
-            rows.append({"row": i, "data": row_dict})
-    elif rtype == "ASK":
-        rows.append({"row": 0, "data": {"result": bool(getattr(qres, "askAnswer", False))}})
-    elif rtype in ("CONSTRUCT", "DESCRIBE"):
-        for i, triple in enumerate(qres):
-            s, p, o = triple
-            rows.append({"row": i, "data": {"s": str(s), "p": str(p), "o": str(o)}})
     return rows
 
 
@@ -588,6 +660,8 @@ def handle_post(handler, parsed) -> bool:
             return _handle_save_query(handler)
         if path.startswith("/api/ontology/queries/") and method == "DELETE":
             return _handle_delete_query(handler, parsed)
+        if path == "/api/ontology/reason" and method == "POST":
+            return _handle_reason(handler, parsed)
         return False
     except Exception as exc:
         logger.exception("Ontology API error: %s", exc)
@@ -656,7 +730,7 @@ def _handle_get_classes(handler, parsed) -> bool:
     if _require_kg_ready(handler):
         return True
     qs = parse_qs(parsed.query or "")
-    scope = (qs.get("scope", ["global"])[0] or "global").strip()
+    scope = resolve_scope_ontology(handler, parsed)
     namespace = (qs.get("namespace", ["schema-kg"])[0] or "schema-kg").strip()
     topic = (qs.get("topic", [""])[0] or "").strip() or None
 
@@ -664,23 +738,57 @@ def _handle_get_classes(handler, parsed) -> bool:
     if err:
         return bad(handler, err, 400) and True
 
-    store = _get_store()
-    graph_uri = _get_graph_uri(namespace, scope, topic)
+    try:
+        store = _get_store()
+        graph_uri = _get_graph_uri(namespace, scope, topic)
 
-    sparql = f"""
-    SELECT ?class ?label ?comment ?parent WHERE {{
-      GRAPH <{graph_uri}> {{
-        ?class a ?type .
-        FILTER(?type IN (<http://www.w3.org/2002/07/owl#Class>, <http://www.w3.org/2000/01/rdf-schema#Class>))
-        OPTIONAL {{ ?class <http://www.w3.org/2000/01/rdf-schema#label> ?label . }}
-        OPTIONAL {{ ?class <http://www.w3.org/2000/01/rdf-schema#comment> ?comment . }}
-        OPTIONAL {{ ?class <http://www.w3.org/2000/01/rdf-schema#subClassOf> ?parent . }}
-      }}
-    }}
-    """
-    rows = _sparql_select_graph(store, graph_uri, sparql)
-    classes = [r.get("data", {}) for r in rows]
-    j(handler, {"classes": classes, "namespace": namespace, "scope": scope})
+        sparql = f"""
+        SELECT ?class ?label ?comment ?parent ?definition ?altLabel WHERE {{
+          GRAPH <{graph_uri}> {{
+            ?class a ?type .
+            FILTER(?type = <http://www.w3.org/2002/07/owl#Class> || ?type = <http://www.w3.org/2000/01/rdf-schema#Class>)
+            OPTIONAL {{ ?class <http://www.w3.org/2000/01/rdf-schema#label> ?label . }}
+            OPTIONAL {{ ?class <http://www.w3.org/2000/01/rdf-schema#comment> ?comment . }}
+            OPTIONAL {{ ?class <http://www.w3.org/2000/01/rdf-schema#subClassOf> ?parent . }}
+            OPTIONAL {{ ?class <http://www.w3.org/2004/02/skos/core#definition> ?definition . }}
+            OPTIONAL {{ ?class <http://www.w3.org/2004/02/skos/core#altLabel> ?altLabel . }}
+          }}
+        }}
+        """
+        rows = _sparql_select_graph(store, graph_uri, sparql)
+        classes_data = {}
+        for r in rows:
+            data = r.get("data", {})
+            class_uri = str(data.get("class", ""))
+            if class_uri not in classes_data:
+                def _clean_val(v):
+                    if v is None:
+                        return ""
+                    val_str = str(v).strip()
+                    if val_str.lower() == "none":
+                        return ""
+                    return val_str
+                
+                classes_data[class_uri] = {
+                    "class": class_uri,
+                    "label": _clean_val(data.get("label")),
+                    "comment": _clean_val(data.get("comment")),
+                    "parent": _clean_val(data.get("parent")),
+                    "definition": _clean_val(data.get("definition")),
+                    "altLabels": [],
+                }
+            alt_label = data.get("altLabel")
+            if alt_label:
+                alt_label_str = _clean_val(alt_label)
+                if alt_label_str and alt_label_str not in classes_data[class_uri]["altLabels"]:
+                    classes_data[class_uri]["altLabels"].append(alt_label_str)
+        classes = list(classes_data.values())
+        j(handler, {"classes": classes, "namespace": namespace, "scope": scope})
+    except Exception as e:
+        import traceback
+        error_msg = f"_handle_get_classes error: {str(e)}\n{traceback.format_exc()}"
+        print(error_msg)
+        j(handler, {"error": str(e), "detail": error_msg}, status=500)
     return True
 
 
@@ -701,7 +809,10 @@ def _handle_upsert_class(handler, parsed=None) -> bool:
     uri = body.get("uri", "").strip()
     label = body.get("label", "").strip()
     comment = body.get("comment", "").strip()
-    parent = body.get("parent", "").strip()
+    parent = body.get("parent", "").strip() or body.get("parent_uri", "").strip()
+
+    alt_labels = body.get("altLabels", [])
+    definition = body.get("definition", "").strip()
 
     # v3: 严格 URI 验证（支持 localName 或完整 URI）
     if not uri:
@@ -723,6 +834,7 @@ def _handle_upsert_class(handler, parsed=None) -> bool:
 
     store = _get_store()
     graph_uri = _get_graph_uri(namespace, scope, topic)
+    logger.info(f"_handle_upsert_class: namespace={namespace}, scope={scope}, topic={topic}, graph_uri={graph_uri}")
 
     # 先删除该 URI 的现有三元组（保留 rdf:type 如果已存在），再插入新数据
     delete_q = f"""
@@ -738,6 +850,11 @@ def _handle_upsert_class(handler, parsed=None) -> bool:
         triples.append(f'<{uri}> <http://www.w3.org/2000/01/rdf-schema#comment> "{_sparql_escape(comment)}" .')
     if parent:
         triples.append(f"<{uri}> <http://www.w3.org/2000/01/rdf-schema#subClassOf> <{parent}> .")
+    if definition:
+        triples.append(f'<{uri}> <http://www.w3.org/2004/02/skos/core#definition> "{_sparql_escape(definition)}" .')
+    for alt_label in alt_labels:
+        if alt_label.strip():
+            triples.append(f'<{uri}> <http://www.w3.org/2004/02/skos/core#altLabel> "{_sparql_escape(alt_label.strip())}" .')
 
     insert_q = f"""
     INSERT DATA {{ GRAPH <{graph_uri}> {{ {' '.join(triples)} }} }}
@@ -794,7 +911,9 @@ def _handle_get_properties(handler, parsed) -> bool:
     graph_uri = _get_graph_uri(namespace, scope, topic)
 
     sparql = f"""
-    SELECT ?prop ?label ?comment ?ptype ?domain ?range ?parent WHERE {{
+    SELECT ?prop ?label ?comment ?ptype ?domain ?range ?parent 
+           ?transitive ?symmetric ?reflexive ?functional ?inverseFunctional ?inverseOf
+           ?minCardinality ?maxCardinality ?cardinality ?definition ?altLabel WHERE {{
       GRAPH <{graph_uri}> {{
         {{ ?prop a <http://www.w3.org/2002/07/owl#DatatypeProperty> . BIND("DatatypeProperty" AS ?ptype) }}
         UNION
@@ -806,11 +925,60 @@ def _handle_get_properties(handler, parsed) -> bool:
         OPTIONAL {{ ?prop <http://www.w3.org/2000/01/rdf-schema#domain> ?domain . }}
         OPTIONAL {{ ?prop <http://www.w3.org/2000/01/rdf-schema#range> ?range . }}
         OPTIONAL {{ ?prop <http://www.w3.org/2000/01/rdf-schema#subPropertyOf> ?parent . }}
+        OPTIONAL {{ ?prop a <http://www.w3.org/2002/07/owl#TransitiveProperty> . BIND(true AS ?transitive) }}
+        OPTIONAL {{ ?prop a <http://www.w3.org/2002/07/owl#SymmetricProperty> . BIND(true AS ?symmetric) }}
+        OPTIONAL {{ ?prop a <http://www.w3.org/2002/07/owl#ReflexiveProperty> . BIND(true AS ?reflexive) }}
+        OPTIONAL {{ ?prop a <http://www.w3.org/2002/07/owl#FunctionalProperty> . BIND(true AS ?functional) }}
+        OPTIONAL {{ ?prop a <http://www.w3.org/2002/07/owl#InverseFunctionalProperty> . BIND(true AS ?inverseFunctional) }}
+        OPTIONAL {{ ?prop <http://www.w3.org/2002/07/owl#inverseOf> ?inverseOf . }}
+        OPTIONAL {{ ?prop <http://www.w3.org/2002/07/owl#minCardinality> ?minCardinality . }}
+        OPTIONAL {{ ?prop <http://www.w3.org/2002/07/owl#maxCardinality> ?maxCardinality . }}
+        OPTIONAL {{ ?prop <http://www.w3.org/2002/07/owl#cardinality> ?cardinality . }}
+        OPTIONAL {{ ?prop <http://www.w3.org/2004/02/skos/core#definition> ?definition . }}
+        OPTIONAL {{ ?prop <http://www.w3.org/2004/02/skos/core#altLabel> ?altLabel . }}
       }}
     }}
     """
     rows = _sparql_select_graph(store, graph_uri, sparql)
-    properties = [r.get("data", {}) for r in rows]
+    props_data = {}
+    for r in rows:
+        data = r.get("data", {})
+        prop_uri = str(data.get("prop", ""))
+        if prop_uri not in props_data:
+            def _clean_val(v):
+                if v is None:
+                    return ""
+                val_str = str(v).strip()
+                if val_str.lower() == "none":
+                    return ""
+                return val_str
+            
+            props_data[prop_uri] = {
+                "prop": prop_uri,
+                "label": _clean_val(data.get("label")),
+                "comment": _clean_val(data.get("comment")),
+                "ptype": _clean_val(data.get("ptype")),
+                "domain": _clean_val(data.get("domain")),
+                "range": _clean_val(data.get("range")),
+                "parent": _clean_val(data.get("parent")),
+                "transitive": bool(data.get("transitive")),
+                "symmetric": bool(data.get("symmetric")),
+                "reflexive": bool(data.get("reflexive")),
+                "functional": bool(data.get("functional")),
+                "inverseFunctional": bool(data.get("inverseFunctional")),
+                "inverseOf": _clean_val(data.get("inverseOf")),
+                "minCardinality": int(data.get("minCardinality")) if data.get("minCardinality") else None,
+                "maxCardinality": int(data.get("maxCardinality")) if data.get("maxCardinality") else None,
+                "cardinality": int(data.get("cardinality")) if data.get("cardinality") else None,
+                "definition": _clean_val(data.get("definition")),
+                "altLabels": [],
+            }
+        alt_label = data.get("altLabel")
+        if alt_label:
+            alt_label_str = _clean_val(alt_label)
+            if alt_label_str and alt_label_str not in props_data[prop_uri]["altLabels"]:
+                props_data[prop_uri]["altLabels"].append(alt_label_str)
+    properties = list(props_data.values())
     j(handler, {"properties": properties, "namespace": namespace, "scope": scope})
     return True
 
@@ -837,6 +1005,20 @@ def _handle_upsert_property(handler, parsed=None) -> bool:
     range_ = body.get("range", "").strip()
     parent = body.get("parent", "").strip()
 
+    transitive = body.get("transitive", False)
+    symmetric = body.get("symmetric", False)
+    reflexive = body.get("reflexive", False)
+    functional = body.get("functional", False)
+    inverse_functional = body.get("inverseFunctional", False)
+    inverse_of = body.get("inverseOf", "").strip()
+
+    min_cardinality = body.get("minCardinality", None)
+    max_cardinality = body.get("maxCardinality", None)
+    cardinality = body.get("cardinality", None)
+
+    alt_labels = body.get("altLabels", [])
+    definition = body.get("definition", "").strip()
+
     # v3: 严格 URI 验证
     if not uri:
         return bad(handler, "uri is required", 400) and True
@@ -844,7 +1026,7 @@ def _handle_upsert_property(handler, parsed=None) -> bool:
     if err:
         return bad(handler, err, 400) and True
     uri = _build_full_uri(uri, scope, namespace, topic)
-    for fname, fval in [("domain", domain), ("range", range_), ("parent", parent)]:
+    for fname, fval in [("domain", domain), ("range", range_), ("parent", parent), ("inverseOf", inverse_of)]:
         if fval:
             err = _validate_uri_strict(fval, required=False)
             if err:
@@ -852,6 +1034,7 @@ def _handle_upsert_property(handler, parsed=None) -> bool:
     domain = _build_full_uri(domain, scope, namespace, topic) if domain else ""
     range_ = _build_full_uri(range_, scope, namespace, topic) if range_ else ""
     parent = _build_full_uri(parent, scope, namespace, topic) if parent else ""
+    inverse_of = _build_full_uri(inverse_of, scope, namespace, topic) if inverse_of else ""
     if _validate_uri_or_bad(handler, uri, "uri"):
         return True
     if domain and _validate_uri_or_bad(handler, domain, "domain"):
@@ -859,6 +1042,8 @@ def _handle_upsert_property(handler, parsed=None) -> bool:
     if range_ and _validate_uri_or_bad(handler, range_, "range"):
         return True
     if parent and _validate_uri_or_bad(handler, parent, "parent"):
+        return True
+    if inverse_of and _validate_uri_or_bad(handler, inverse_of, "inverseOf"):
         return True
 
     store = _get_store()
@@ -885,6 +1070,32 @@ def _handle_upsert_property(handler, parsed=None) -> bool:
         triples.append(f"<{uri}> <http://www.w3.org/2000/01/rdf-schema#range> <{range_}> .")
     if parent:
         triples.append(f"<{uri}> <http://www.w3.org/2000/01/rdf-schema#subPropertyOf> <{parent}> .")
+
+    if transitive:
+        triples.append(f"<{uri}> a <http://www.w3.org/2002/07/owl#TransitiveProperty> .")
+    if symmetric:
+        triples.append(f"<{uri}> a <http://www.w3.org/2002/07/owl#SymmetricProperty> .")
+    if reflexive:
+        triples.append(f"<{uri}> a <http://www.w3.org/2002/07/owl#ReflexiveProperty> .")
+    if functional:
+        triples.append(f"<{uri}> a <http://www.w3.org/2002/07/owl#FunctionalProperty> .")
+    if inverse_functional:
+        triples.append(f"<{uri}> a <http://www.w3.org/2002/07/owl#InverseFunctionalProperty> .")
+    if inverse_of:
+        triples.append(f"<{uri}> <http://www.w3.org/2002/07/owl#inverseOf> <{inverse_of}> .")
+
+    if min_cardinality is not None and min_cardinality > 0:
+        triples.append(f"<{uri}> <http://www.w3.org/2002/07/owl#minCardinality> {min_cardinality} .")
+    if max_cardinality is not None and max_cardinality > 0:
+        triples.append(f"<{uri}> <http://www.w3.org/2002/07/owl#maxCardinality> {max_cardinality} .")
+    if cardinality is not None and cardinality > 0:
+        triples.append(f"<{uri}> <http://www.w3.org/2002/07/owl#cardinality> {cardinality} .")
+
+    if definition:
+        triples.append(f'<{uri}> <http://www.w3.org/2004/02/skos/core#definition> "{_sparql_escape(definition)}" .')
+    for alt_label in alt_labels:
+        if alt_label.strip():
+            triples.append(f'<{uri}> <http://www.w3.org/2004/02/skos/core#altLabel> "{_sparql_escape(alt_label.strip())}" .')
 
     insert_q = f"INSERT DATA {{ GRAPH <{graph_uri}> {{ {' '.join(triples)} }} }}"
     _sparql_update(store, insert_q)
@@ -938,20 +1149,32 @@ def _handle_get_individuals(handler, parsed) -> bool:
     SELECT ?ind ?label ?comment ?type WHERE {{
       GRAPH <{graph_uri}> {{
         ?ind a ?type .
-        FILTER(?type NOT IN (
-          <http://www.w3.org/2002/07/owl#Class>,
-          <http://www.w3.org/2000/01/rdf-schema#Class>,
-          <http://www.w3.org/2002/07/owl#DatatypeProperty>,
-          <http://www.w3.org/2002/07/owl#ObjectProperty>,
-          <http://www.w3.org/1999/02/22-rdf-syntax-ns#Property>
-        ))
+        FILTER(?type != <http://www.w3.org/2002/07/owl#Class> && ?type != <http://www.w3.org/2000/01/rdf-schema#Class> && ?type != <http://www.w3.org/2002/07/owl#DatatypeProperty> && ?type != <http://www.w3.org/2002/07/owl#ObjectProperty> && ?type != <http://www.w3.org/1999/02/22-rdf-syntax-ns#Property> && ?type != <http://www.w3.org/2002/07/owl#Ontology>)
         OPTIONAL {{ ?ind <http://www.w3.org/2000/01/rdf-schema#label> ?label . }}
         OPTIONAL {{ ?ind <http://www.w3.org/2000/01/rdf-schema#comment> ?comment . }}
       }}
     }} LIMIT 500
     """
     rows = _sparql_select_graph(store, graph_uri, sparql)
-    individuals = [r.get("data", {}) for r in rows]
+    
+    def _clean_val(v):
+        if v is None:
+            return ""
+        val_str = str(v).strip()
+        if val_str.lower() == "none":
+            return ""
+        return val_str
+    
+    individuals = []
+    for r in rows:
+        data = r.get("data", {})
+        individuals.append({
+            "ind": _clean_val(data.get("ind")),
+            "label": _clean_val(data.get("label")),
+            "comment": _clean_val(data.get("comment")),
+            "type": _clean_val(data.get("type")),
+        })
+    
     j(handler, {"individuals": individuals, "namespace": namespace, "scope": scope})
     return True
 
@@ -960,7 +1183,9 @@ def _handle_upsert_individual(handler, parsed=None) -> bool:
     if _require_kg_ready(handler):
         return True
     body = read_body(handler)
-    namespace = body.get("namespace", "business-kg")
+    
+    qs = parse_qs(parsed.query or "") if parsed else {}
+    namespace = qs.get("namespace", [None])[0] or body.get("namespace", "business-kg")
     err = _validate_namespace(namespace)
     if err:
         return bad(handler, err, 400) and True
@@ -973,7 +1198,7 @@ def _handle_upsert_individual(handler, parsed=None) -> bool:
     uri = body.get("uri", "").strip()
     label = body.get("label", "").strip()
     comment = body.get("comment", "").strip()
-    type_ = body.get("type", "").strip()
+    type_ = body.get("type", "").strip() or body.get("class_uri", "").strip()
 
     # v3: 严格 URI 验证
     if not uri:
@@ -1060,36 +1285,30 @@ def _handle_get_individual_properties(handler, parsed) -> bool:
     graph_uri = _get_graph_uri(namespace, scope, topic)
 
     query = f"""
-        SELECT ?p ?o
+        SELECT ?p ?o ?is_literal
         WHERE {{
             GRAPH <{graph_uri}> {{
                 <{uri}> ?p ?o .
                 FILTER(?p != <http://www.w3.org/1999/02/22-rdf-syntax-ns#type>)
                 FILTER(?p != <http://www.w3.org/2000/01/rdf-schema#label>)
                 FILTER(?p != <http://www.w3.org/2000/01/rdf-schema#comment>)
+                BIND(IF(ISLITERAL(?o), "true", "false") AS ?is_literal)
             }}
         }}
     """
 
-    from rdflib import Literal, URIRef
     rows = _sparql_select_graph(store, graph_uri, query)
     properties = []
     for row in rows:
         data = row.get("data", {})
         p = str(data.get("p")) if data.get("p") else ""
-        o = data.get("o")
-        if isinstance(o, Literal):
-            properties.append({
-                "predicate": p,
-                "value": str(o),
-                "is_literal": True,
-            })
-        else:
-            properties.append({
-                "predicate": p,
-                "value": str(o),
-                "is_literal": False,
-            })
+        o = str(data.get("o")) if data.get("o") else ""
+        is_literal = not (o.startswith("http://") or o.startswith("urn:"))
+        properties.append({
+            "predicate": p,
+            "value": o,
+            "is_literal": is_literal,
+        })
 
     j(handler, {"ok": True, "properties": properties})
     return True
@@ -1196,10 +1415,13 @@ def _handle_sparql_query(handler, parsed=None) -> bool:
     if _require_kg_ready(handler):
         return True
     body = read_body(handler)
-    scope = body.get("scope", "global")
     namespace = body.get("namespace", "schema-kg")
     query = body.get("query", "").strip()
     topic = body.get("topic")
+    scope = body.get("scope")
+    
+    if not scope:
+        scope = resolve_scope_ontology(handler, parsed)
 
     if not query:
         return bad(handler, "query is required", 400) and True
@@ -1208,74 +1430,51 @@ def _handle_sparql_query(handler, parsed=None) -> bool:
     if err:
         return bad(handler, err, 400) and True
 
-    store = _get_store()
-    # 如果指定了 topic，且查询中没有 GRAPH 子句，则自动添加 GRAPH 子句
-    if topic and not query.strip().upper().startswith("CONSTRUCT") and not query.strip().upper().startswith("DESCRIBE"):
+    try:
+        store = _get_store()
         graph_uri = _get_graph_uri(namespace, scope, topic)
-        import re as _re
-        if not _re.search(r'\bGRAPH\s+<', query, _re.IGNORECASE):
-            query = query.replace('WHERE {', f'WHERE {{ GRAPH <{graph_uri}> {{')
-            if query.endswith('}'):
-                query = query[:-1] + '}}'
-            else:
-                query = query + '}}'
 
-    # SPARQL 查询只读，skills-kg 也允许查询
-    # 注意：不能用 store.query() — 它构造 Graph(identifier=URIRef(graph_uri)) 会
-    # 与 SPARQL 自身的 GRAPH 子句上下文叠加，导致结果为空。直接用底层 rdflib store
-    # 构造无 identifier 的 Graph，让 SPARQL 中的 GRAPH 子句自行路由。
-    # 见 _sparql_select_graph 的详细注释。
-    rdflib_store = store._get_store()
-    # 对于本地 Dataset（MemoryStore），直接使用 query 方法
-    if hasattr(rdflib_store, 'query') and not hasattr(rdflib_store, 'endpoint'):
-        qres = rdflib_store.query(query)
-    else:
-        # SPARQLUpdateStore（远程端点），构造不限定上下文的 Graph
-        from rdflib import Graph as _RDFLibGraph
-        g = _RDFLibGraph(store=rdflib_store)
-        qres = g.query(query)
-    from rdflib import URIRef, BNode, Literal
-    rtype = getattr(qres, "type", "SELECT")
-    if rtype == "SELECT":
-        var_names = list(qres.vars) if hasattr(qres, "vars") and qres.vars else []
+        import re as _re
+        if not query.strip().upper().startswith("CONSTRUCT") and not query.strip().upper().startswith("DESCRIBE"):
+            if not _re.search(r'\bGRAPH\s+<', query, _re.IGNORECASE):
+                query = query.replace('WHERE {', f'WHERE {{ GRAPH <{graph_uri}> {{')
+                query = query.replace('} LIMIT', '}} LIMIT')
+                query = query.replace('} OFFSET', '}} OFFSET')
+                if not ' LIMIT ' in query.upper() and not ' OFFSET ' in query.upper():
+                    if query.endswith('}'):
+                        query = query[:-1] + '}}'
+                    else:
+                        query = query + '}}'
+
+        # 使用与 graph-overview 相同的查询方式
+        rows = _sparql_select_graph(store, graph_uri, query)
+        
+        from rdflib import URIRef, BNode, Literal
+        var_names = []
         bindings = []
-        for row in qres:
+        for row in rows:
+            data = row.get("data", {})
+            if not var_names:
+                var_names = list(data.keys())
             binding = {}
             for name in var_names:
-                val = row[name]
+                val = data.get(name)
                 if val is None:
                     continue
-                if isinstance(val, URIRef):
-                    binding[str(name)] = {"type": "uri", "value": str(val)}
-                elif isinstance(val, BNode):
-                    binding[str(name)] = {"type": "bnode", "value": str(val)}
-                elif isinstance(val, Literal):
-                    lang = getattr(val, "language", None)
-                    dtype = getattr(val, "datatype", None)
-                    result = {"type": "literal", "value": str(val)}
-                    if lang:
-                        result["xml:lang"] = lang
-                    elif dtype:
-                        result["datatype"] = str(dtype)
-                    binding[str(name)] = result
+                if val.startswith("http://") or val.startswith("urn:"):
+                    binding[name] = {"type": "uri", "value": val}
+                elif val.startswith("_:"):
+                    binding[name] = {"type": "bnode", "value": val}
                 else:
-                    binding[str(name)] = {"type": "literal", "value": str(val)}
+                    binding[name] = {"type": "literal", "value": val}
             bindings.append(binding)
-        j(handler, {"head": {"vars": [str(v) for v in var_names]}, "results": {"bindings": bindings}})
-    elif rtype == "ASK":
-        j(handler, {"head": {}, "boolean": bool(getattr(qres, "askAnswer", False))})
-    elif rtype in ("CONSTRUCT", "DESCRIBE"):
-        triples = []
-        for triple in qres:
-            s, p, o = triple
-            s_type = "uri" if isinstance(s, URIRef) else "bnode"
-            o_type = "uri" if isinstance(o, URIRef) else "bnode" if isinstance(o, BNode) else "literal"
-            triples.append({
-                "s": {"type": s_type, "value": str(s)},
-                "p": {"type": "uri", "value": str(p)},
-                "o": {"type": o_type, "value": str(o)},
-            })
-        j(handler, {"head": {}, "results": {"bindings": triples}})
+        
+        j(handler, {"head": {"vars": var_names}, "results": {"bindings": bindings}})
+        return True
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return bad(handler, f"SPARQL query error: {str(e)}", 500) and True
     return True
 
 
@@ -1396,12 +1595,15 @@ def _handle_import(handler, parsed) -> bool:
     else:
         # JSON 模式（兼容 v1）
         body = read_body(handler)
+        logger.info("_handle_import JSON mode: body type=%s, body=%s", type(body).__name__, str(body)[:200])
         namespace = body.get("namespace", "schema-kg")
         scope = body.get("scope", "")
         topic = body.get("topic") or body.get("sub_scope")
         mode = body.get("mode", "merge") or "merge"
         fmt_hint = body.get("format", "turtle")
-        content = body.get("content", "").strip()
+        content_val = body.get("content", "")
+        logger.info("_handle_import content type=%s, value=%s", type(content_val).__name__, str(content_val)[:100])
+        content = content_val.strip() if isinstance(content_val, str) else ""
 
     if not namespace:
         namespace = "schema-kg"
@@ -1583,6 +1785,112 @@ def _handle_export(handler, parsed) -> bool:
     return True
 
 
+# ── Reasoning（推理） ─────────────────────────────────────────────────────────
+
+def _handle_reason(handler, parsed) -> bool:
+    """POST /api/ontology/reason
+
+    执行 OWL RL 推理，返回推理结果：
+    - 分类结果（类层次结构）
+    - 类型推断（个体的推断类型）
+    - 一致性检查（检测不一致性）
+
+    请求体：{scope, namespace, topic}
+    返回：{ok, consistent, statistics, classification, inferences, inconsistencies}
+    """
+    if _require_kg_ready(handler):
+        return True
+    body = read_body(handler)
+    scope = body.get("scope", "personal/test")
+    namespace = body.get("namespace", "schema-kg")
+    topic = body.get("topic", "")
+
+    store = _get_store()
+    graph_uri = _get_graph_uri(namespace, scope, topic)
+
+    from rdflib import Graph, URIRef, Literal
+    from rdflib.namespace import RDF, RDFS, OWL
+    import owlrl
+
+    rdflib_store = store._get_store()
+    g = Graph()
+    if hasattr(rdflib_store, 'query') and not hasattr(rdflib_store, 'endpoint'):
+        query_graph = f'SELECT ?s ?p ?o WHERE {{ GRAPH <{graph_uri}> {{ ?s ?p ?o }} }}'
+        qres = rdflib_store.query(query_graph)
+        rows = list(qres)
+        for row in rows:
+            s, p, o = row
+            g.add((s, p, o))
+    else:
+        for triple in rdflib_store:
+            g.add(triple)
+
+    initial_count = len(g)
+    owlrl.DeductiveClosure(owlrl.OWLRL_Semantics).expand(g)
+    new_triples_count = len(g) - initial_count
+
+    class_hierarchy = {}
+    for s, p, o in g:
+        if p == RDFS.subClassOf and str(s).startswith("http://intellect.local/") and str(o).startswith("http://intellect.local/"):
+            s_name = s.split("/")[-1] if "/" in str(s) else str(s)
+            o_name = o.split("/")[-1] if "/" in str(o) else str(o)
+            if s_name not in class_hierarchy:
+                class_hierarchy[s_name] = []
+            if o_name != s_name and o_name not in class_hierarchy[s_name]:
+                class_hierarchy[s_name].append(o_name)
+
+    type_inferences = {}
+    for s, p, o in g:
+        if p == RDF.type and str(s).startswith("http://intellect.local/") and str(o).startswith("http://intellect.local/"):
+            ind_name = s.split("/")[-1] if "/" in str(s) else str(s)
+            type_name = o.split("/")[-1] if "/" in str(o) else str(o)
+            if ind_name not in type_inferences:
+                type_inferences[ind_name] = []
+            if type_name not in type_inferences[ind_name]:
+                type_inferences[ind_name].append(type_name)
+
+    inconsistencies = []
+    disjoint_pairs = set()
+    for s, p, o in g:
+        if p == OWL.disjointWith:
+            pair = tuple(sorted([str(s), str(o)]))
+            disjoint_pairs.add(pair)
+
+    for pair in disjoint_pairs:
+        cls1, cls2 = pair
+        common_individuals = []
+        for s1, p1, o1 in g:
+            if p1 == RDF.type and o1 == URIRef(cls1):
+                for s2, p2, o2 in g:
+                    if s2 == s1 and p2 == RDF.type and o2 == URIRef(cls2):
+                        common_individuals.append(str(s1))
+        if common_individuals:
+            inconsistencies.append({
+                "type": "disjoint_classes_violation",
+                "severity": "ERROR",
+                "message": f"以下个体同时是不相交类 {cls1.split('/')[-1]} 和 {cls2.split('/')[-1]} 的实例",
+                "individuals": common_individuals
+            })
+
+    j(handler, {
+        "ok": True,
+        "consistent": len(inconsistencies) == 0,
+        "statistics": {
+            "original_triples": initial_count,
+            "inferred_triples": len(g),
+            "new_triples": new_triples_count
+        },
+        "classification": {
+            "class_hierarchy": class_hierarchy
+        },
+        "inferences": {
+            "type_inferences": type_inferences
+        },
+        "inconsistencies": inconsistencies
+    })
+    return True
+
+
 # ── Graphs 管理（v2 新增） ───────────────────────────────────────────────────
 
 def _handle_list_graphs(handler, parsed) -> bool:
@@ -1701,16 +2009,41 @@ def _handle_create_graph(handler, parsed) -> bool:
     graph_uri = _get_graph_uri(namespace, scope, sub_scope)
 
     if template == "basic_owl":
-        # 插入 owl:Ontology 声明 + rdfs:label
-        from rdflib import Graph, URIRef as _U, Literal
+        from rdflib import Graph, URIRef, Literal
         from rdflib.namespace import RDF, RDFS, OWL
         g = Graph()
-        ont = _U(graph_uri)
+        ont = URIRef(graph_uri)
         g.add((ont, RDF.type, OWL.Ontology))
         g.add((ont, RDFS.label, Literal(f"{namespace} ontology")))
-        # 序列化为 SPARQL INSERT DATA
+        
+        base_uri = graph_uri.rstrip('/') + '/'
+        
+        thing_uri = URIRef(base_uri + "Thing")
+        g.add((thing_uri, RDF.type, OWL.Class))
+        g.add((thing_uri, RDFS.label, Literal("Thing")))
+        g.add((thing_uri, RDFS.comment, Literal("The root class of all classes")))
+        
+        person_uri = URIRef(base_uri + "Person")
+        g.add((person_uri, RDF.type, OWL.Class))
+        g.add((person_uri, RDFS.label, Literal("Person")))
+        g.add((person_uri, RDFS.comment, Literal("A human being")))
+        g.add((person_uri, RDFS.subClassOf, thing_uri))
+        
+        has_name_uri = URIRef(base_uri + "hasName")
+        g.add((has_name_uri, RDF.type, OWL.DatatypeProperty))
+        g.add((has_name_uri, RDFS.label, Literal("hasName")))
+        g.add((has_name_uri, RDFS.comment, Literal("The name of a person")))
+        g.add((has_name_uri, RDFS.domain, person_uri))
+        
+        has_father_uri = URIRef(base_uri + "hasFather")
+        g.add((has_father_uri, RDF.type, OWL.ObjectProperty))
+        g.add((has_father_uri, RDFS.label, Literal("hasFather")))
+        g.add((has_father_uri, RDFS.comment, Literal("The father relationship")))
+        g.add((has_father_uri, RDFS.domain, person_uri))
+        g.add((has_father_uri, RDFS.range, person_uri))
+        
         triples = " ".join(
-            f"<{s}> <{p}> {'<' + str(o) + '>' if isinstance(o, _U) else '\"' + _sparql_escape(str(o)) + '\"'} ."
+            f"<{s}> <{p}> {'<' + str(o) + '>' if isinstance(o, URIRef) else '\"' + _sparql_escape(str(o)) + '\"'} ."
             for s, p, o in g
         )
         if triples:
@@ -2284,7 +2617,7 @@ def _handle_get_graph_overview(handler, parsed) -> bool:
     if _require_kg_ready(handler):
         return True
     qs = parse_qs(parsed.query or "")
-    scope = (qs.get("scope", ["global"])[0] or "global").strip()
+    scope = resolve_scope_ontology(handler, parsed)
     namespace = (qs.get("namespace", ["schema-kg"])[0] or "schema-kg").strip()
     topic = (qs.get("topic", [""])[0] or "").strip() or None
     try:
@@ -2318,12 +2651,42 @@ def _handle_get_graph_overview(handler, parsed) -> bool:
     # 节点收集（uri -> {label, type, comment, degree}）
     nodes_map: Dict[str, Dict[str, Any]] = {}
     links: List[Dict[str, Any]] = []
-    # 类型查询：单独查每个资源的 rdf:type
+    # 类型映射：从主查询结果中提取 rdf:type 信息
     type_map: Dict[str, str] = {}
+
+    RDF_TYPE = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
+    OWL_CLASS = "http://www.w3.org/2002/07/owl#Class"
+    RDFS_CLASS = "http://www.w3.org/2000/01/rdf-schema#Class"
+    OWL_OBJ = "http://www.w3.org/2002/07/owl#ObjectProperty"
+    OWL_DT = "http://www.w3.org/2002/07/owl#DatatypeProperty"
+    OWL_ANN = "http://www.w3.org/2002/07/owl#AnnotationProperty"
+    RDF_PROP = "http://www.w3.org/1999/02/22-rdf-syntax-ns#Property"
+
+    # 先从主查询 rows 中提取 rdf:type 信息构建 type_map
+    for r in rows:
+        data = r.get("data", {}) if isinstance(r, dict) else {}
+        s_val = str(data.get("s") or "")
+        p_val = str(data.get("p") or "")
+        o_val = str(data.get("o") or "")
+        if p_val == RDF_TYPE and s_val and o_val:
+            if o_val in (OWL_CLASS, RDFS_CLASS):
+                type_map[s_val] = "class"
+            elif o_val == OWL_OBJ:
+                type_map[s_val] = "object_property"
+            elif o_val == OWL_DT:
+                type_map[s_val] = "datatype_property"
+            elif o_val == OWL_ANN:
+                type_map[s_val] = "annotation_property"
+            elif o_val == RDF_PROP:
+                type_map[s_val] = "property"
+            else:
+                if s_val not in type_map:
+                    type_map[s_val] = "individual"
 
     def _classify(uri: str) -> str:
         """根据已知 type 分类。"""
-        t = type_map.get(uri)
+        uri_str = str(uri)
+        t = type_map.get(uri_str)
         if t == "class":
             return "class"
         if t in ("object_property", "datatype_property", "annotation_property", "property"):
@@ -2331,42 +2694,6 @@ def _handle_get_graph_overview(handler, parsed) -> bool:
         if t == "individual":
             return "individual"
         return "other"
-
-    # 先查所有 rdf:type 用于分类
-    type_sparql = (
-        "SELECT ?s ?type WHERE { "
-        f" GRAPH <{graph_uri}> {{ "
-        "  ?s <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> ?type ."
-        "  FILTER(isIRI(?s) && isIRI(?type))"
-        " } "
-        "} LIMIT 5000"
-    )
-    type_rows = _sparql_select_graph(store, graph_uri, type_sparql)
-    OWL_CLASS = "http://www.w3.org/2002/07/owl#Class"
-    RDFS_CLASS = "http://www.w3.org/2000/01/rdf-schema#Class"
-    OWL_OBJ = "http://www.w3.org/2002/07/owl#ObjectProperty"
-    OWL_DT = "http://www.w3.org/2002/07/owl#DatatypeProperty"
-    OWL_ANN = "http://www.w3.org/2002/07/owl#AnnotationProperty"
-    RDF_PROP = "http://www.w3.org/1999/02/22-rdf-syntax-ns#Property"
-    for r in type_rows:
-        s = r.get("data", {}).get("s")
-        t = r.get("data", {}).get("type")
-        if not s or not t:
-            continue
-        if t in (OWL_CLASS, RDFS_CLASS):
-            type_map[s] = "class"
-        elif t == OWL_OBJ:
-            type_map[s] = "object_property"
-        elif t == OWL_DT:
-            type_map[s] = "datatype_property"
-        elif t == OWL_ANN:
-            type_map[s] = "annotation_property"
-        elif t == RDF_PROP:
-            type_map[s] = "property"
-        else:
-            # 有 type 但不是 Class/Property → individual
-            if s not in type_map:
-                type_map[s] = "individual"
 
     def _ensure_node(uri: str, label: Optional[str] = None):
         if not uri:
@@ -2378,6 +2705,7 @@ def _handle_get_graph_overview(handler, parsed) -> bool:
                 "type": _classify(uri),
                 "comment": "",
                 "degree": 0,
+                "parent": "",
             }
         elif label and not nodes_map[uri]["label"]:
             nodes_map[uri]["label"] = label
@@ -2420,6 +2748,22 @@ def _handle_get_graph_overview(handler, parsed) -> bool:
             })
         # 字面量 o 不作为节点（避免节点爆炸）
 
+    # 查询类的 parent（subClassOf）用于层次布局
+    parent_sparql = (
+        "SELECT ?child ?parent WHERE { "
+        f" GRAPH <{graph_uri}> {{ "
+        "  ?child <http://www.w3.org/2000/01/rdf-schema#subClassOf> ?parent ."
+        "  FILTER(isIRI(?child) && isIRI(?parent))"
+        " } } LIMIT 1000"
+    )
+    parent_rows = _sparql_select_graph(store, graph_uri, parent_sparql)
+    for r in parent_rows:
+        data = r.get("data", {})
+        child = data.get("child")
+        parent = data.get("parent")
+        if child and parent and child in nodes_map:
+            nodes_map[child]["parent"] = parent
+
     # 查询 comment 用于节点（可选，限制只查前 200 个节点的 comment）
     if nodes_map:
         node_uris = list(nodes_map.keys())[:200]
@@ -2435,6 +2779,16 @@ def _handle_get_graph_overview(handler, parsed) -> bool:
                 cmt = crows[0].get("data", {}).get("comment")
                 if cmt:
                     nodes_map[uri]["comment"] = cmt
+
+    # 在返回前用 type_map 重新更新所有节点的 type（修复 _ensure_node 时序问题）
+    for uri, node in nodes_map.items():
+        t = type_map.get(uri)
+        if t == "class":
+            node["type"] = "class"
+        elif t in ("object_property", "datatype_property", "annotation_property", "property"):
+            node["type"] = "property"
+        elif t == "individual":
+            node["type"] = "individual"
 
     # 按度数排序，截断 limit
     all_nodes = sorted(nodes_map.values(), key=lambda n: -n["degree"])

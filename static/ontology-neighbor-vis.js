@@ -66,7 +66,9 @@
   // v3: label 优先显示，否则显示截断 URI
   function _displayLabel(item) {
     if (!item) return '';
-    if (item.label && item.label.trim()) return item.label.trim();
+    var label = item.label || '';
+    label = label.trim();
+    if (label && label.toLowerCase() !== 'none') return label;
     return _shortUri(_itemUri(item));
   }
 
@@ -161,6 +163,19 @@
       _addNode(ind.type, _shortUri(ind.type), 'type', 'http://www.w3.org/1999/02/22-rdf-syntax-ns#type');
       _addLink(uri, ind.type, 'type', 'http://www.w3.org/1999/02/22-rdf-syntax-ns#type');
     }
+    // v3: 添加属性值节点（如 Bob → hasName → "Bob"）
+    var props = (_data.individualProperties || []);
+    props.forEach(function (p) {
+      var predUri = p.predicate || '';
+      var value = p.value || '';
+      var isLiteral = p.is_literal;
+      // 为属性值创建唯一节点ID：literal用值，URI用原值
+      var valueNodeId = isLiteral ? (predUri + '#value#' + value) : value;
+      var valueLabel = isLiteral ? ('"' + value + '"') : _shortUri(value);
+      var role = isLiteral ? 'literal' : 'related';
+      _addNode(valueNodeId, valueLabel, role, predUri);
+      _addLink(uri, valueNodeId, role, predUri);
+    });
     // Other individuals of same type (siblings) — sample 5
     if (ind.type) {
       var siblings = (_data.individuals || []).filter(function (x) {

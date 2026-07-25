@@ -245,7 +245,7 @@ def _detect_agent_version() -> str:
 
 
 # Resolved once at import time — tags cannot change without a process restart.
-WEBUI_VERSION: str = _detect_webui_version()
+WEBUI_VERSION: str = _detect_webui_version() + "-layout-fix13"
 AGENT_VERSION: str = _detect_agent_version()
 
 

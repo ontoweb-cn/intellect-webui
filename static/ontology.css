@@ -136,9 +136,12 @@
   text-align: left !important;
   align-items: flex-start !important;
   justify-content: flex-start !important;
+  padding: 0 !important;
 }
-#ontologyContent .ontology-subtitle {
-  justify-content: flex-start !important;
+
+/* Hide titlebar in ontology view */
+main.main.showing-ontology ~ .app-titlebar {
+  display: none !important;
 }
 #ontologyContent .ontology-tabbar {
   justify-content: flex-start !important;
@@ -161,37 +164,13 @@
 #ontologyContent .onto-vis-empty {
   text-align: left !important;
 }
-.ontology-subtitle {
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--border);
-  background: var(--bg);
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 13px;
-}
-.ontology-subtitle-ns {
-  font-weight: 600;
-  color: var(--text);
-}
-.ontology-subtitle-sep {
-  color: var(--muted);
-}
-.ontology-subtitle-prefix {
-  color: var(--muted);
-  font-size: 12px;
-  font-family: monospace;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 50%;
-}
-
 .ontology-tabbar {
   display: flex;
+  align-items: center;
   border-bottom: 1px solid var(--border);
   background: var(--bg);
   padding: 0 8px;
+  height: 74px;
 }
 .ontology-tab-content {
   flex: 1;
@@ -226,7 +205,7 @@
 .ontology-workspace > .panel {
   background: var(--bg);
   overflow: auto;
-  padding: 10px;
+  padding: 0;
   min-width: 0;
 }
 
