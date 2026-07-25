@@ -68,15 +68,26 @@ document.addEventListener('DOMContentLoaded', function () {
       if (/[\x00-\x1f\x7f\s]/.test(raw)) return _homePath();
       // After sign-out, never resume another member's /session/<id> deeplink.
       if (loginSignedOut && _isSessionDeeplinkPath(raw)) return _homePath();
-      return raw;
+      // Server-generated ?next= values are backend-relative (K8s ingress
+      // strips the subpath prefix), so / means the subpath root.  Frontend-
+      // generated values from _redirectIfUnauth() already include the prefix.
+      // Detect and normalise so the post-login redirect stays within the mount.
+      var hp = _homePath(); // e.g. /intellect/
+      if (hp !== '/' && raw.indexOf(hp) === 0) return raw; // already prefixed
+      // raw is server-generated without the subpath prefix — prepend it.
+      return hp + raw.slice(1);
     } catch (_) {
-      return '/';
+      return _homePath();
     }
   }
 
   function _isSessionDeeplinkPath(path) {
-    if (!path || path.indexOf('/session/') !== 0) return false;
-    var tail = path.slice('/session/'.length).split('?')[0].replace(/^\/+|\/+$/g, '');
+    if (!path) return false;
+    // Find /session/ at any position — under subpath mounts like /intellect/
+    // the path may be /intellect/session/<id> rather than /session/<id>.
+    var idx = path.indexOf('/session/');
+    if (idx === -1) return false;
+    var tail = path.slice(idx + '/session/'.length).split('?')[0].replace(/^\/+|\/+$/g, '');
     if (!tail || tail === 'login' || tail === 'manifest.json' || tail === 'manifest.webmanifest') return false;
     if (tail.indexOf('static/') === 0) return false;
     return tail.indexOf('/') === -1;

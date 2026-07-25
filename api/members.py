@@ -581,10 +581,19 @@ def _oauth_error_code(message: str) -> str:
 def _oauth_error_redirect_path(payload: dict[str, Any] | None, *,
                                 message: str = "",
                                 prefer_register: bool = False) -> str:
-    """Build redirect URL for OAuth errors."""
+    """Build redirect URL for OAuth errors.
+
+    Returns a relative-path URL from ``/api/members/oauth/callback`` so the
+    browser preserves the subpath mount (e.g. ``/intellect/``) regardless of
+    whether the ingress strips the prefix before forwarding.
+    """
     from urllib.parse import urlencode
 
     message = _oauth_error_code(message)
+
+    # The OAuth callback always lives three segments deep from the app root:
+    # /api/members/oauth/callback → ../../../ escapes to /.
+    _UP = "../../../"
 
     link_member_id = str((payload or {}).get("link_member_id") or "").strip()
     if link_member_id:
@@ -594,10 +603,10 @@ def _oauth_error_redirect_path(payload: dict[str, Any] | None, *,
         }
         if message:
             params["oauth_error"] = message
-        return f"/?{urlencode(params)}"
+        return f"{_UP}?{urlencode(params)}"
 
     params = {"error": message} if message else {}
-    base = "/register" if prefer_register else "/login"
+    base = f"{_UP}register" if prefer_register else f"{_UP}login"
     qs = urlencode(params)
     return f"{base}?{qs}" if qs else base
 

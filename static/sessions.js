@@ -1848,8 +1848,11 @@ function _optimisticallyRemoveSessionFromList(sid){
 function isSessionDeeplinkPath(path){
   if(!path) return false;
   const p=String(path).split('?')[0];
-  if(p.indexOf('/session/')!==0) return false;
-  const tail=p.slice('/session/'.length).replace(/^\/+|\/+$/g,'');
+  // Find /session/ at any position — under subpath mounts like /intellect/
+  // the path may be /intellect/session/<id> rather than /session/<id>.
+  const idx=p.indexOf('/session/');
+  if(idx===-1) return false;
+  const tail=p.slice(idx+'/session/'.length).replace(/^\/+|\/+$/g,'');
   if(!tail||tail==='login'||tail==='manifest.json'||tail==='manifest.webmanifest') return false;
   if(tail.indexOf('static/')===0) return false;
   return tail.indexOf('/')===-1;

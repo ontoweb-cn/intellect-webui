@@ -51,16 +51,27 @@ document.addEventListener('DOMContentLoaded', function () {
     if (errEl) errEl.style.display = 'none';
   }
 
+  function _homePath() {
+    return document.baseURI ? new URL('.', document.baseURI).pathname : '/';
+  }
+
   function _safeNextPath() {
     try {
       var raw = new URL(window.location.href).searchParams.get('next');
-      if (!raw) return './';
-      if (raw.charAt(0) !== '/') return './';
-      if (raw.charAt(1) === '/' || raw.charAt(1) === '\\') return './';
-      if (/[\x00-\x1f\x7f\s]/.test(raw)) return './';
-      return raw;
+      if (!raw) return _homePath();
+      if (raw.charAt(0) !== '/') return _homePath();
+      if (raw.charAt(1) === '/' || raw.charAt(1) === '\\') return _homePath();
+      if (/[\x00-\x1f\x7f\s]/.test(raw)) return _homePath();
+      // Server-generated ?next= values may lack the subpath prefix when the
+      // K8s ingress strips it.  Frontend-generated values from _redirectIfUnauth()
+      // already include it.  Normalise so the post-registration redirect stays
+      // within the subpath mount.
+      var hp = _homePath(); // e.g. /intellect/
+      if (hp !== '/' && raw.indexOf(hp) === 0) return raw; // already prefixed
+      // raw is server-generated without the subpath — prepend it.
+      return hp + raw.slice(1);
     } catch (_) {
-      return './';
+      return _homePath();
     }
   }
 

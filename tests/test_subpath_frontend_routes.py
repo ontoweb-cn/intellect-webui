@@ -100,6 +100,117 @@ def test_login_register_api_urls_use_base_uri_not_origin():
         )
 
 
+def test_login_safe_next_path_uses_home_path_for_subpath_safety():
+    """login.js _safeNextPath() must not return a bare root / when the server
+    generates ?next=/ (backend-relative, without the subpath prefix).  The
+    catch fallback must also use _homePath() instead of the hardcoded '/'."""
+    src = read("static/login.js")
+    # Catch block must not hardcode '/'; must fall through to _homePath().
+    assert "return _homePath();" in src, (
+        "login.js _safeNextPath() catch block must return _homePath() instead "
+        "of '/' so the post-login redirect stays within the subpath mount."
+    )
+    # Must have the subpath-prefix normalisation: check hp (home path) and
+    # prepend it when the raw next value lacks the prefix.
+    assert "var hp = _homePath()" in src, (
+        "login.js _safeNextPath() must compute home path and prepend it when "
+        "next= is a server-generated backend-relative path without the subpath prefix."
+    )
+    assert "hp + raw.slice(1)" in src, (
+        "login.js _safeNextPath() must prepend the home path to server-generated "
+        "next values that are missing the subpath prefix."
+    )
+    assert "hp !== '/' && raw.indexOf(hp) === 0" in src, (
+        "login.js _safeNextPath() must detect whether raw already has the "
+        "subpath prefix and only return raw when it does."
+    )
+    # The redundant 'if (raw === \"/\") return hp' special case must not be present
+    # — the general fallthrough handles it identically.
+    assert "raw === '/'" not in src, (
+        "login.js _safeNextPath() must not have a redundant raw === '/' check; "
+        "the fallthrough already produces the same result."
+    )
+
+
+def test_register_safe_next_path_subpath_aware():
+    """register.js _safeNextPath() must also handle server-generated ?next=/
+    values that lack the subpath prefix, and must use _homePath() for all
+    fallback paths (not './') for consistency with login.js."""
+    src = read("static/register.js")
+    assert "function _homePath()" in src, (
+        "register.js must define _homePath() so _safeNextPath() can compute "
+        "the subpath prefix for normalising server-generated ?next= values."
+    )
+    assert "document.baseURI" in src, (
+        "register.js _homePath() must use document.baseURI to detect the "
+        "subpath mount prefix."
+    )
+    assert "var hp = _homePath()" in src, (
+        "register.js _safeNextPath() must compute the home path and use it "
+        "to normalise server-generated (subpath-less) ?next= values."
+    )
+    assert "hp + raw.slice(1)" in src, (
+        "register.js _safeNextPath() must prepend the home path to "
+        "server-generated ?next= values that are missing it."
+    )
+    # Must use _homePath() everywhere the old code returned './' — the
+    # catch block and the missing-next / validation-failure branches.
+    assert "return _homePath()" in src, (
+        "register.js _safeNextPath() must return _homePath() (not './') so "
+        "the fallback is an absolute path safe for OAuth return_to round-trips."
+    )
+    assert "return './'" not in src, (
+        "register.js _safeNextPath() must not fall back to './'; relative paths "
+        "lose their meaning when round-tripped through OAuth server redirects."
+    )
+
+
+def test_is_session_deeplink_path_finds_session_anywhere_in_path():
+    """Both login.js and sessions.js must locate /session/ at any position in
+    the path, not just at position 0.  Under subpath mounts like /intellect/
+    the path is /intellect/session/<id> — index 0 would miss it."""
+    login = read("static/login.js")
+    sessions = read("static/sessions.js")
+
+    # login.js _isSessionDeeplinkPath
+    assert "var idx = path.indexOf('/session/')" in login or \
+           "idx = path.indexOf('/session/')" in login, (
+        "login.js _isSessionDeeplinkPath must search for /session/ at any "
+        "position to support subpath-prefixed session deep-links."
+    )
+    assert "idx === -1" in login, (
+        "login.js _isSessionDeeplinkPath must check for /session/ not-found "
+        "before extracting the tail."
+    )
+
+    # sessions.js isSessionDeeplinkPath
+    assert "const idx=p.indexOf('/session/')" in sessions or \
+           "idx=p.indexOf('/session/')" in sessions, (
+        "sessions.js isSessionDeeplinkPath must search for /session/ at any "
+        "position to support subpath-prefixed session deep-links."
+    )
+    assert "idx===-1" in sessions, (
+        "sessions.js isSessionDeeplinkPath must check for /session/ not-found."
+    )
+
+
+def test_oauth_error_redirect_path_uses_relative_urls():
+    """_oauth_error_redirect_path must use relative paths (../../../) from the
+    OAuth callback endpoint so the browser preserves the subpath mount prefix
+    in HTTP redirects."""
+    src = read("api/members.py")
+    assert "_UP = \"../../../\"" in src or "_UP = '../../../'" in src, (
+        "api/members.py _oauth_error_redirect_path must use relative paths "
+        "(../../../) from the callback endpoint so subpath mounts like "
+        "/intellect/ are preserved in HTTP 302 redirects."
+    )
+    # Must not return root-absolute /login or /register paths.
+    assert "\"/login\"" not in src.split("def _oauth_error_redirect_path")[1].split("def _oauth_link_return_to")[0], (
+        "api/members.py _oauth_error_redirect_path must not return root-absolute "
+        "/login paths that escape the subpath mount."
+    )
+
+
 def test_static_vendor_import_is_relative_to_current_mount():
     """Import must use `./static/vendor/smd.min.js` form so the URL resolves
     relative to the document URL. Bare specifier (no leading `./` or `/`)
