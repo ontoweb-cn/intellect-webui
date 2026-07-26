@@ -3,6 +3,7 @@ Intellect Web UI -- SSE streaming engine and agent thread runner.
 Includes Sprint 10 cancel support via CANCEL_FLAGS.
 """
 import base64
+from collections import OrderedDict
 import contextlib
 import json
 import logging
@@ -3443,6 +3444,35 @@ def _refresh_cached_agent_primary_runtime_snapshot(agent) -> None:
             rt['is_anthropic_oauth'] = getattr(agent, '_is_anthropic_oauth')
 
 
+def _resolve_python_src_root():
+    """Find the intellect-team source root directory.
+
+    The Rust agent uses ``find_python_src_root()`` to locate
+    ``.venv/bin/python3``.  This helper mirrors that logic so the
+    WebUI can set ``INTELLECT_PYTHON_SRC_ROOT`` for the subprocess.
+
+    Returns the path as a string, or ``None``.
+    """
+    import os as _os
+    from pathlib import Path as _Path
+
+    # 1. Respect explicit config
+    if _os.environ.get("INTELLECT_PYTHON_SRC_ROOT"):
+        return _os.environ["INTELLECT_PYTHON_SRC_ROOT"]
+
+    # 2. Look for sibling of the WebUI repo that has python_tool_server/
+    _webui_root = _Path(__file__).resolve().parent.parent
+    for _candidate in (_webui_root, _webui_root.parent):
+        try:
+            for _sibling in _candidate.iterdir():
+                if _sibling.is_dir() and (_sibling / "python_tool_server").is_dir():
+                    return str(_sibling)
+        except PermissionError:
+            pass
+
+    return None
+
+
 def _resolve_runtime_credentials(model, model_provider):
     """Resolve API key and base URL for the given model/provider.
 
@@ -3574,7 +3604,7 @@ def _resolve_runtime_credentials(model, model_provider):
 # ── Persistent Rust bridge helpers ───────────────────────────────────
 
 _RUST_BRIDGE_LOCK = threading.Lock()
-_RUST_BRIDGE_CACHE: dict[str, "RustAgentBridge"] = {}
+_RUST_BRIDGE_CACHE: "OrderedDict[str, RustAgentBridge]" = OrderedDict()
 _BRIDGE_CACHE_MAX = 8
 
 
@@ -3671,11 +3701,21 @@ def _run_agent_streaming_rust(
         )
         extra_env = {}
 
+    # ── Ensure the Rust agent finds the project venv ──────────────────
+    # The agent spawns `python3 -m python_tool_server` for the MCP bridge.
+    # It uses `find_python_src_root()` to locate the project root + venv.
+    # Set INTELLECT_PYTHON_SRC_ROOT so it can find `.venv/bin/python3`
+    # even when not launched from the project directory.
+    if "INTELLECT_PYTHON_SRC_ROOT" not in extra_env:
+        _src_root = _resolve_python_src_root()
+        if _src_root:
+            extra_env["INTELLECT_PYTHON_SRC_ROOT"] = _src_root
+
     # Get or create a persistent bridge, keyed by session+model+provider.
     _bridge_key = f"{session_id}:{model or ''}:{model_provider or ''}"
     with _RUST_BRIDGE_LOCK:
         bridge = _bridge_cache.get(_bridge_key)
-        if bridge is not None and bridge.is_running():
+        if bridge is not None and bridge.is_running:
             _bridge_cache.move_to_end(_bridge_key)  # bump LRU position
             _sys.stderr.write(f"[rust-stream] reusing persistent bridge key={_bridge_key[:40]}\n")
             _sys.stderr.flush()
@@ -3689,7 +3729,7 @@ def _run_agent_streaming_rust(
             _bridge_cache[_bridge_key] = bridge
 
     # Start if needed (first use or dead bridge restart).
-    if not bridge.is_running():
+    if not bridge.is_running:
         try:
             bridge.start(extra_env=extra_env or None)
         except RuntimeError as e:
@@ -3697,6 +3737,19 @@ def _run_agent_streaming_rust(
             _write_to_queue(q, {"type": "done", "text": ""})
             with _RUST_BRIDGE_LOCK:
                 _bridge_cache.pop(_bridge_key, None)
+            # Clean up session state so the frontend doesn't stay stuck
+            # on "Waiting on model" after a bridge start failure.
+            if not ephemeral and session_id:
+                try:
+                    from api.models import get_session as _get_session
+                    _s = _get_session(session_id)
+                    _s.active_stream_id = None
+                    _s.pending_user_message = None
+                    _s.pending_attachments = []
+                    _s.pending_started_at = None
+                    _s.save()
+                except Exception:
+                    pass
             return
 
     # ── Run journal ────────────────────────────────────────────────────
@@ -3808,9 +3861,22 @@ def _run_agent_streaming_rust(
         if mc is not None:
             run_turn_params["member_context"] = mc
 
+        # ── Liveness-based timeout tracking ──────────────────────────
+        # Instead of a single hardcoded 300s timeout that kills long
+        # agent runs (e.g. delegate_task chains taking 6+ min), use
+        # an idle-timeout: reset the deadline every time we receive an
+        # event from the Rust side.  The total wall-clock is also
+        # capped to prevent runaway loops.
+        _last_event_time = [time.time()]  # mutable so on_event can write
+        _IDLE_TIMEOUT = 120       # seconds without any event → time out
+        _TOTAL_TIMEOUT = 1800     # absolute wall-clock cap (30 min)
+        _start_time = time.time()
+
         def on_event(raw_event: dict) -> None:
             _sys.stderr.write(f"[rust-stream] on_event type={raw_event.get('type')} sess={session_id[:12]}\n")
             _sys.stderr.flush()
+            # Bump the liveness deadline on every event
+            _last_event_time[0] = time.time()
             if raw_event.get("type") == "message.complete":
                 _completed["raw"] = raw_event
                 # Build done event matching Python path format (L6323):
@@ -3866,13 +3932,40 @@ def _run_agent_streaming_rust(
         _sys.stderr.write(f"[rust-stream] start_streaming returned, waiting for streaming_done session={session_id[:12]}\n")
         _sys.stderr.flush()
 
-        if not streaming_done.wait(timeout=300):
-            _sys.stderr.write(f"[rust-stream] TIMEOUT after 300s session={session_id[:12]}\n")
+        # ── Wait with liveness-based timeout ─────────────────────────
+        # Poll streaming_done every 5s.  If no event arrives for
+        # _IDLE_TIMEOUT seconds, or total wall-clock exceeds
+        # _TOTAL_TIMEOUT, treat it as a timeout.
+        _timed_out = False
+        _timeout_reason = ""
+        while not streaming_done.is_set():
+            elapsed_total = time.time() - _start_time
+            idle_since = time.time() - _last_event_time[0]
+
+            if elapsed_total > _TOTAL_TIMEOUT:
+                _timed_out = True
+                _timeout_reason = f"total wall-clock exceeded {_TOTAL_TIMEOUT}s"
+                break
+            if idle_since > _IDLE_TIMEOUT:
+                _timed_out = True
+                _timeout_reason = f"no event for {_IDLE_TIMEOUT}s (idle timeout)"
+                break
+
+            # Wait in small increments so we can check liveness frequently
+            streaming_done.wait(timeout=min(5, _IDLE_TIMEOUT - idle_since, _TOTAL_TIMEOUT - elapsed_total))
+
+        if _timed_out:
+            _sys.stderr.write(f"[rust-stream] TIMEOUT {_timeout_reason} session={session_id[:12]}\n")
             _sys.stderr.flush()
             logger.warning(
-                "RustAgentBridge: run_turn timed out for stream=%s",
-                stream_id,
+                "RustAgentBridge: run_turn timed out for stream=%s: %s",
+                stream_id, _timeout_reason,
             )
+            # Cancel the Rust-side streaming so it doesn't keep running.
+            try:
+                bridge.cancel_streaming(session_id)
+            except Exception:
+                logger.debug("RustAgentBridge: cancel_streaming failed for %s", stream_id, exc_info=True)
             # Persist error marker so the session shows a failure message
             if not ephemeral and s is not None:
                 try:
@@ -3880,7 +3973,11 @@ def _run_agent_streaming_rust(
                     s.active_stream_id = None
                     s.messages.append({
                         "role": "assistant",
-                        "content": "**Rust agent timed out.**\n\nThe backend did not respond within 300 seconds.",
+                        "content": (
+                            f"**Rust agent timed out.**\n\n"
+                            f"The backend did not respond within the time limit "
+                            f"({_timeout_reason})."
+                        ),
                         "_error": True,
                     })
                     s.save()
@@ -3899,7 +3996,7 @@ def _run_agent_streaming_rust(
                     _put("done", {"type": "done", "text": ""})
             else:
                 _put("done", {"type": "done", "text": ""})
-            _put("error", {"type": "error", "message": "Rust agent timed out"})
+            _put("error", {"type": "error", "message": f"Rust agent timed out: {_timeout_reason}"})
             _put("stream_end", {"type": "stream_end"})
         else:
             _sys.stderr.write(f"[rust-stream] streaming_done OK session={session_id[:12]}\n")

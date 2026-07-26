@@ -266,6 +266,31 @@ class RustAgentBridge:
         self.stop()
         self.start()
 
+    def cancel_streaming(self, session_id: str | None = None) -> None:
+        """Send a cancel notification to abort the current streaming turn.
+
+        The Rust handler looks up the cancel handle by *session_id*, so
+        pass the session ID for the cancel to take effect.  When omitted
+        the notification is still sent but the Rust side will return an
+        ``invalid_params`` error.
+        """
+        if self._proc is None or self._proc.poll() is not None:
+            return
+        try:
+            params: dict = {}
+            if session_id:
+                params["session_id"] = session_id
+            req = json.dumps({
+                "method": "cancel",
+                "params": params,
+            })
+            with self._lock:
+                if self._proc.stdin is not None:
+                    self._proc.stdin.write(req + "\n")
+                    self._proc.stdin.flush()
+        except Exception:
+            logger.debug("RustAgentBridge: cancel_streaming failed", exc_info=True)
+
     @property
     def is_running(self) -> bool:
         return self._proc is not None and self._proc.poll() is None
