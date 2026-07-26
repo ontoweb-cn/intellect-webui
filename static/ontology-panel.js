@@ -39,7 +39,13 @@
       .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   }
 
-  var _resolveUrl = window._resolveUrl;
+  function _resolveUrl(path) {
+    if (typeof window._resolveUrl === 'function') return window._resolveUrl(path);
+    var p = String(path || '');
+    if (/^https?:\/\//i.test(p)) return p;
+    if (p.charAt(0) === '/') p = p.slice(1);
+    return new URL(p, document.baseURI || window.location.href).href;
+  }
 
   async function _api(path, opts) {
     opts = opts || {};
@@ -237,6 +243,11 @@
     } else {
       _renderSidebar(health); // fallback to v1 sidebar if new module not loaded
     }
+    // Sync panel scope with sidebar (sidebar may auto-select a writable scope)
+    if (window.OntologySidebar && typeof window.OntologySidebar.getState === 'function') {
+      var sbState = window.OntologySidebar.getState();
+      _currentScope = sbState.scope || _currentScope;
+    }
 
     container.innerHTML =
       '<div class="ontology-tabbar">' +
@@ -293,8 +304,15 @@
     // Populate scope select from health check result
     var scopeSelect = document.getElementById('ontologyScopeSelect');
     var scopes = (health.scopes || { global: true });
+    var scopeKeys = Object.keys(scopes);
+    // Auto-select first writable scope (personal/team/project) if current is global and writable scopes exist
+    var writableScopes = scopeKeys.filter(function (k) { return k !== 'global'; });
+    if (_currentScope === 'global' && writableScopes.length > 0) {
+      var firstWritable = writableScopes[0];
+      _currentScope = typeof scopes[firstWritable] === 'string' ? scopes[firstWritable] : firstWritable;
+    }
     if (scopeSelect) {
-      scopeSelect.innerHTML = Object.keys(scopes).map(function (k) {
+      scopeSelect.innerHTML = scopeKeys.map(function (k) {
         var val = k === 'global' ? 'global' : (typeof scopes[k] === 'string' ? scopes[k] : k);
         return '<option value="' + _esc(val) + '"' + (val === _currentScope ? ' selected' : '') + '>' + _esc(k === 'global' ? 'Global' : k) + '</option>';
       }).join('');
