@@ -886,10 +886,8 @@ _FALLBACK_MODELS = [
     {"provider": "Google",    "id": "google/gemini-2.5-pro",                    "label": "Gemini 2.5 Pro"},
     {"provider": "Google",    "id": "google/gemini-2.5-flash",                  "label": "Gemini 2.5 Flash"},
     # DeepSeek
-    {"provider": "DeepSeek",  "id": "deepseek/deepseek-v4-flash",          "label": "DeepSeek V4 Flash"},
     {"provider": "DeepSeek",  "id": "deepseek/deepseek-v4-pro",            "label": "DeepSeek V4 Pro"},
-    {"provider": "DeepSeek",  "id": "deepseek/deepseek-chat-v3-0324",      "label": "DeepSeek V3 (legacy)"},
-    {"provider": "DeepSeek",  "id": "deepseek/deepseek-r1",                "label": "DeepSeek R1 (legacy)"},
+    {"provider": "DeepSeek",  "id": "deepseek/deepseek-v4-flash",          "label": "DeepSeek V4 Flash"},
     # Qwen (Alibaba) — strong coding and general models
     {"provider": "Qwen",      "id": "qwen/qwen3-coder",                   "label": "Qwen3 Coder"},
     {"provider": "Qwen",      "id": "qwen/qwen3.6-plus",                  "label": "Qwen3.6 Plus"},
@@ -898,15 +896,21 @@ _FALLBACK_MODELS = [
     # Mistral
     {"provider": "Mistral",   "id": "mistralai/mistral-large-latest",     "label": "Mistral Large"},
     # MiniMax
+    {"provider": "MiniMax",   "id": "minimax/MiniMax-M3",              "label": "MiniMax M3"},
     {"provider": "MiniMax",   "id": "minimax/MiniMax-M2.7",             "label": "MiniMax M2.7"},
     {"provider": "MiniMax",   "id": "minimax/MiniMax-M2.7-highspeed",   "label": "MiniMax M2.7 Highspeed"},
     # Z.AI / GLM
-    {"provider": "Z.AI",      "id": "zai/glm-5",                        "label": "GLM-5"},
+    {"provider": "Z.AI",      "id": "zai/glm-5.2",                     "label": "GLM-5.2"},
     {"provider": "Z.AI",      "id": "zai/glm-5.1",                      "label": "GLM-5.1"},
+    {"provider": "Z.AI",      "id": "zai/glm-5",                        "label": "GLM-5"},
     {"provider": "Z.AI",      "id": "zai/glm-5-turbo",                  "label": "GLM-5 Turbo"},
     {"provider": "Z.AI",      "id": "zai/glm-4.7",                      "label": "GLM-4.7"},
+    {"provider": "Z.AI",      "id": "zai/glm-4.7-flash",                "label": "GLM-4.7 Flash (free)"},
     {"provider": "Z.AI",      "id": "zai/glm-4.5",                      "label": "GLM-4.5"},
     {"provider": "Z.AI",      "id": "zai/glm-4.5-flash",                "label": "GLM-4.5 Flash"},
+    # Kimi / Moonshot
+    {"provider": "Kimi",      "id": "kimi-coding/kimi-k3",              "label": "Kimi K3"},
+    {"provider": "Kimi",      "id": "kimi-coding/kimi-k2.6",            "label": "Kimi K2.6"},
     # OpenRouter free-tier models — must appear in fallback list so they
     # are visible even when the tool-support filter in intellect_cli strips
     # them out of the live catalog (see #1426).
@@ -1310,27 +1314,38 @@ _PROVIDER_MODELS = {
         {"id": "gemini-2.5-flash",                  "label": "Gemini 2.5 Flash"},
     ],
     "deepseek": [
-        {"id": "deepseek-v4-flash", "label": "DeepSeek V4 Flash"},
         {"id": "deepseek-v4-pro", "label": "DeepSeek V4 Pro"},
-        {"id": "deepseek-chat-v3-0324", "label": "DeepSeek V3 (legacy)"},
-        {"id": "deepseek-reasoner", "label": "DeepSeek Reasoner (legacy)"},
+        {"id": "deepseek-v4-flash", "label": "DeepSeek V4 Flash"},
     ],
     "zai": [
-        {"id": "glm-5", "label": "GLM-5"},
+        {"id": "glm-5.2", "label": "GLM-5.2"},
         {"id": "glm-5.1", "label": "GLM-5.1"},
+        {"id": "glm-5", "label": "GLM-5"},
         {"id": "glm-5-turbo", "label": "GLM-5 Turbo"},
+        {"id": "glm-5v-turbo", "label": "GLM-5V Turbo"},
         {"id": "glm-4.7", "label": "GLM-4.7"},
+        {"id": "glm-4.7-flash", "label": "GLM-4.7 Flash (free)"},
+        {"id": "glm-4.7-flashx", "label": "GLM-4.7 FlashX"},
         {"id": "glm-4.5", "label": "GLM-4.5"},
         {"id": "glm-4.5-flash", "label": "GLM-4.5 Flash"},
     ],
     "kimi-coding": [
-        {"id": "moonshot-v1-8k", "label": "Moonshot v1 8k"},
-        {"id": "moonshot-v1-32k", "label": "Moonshot v1 32k"},
-        {"id": "moonshot-v1-128k", "label": "Moonshot v1 128k"},
-        {"id": "kimi-latest", "label": "Kimi Latest"},
+        {"id": "kimi-k3", "label": "Kimi K3"},
+        {"id": "kimi-k2.7-code", "label": "Kimi K2.7 Code"},
+        {"id": "kimi-k2.7-code-highspeed", "label": "Kimi K2.7 Code HS"},
+        {"id": "kimi-k2.6", "label": "Kimi K2.6"},
         {"id": "kimi-k2.5", "label": "Kimi K2.5"},
+        {"id": "kimi-k2-thinking", "label": "Kimi K2 Thinking"},
+    ],
+    "kimi-coding-cn": [
+        {"id": "kimi-k3", "label": "Kimi K3"},
+        {"id": "kimi-k2.7-code", "label": "Kimi K2.7 Code"},
+        {"id": "kimi-k2.6", "label": "Kimi K2.6"},
+        {"id": "kimi-k2.5", "label": "Kimi K2.5"},
+        {"id": "kimi-k2-thinking", "label": "Kimi K2 Thinking"},
     ],
     "minimax": [
+        {"id": "MiniMax-M3", "label": "MiniMax M3"},
         {"id": "MiniMax-M2.7", "label": "MiniMax M2.7"},
         {"id": "MiniMax-M2.7-highspeed", "label": "MiniMax M2.7 Highspeed"},
         {"id": "MiniMax-M2.5", "label": "MiniMax M2.5"},
@@ -1339,6 +1354,7 @@ _PROVIDER_MODELS = {
     ],
     "minimax-cn": [
         {"id": "MiniMax-M2.7", "label": "MiniMax M2.7"},
+        {"id": "MiniMax-M2.7-highspeed", "label": "MiniMax M2.7 Highspeed"},
         {"id": "MiniMax-M2.5", "label": "MiniMax M2.5"},
         {"id": "MiniMax-M2.1", "label": "MiniMax M2.1"},
         {"id": "MiniMax-M2", "label": "MiniMax M2"},
@@ -1392,8 +1408,10 @@ _PROVIDER_MODELS = {
         {"id": "gemini-3.1-flash-lite-preview", "label": "Gemini 3.1 Flash Lite Preview"},
         {"id": "gemini-2.5-pro", "label": "Gemini 2.5 Pro"},
         {"id": "gemini-2.5-flash", "label": "Gemini 2.5 Flash"},
+        {"id": "glm-5.2", "label": "GLM-5.2"},
         {"id": "glm-5.1", "label": "GLM-5.1"},
         {"id": "glm-5", "label": "GLM-5"},
+        {"id": "kimi-k2.6", "label": "Kimi K2.6"},
         {"id": "kimi-k2.5", "label": "Kimi K2.5"},
         {"id": "minimax-m2.5", "label": "MiniMax M2.5"},
         {"id": "minimax-m2.5-free", "label": "MiniMax M2.5 Free"},
@@ -1402,6 +1420,7 @@ _PROVIDER_MODELS = {
     ],
     # OpenCode Go — flat-rate models via opencode.ai/go ($10/month)
     "opencode-go": [
+        {"id": "glm-5.2",          "label": "GLM-5.2"},
         {"id": "glm-5.1",          "label": "GLM-5.1"},
         {"id": "glm-5",            "label": "GLM-5"},
         {"id": "kimi-k2.5",        "label": "Kimi K2.5"},

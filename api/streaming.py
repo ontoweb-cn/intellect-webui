@@ -3921,6 +3921,38 @@ def _run_agent_streaming_rust(
             _sys.stderr.flush()
             streaming_done.set()
 
+        # ── Wire up clarify handler ──────────────────────────────────
+        # When the Rust agent calls the clarify tool, it sends a
+        # clarify_request event on stdout.  The bridge intercepts it,
+        # calls this handler (which blocks for user input), and writes
+        # the response back to stdin.
+        def _clarify_bridge_handler(clarify_id, question, choices):
+            from api.clarify import submit_pending, clear_pending
+            timeout = _clarify_timeout_seconds()
+            data = {
+                "question": str(question or ""),
+                "choices_offered": [str(c) for c in (choices or [])],
+                "session_id": session_id,
+                "kind": "clarify",
+                "requested_at": time.time(),
+                "timeout_seconds": timeout,
+            }
+            entry = submit_pending(session_id, data)
+            _put("clarify", data)
+            deadline = time.monotonic() + timeout
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    clear_pending(session_id)
+                    return (
+                        "The user did not provide a response within the time limit. "
+                        "Use your best judgement to make the choice and proceed."
+                    )
+                if entry.event.wait(timeout=min(1.0, remaining)):
+                    return str(entry.result or "").strip()
+
+        bridge.set_clarify_handler(_clarify_bridge_handler)
+
         _sys.stderr.write(f"[rust-stream] calling start_streaming session={session_id[:12]}\n")
         _sys.stderr.flush()
         bridge.start_streaming(

@@ -152,6 +152,18 @@ class RustAgentBridge:
         self._ready = threading.Event()
         self._stderr_lines: list[str] = []
         self._stopped = False
+        self._clarify_handler: callable | None = None
+
+    def set_clarify_handler(self, handler: callable) -> None:
+        """Set a handler for clarify_request events.
+
+        The handler is called from the reader thread when a
+        ``clarify_request`` event arrives on stdout.  It receives
+        (clarify_id, question, choices) and must return the user's
+        answer as a string.  The return value is written back to
+        the Rust subprocess's stdin as a ``clarify_response``.
+        """
+        self._clarify_handler = handler
 
     # ── Lifecycle ──────────────────────────────────────────────────────
 
@@ -398,6 +410,27 @@ class RustAgentBridge:
                         logger.warning(
                             "RustAgentBridge: unparseable stream line: %.200s", line
                         )
+                        continue
+
+                    # ── Clarify request interception ──────────────────
+                    # The Rust agent sends a clarify_request when it needs
+                    # user input.  We call the clarify handler (which
+                    # blocks until the user responds), then write the
+                    # response back to stdin so the agent can continue.
+                    if msg.get("type") == "clarify_request" and self._clarify_handler:
+                        try:
+                            clarify_id = msg.get("clarify_id", "")
+                            question = msg.get("question", "")
+                            choices = msg.get("choices", [])
+                            answer = self._clarify_handler(clarify_id, question, choices)
+                            resp = json.dumps({
+                                "type": "clarify_response",
+                                "clarify_id": clarify_id,
+                                "answer": answer or "",
+                            })
+                            self._write_stdin(resp)
+                        except Exception:
+                            logger.exception("RustAgentBridge: clarify_handler failed")
                         continue
 
                     # Event line (has "type" key, no "id")
