@@ -250,37 +250,19 @@ def _store():
     except Exception:
         fp = None
 
-    # Use thread-local storage so concurrent threads don't share a single
-    # DB connection (which causes psycopg2 "no results to fetch" errors).
-    tid = threading.get_ident()
-    cache = getattr(_store_cache, 'by_thread', None)
-    if cache is None:
-        cache = {}
-        _store_cache = type('ThreadLocalStoreCache', (), {'by_thread': cache, 'fingerprint': fp})()
-        _store_cache_config_fingerprint = fp
-    elif fp != _store_cache_config_fingerprint:
-        # Config changed — close all thread-local stores
-        for t_store in cache.values():
-            try:
-                t_store.close()
-            except Exception:
-                pass
-        cache.clear()
-        _store_cache_config_fingerprint = fp
-
-    if tid not in cache:
-        cache[tid] = MembershipStore(config=config)
-
-    class _NoCloseStore:
-        """Wrapper that delegates everything to the cached store except close()."""
-        def __init__(self, delegate):
-            self._delegate = delegate
-        def __getattr__(self, name):
-            return getattr(self._delegate, name)
-        def close(self):
-            pass  # shared pool — do not close
-
-    return _NoCloseStore(cache[tid])
+    # Process-level shared Store: SQLAlchemy Engine pool is thread-safe.
+    # One Store + one Engine pool serves all request threads — no per-thread
+    # caching that leaks connections.
+    with _store_cache_lock:
+        if _store_cache is None or fp != _store_cache_config_fingerprint:
+            if _store_cache is not None:
+                try:
+                    _store_cache.close()
+                except Exception:
+                    pass
+            _store_cache = MembershipStore(config=config)
+            _store_cache_config_fingerprint = fp
+        return _store_cache
 
 
 def _webui_return_to(path: Optional[str]) -> str:

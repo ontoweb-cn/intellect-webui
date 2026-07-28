@@ -15,10 +15,17 @@ from api.helpers import bad, j as json_response, read_body
 from api.members import _load_config, agent_membership_available, resolve_member_id
 
 
+_oauth_store_cache = None
+_oauth_store_lock = __import__('threading').Lock()
+
 def _store():
-    """Get a MembershipStore instance."""
+    """Get a shared MembershipStore instance (process-level, pooled)."""
+    global _oauth_store_cache
     from agent.membership import MembershipStore
-    return MembershipStore(config=_load_config())
+    with _oauth_store_lock:
+        if _oauth_store_cache is None:
+            _oauth_store_cache = MembershipStore(config=_load_config())
+        return _oauth_store_cache
 
 
 def _require_admin(handler, parsed) -> str | None:
