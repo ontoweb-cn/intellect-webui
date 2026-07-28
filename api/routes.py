@@ -14164,13 +14164,15 @@ def _handle_clarify_respond(handler, body):
         return bad(handler, "response is required")
     clarify_id = body.get("clarify_id", "")
 
-    # ── Gateway path (llm-service / rust backend) ──────────────────
+    # ── Gateway path (llm-service backend only) ─────────────────────
     # When the Gateway is the active agent backend, resolve clarify by
     # POSTing to the Gateway's clarify endpoint rather than the legacy
     # in-process callback.
+    # NOTE: "rust" backend spawns its own subprocess and manages clarify
+    # through the RustAgentBridge — it must NOT go through the Gateway.
     from api.config import agent_backend
     ab = agent_backend()
-    if ab in ("llm-service", "rust"):
+    if ab == "llm-service":
         import requests as _requests
         from api.llm_bridge import _gateway_url
         gateway_url = _gateway_url()

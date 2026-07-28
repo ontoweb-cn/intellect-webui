@@ -3877,7 +3877,15 @@ def _run_agent_streaming_rust(
         # event from the Rust side.  The total wall-clock is also
         # capped to prevent runaway loops.
         _last_event_time = [time.time()]  # mutable so on_event can write
-        _IDLE_TIMEOUT = 120       # seconds without any event → time out
+        # Read idle timeout from config, with bounded fallback.
+        # Mirrors _clarify_timeout_seconds() pattern.
+        # 0 or negative disables the idle timeout (only total cap applies).
+        try:
+            from api.config import get_config
+            _IDLE_TIMEOUT = int(get_config().get("agent", {}).get(
+                "rust_streaming_idle_timeout", 300))
+        except Exception:
+            _IDLE_TIMEOUT = 300
         _TOTAL_TIMEOUT = 1800     # absolute wall-clock cap (30 min)
         _start_time = time.time()
 
@@ -3987,13 +3995,17 @@ def _run_agent_streaming_rust(
                 _timed_out = True
                 _timeout_reason = f"total wall-clock exceeded {_TOTAL_TIMEOUT}s"
                 break
-            if idle_since > _IDLE_TIMEOUT:
+            if idle_since > _IDLE_TIMEOUT and _IDLE_TIMEOUT > 0:
                 _timed_out = True
                 _timeout_reason = f"no event for {_IDLE_TIMEOUT}s (idle timeout)"
                 break
 
             # Wait in small increments so we can check liveness frequently
-            streaming_done.wait(timeout=min(5, _IDLE_TIMEOUT - idle_since, _TOTAL_TIMEOUT - elapsed_total))
+            _wait = 5
+            if _IDLE_TIMEOUT > 0:
+                _wait = min(_wait, _IDLE_TIMEOUT - idle_since)
+            _wait = min(_wait, _TOTAL_TIMEOUT - elapsed_total)
+            streaming_done.wait(timeout=max(_wait, 1))
 
         if _timed_out:
             _sys.stderr.write(f"[rust-stream] TIMEOUT {_timeout_reason} session={session_id[:12]}\n")
