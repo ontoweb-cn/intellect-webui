@@ -2664,7 +2664,7 @@ from api.run_journal import (
     read_run_events,
     stale_interrupted_event,
 )
-from api.providers import get_providers, get_provider_quota, get_provider_cost_history, set_provider_key, remove_provider_key, save_custom_provider, delete_custom_provider
+from api.providers import get_providers, get_provider_quota, get_provider_cost_history, set_provider_key, remove_provider_key, save_custom_provider, delete_custom_provider, gateway_save_key, gateway_delete_key, gateway_list_providers, _use_gateway
 from api.onboarding import (
     apply_onboarding_setup,
     get_onboarding_status,
@@ -7469,6 +7469,20 @@ def handle_post(handler, parsed) -> bool:
             api_key = str(api_key).strip() or None
         if base_url is not None:
             base_url = str(base_url).strip() or None
+
+        # ── Gateway path ────────────────────────────────────────────
+        if _use_gateway():
+            try:
+                if api_key:
+                    ok = gateway_save_key(provider_id, api_key, label="default")
+                else:
+                    ok = gateway_delete_key(provider_id, key_id="default")
+                if not ok:
+                    return bad(handler, "Gateway failed to save provider key")
+                return j(handler, {"ok": True, "provider": provider_id})
+            except Exception as e:
+                return bad(handler, f"Gateway key save failed: {e}")
+        # ── Legacy path ─────────────────────────────────────────────
         result = set_provider_key(provider_id, api_key, base_url=base_url)
         if not result.get("ok"):
             return bad(handler, result.get("error", "Unknown error"))
@@ -7478,6 +7492,16 @@ def handle_post(handler, parsed) -> bool:
         provider_id = (body.get("provider") or "").strip().lower()
         if not provider_id:
             return bad(handler, "provider is required")
+        # ── Gateway path ────────────────────────────────────────────
+        if _use_gateway():
+            try:
+                ok = gateway_delete_key(provider_id, key_id="default")
+                if not ok:
+                    return bad(handler, "Gateway failed to delete provider key")
+                return j(handler, {"ok": True, "provider": provider_id})
+            except Exception as e:
+                return bad(handler, f"Gateway key delete failed: {e}")
+        # ── Legacy path ─────────────────────────────────────────────
         result = remove_provider_key(provider_id)
         if not result.get("ok"):
             return bad(handler, result.get("error", "Unknown error"))
@@ -14130,6 +14154,38 @@ def _handle_clarify_respond(handler, body):
         return bad(handler, "response is required")
     clarify_id = body.get("clarify_id", "")
 
+    # ── Gateway path (llm-service / rust backend) ──────────────────
+    # When the Gateway is the active agent backend, resolve clarify by
+    # POSTing to the Gateway's clarify endpoint rather than the legacy
+    # in-process callback.
+    from api.config import agent_backend
+    ab = agent_backend()
+    if ab in ("llm-service", "rust"):
+        import requests as _requests
+        gateway_url = os.environ.get(
+            "INTELLECT_LLM_SERVICE_URL",
+            os.environ.get("INTELLECT_GATEWAY_URL", "http://localhost:8642"),
+        ).rstrip("/")
+        try:
+            resp = _requests.post(
+                f"{gateway_url}/v1/chat/completions/{sid}/clarify",
+                json={"clarify_id": clarify_id, "answer": response},
+                headers={"Authorization": f"Bearer {os.environ.get('API_SERVER_TOKEN', '')}"},
+                timeout=10,
+            )
+            if resp.status_code == 200:
+                return j(handler, {"ok": True})
+            gwerr = resp.json().get("error", "Gateway rejected clarify response")
+        except Exception as e:
+            gwerr = str(e)
+
+        return j(handler, {
+            "ok": False,
+            "error": gwerr or "Gateway clarification expired or not found.",
+            "stale": True,
+        }, status=409)
+
+    # ── Legacy path (Python agent) ─────────────────────────────────
     from api.runtime_adapter import LegacyJournalRuntimeAdapter, runtime_adapter_enabled
 
     if runtime_adapter_enabled():

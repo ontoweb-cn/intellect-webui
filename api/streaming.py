@@ -4107,6 +4107,67 @@ def _run_agent_streaming_rust(
         unregister_active_run(stream_id)
 
 
+def _run_agent_streaming_llm_service(
+    session_id,
+    msg_text,
+    model,
+    model_provider,
+    stream_id,
+    q,
+    member_id=None,
+    member_team_id=None,
+    member_project_id=None,
+    ephemeral=False,
+    workspace=None,
+    attachments=None,
+):
+    """Run agent via Intellect Gateway LLM Service (Phase 3).
+
+    This is the thinnest backend — it delegates chat completions directly
+    to the Gateway's ``/v1/chat/completions`` endpoint and forwards SSE
+    chunks to the client.  No agent loop, no tool orchestration — pure
+    LLM passthrough.
+    """
+    import asyncio as _asyncio
+    from api.llm_bridge import LlmServiceBridge
+
+    bridge = LlmServiceBridge()
+    # Build a simple message list.  The Gateway manages session history
+    # server-side via the session_id, so we only need the current turn.
+    messages = [{"role": "user", "content": msg_text}]
+    if hasattr(attachments, '__iter__') and attachments:
+        for att in attachments:
+            if hasattr(att, 'content') and att.content:
+                messages.append({"role": "user", "content": att.content})
+
+    def _consume():
+        loop = _asyncio.new_event_loop()
+        try:
+            chunks = loop.run_until_complete(
+                bridge.chat_stream(messages=messages, model=model)
+            )
+            full_text = ""
+            async for chunk in chunks:
+                if chunk.delta_content:
+                    full_text += chunk.delta_content
+                    _write_to_queue(q, {"type": "text", "text": chunk.delta_content})
+                if chunk.tool_call_delta:
+                    _write_to_queue(q, {"type": "tool", "tool_call": chunk.tool_call_delta})
+            if full_text:
+                _write_to_queue(q, {"type": "message", "text": full_text, "model": model})
+            _write_to_queue(q, {"type": "done"})
+            _write_to_queue(q, {"type": "stream_end"})
+        except Exception as e:
+            logger.error(f"llm-service chat_stream error: {e}")
+            _write_to_queue(q, {"type": "error", "message": str(e)})
+            _write_to_queue(q, {"type": "done"})
+            _write_to_queue(q, {"type": "stream_end"})
+        finally:
+            loop.close()
+
+    threading.Thread(target=_consume, daemon=True).start()
+
+
 def _run_agent_streaming_remote(
     session_id,
     msg_text,
@@ -4858,6 +4919,23 @@ def _run_agent_streaming(
 
     if _ab == "remote":
         _run_agent_streaming_remote(
+            session_id=session_id,
+            msg_text=msg_text,
+            model=model,
+            model_provider=model_provider,
+            stream_id=stream_id,
+            q=q,
+            member_id=member_id,
+            member_team_id=member_team_id,
+            member_project_id=member_project_id,
+            ephemeral=bool(ephemeral),
+            workspace=workspace,
+            attachments=attachments,
+        )
+        return
+
+    if _ab == "llm-service":
+        _run_agent_streaming_llm_service(
             session_id=session_id,
             msg_text=msg_text,
             model=model,

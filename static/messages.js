@@ -3151,6 +3151,7 @@ function showClarifyCard(pending) {
     question,
     choices,
     sid: pending._session_id || (S.session && S.session.session_id) || null,
+    cid: pending.clarify_id || '', // dedup by unique clarify_id
   });
   const card = _ensureClarifyCardDom();
   if (!card) return;
@@ -3252,10 +3253,16 @@ async function respondClarify(response) {
   const draft = value;
   _clarifySetControlsDisabled(true, true);
   try {
-    const result = await api("/api/clarify/respond", {
-      method: "POST",
-      body: JSON.stringify({ session_id: sid, response: value, clarify_id: clarifyId || "" })
-    });
+    // Route to Gateway endpoint when Gateway (llm-service) is the active backend.
+    const cfg = window.__INTELLECT_CONFIG__ || {};
+    const isGateway = cfg.agent_backend === 'llm-service';
+    const endpoint = isGateway
+      ? `/v1/chat/completions/${encodeURIComponent(sid)}/clarify`
+      : '/api/clarify/respond';
+    const body = isGateway
+      ? JSON.stringify({ clarify_id: clarifyId || '', answer: value })
+      : JSON.stringify({ session_id: sid, response: value, clarify_id: clarifyId || '' });
+    const result = await api(endpoint, { method: 'POST', body: body });
     if (result && result.ok) {
       // Only clear/hide if the visible prompt still matches what was just
       // submitted.  If a parallel SSE event already loaded the next queued
