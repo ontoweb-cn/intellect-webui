@@ -7474,11 +7474,16 @@ def handle_post(handler, parsed) -> bool:
         if _use_gateway():
             try:
                 if api_key:
-                    ok = gateway_save_key(provider_id, api_key, label="default")
+                    result = gateway_save_key(provider_id, api_key, label="default")
                 else:
-                    ok = gateway_delete_key(provider_id, key_id="default")
-                if not ok:
-                    return bad(handler, "Gateway failed to save provider key")
+                    result = gateway_delete_key(provider_id, key_id="default")
+                # gateway_save_key / gateway_delete_key return dicts;
+                # treat explicitly False or a dict with ok=False as failure.
+                if result is False or (isinstance(result, dict) and result.get("ok") is False):
+                    err = result.get("error", "Unknown error") if isinstance(result, dict) else "Unknown error"
+                    return bad(handler, err)
+                from api.config import invalidate_models_cache
+                invalidate_models_cache()
                 return j(handler, {"ok": True, "provider": provider_id})
             except Exception as e:
                 return bad(handler, f"Gateway key save failed: {e}")
@@ -7495,9 +7500,14 @@ def handle_post(handler, parsed) -> bool:
         # ── Gateway path ────────────────────────────────────────────
         if _use_gateway():
             try:
-                ok = gateway_delete_key(provider_id, key_id="default")
-                if not ok:
-                    return bad(handler, "Gateway failed to delete provider key")
+                result = gateway_delete_key(provider_id, key_id="default")
+                # gateway_delete_key returns a dict; treat explicitly False
+                # or a dict with ok=False as failure.
+                if result is False or (isinstance(result, dict) and result.get("ok") is False):
+                    err = result.get("error", "Unknown error") if isinstance(result, dict) else "Unknown error"
+                    return bad(handler, err)
+                from api.config import invalidate_models_cache
+                invalidate_models_cache()
                 return j(handler, {"ok": True, "provider": provider_id})
             except Exception as e:
                 return bad(handler, f"Gateway key delete failed: {e}")
@@ -14162,10 +14172,8 @@ def _handle_clarify_respond(handler, body):
     ab = agent_backend()
     if ab in ("llm-service", "rust"):
         import requests as _requests
-        gateway_url = os.environ.get(
-            "INTELLECT_LLM_SERVICE_URL",
-            os.environ.get("INTELLECT_GATEWAY_URL", "http://localhost:8642"),
-        ).rstrip("/")
+        from api.llm_bridge import _gateway_url
+        gateway_url = _gateway_url()
         try:
             resp = _requests.post(
                 f"{gateway_url}/v1/chat/completions/{sid}/clarify",

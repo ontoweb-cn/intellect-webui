@@ -6,17 +6,29 @@ gateway's /v1/* endpoints.  Activated by setting the environment
 variable INTELLECT_WEBUI_AGENT_BACKEND=llm-service.
 """
 
+import asyncio
 import os
 from intellect_llm import LlmClient
+
+
+def _gateway_url() -> str:
+    """Shared Gateway base URL with two-tier env-var fallback.
+
+    Tries INTELLECT_LLM_SERVICE_URL first, then INTELLECT_GATEWAY_URL,
+    falling back to ``http://localhost:8642``.  All Gateway consumers
+    MUST use this helper so the URL is resolved consistently.
+    """
+    return os.environ.get(
+        "INTELLECT_LLM_SERVICE_URL",
+        os.environ.get("INTELLECT_GATEWAY_URL", "http://localhost:8642"),
+    ).rstrip("/")
 
 
 class LlmServiceBridge:
     """Async HTTP client for Intellect Gateway LLM API."""
 
     def __init__(self):
-        url = os.environ.get(
-            "INTELLECT_LLM_SERVICE_URL", "http://localhost:8642"
-        )
+        url = _gateway_url()
         token = os.environ.get("INTELLECT_LLM_API_KEY", "")
         self.client = LlmClient(base_url=url, api_key=token)
 
@@ -28,15 +40,15 @@ class LlmServiceBridge:
             yield chunk
 
     def get_models(self):
-        """Fetch model catalog from gateway (synchronous cache check)."""
-        return self.client.admin.list_models()
+        """Fetch model catalog from gateway (synchronous bridge over async API)."""
+        return asyncio.run(self.client.admin.list_models())
 
 
 class LlmModelCatalog:
     """Cached model catalog synced from gateway /v1/models."""
 
     def __init__(self, url=None, token=None):
-        url = url or os.environ.get("INTELLECT_LLM_SERVICE_URL", "http://localhost:8642")
+        url = url or _gateway_url()
         token = token or os.environ.get("INTELLECT_LLM_API_KEY", "")
         self._client = LlmClient(base_url=url, api_key=token)
         self._cache = []
@@ -46,11 +58,11 @@ class LlmModelCatalog:
         import time
         if not self._cache or time.time() - self._cache_ts > 300:
             try:
-                providers = self._client.admin.list_providers()
+                providers = asyncio.run(self._client.admin.list_providers())
                 models = []
                 if providers:
                     for p in providers:
-                        models += self._client.admin.list_models(p["id"])
+                        models += asyncio.run(self._client.admin.list_models(p["id"]))
                 if not models:
                     return []  # empty: caller should fall back to hardcoded catalog
                 self._cache = models
@@ -62,28 +74,33 @@ class LlmModelCatalog:
 
 
 class LlmProviderManager:
-    """Provider key management via gateway Admin API."""
+    """Provider key management via gateway Admin API.
+
+    All methods are synchronous (bridging to the async AdminClient via
+    ``asyncio.run()``) so they can be called directly from HTTP route
+    handlers.
+    """
 
     def __init__(self, url=None, token=None):
-        url = url or os.environ.get("INTELLECT_LLM_SERVICE_URL", "http://localhost:8642")
+        url = url or _gateway_url()
         token = token or os.environ.get("INTELLECT_LLM_API_KEY", "")
         from intellect_llm import LlmClient
         self._admin = LlmClient(base_url=url, api_key=token).admin
 
     def save_key(self, provider, api_key, label="default"):
-        return self._admin.set_key(provider, api_key, label)
+        return asyncio.run(self._admin.set_key(provider, api_key, label))
 
     def delete_key(self, provider, key_id):
-        return self._admin.delete_key(provider, key_id)
+        return asyncio.run(self._admin.delete_key(provider, key_id))
 
     def list_providers(self):
-        return self._admin.list_providers()
+        return asyncio.run(self._admin.list_providers())
 
     def verify(self, provider):
-        return self._admin.verify(provider)
+        return asyncio.run(self._admin.verify(provider))
 
     def create_provider(self, id, **kwargs):
-        return self._admin.create_provider(id, **kwargs)
+        return asyncio.run(self._admin.create_provider(id, **kwargs))
 
     def delete_provider(self, id):
-        return self._admin.delete_provider(id)
+        return asyncio.run(self._admin.delete_provider(id))

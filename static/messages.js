@@ -3253,16 +3253,12 @@ async function respondClarify(response) {
   const draft = value;
   _clarifySetControlsDisabled(true, true);
   try {
-    // Route to Gateway endpoint when Gateway (llm-service) is the active backend.
-    const cfg = window.__INTELLECT_CONFIG__ || {};
-    const isGateway = cfg.agent_backend === 'llm-service';
-    const endpoint = isGateway
-      ? `/v1/chat/completions/${encodeURIComponent(sid)}/clarify`
-      : '/api/clarify/respond';
-    const body = isGateway
-      ? JSON.stringify({ clarify_id: clarifyId || '', answer: value })
-      : JSON.stringify({ session_id: sid, response: value, clarify_id: clarifyId || '' });
-    const result = await api(endpoint, { method: 'POST', body: body });
+    // Always route through /api/clarify/respond — the server-side handler
+    // routes to the Gateway or legacy backend based on agent_backend().
+    const result = await api('/api/clarify/respond', {
+      method: 'POST',
+      body: JSON.stringify({ session_id: sid, response: value, clarify_id: clarifyId || '' })
+    });
     if (result && result.ok) {
       // Only clear/hide if the visible prompt still matches what was just
       // submitted.  If a parallel SSE event already loaded the next queued

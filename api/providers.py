@@ -2397,8 +2397,11 @@ def delete_custom_provider(name: str) -> dict[str, Any]:
 # unchanged while the storage backend transparently switches to the gateway.
 
 def _use_gateway():
-    """Return True when the gateway Admin API should be used for key mgmt."""
-    return os.environ.get("INTELLECT_WEBUI_AGENT_BACKEND", "").strip().lower() == "llm-service"
+    """Return True when the gateway Admin API should be used for key mgmt.
+    Delegates to the canonical agent_backend() so env var AND config.yaml
+    are both respected."""
+    from api.config import agent_backend
+    return agent_backend() == "llm-service"
 
 
 def _get_gateway_provider_manager():

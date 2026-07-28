@@ -4,6 +4,7 @@ Includes Sprint 10 cancel support via CANCEL_FLAGS.
 """
 import base64
 from collections import OrderedDict
+import concurrent.futures
 import contextlib
 import json
 import logging
@@ -22,6 +23,14 @@ from pathlib import Path
 from typing import Optional
 
 logger = logging.getLogger(__name__)
+
+# Shared thread pool for llm-service streaming so we reuse OS threads
+# across chat turns instead of creating + destroying one per request.
+# Each task creates its own ephemeral asyncio event loop internally.
+_LLM_SERVICE_POOL = concurrent.futures.ThreadPoolExecutor(
+    max_workers=8,
+    thread_name_prefix="llm-svc-",
+)
 
 from api.config import (
     get_config,
@@ -4132,40 +4141,82 @@ def _run_agent_streaming_llm_service(
     from api.llm_bridge import LlmServiceBridge
 
     bridge = LlmServiceBridge()
-    # Build a simple message list.  The Gateway manages session history
-    # server-side via the session_id, so we only need the current turn.
-    messages = [{"role": "user", "content": msg_text}]
-    if hasattr(attachments, '__iter__') and attachments:
-        for att in attachments:
-            if hasattr(att, 'content') and att.content:
-                messages.append({"role": "user", "content": att.content})
+
+    # ── Run journal ────────────────────────────────────────────────────
+    # Mirror the rust/remote paths: record every SSE event so the frontend
+    # can replay after reconnect and detect terminal state.
+    try:
+        run_journal = RunJournalWriter(session_id, stream_id)
+    except Exception:
+        logger.debug(
+            "Failed to initialize run journal for stream %s", stream_id,
+            exc_info=True,
+        )
+        run_journal = None
+
+    def _put(event_name: str, data: dict) -> None:
+        """Write an SSE event to the queue *and* the run journal."""
+        if run_journal is not None:
+            try:
+                journaled = run_journal.append_sse_event(event_name, data)
+                event_id = (
+                    (journaled or {}).get("event_id")
+                    if isinstance(journaled, dict)
+                    else None
+                )
+                if event_id:
+                    STREAM_LAST_EVENT_ID[stream_id] = event_id
+            except Exception:
+                logger.debug(
+                    "Failed to append run journal event %s for stream %s",
+                    event_name, stream_id, exc_info=True,
+                )
+        if "type" not in data:
+            data = dict(data, type=event_name)
+        _write_to_queue(q, data)
+
+    # ── Build multimodal message content ───────────────────────────────
+    _workspace_ctx = ""
+    if workspace:
+        _workspace_ctx = _workspace_context_prefix(str(workspace))
+    _content: str | list = _workspace_ctx + msg_text
+    if attachments and workspace:
+        _multimodal = _build_native_multimodal_message(
+            _workspace_ctx, msg_text, attachments, str(workspace),
+        )
+        _content = _multimodal  # plain text string or list of content parts
+
+    messages = [{"role": "user", "content": _content}]
+
+    async def _consume_async():
+        full_text = ""
+        async for chunk in bridge.chat_stream(messages=messages, model=model):
+            if chunk.delta_content:
+                full_text += chunk.delta_content
+                _put("text", {"text": chunk.delta_content})
+            if chunk.tool_call_delta:
+                _put("tool", {"tool_call": chunk.tool_call_delta})
+        if full_text:
+            _put("message", {"text": full_text, "model": model})
+        _put("done", {})
+        _put("stream_end", {})
 
     def _consume():
         loop = _asyncio.new_event_loop()
         try:
-            chunks = loop.run_until_complete(
-                bridge.chat_stream(messages=messages, model=model)
-            )
-            full_text = ""
-            async for chunk in chunks:
-                if chunk.delta_content:
-                    full_text += chunk.delta_content
-                    _write_to_queue(q, {"type": "text", "text": chunk.delta_content})
-                if chunk.tool_call_delta:
-                    _write_to_queue(q, {"type": "tool", "tool_call": chunk.tool_call_delta})
-            if full_text:
-                _write_to_queue(q, {"type": "message", "text": full_text, "model": model})
-            _write_to_queue(q, {"type": "done"})
-            _write_to_queue(q, {"type": "stream_end"})
+            loop.run_until_complete(_consume_async())
         except Exception as e:
             logger.error(f"llm-service chat_stream error: {e}")
-            _write_to_queue(q, {"type": "error", "message": str(e)})
-            _write_to_queue(q, {"type": "done"})
-            _write_to_queue(q, {"type": "stream_end"})
+            _put("error", {"message": str(e)})
+            _put("done", {})
+            _put("stream_end", {})
         finally:
             loop.close()
+            # Clean up run journal side-channel
+            STREAM_LAST_EVENT_ID.pop(stream_id, None)
 
-    threading.Thread(target=_consume, daemon=True).start()
+    # Use shared pool to avoid thread-creation overhead per chat turn.
+    _LLM_SERVICE_POOL.submit(_consume)
 
 
 def _run_agent_streaming_remote(
