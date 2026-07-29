@@ -11722,27 +11722,34 @@ def _handle_rag_provider_get(handler, provider_name):
     from api.intellect_home import resolve_active_intellect_home
     intellect_home = str(resolve_active_intellect_home())
 
-    # Read current config values from provider's config file
+    # Read current config values from provider's config file.
+    # Both lightrag and kag follow the same pattern: a top-level JSON config
+    # at $INTELLECT_HOME/<name>/config.json with nested dicts and dotted keys.
     values = {}
     env_values = {}
     try:
-        if provider_name == "lightrag":
-            from plugins.rag.lightrag.config import load_config as lr_load_config
+        provider_config = _load_rag_provider_config(provider_name, intellect_home)
+        if provider_config is not None:
             import os
-            lr_config = lr_load_config(intellect_home)
             for field in schema:
                 key = field.get("key", "")
                 if not key:
                     continue
                 secret = field.get("secret", False)
                 if secret:
-                    env_var = "LIGHTRAG_API_KEY" if key == "server.api_key" else key.replace(".", "_").upper()
-                    env_val = os.environ.get(env_var) or os.environ.get("LIGHTRAG_SERVER_API_KEY") if key == "server.api_key" else os.environ.get(env_var)
+                    env_var = key.replace(".", "_").upper()
+                    # special-case the historical LIGHTRAG_API_KEY alias
+                    if provider_name == "lightrag" and key == "server.api_key":
+                        env_val = (os.environ.get(env_var)
+                                   or os.environ.get("LIGHTRAG_API_KEY")
+                                   or os.environ.get("LIGHTRAG_SERVER_API_KEY"))
+                    else:
+                        env_val = os.environ.get(env_var)
                     env_values[key] = "(set)" if env_val else None
                 else:
-                    # Walk nested keys: "server.base_url" → lr_config["server"]["base_url"]
+                    # Walk nested keys: "server.base_url" → cfg["server"]["base_url"]
                     parts = key.split(".")
-                    cur = lr_config
+                    cur = provider_config
                     for p in parts:
                         if isinstance(cur, dict) and p in cur:
                             cur = cur[p]
@@ -11751,7 +11758,7 @@ def _handle_rag_provider_get(handler, provider_name):
                             break
                     values[key] = cur
     except Exception as e:
-        logger.warning("Failed to read LightRAG config values: %s", e)
+        logger.warning("Failed to read %s config values: %s", provider_name, e)
         for field in schema:
             key = field.get("key", "")
             if key and "default" in field:
@@ -11763,6 +11770,20 @@ def _handle_rag_provider_get(handler, provider_name):
         "values": values,
         "env_values": env_values,
     })
+
+
+def _load_rag_provider_config(provider_name: str, intellect_home: str):
+    """Load a RAG provider's JSON config dict, or None if unsupported/missing."""
+    try:
+        if provider_name == "lightrag":
+            from plugins.rag.lightrag.config import load_config as lr_load
+            return lr_load(intellect_home)
+        if provider_name == "kag":
+            from plugins.rag.kag.config import load_config as kag_load
+            return kag_load(intellect_home)
+    except ImportError:
+        return None
+    return None
 
 
 def _handle_rag_provider_set_active(handler, body):
@@ -11824,8 +11845,13 @@ def _handle_rag_provider_save(handler, body, provider_name):
             current = lr_load_config(intellect_home)
             _deep_merge_dict(current, fields)
             lr_save_config(current, intellect_home)
+        elif provider_name == "kag" and fields:
+            from plugins.rag.kag.config import load_config as kag_load_config, save_config as kag_save_config
+            current = kag_load_config(intellect_home)
+            _deep_merge_dict(current, fields)
+            kag_save_config(current, intellect_home)
     except Exception as e:
-        logger.exception("Failed to save LightRAG plugin config")
+        logger.exception("Failed to save %s plugin config", provider_name)
         return j(handler, {"error": f"Failed to save config: {e}"}, status=500)
 
     # Write secrets to environment
