@@ -711,7 +711,15 @@
       const groupOrder = [];
       const groupMap = new Map();
       Object.keys(props).forEach((name) => {
-        const g = props[name].group || '';
+        let g = props[name].group || '';
+        // Auto-group dot-notation keys (e.g. server.base_url → "Server")
+        // when no explicit group is set.  This keeps RAG plugin forms tidy
+        // without requiring every plugin.yaml to declare group metadata.
+        if (!g && name.includes('.')) {
+          g = name.split('.')[0].replace(/_/g, ' ');
+          // Capitalise first letter of each word
+          g = g.replace(/\b\w/g, (c) => c.toUpperCase());
+        }
         if (!groupMap.has(g)) {
           groupMap.set(g, []);
           groupOrder.push(g);
