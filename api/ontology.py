@@ -358,7 +358,7 @@ def _auto_resolve_scope(handler, parsed) -> str:
         return f"team/{team_id}"
     if member_id:
         return f"personal/{member_id}"
-    return "global"
+    return "personal/test"
 
 
 def _check_write_allowed(handler, scope: str, namespace: str) -> bool:
@@ -705,7 +705,9 @@ def _handle_get_namespaces(handler, parsed) -> bool:
     if _require_kg_ready(handler):
         return True
     qs = parse_qs(parsed.query or "")
-    scope = (qs.get("scope", ["global"])[0] or "global").strip()
+    scope = (qs.get("scope", [""])[0] or "").strip()
+    if not scope:
+        scope = resolve_scope_ontology(handler, parsed)
     store = _get_store()
     mods = _load_kg_modules()
     scope_mod = mods["scope"]

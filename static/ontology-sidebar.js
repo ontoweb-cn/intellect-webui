@@ -46,7 +46,13 @@
       .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   }
-  var _resolveUrl = window._resolveUrl;
+  function _resolveUrl(path) {
+    if (typeof window._resolveUrl === 'function') return window._resolveUrl(path);
+    var p = String(path || '');
+    if (/^https?:\/\//i.test(p)) return p;
+    if (p.charAt(0) === '/') p = p.slice(1);
+    return new URL(p, document.baseURI || window.location.href).href;
+  }
   async function _api(path, opts) {
     opts = opts || {};
     var fetchOpts = { method: opts.method || 'GET', headers: {} };
@@ -139,6 +145,13 @@
       }
       return rank(a) - rank(b);
     });
+    // Auto-select first writable scope if current is global and writable scopes exist
+    var writableKeys = keys.filter(function (k) { return k !== 'global'; });
+    if (_state.scope === 'global' && writableKeys.length > 0) {
+      var firstWritable = writableKeys[0];
+      _state.scope = typeof scopes[firstWritable] === 'string' ? scopes[firstWritable] : firstWritable;
+    }
+
     sel.innerHTML = keys.map(function (k) {
       var val = k === 'global' ? 'global' : (typeof scopes[k] === 'string' ? scopes[k] : k);
       var label = k === 'global' ? 'Global (system)' : k;
