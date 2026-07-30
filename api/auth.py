@@ -95,6 +95,8 @@ _READ_ONLY_API_PATHS = frozenset({
     # Without them, the browser gets a 302 → /login → 302 → / redirect
     # loop because /login bounces to / when no owner exists yet.
     '/api/workspaces',
+    '/api/projects',
+    '/api/user/profile',
     '/api/updates/check',
 })
 

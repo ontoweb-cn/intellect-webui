@@ -38,6 +38,7 @@ class TestFirstRunOnboardingOpen:
 
         with (
             mock.patch.object(auth_mod, "_multi_user_members_enabled", return_value=True),
+            mock.patch.object(auth_mod, "_storage_is_configured", return_value=True),
             mock.patch.object(auth_mod, "_cached_owner_exists", return_value=False),
         ):
             assert auth_mod._first_run_onboarding_open() is True
@@ -209,45 +210,50 @@ class TestStoreCaching:
 
     def test_store_returns_wrapper_with_noop_close(self):
         """_store() returns a _NoCloseStore wrapper whose close() is a no-op."""
-        from api.members import _store, _store_cache, _store_cache_config_fingerprint
+        from api.members import _store
 
         # Force cache invalidation
         import api.members as mod
         mod._store_cache = None
         mod._store_cache_config_fingerprint = None
+        delegate = mock.MagicMock()
 
-        try:
-            store1 = _store()
-            store2 = _store()
+        with mock.patch("agent.membership.MembershipStore", return_value=delegate):
+            try:
+                store1 = _store()
+                store2 = _store()
 
-            # Same cached instance
-            assert store1._delegate is store2._delegate
+                # Same cached instance
+                assert store1._delegate is store2._delegate
 
-            # close() should NOT clear the cache
-            store1.close()
-            store3 = _store()
-            assert store3._delegate is store1._delegate  # still cached after close
-        finally:
-            mod._store_cache = None
-            mod._store_cache_config_fingerprint = None
+                # close() should NOT clear the cache
+                store1.close()
+                store3 = _store()
+                assert store3._delegate is store1._delegate  # still cached after close
+                delegate.close.assert_not_called()
+            finally:
+                mod._store_cache = None
+                mod._store_cache_config_fingerprint = None
 
     def test_store_proxies_attribute_access(self):
         """_NoCloseStore delegates attribute access to the real store."""
-        from api.members import _store, _store_cache, _store_cache_config_fingerprint
+        from api.members import _store
         import api.members as mod
 
         mod._store_cache = None
         mod._store_cache_config_fingerprint = None
+        delegate = mock.MagicMock()
 
-        try:
-            store = _store()
-            # Basic proxying: hasattr should work
-            assert hasattr(store, "_delegate")
-            # list_members should be accessible
-            assert callable(getattr(store, "list_members", None))
-        finally:
-            mod._store_cache = None
-            mod._store_cache_config_fingerprint = None
+        with mock.patch("agent.membership.MembershipStore", return_value=delegate):
+            try:
+                store = _store()
+                # Basic proxying: hasattr should work
+                assert hasattr(store, "_delegate")
+                # list_members should be accessible
+                assert store.list_members is delegate.list_members
+            finally:
+                mod._store_cache = None
+                mod._store_cache_config_fingerprint = None
 
 
 # ── check_auth() first-run window tests ───────────────────────────────────
@@ -294,6 +300,8 @@ class TestCheckAuthFirstRunWindow:
             mock.patch.object(auth_mod, "is_auth_enabled", return_value=True),
             mock.patch.object(auth_mod, "_multi_user_members_enabled", return_value=True),
             mock.patch.object(auth_mod, "_first_run_onboarding_open", return_value=True),
+            mock.patch.object(auth_mod, "_members_enabled_no_storage", return_value=False),
+            mock.patch("api.members.is_members_db_unavailable", return_value=False),
         ):
             for path in [
                 "/api/profile/active",
@@ -331,6 +339,8 @@ class TestCheckAuthFirstRunWindow:
             mock.patch.object(auth_mod, "is_auth_enabled", return_value=True),
             mock.patch.object(auth_mod, "_multi_user_members_enabled", return_value=True),
             mock.patch.object(auth_mod, "_first_run_onboarding_open", return_value=False),
+            mock.patch.object(auth_mod, "_members_enabled_no_storage", return_value=False),
+            mock.patch("api.members.is_members_db_unavailable", return_value=False),
             mock.patch("api.members.resolve_member_id", return_value=None),
             mock.patch.object(auth_mod, "parse_cookie", return_value=None),
         ):

@@ -311,16 +311,53 @@ def test_get_database_status_returns_expected_keys():
 
 
 @_skip_pre_310
-def test_get_database_status_defaults_structure():
+def test_get_database_status_defaults_structure(monkeypatch):
     """The defaults block must include host, port, database, user."""
-    from api.onboarding import _get_database_status, get_config
+    import api.onboarding as onboarding
 
-    status = _get_database_status(get_config())
+    monkeypatch.delenv("INTELLECT_PG_DSN", raising=False)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    onboarding._invalidate_db_status_cache()
+    status = onboarding._get_database_status({"storage": {"backend": "postgresql"}})
     defaults = status["defaults"]
     assert defaults["host"] == "localhost"
     assert defaults["port"] == 5432
     assert defaults["database"] == "intellect"
     assert defaults["user"] == "intellect"
+
+
+@_skip_pre_310
+def test_get_database_status_defaults_follow_configured_dsn(monkeypatch):
+    """Container DSNs must populate the form without exposing the password."""
+    import api.onboarding as onboarding
+
+    monkeypatch.setenv(
+        "INTELLECT_PG_DSN",
+        "postgresql://docker%2Duser:secret@postgres:5544/team%2Ddb",
+    )
+    onboarding._invalidate_db_status_cache()
+
+    status = onboarding._get_database_status({"storage": {"backend": "postgresql"}})
+
+    assert status["defaults"] == {
+        "host": "postgres",
+        "port": 5544,
+        "database": "team-db",
+        "user": "docker-user",
+    }
+    assert "password" not in status["defaults"]
+    onboarding._invalidate_db_status_cache()
+
+
+@_skip_pre_310
+def test_resolve_onboarding_pg_dsn_can_reuse_server_configuration(monkeypatch):
+    """Schema initialization can reuse a container DSN without browser secrets."""
+    from api.onboarding import _resolve_onboarding_pg_dsn
+
+    configured = "postgresql://intellect:secret@postgres:5432/intellect"
+    monkeypatch.setenv("INTELLECT_PG_DSN", configured)
+
+    assert _resolve_onboarding_pg_dsn({"use_existing": True}, {}) == configured
 
 
 # ═══════════════════════════════════════════════════════════════════════════
