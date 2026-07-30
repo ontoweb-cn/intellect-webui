@@ -15,15 +15,20 @@
 # → For modern targets where the host GLIBC ≤ runtime GLIBC, this is fine.
 #
 # Prerequisites:
-#   ./build.sh --onefile --clean   # produces server.bin
+#   INTELLECT_AGENT_REPO=../intellect-team \
+#     ./build.sh --onefile --clean --bundle-agent
 #
 # Build (from project root):
-#   docker build -f deploy/Dockerfile.binary -t intellect-webui:latest .
+#   INTELLECT_AGENT_REPO=../intellect-team ./scripts/build-image.sh --skip-build
+#
+# Direct Docker build requires the Team plugins named context:
+#   docker build --build-context intellect_plugins=../intellect-team/plugins \
+#     -f deploy/Dockerfile.binary -t intellect-webui:latest .
 #
 # The entrypoint (docker_init_binary.bash) handles UID/GID alignment and
 # execs the Nuitka binary directly — no Python venv or pip install needed.
 
-FROM debian:bookworm-slim
+FROM node:22-bookworm-slim
 
 LABEL maintainer="ontoweb"
 LABEL description="Intellect WebUI — binary build (Nuitka onefile)"
@@ -34,7 +39,8 @@ ARG HTTPS_PROXY
 ARG NO_PROXY
 
 # ── System dependencies ──────────────────────────────────────────────────────
-# Minimal runtime deps — no compiler toolchain, no pip, no uv.
+# Minimal runtime deps — Node/npm are provided by the base image for Quartz
+# vault builds; no compiler toolchain, Python, pip, or uv is installed.
 ENV DEBIAN_FRONTEND=noninteractive
 
 RUN if [ "A${HTTP_PROXY:-}" != "A" ]; then \
@@ -44,20 +50,24 @@ RUN if [ "A${HTTP_PROXY:-}" != "A" ]; then \
     && apt-get install -y --no-install-recommends \
         ca-certificates \
         curl \
+        git \
         locales \
     && localedef -i en_US -c -f UTF-8 -A /usr/share/locale/locale.alias en_US.UTF-8 \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/* /etc/apt/apt.conf.d/01proxy
 
 ENV LANG=en_US.utf8
-ENV LC_ALL=C
+ENV LC_ALL=en_US.utf8
+ENV PYTHONUTF8=1
 
 # ── Application layout ───────────────────────────────────────────────────────
 WORKDIR /apptoo
 
-# Unprivileged runtime user (UID 1000 to match intellect-team shared-PVC ownership).
-RUN groupadd -g 1000 intellect \
-    && useradd -u 1000 -d /home/intellect -g intellect -G users -s /bin/bash -m intellect \
+# Reuse the Node image's UID/GID 1000 account so shared-PVC ownership remains
+# compatible with intellect-team without colliding with the pre-created user.
+RUN groupmod --new-name intellect node \
+    && usermod --login intellect --home /home/intellect --move-home node \
+    && usermod --shell /bin/bash --append --groups users intellect \
     && mkdir -p /app /workspace \
     && chown -R intellect:intellect /home/intellect /app /workspace \
     && chmod 0755 /home/intellect \
@@ -78,6 +88,11 @@ RUN chmod +x /apptoo/server.bin
 COPY static/ /apptoo/static/
 RUN chmod -R a+rX /apptoo
 
+# Bundled plugins come from the matching intellect-team checkout supplied by
+# scripts/build-image.sh as the BuildKit named context "intellect_plugins".
+COPY --from=intellect_plugins / /opt/intellect/plugins/
+RUN chmod -R a+rX /opt/intellect/plugins
+
 # ── Version tag ──────────────────────────────────────────────────────────────
 ARG INTELLECT_VERSION=unknown
 RUN mkdir -p /apptoo/api \
@@ -87,6 +102,7 @@ RUN mkdir -p /apptoo/api \
 ENV INTELLECT_WEBUI_STATE_DIR=/home/intellect/.intellect/webui
 ENV INTELLECT_WEBUI_HOST=0.0.0.0
 ENV INTELLECT_WEBUI_PORT=9119
+ENV INTELLECT_BUNDLED_PLUGINS=/opt/intellect/plugins
 
 EXPOSE 9119
 

@@ -3,7 +3,8 @@
 #
 # This script:
 #   1. Verifies the platform is Linux (required for K8S deployment)
-#   2. Compiles server.bin via Nuitka (unless --skip-build)
+#   2. Compiles server.bin with the Team Python packages required by Wiki,
+#      members, projects, and other full-function WebUI APIs (unless --skip-build)
 #   3. Builds a Docker image from the pre-compiled binary
 #   4. Pushes to the configured registry (if --push)
 #
@@ -18,11 +19,13 @@
 #   DOCKER_REGISTRY   Registry prefix (default: crpi-okdl7kgk1p2exqcm.cn-hangzhou.personal.cr.aliyuncs.com/ontoweb)
 #   IMAGE_NAME        Image name (default: intellect-webui)
 #   TAG               Image tag (default: latest)
+#   INTELLECT_AGENT_REPO Path to intellect-team checkout (default: ../intellect-team)
 set -euo pipefail
 
 # ── Defaults ─────────────────────────────────────────────────────────────────
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+AGENT_REPO="${INTELLECT_AGENT_REPO:-${PROJECT_ROOT}/../intellect-team}"
 
 DOCKER_REGISTRY="${DOCKER_REGISTRY:-crpi-okdl7kgk1p2exqcm.cn-hangzhou.personal.cr.aliyuncs.com/ontoweb}"
 IMAGE_NAME="${IMAGE_NAME:-intellect-webui}"
@@ -89,12 +92,22 @@ case "$ARCH" in
 esac
 echo "[platform] $PLATFORM"
 
+if [ "$DO_IMAGE" -eq 1 ]; then
+  if [ ! -d "$AGENT_REPO/plugins" ]; then
+    echo "ERROR: intellect-team plugins not found at $AGENT_REPO/plugins" >&2
+    echo "       Set INTELLECT_AGENT_REPO to the intellect-team checkout." >&2
+    exit 1
+  fi
+  AGENT_REPO="$(cd "$AGENT_REPO" && pwd)"
+  echo "[plugins] $AGENT_REPO/plugins"
+fi
+
 # ── Step 2: Compile ─────────────────────────────────────────────────────────
 if [ "$DO_BUILD" -eq 1 ]; then
   echo ""
-  echo "[build] Compiling server.bin via Nuitka..."
+  echo "[build] Compiling full-function server.bin via Nuitka..."
   cd "$PROJECT_ROOT"
-  ./build.sh --onefile --clean
+  ./build.sh --onefile --clean --bundle-agent
   echo "[build] Done. Binary: $(du -h server.bin | cut -f1)"
 else
   echo ""
@@ -114,6 +127,7 @@ if [ "$DO_IMAGE" -eq 1 ]; then
   cd "$PROJECT_ROOT"
   docker build \
     -f deploy/Dockerfile.binary \
+    --build-context intellect_plugins="${AGENT_REPO}/plugins" \
     --build-arg INTELLECT_VERSION="${VERSION}" \
     -t "${FULL_IMAGE}" \
     .
