@@ -227,6 +227,19 @@ _store_cache_config_fingerprint = None
 _store_cache_lock = threading.Lock()
 
 
+class _NoCloseStore:
+    """Delegate MembershipStore operations while preserving the shared cache."""
+
+    def __init__(self, delegate):
+        self._delegate = delegate
+
+    def __getattr__(self, name):
+        return getattr(self._delegate, name)
+
+    def close(self) -> None:
+        return None
+
+
 def _store():
     """Return a cached MembershipStore, one per thread to avoid cursor
     conflicts under ThreadingHTTPServer.
@@ -262,7 +275,7 @@ def _store():
                     pass
             _store_cache = MembershipStore(config=config)
             _store_cache_config_fingerprint = fp
-        return _store_cache
+        return _NoCloseStore(_store_cache)
 
 
 def _webui_return_to(path: Optional[str]) -> str:

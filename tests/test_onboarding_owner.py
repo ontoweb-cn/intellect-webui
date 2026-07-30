@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import urllib.error
 import urllib.request
+from unittest import mock
 
 from tests._pytest_port import BASE
 
@@ -62,6 +63,26 @@ def test_owner_status_fields_are_correct_types():
     assert isinstance(owner["owner_exists"], bool)
     assert isinstance(owner["members_table_exists"], bool)
     assert isinstance(owner["members_enabled"], bool)
+
+
+def test_owner_status_detects_postgres_members_table_via_store_query():
+    """A successful MembershipStore query proves the table exists on PostgreSQL."""
+    import api.onboarding as onboarding
+
+    store = mock.MagicMock()
+    store._conn = object()
+    store.list_members.return_value = []
+
+    with (
+        mock.patch("api.members._store", return_value=store),
+        mock.patch("agent.membership.is_members_enabled", return_value=False),
+        mock.patch("intellect_cli.config.load_config", return_value={}),
+    ):
+        onboarding._invalidate_owner_status_cache()
+        status = onboarding._get_owner_status({})
+
+    assert status["members_table_exists"] is True
+    assert status["owner_exists"] is False
 
 
 # ═══════════════════════════════════════════════════════════════════════════

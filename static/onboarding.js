@@ -27,7 +27,7 @@ function _t(key, ...args) {
   return key;
 }
 
-const ONBOARDING={status:null,step:0,steps:['database','owner','system','setup','workspace','finish'],form:{provider:'openrouter',workspace:'',model:'',apiKey:'',baseUrl:'',dbMode:'fields',dbDsn:'',dbHost:'localhost',dbPort:5432,dbDatabase:'intellect',dbUser:'intellect',dbPassword:'',dbSslMode:'prefer',skipDatabase:false,dbInitResult:null,dbUseExisting:false,ownerName:'',ownerPassword:'',ownerPasswordConfirm:'',skipOwner:false},active:false,probe:{status:'idle',error:null,detail:'',models:null,probedKey:''},dbProbe:{status:'idle',error:null,detail:'',serverVersion:''}};
+const ONBOARDING={status:null,step:0,steps:['database','owner','system','setup','workspace','finish'],form:{provider:'openrouter',workspace:'',model:'',apiKey:'',baseUrl:'',dbMode:'fields',dbDsn:'',dbHost:'localhost',dbPort:5432,dbDatabase:'intellect',dbUser:'intellect',dbPassword:'',dbSslMode:'prefer',skipDatabase:false,dbInitResult:null,dbUseExisting:false,dbUseConfiguredDsn:false,ownerName:'',ownerPassword:'',ownerPasswordConfirm:'',skipOwner:false},active:false,probe:{status:'idle',error:null,detail:'',models:null,probedKey:''},dbProbe:{status:'idle',error:null,detail:'',serverVersion:''}};
 
 // ── Database probe ─────────────────────────────────────────────────────────
 function _setDbProbeState(patch){
@@ -45,6 +45,7 @@ async function _testOnboardingPgConnection(){
   // User is actively testing new connection parameters — do not reuse
   // the existing server-side DSN even if one was detected at load time.
   form.dbUseExisting=false;
+  form.dbUseConfiguredDsn=false;
   const body={};
   if(form.dbMode==='dsn'){
     body.dsn=form.dbDsn.trim();
@@ -76,7 +77,9 @@ async function _testOnboardingPgConnection(){
 async function _initOnboardingPgDatabase(){
   const form=ONBOARDING.form;
   const body={};
-  if(form.dbMode==='dsn'){
+  if(form.dbUseConfiguredDsn){
+    body.use_existing=true;
+  }else if(form.dbMode==='dsn'){
     body.dsn=form.dbDsn.trim();
   }else{
     body.host=form.dbHost.trim()||'localhost';
@@ -767,8 +770,10 @@ async function loadOnboardingWizard(){
     ONBOARDING.form.dbSslMode='prefer';
     ONBOARDING.form.skipDatabase=false;
     ONBOARDING.form.dbUseExisting=false;
+    ONBOARDING.form.dbUseConfiguredDsn=false;
     ONBOARDING.dbProbe={status:'idle',error:null,detail:'',serverVersion:''};
     if(dbStatus.pg_connected){
+      ONBOARDING.form.dbUseConfiguredDsn=true;
       ONBOARDING.dbProbe={status:'ok',error:null,detail:'Already connected',serverVersion:''};
       // When the database is already connected AND the members core table
       // exists, the system was configured before the wizard started (e.g.

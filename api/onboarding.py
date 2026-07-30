@@ -10,7 +10,7 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from urllib.parse import quote_plus, urlparse
+from urllib.parse import quote_plus, unquote, urlparse
 
 from api.auth import is_auth_enabled
 from api.config import (
@@ -783,6 +783,53 @@ def _cfg_fingerprint(cfg: dict) -> str:
         return ""
 
 
+def _configured_onboarding_pg_dsn(cfg: dict | None = None) -> str:
+    """Return the PostgreSQL DSN already configured for this WebUI process."""
+    if cfg is None:
+        cfg = get_config()
+    storage = cfg.get("storage") if isinstance(cfg.get("storage"), dict) else {}
+    pg = storage.get("postgresql") if isinstance(storage.get("postgresql"), dict) else {}
+    return str(
+        pg.get("dsn")
+        or os.getenv("INTELLECT_PG_DSN")
+        or os.getenv("DATABASE_URL")
+        or ""
+    ).strip()
+
+
+def _resolve_onboarding_pg_dsn(body: dict, cfg: dict | None = None) -> str:
+    """Resolve either the existing server DSN or user-entered connection data."""
+    if body.get("use_existing"):
+        return _configured_onboarding_pg_dsn(cfg)
+    return _build_onboarding_pg_dsn(body)
+
+
+def _onboarding_pg_defaults(dsn: str) -> dict:
+    """Return non-secret onboarding field defaults parsed from *dsn*."""
+    defaults = {
+        "host": "localhost",
+        "port": 5432,
+        "database": "intellect",
+        "user": "intellect",
+    }
+    if not dsn:
+        return defaults
+
+    try:
+        parsed = urlparse(dsn)
+        if parsed.hostname:
+            defaults["host"] = parsed.hostname
+        if parsed.port:
+            defaults["port"] = parsed.port
+        if parsed.path and parsed.path != "/":
+            defaults["database"] = unquote(parsed.path.lstrip("/"))
+        if parsed.username:
+            defaults["user"] = unquote(parsed.username)
+    except (TypeError, ValueError):
+        pass
+    return defaults
+
+
 def _get_database_status(cfg: dict | None = None) -> dict:
     """Build the ``database`` section for :func:`get_onboarding_status`.
 
@@ -800,10 +847,9 @@ def _get_database_status(cfg: dict | None = None) -> dict:
         cfg = get_config()
     storage = cfg.get("storage") if isinstance(cfg.get("storage"), dict) else {}
     backend = str(storage.get("backend") or "postgresql").lower()
-    pg = storage.get("postgresql") if isinstance(storage.get("postgresql"), dict) else {}
-    dsn = str(pg.get("dsn") or os.getenv("INTELLECT_PG_DSN") or "").strip()
+    dsn = _configured_onboarding_pg_dsn(cfg)
 
-    fp = _cfg_fingerprint(cfg)
+    fp = f"{_cfg_fingerprint(cfg)}|{dsn}"
     now = time.monotonic()
     if (
         _db_status_cache is not None
@@ -832,12 +878,7 @@ def _get_database_status(cfg: dict | None = None) -> dict:
         "pg_configured": bool(dsn),
         "pg_connected": pg_connected,
         "storage_backend": backend,
-        "defaults": {
-            "host": "localhost",
-            "port": 5432,
-            "database": "intellect",
-            "user": "intellect",
-        },
+        "defaults": _onboarding_pg_defaults(dsn),
     }
     _db_status_cache = result
     _db_status_cache_ts = now
@@ -1269,7 +1310,7 @@ def init_onboarding_pg_database(body: dict) -> dict:
 
     1. Creates tables via ``init_postgresql_schema`` (W2 + OAuth tables).
     2. Seeds built-in OAuth providers from the agent catalog.
-    3. Persists the PostgreSQL DSN into ``config.yaml`` (via *update_config=True*).
+    3. Persists newly entered DSNs; existing server DSNs remain environment-managed.
 
     Returns ``{ok: True, message: …, tables: […], oauth_providers_seeded: N}``
     or ``{ok: False, error: …}``.
@@ -1280,9 +1321,15 @@ def init_onboarding_pg_database(body: dict) -> dict:
             "error": "pg_deps_missing",
             "message": "PostgreSQL extras not installed. Run: pip install 'intellect-team[db-postgresql]'",
         }
-    dsn = _build_onboarding_pg_dsn(body)
+    use_existing = bool(body.get("use_existing"))
+    dsn = _resolve_onboarding_pg_dsn(body)
     if not dsn:
-        return {"ok": False, "error": "dsn_required", "message": "DSN or host/database is required"}
+        message = (
+            "No configured PostgreSQL DSN is available"
+            if use_existing
+            else "DSN or host/database is required"
+        )
+        return {"ok": False, "error": "dsn_required", "message": message}
     verify_only = bool(body.get("verify_only"))
 
     # Schema init — creates tables and, when update_config=True, persists the DSN
@@ -1294,7 +1341,7 @@ def init_onboarding_pg_database(body: dict) -> dict:
         schema_result = init_postgresql_schema(
             dsn=dsn,
             config=load_config(),
-            update_config=True,
+            update_config=not use_existing,
             enable_redis=False,
             verify_only=verify_only,
         )
@@ -1329,7 +1376,7 @@ def init_onboarding_pg_database(body: dict) -> dict:
                     schema_result = init_postgresql_schema(
                         dsn=dsn,
                         config=load_config(),
-                        update_config=True,
+                        update_config=not use_existing,
                         enable_redis=False,
                         verify_only=False,
                     )
@@ -1457,6 +1504,10 @@ def _get_owner_status(cfg: dict | None = None) -> dict:
                     members_table_exists = False
             # Check if any owner exists
             members_list = store.list_members(enabled_only=False)
+            # A successful store-level query is the portable table-existence
+            # check. PostgreSQL connections do not expose SQLite's
+            # ``conn.execute(...)`` convenience method.
+            members_table_exists = True
             owner_exists = any(
                 m.get("role") == "owner" for m in (members_list or [])
             )

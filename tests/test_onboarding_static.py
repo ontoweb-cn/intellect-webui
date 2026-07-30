@@ -45,7 +45,7 @@ def test_onboarding_uses_i18n_helpers():
     assert "t('onboarding_step_system_title')" in js
     assert "t('onboarding_step_setup_title')" in js
     assert "t('onboarding_complete')" in js
-    assert "onboarding_title: 'Welcome to Intellect Web UI'" in i18n
+    assert "onboarding_title: 'Welcome to Intellect'" in i18n
     assert "onboarding_title: 'Bienvenido a Intellect Web UI'" in i18n
 
 
@@ -77,3 +77,8 @@ def test_configured_postgres_reuses_existing_connection():
 
     # 4. User-triggered connection test resets dbUseExisting.
     assert "form.dbUseExisting=false" in js or "form.dbUseExisting = false" in js
+
+    # 5. A connected but uninitialized database reuses the server-side DSN
+    # for schema initialization without exposing its password to the browser.
+    assert "dbUseConfiguredDsn" in js
+    assert "body.use_existing=true" in js or "body.use_existing = true" in js
