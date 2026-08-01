@@ -55,7 +55,7 @@ if [ "$(id -u)" -eq 0 ]; then
   usermod  -o -u "$WANTED_UID" intellect 2>/dev/null || true
 
   # Ensure key directories are owned by the runtime user
-  for d in /home/intellect /app /workspace "${INTELLECT_WEBUI_STATE_DIR:-${INTELLECT_HOME:-/home/intellect/.intellect}/webui}"; do
+  for d in /home/intellect /app /workspace "${QUARTZ_HOME:-}" "${INTELLECT_WEBUI_STATE_DIR:-${INTELLECT_HOME:-/home/intellect/.intellect}/webui}"; do
     if [ -d "$d" ]; then
       chown -R intellect:intellect "$d" 2>/dev/null || true
     fi

@@ -21,8 +21,9 @@
 # Build (from project root):
 #   INTELLECT_AGENT_REPO=../intellect-team ./scripts/build-image.sh --skip-build
 #
-# Direct Docker build requires the Team plugins named context:
+# Direct Docker build requires the Team plugins and tools named contexts:
 #   docker build --build-context intellect_plugins=../intellect-team/plugins \
+#     --build-context intellect_tools=../intellect-team/tools \
 #     -f deploy/Dockerfile.binary -t intellect-webui:latest .
 #
 # The entrypoint (docker_init_binary.bash) handles UID/GID alignment and
@@ -37,6 +38,9 @@ LABEL description="Intellect WebUI — binary build (Nuitka onefile)"
 ARG HTTP_PROXY
 ARG HTTPS_PROXY
 ARG NO_PROXY
+ARG QUARTZ_GIT_URL=https://github.com/jackyzha0/quartz.git
+ARG QUARTZ_GIT_REF=d25a6eabf96751ffca56f8a8139272def7a65041
+ARG NPM_CONFIG_REGISTRY
 
 # ── System dependencies ──────────────────────────────────────────────────────
 # Minimal runtime deps — Node/npm are provided by the base image for Quartz
@@ -73,6 +77,25 @@ RUN groupmod --new-name intellect node \
     && chmod 0755 /home/intellect \
     && chmod 1777 /app /workspace
 
+# ── Offline Quartz runtime ───────────────────────────────────────────────────
+# Prepare Quartz and all npm dependencies while building the image. Runtime
+# Vault builds must work without access to GitHub or an npm registry.
+RUN mkdir -p /opt/intellect/quartz/project \
+    && cd /opt/intellect/quartz/project \
+    && git init \
+    && git remote add origin "${QUARTZ_GIT_URL}" \
+    && git fetch --depth 1 origin "${QUARTZ_GIT_REF}" \
+    && git checkout --detach FETCH_HEAD \
+    && if [ -n "${NPM_CONFIG_REGISTRY:-}" ]; then \
+         npm ci --ignore-engines --registry "${NPM_CONFIG_REGISTRY}"; \
+       else \
+         npm ci --ignore-engines; \
+       fi \
+    && npm cache clean --force \
+    && rm -rf /root/.npm /opt/intellect/quartz/project/.git \
+    && chown -R intellect:intellect /opt/intellect/quartz \
+    && chmod -R u+rwX,go+rX /opt/intellect/quartz
+
 # ── Binary entrypoint ────────────────────────────────────────────────────────
 # Lightweight entrypoint for binary mode — handles UID/GID alignment
 # and execs server.bin directly, skipping venv/pip setup.
@@ -93,6 +116,12 @@ RUN chmod -R a+rX /apptoo
 COPY --from=intellect_plugins / /opt/intellect/plugins/
 RUN chmod -R a+rX /opt/intellect/plugins
 
+# The compiled registry scans matching source filenames to identify dynamic
+# built-in tool registrations; imports resolve to modules embedded in
+# server.bin, so no Python runtime is required.
+COPY --from=intellect_tools / /opt/intellect/tools/
+RUN chmod -R a+rX /opt/intellect/tools
+
 # ── Version tag ──────────────────────────────────────────────────────────────
 ARG INTELLECT_VERSION=unknown
 RUN mkdir -p /apptoo/api \
@@ -103,6 +132,9 @@ ENV INTELLECT_WEBUI_STATE_DIR=/home/intellect/.intellect/webui
 ENV INTELLECT_WEBUI_HOST=0.0.0.0
 ENV INTELLECT_WEBUI_PORT=9119
 ENV INTELLECT_BUNDLED_PLUGINS=/opt/intellect/plugins
+ENV INTELLECT_INSTALL_PREFIX=/opt/intellect
+ENV QUARTZ_HOME=/opt/intellect/quartz
+ENV QUARTZ_OFFLINE=1
 
 EXPOSE 9119
 

@@ -203,6 +203,8 @@
     const source = esc(p.source || 'unknown');
     const version = p.version ? `<span class="plugin-manage-card-version">v${esc(p.version)}</span>` : '';
     const isSelected = _currentPluginKey === (p.key || p.name);
+    const toggleable = p.toggleable !== false;
+    const managementReason = p.management_reason || '';
     // Error badge: only for genuine errors (failed status). Configuration
     // states (disabled, not-enabled, subsystem-loaded) are NOT errors and
     // are surfaced via the status badge below.
@@ -244,8 +246,10 @@
             <div class="plugin-manage-card-meta">${kindBadge}${sourceBadge}${enabledBadge}${statusBadge}${errorBadge}</div>
           </div>
           <div class="plugin-manage-card-actions" onclick="event.stopPropagation()">
-            <label class="plugin-toggle" title="${esc(_tt('plugins_toggle', 'Toggle plugin'))}">
-              <input type="checkbox" ${enabled ? 'checked' : ''} onchange="togglePlugin('${key}')" aria-label="Toggle plugin">
+            <label class="plugin-toggle" title="${esc(toggleable ? _tt('plugins_toggle', 'Toggle plugin') : managementReason)}"
+                   style="${toggleable ? '' : 'opacity:.45;cursor:not-allowed'}">
+              <input type="checkbox" ${enabled ? 'checked' : ''} ${toggleable ? '' : 'disabled'}
+                     onchange="togglePlugin('${key}')" aria-label="Toggle plugin">
               <span class="plugin-toggle-slider"></span>
             </label>
           </div>
@@ -972,13 +976,21 @@
 
   window.togglePlugin = async function (key) {
     const plugin = _pluginsCache.find((p) => (p.key || p.name) === key);
+    if (plugin && plugin.toggleable === false) {
+      _toast(plugin.management_reason || _tt('plugins_toggle_unavailable', 'This plugin cannot be toggled here.'), 'info');
+      _renderPluginList();
+      return;
+    }
     const currentlyEnabled = !!(plugin && plugin.enabled);
     try {
       if (currentlyEnabled) {
         await _api(`/api/plugins/manage/${encodeURIComponent(key)}/disable`, { method: 'POST' });
         _toast(_tt('plugins_disabled_toast', `Plugin '${key}' disabled`), 'info');
       } else {
-        await _api(`/api/plugins/manage/${encodeURIComponent(key)}/enable`, { method: 'POST' });
+        const result = await _api(`/api/plugins/manage/${encodeURIComponent(key)}/enable`, { method: 'POST' });
+        if (!result || result.loaded !== true) {
+          throw new Error((result && result.error) || `Plugin '${key}' could not be loaded`);
+        }
         _toast(_tt('plugins_enabled_toast', `Plugin '${key}' enabled`), 'success');
       }
       await loadPluginsManage();

@@ -14,7 +14,8 @@
 # Prerequisites:
 #   - Node.js >= 18 (Quartz v4+ recommends >= 22)
 #   - git, npm
-#   - Network access to clone https://github.com/jackyzha0/quartz (override via QUARTZ_GIT_URL)
+#   - Online source mode: network access to bootstrap Quartz
+#   - Offline image mode: Quartz source and npm dependencies must be bundled
 #
 # Exit codes:
 #   0 — Build succeeded
@@ -69,7 +70,8 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 QUARTZ_HOME="${QUARTZ_HOME:-$HOME/.quartz}"
 QUARTZ_PROJECT="$QUARTZ_HOME/project"
 QUARTZ_GIT_URL="${QUARTZ_GIT_URL:-https://github.com/jackyzha0/quartz.git}"
-QUARTZ_GIT_REF="${QUARTZ_GIT_REF:-v4}"
+QUARTZ_GIT_REF="${QUARTZ_GIT_REF:-d25a6eabf96751ffca56f8a8139272def7a65041}"
+QUARTZ_OFFLINE="${QUARTZ_OFFLINE:-0}"
 
 _is_quartz_ssg_project() {
     [ -f "$1/quartz/bootstrap-cli.mjs" ]
@@ -82,16 +84,17 @@ _bootstrap_quartz_project() {
         exit 2
     fi
 
-    echo "── Cloning Quartz SSG from $QUARTZ_GIT_URL (ref: $QUARTZ_GIT_REF) ──"
+    echo "── Fetching Quartz SSG from $QUARTZ_GIT_URL (ref: $QUARTZ_GIT_REF) ──"
     rm -rf "$dest"
-    if ! git clone --depth 1 --branch "$QUARTZ_GIT_REF" "$QUARTZ_GIT_URL" "$dest" 2>/dev/null; then
-        echo "── Ref $QUARTZ_GIT_REF unavailable; cloning default branch ──"
-        if ! git clone --depth 1 "$QUARTZ_GIT_URL" "$dest"; then
-            echo "Error: failed to clone Quartz from $QUARTZ_GIT_URL"
-            echo "Hint: the npm package 'quartz' is NOT the SSG — set QUARTZ_GIT_URL to a reachable mirror."
-            exit 2
-        fi
+    mkdir -p "$dest"
+    git -C "$dest" init >/dev/null
+    git -C "$dest" remote add origin "$QUARTZ_GIT_URL"
+    if ! git -C "$dest" fetch --depth 1 origin "$QUARTZ_GIT_REF"; then
+        echo "Error: failed to fetch Quartz ref $QUARTZ_GIT_REF from $QUARTZ_GIT_URL"
+        echo "Hint: provide a reachable mirror or a valid tag/commit."
+        exit 2
     fi
+    git -C "$dest" checkout --detach FETCH_HEAD >/dev/null
 
     cd "$dest"
     if [ -f package-lock.json ]; then
@@ -99,11 +102,15 @@ _bootstrap_quartz_project() {
     else
         npm install --ignore-engines
     fi
-    npx quartz plugin install --from-config 2>/dev/null || true
     echo "── Quartz SSG ready at $dest ──"
 }
 
 if ! _is_quartz_ssg_project "$QUARTZ_PROJECT"; then
+    if [ "$QUARTZ_OFFLINE" = "1" ]; then
+        echo "Error: Quartz runtime is not bundled in this image: $QUARTZ_PROJECT"
+        echo "Build the WebUI image with Quartz preinstalled before deploying offline."
+        exit 2
+    fi
     if [ -d "$QUARTZ_PROJECT" ]; then
         echo "── Removing invalid Quartz install at $QUARTZ_PROJECT ──"
         echo "   (npm install quartz installs the wrong package — must clone jackyzha0/quartz)"
@@ -142,7 +149,13 @@ echo "  Output:  $VAULT_OUTPUT"
 echo "  Title:   $SITE_TITLE"
 echo "  Base:    $BASE_PATH"
 
-if (cd "$QUARTZ_PROJECT" && npx quartz build) 2>&1; then
+QUARTZ_CLI="$QUARTZ_PROJECT/quartz/bootstrap-cli.mjs"
+if [ ! -f "$QUARTZ_CLI" ]; then
+    echo "Error: Quartz CLI is not bundled at $QUARTZ_CLI"
+    exit 2
+fi
+
+if (cd "$QUARTZ_PROJECT" && node "$QUARTZ_CLI" build) 2>&1; then
     echo "── Build succeeded ──"
 else
     echo "Error: Quartz build failed (exit 3). Check Node >= 18, git clone, and wiki markdown."

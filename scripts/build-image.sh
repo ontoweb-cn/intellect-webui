@@ -20,6 +20,9 @@
 #   IMAGE_NAME        Image name (default: intellect-webui)
 #   TAG               Image tag (default: latest)
 #   INTELLECT_AGENT_REPO Path to intellect-team checkout (default: ../intellect-team)
+#   QUARTZ_GIT_URL    Quartz source repository used during image build
+#   QUARTZ_GIT_REF    Pinned Quartz commit used during image build
+#   NPM_CONFIG_REGISTRY Optional npm registry used during image build
 set -euo pipefail
 
 # ── Defaults ─────────────────────────────────────────────────────────────────
@@ -31,6 +34,9 @@ DOCKER_REGISTRY="${DOCKER_REGISTRY:-crpi-okdl7kgk1p2exqcm.cn-hangzhou.personal.c
 IMAGE_NAME="${IMAGE_NAME:-intellect-webui}"
 TAG="${TAG:-latest}"
 VERSION="${INTELLECT_WEBUI_VERSION:-$(cd "$PROJECT_ROOT" && git describe --tags --always 2>/dev/null || echo 'dev')}"
+QUARTZ_GIT_URL="${QUARTZ_GIT_URL:-https://github.com/jackyzha0/quartz.git}"
+QUARTZ_GIT_REF="${QUARTZ_GIT_REF:-d25a6eabf96751ffca56f8a8139272def7a65041}"
+NPM_CONFIG_REGISTRY="${NPM_CONFIG_REGISTRY:-}"
 
 DO_BUILD=1
 DO_IMAGE=1
@@ -98,8 +104,14 @@ if [ "$DO_IMAGE" -eq 1 ]; then
     echo "       Set INTELLECT_AGENT_REPO to the intellect-team checkout." >&2
     exit 1
   fi
+  if [ ! -d "$AGENT_REPO/tools" ]; then
+    echo "ERROR: intellect-team tools not found at $AGENT_REPO/tools" >&2
+    echo "       Set INTELLECT_AGENT_REPO to the intellect-team checkout." >&2
+    exit 1
+  fi
   AGENT_REPO="$(cd "$AGENT_REPO" && pwd)"
   echo "[plugins] $AGENT_REPO/plugins"
+  echo "[tools] $AGENT_REPO/tools"
 fi
 
 # ── Step 2: Compile ─────────────────────────────────────────────────────────
@@ -128,6 +140,10 @@ if [ "$DO_IMAGE" -eq 1 ]; then
   docker build \
     -f deploy/Dockerfile.binary \
     --build-context intellect_plugins="${AGENT_REPO}/plugins" \
+    --build-context intellect_tools="${AGENT_REPO}/tools" \
+    --build-arg QUARTZ_GIT_URL="${QUARTZ_GIT_URL}" \
+    --build-arg QUARTZ_GIT_REF="${QUARTZ_GIT_REF}" \
+    --build-arg NPM_CONFIG_REGISTRY="${NPM_CONFIG_REGISTRY}" \
     --build-arg INTELLECT_VERSION="${VERSION}" \
     -t "${FULL_IMAGE}" \
     .

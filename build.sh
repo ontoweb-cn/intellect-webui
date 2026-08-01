@@ -139,6 +139,7 @@ fi
 NUITKA_EXTRA=()
 if [ "$BUNDLE_AGENT" -eq 1 ]; then
   NUITKA_EXTRA+=(--include-package-data=agent)
+  NUITKA_EXTRA+=(--include-package=tools)
 fi
 
 "$PYTHON" -m nuitka \
