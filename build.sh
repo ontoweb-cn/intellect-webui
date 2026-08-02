@@ -12,6 +12,7 @@
 #   INTELLECT_AGENT_REPO      Path to intellect-team checkout (default: ../intellect-team)
 #   INTELLECT_WEBUI_OUTPUT    Output directory for onefile builds
 #   INTELLECT_WEBUI_STATIC_DIR Static assets directory (default: static)
+#   INTELLECT_WEBUI_QUARTZ_DIR Quartz build assets directory (default: quartz)
 #   INTELLECT_WEBUI_BUILD_VENV Build virtualenv path (default: /tmp/intellect-webui-build-venv)
 #   HINDSIGHT_CLIENT_VERSION  Pin for hindsight-client (default: 0.6.1)
 #   NUITKA_VERSION            Pin for nuitka compiler (default: 2.8.10)
@@ -49,6 +50,7 @@ case "$ARCH" in
 esac
 
 STATIC_DIR="${INTELLECT_WEBUI_STATIC_DIR:-static}"
+QUARTZ_DIR="${INTELLECT_WEBUI_QUARTZ_DIR:-quartz}"
 OUTPUT_DIR="${INTELLECT_WEBUI_OUTPUT:-.}"
 TARGET="${PLATFORM}-${NORM_ARCH}"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -95,6 +97,11 @@ if [ ! -f "$SCRIPT_DIR/server.py" ]; then
   exit 1
 fi
 
+if [ ! -f "$SCRIPT_DIR/$QUARTZ_DIR/build.sh" ]; then
+  echo "ERROR: Quartz build assets not found in $SCRIPT_DIR/$QUARTZ_DIR" >&2
+  exit 1
+fi
+
 if [ "$BUNDLE_AGENT" -eq 1 ]; then
   if ! command -v uv >/dev/null 2>&1; then
     echo "ERROR: uv required for --bundle-agent (install: https://docs.astral.sh/uv/)" >&2
@@ -132,11 +139,13 @@ fi
 NUITKA_EXTRA=()
 if [ "$BUNDLE_AGENT" -eq 1 ]; then
   NUITKA_EXTRA+=(--include-package-data=agent)
+  NUITKA_EXTRA+=(--include-package=tools)
 fi
 
 "$PYTHON" -m nuitka \
   $MODE_FLAG \
   --include-data-dir=static="${STATIC_DIR}" \
+  --include-data-dir=quartz="${QUARTZ_DIR}" \
   --assume-yes-for-downloads \
   "${NUITKA_EXTRA[@]}" \
   server.py

@@ -18,6 +18,7 @@ status.
 from __future__ import annotations
 
 import logging
+import os
 import threading
 from typing import Any, Callable, Dict, Optional
 from urllib.parse import parse_qs, unquote
@@ -25,6 +26,53 @@ from urllib.parse import parse_qs, unquote
 from api.helpers import bad, j, read_body
 
 logger = logging.getLogger(__name__)
+
+_SUBSYSTEM_MANAGED_KINDS = {"exclusive", "model-provider", "rag"}
+
+
+def _uses_remote_agent_runtime() -> bool:
+    return bool(os.environ.get("INTELLECT_REMOTE_AGENT_URL", "").strip())
+
+
+def _plugin_management_fields(plugin: Dict[str, Any]) -> Dict[str, Any]:
+    kind = str(plugin.get("kind") or "standalone")
+    if kind in _SUBSYSTEM_MANAGED_KINDS:
+        return {
+            "toggleable": False,
+            "management_scope": "subsystem",
+            "management_reason": (
+                "This plugin is managed by its provider configuration, "
+                "not by the general plugin switch."
+            ),
+        }
+    if _uses_remote_agent_runtime():
+        return {
+            "toggleable": False,
+            "management_scope": "remote",
+            "management_reason": (
+                "Remote mode runs plugins in the Gateway. The current Gateway "
+                "does not expose a plugin-management API for live toggles."
+            ),
+        }
+    return {
+        "toggleable": True,
+        "management_scope": "webui",
+        "management_reason": "",
+    }
+
+
+def _reject_unmanageable_plugin(handler, manager, key: str) -> bool:
+    detail = manager.get_plugin_detail(key)
+    management = _plugin_management_fields(detail)
+    if management["toggleable"]:
+        return False
+    return _error(
+        handler,
+        "PLUGIN_TOGGLE_UNAVAILABLE",
+        management["management_reason"],
+        status=409,
+        details={"key": key, **management},
+    )
 
 
 # ── RBAC ────────────────────────────────────────────────────────────────────
@@ -362,6 +410,7 @@ def _handle_list(handler, parsed) -> bool:
     enriched = []
     enabled_count = 0
     for p in plugins:
+        p = {**p, **_plugin_management_fields(p)}
         if p.get("enabled"):
             enabled_count += 1
         enriched.append(p)
@@ -379,6 +428,7 @@ def _handle_detail(handler, key: str) -> bool:
     mgr = _get_manager()
     mgr.discover_and_load(force=False)
     detail = mgr.get_plugin_detail(key)
+    detail = {**detail, **_plugin_management_fields(detail)}
     return _ok(handler, detail)
 
 
@@ -443,14 +493,26 @@ def _handle_market_install(handler, parsed) -> bool:
 def _handle_enable(handler, key: str) -> bool:
     """POST /api/plugins/manage/<key>/enable — enable a plugin."""
     mgr = _get_manager()
+    if _reject_unmanageable_plugin(handler, mgr, key):
+        return True
     result = mgr.enable_plugin(key)
     _invalidate_agent_cache()
+    if not result.get("loaded"):
+        return _error(
+            handler,
+            "PLUGIN_NOT_LOADED",
+            result.get("error") or f"Plugin '{key}' could not be loaded",
+            status=409,
+            details=result,
+        )
     return _ok(handler, result)
 
 
 def _handle_disable(handler, key: str) -> bool:
     """POST /api/plugins/manage/<key>/disable — disable a plugin."""
     mgr = _get_manager()
+    if _reject_unmanageable_plugin(handler, mgr, key):
+        return True
     result = mgr.disable_plugin(key)
     _invalidate_agent_cache()
     return _ok(handler, result)

@@ -315,16 +315,22 @@ curl http://localhost:9119/health
 
 基于预编译的 `server.bin`（Nuitka 单文件），不包含 Python/pip/uv，镜像更小，启动更快。
 
-**前置条件：** 先执行 `./build.sh --onefile` 生成 `server.bin`。
+**前置条件：** 准备相邻的 Intellect Team 源码，并生成包含 Team 功能的 `server.bin`。
 
 **构建命令：**
 
 ```bash
-# 从项目根目录构建
-docker build -f deploy/Dockerfile.binary -t intellect-webui:latest .
+# 推荐：编译并构建镜像，同时打包 Team 插件
+INTELLECT_AGENT_REPO=../intellect-team \
+  ./scripts/build-image.sh --tag latest
 
-# 指定版本
+# 已有 server.bin 时直接构建镜像
+INTELLECT_AGENT_REPO=../intellect-team \
+  ./scripts/build-image.sh --skip-build --tag v1.0.0
+
+# 等价的直接 Docker 构建命令
 docker build \
+  --build-context intellect_plugins=../intellect-team/plugins \
   -f deploy/Dockerfile.binary \
   --build-arg INTELLECT_VERSION=v1.0.0 \
   -t intellect-webui:v1.0.0 .
