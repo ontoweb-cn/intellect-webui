@@ -996,7 +996,7 @@
         _toast(_tt('plugins_disabled_toast', `Plugin '${key}' disabled`), 'info');
       } else {
         const result = await _api(`/api/plugins/manage/${encodeURIComponent(key)}/enable`, { method: 'POST' });
-        if (!result || result.loaded !== true) {
+        if (!result || result.status === 'failed') {
           throw new Error((result && result.error) || `Plugin '${key}' could not be loaded`);
         }
         _toast(_tt('plugins_enabled_toast', `Plugin '${key}' enabled`), 'success');
@@ -1031,7 +1031,12 @@
       return;
     }
     const targetEnabled = action === 'enable';
-    const keys = filtered
+    const toggleable = filtered.filter((p) => p.toggleable !== false);
+    if (!toggleable.length) {
+      _toast(_tt('plugins_bulk_unavailable', 'No toggleable plugins in the current filter'), 'info');
+      return;
+    }
+    const keys = toggleable
       .filter((p) => Boolean(p.enabled) !== targetEnabled)
       .map((p) => p.key || p.name)
       .filter(Boolean);
@@ -1063,11 +1068,15 @@
         method: 'POST',
         body: JSON.stringify({ keys, action }),
       });
-      const appliedCount = (res && res.count) || keys.length;
-      _toast(
-        _tt('plugins_bulk_done', `${verb}: ${appliedCount} plugin(s) updated`).replace('${verb}', verb).replace('${n}', appliedCount),
-        'success'
-      );
+      const appliedCount = (res && typeof res.count === 'number') ? res.count : 0;
+      if (appliedCount === 0) {
+        _toast(_tt('plugins_bulk_noop', 'No plugins were updated'), 'info');
+      } else {
+        _toast(
+          _tt('plugins_bulk_done', `${verb}: ${appliedCount} plugin(s) updated`).replace('${verb}', verb).replace('${n}', appliedCount),
+          'success'
+        );
+      }
       await loadPluginsManage();
     } catch (e) {
       _toast(_tt('error_prefix', 'Error: ') + (e.message || e), 'error');

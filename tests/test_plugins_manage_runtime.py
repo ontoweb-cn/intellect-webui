@@ -43,5 +43,96 @@ def test_frontend_disables_unavailable_toggles_and_checks_loaded_state():
 
     assert "plugin.toggleable === false" in source
     assert "management_reason" in source
-    assert "result.loaded !== true" in source
+    # Only a hard load failure (status "failed") is surfaced as an error —
+    # register()-less plugins loaded by a subsystem stay a config success.
+    assert "result.status === 'failed'" in source
     assert "disabled'}" in source
+    # Bulk collection excludes non-toggleable plugins and counts applied
+    # results explicitly instead of falling back to the requested key count.
+    assert "p.toggleable !== false" in source
+    assert "typeof res.count === 'number'" in source
+
+
+def test_bulk_skips_non_toggleable_plugins():
+    """The bulk endpoint must not bypass the single-key toggleable gate."""
+    from unittest.mock import MagicMock, patch
+
+    handler = MagicMock()
+    parsed = MagicMock()
+    mgr = MagicMock()
+
+    loaded_rag = MagicMock()
+    loaded_rag.manifest.kind = "rag"
+    loaded_rag.manifest.key = "rag/hybrid"
+    loaded_rag.manifest.name = "rag-hybrid"
+    loaded_std = MagicMock()
+    loaded_std.manifest.kind = "standalone"
+    loaded_std.manifest.key = "disk-cleanup"
+    loaded_std.manifest.name = "disk-cleanup"
+
+    def _find_loaded(key):
+        return {"rag/hybrid": loaded_rag, "disk-cleanup": loaded_std}.get(key)
+
+    mgr._find_loaded = _find_loaded
+    mgr._config_plugin_key = lambda m: m.key or m.name
+
+    captured = {}
+
+    def _fake_ok(handler, payload):
+        captured["payload"] = payload
+        return True
+
+    with patch.object(plugins_manage, "read_body", return_value={
+            "keys": ["rag/hybrid", "disk-cleanup"], "action": "enable"}), \
+         patch.object(plugins_manage, "_get_manager", return_value=mgr), \
+         patch.object(plugins_manage, "_invalidate_agent_cache"), \
+         patch.object(plugins_manage, "_ok", side_effect=_fake_ok), \
+         patch("intellect_cli.plugins_cmd._get_enabled_set", return_value=set()), \
+         patch("intellect_cli.plugins_cmd._get_disabled_set", return_value=set()), \
+         patch("intellect_cli.plugins_cmd._save_enabled_set"), \
+         patch("intellect_cli.plugins_cmd._save_disabled_set"):
+        plugins_manage._handle_bulk(handler, parsed)
+
+    payload = captured["payload"]
+    assert payload["applied"] == ["disk-cleanup"]
+    assert {"key": "rag/hybrid", "reason": "not_toggleable"} in payload["skipped"]
+    assert payload["count"] == 1
+
+
+def test_enable_only_rejects_hard_load_failure():
+    """A config-level enable of a subsystem-activated plugin must not 409."""
+    from unittest.mock import MagicMock, patch
+
+    handler = MagicMock()
+    mgr = MagicMock()
+    # register()-less plugin: config-enabled but activated by its own subsystem.
+    mgr.enable_plugin.return_value = {
+        "key": "skills-pack",
+        "loaded": False,
+        "status": "skipped_no_register",
+        "error": "Plugin has no register() function, so the general loader has nothing to activate",
+    }
+    mgr.get_plugin_detail.return_value = {"kind": "standalone"}
+
+    with patch.object(plugins_manage, "_get_manager", return_value=mgr), \
+         patch.object(plugins_manage, "_invalidate_agent_cache") as inval:
+        result = plugins_manage._handle_enable(handler, "skills-pack")
+
+    assert result is True
+    mgr.enable_plugin.assert_called_once_with("skills-pack")
+    inval.assert_called_once()  # toolset did change (config enabled)
+
+    # Hard load failure → 409 error path, and the agent cache is NOT evicted.
+    mgr.enable_plugin.return_value = {
+        "key": "broken",
+        "loaded": False,
+        "status": "failed",
+        "error": "ImportError: no module named xyz",
+    }
+    with patch.object(plugins_manage, "_get_manager", return_value=mgr), \
+         patch.object(plugins_manage, "_invalidate_agent_cache") as inval, \
+         patch.object(plugins_manage, "_error", return_value=True) as err:
+        plugins_manage._handle_enable(handler, "broken")
+
+    err.assert_called_once()
+    inval.assert_not_called()

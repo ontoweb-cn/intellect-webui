@@ -31,6 +31,10 @@ def test_image_build_bundles_team_python_packages():
 def test_image_build_bundles_team_plugins():
     assert 'AGENT_REPO="${INTELLECT_AGENT_REPO:-${PROJECT_ROOT}/../intellect-team}"' in IMAGE_BUILD_SCRIPT
     assert 'if [ ! -d "$AGENT_REPO/plugins" ]; then' in IMAGE_BUILD_SCRIPT
-    assert '--build-context intellect_plugins="${AGENT_REPO}/plugins"' in IMAGE_BUILD_SCRIPT
+    # plugins/tools are shipped as tar build contexts (junk excluded) so the
+    # whole source trees — .git, __pycache__, *.pyc — do not land in the image.
+    assert "tar --exclude='.git' --exclude='__pycache__'" in IMAGE_BUILD_SCRIPT
+    assert '--build-context intellect_plugins="${_plugins_ctx}"' in IMAGE_BUILD_SCRIPT
+    assert '--build-context intellect_tools="${_tools_ctx}"' in IMAGE_BUILD_SCRIPT
     assert "COPY --from=intellect_plugins / /opt/intellect/plugins/" in DOCKERFILE
     assert "ENV INTELLECT_BUNDLED_PLUGINS=/opt/intellect/plugins" in DOCKERFILE
