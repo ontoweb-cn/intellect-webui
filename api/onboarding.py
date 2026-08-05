@@ -2059,6 +2059,21 @@ def get_onboarding_status() -> dict:
     last_workspace = get_last_workspace()
     available_models = get_available_models()
 
+    # Multi-user owner gate: when members.enabled is set in config.yaml but no
+    # *provisioned* owner (owner with a password) exists yet, the auth layer's
+    # first-run window is still open — check_auth() 302s /login back to / and
+    # 401s most APIs.  In that state onboarding is NOT complete: the wizard must
+    # stay visible so the user can create the owner.  If we report completed=True
+    # here (e.g. because config.yaml exists and chat_ready), the frontend hides
+    # the wizard AND its 401 handler stops suppressing /login redirects, producing
+    # the /login ⇄ / flashing loop.  Mirror the same rule complete_onboarding()
+    # enforces.  Reuse _get_owner_status() (cached, already emitted below) so the
+    # gate and the "owner" payload are always consistent.
+    _owner_status = _get_owner_status(cfg)
+    _members_owner_pending = bool(_owner_status.get("members_enabled")) and not bool(
+        _owner_status.get("owner_provisioned")
+    )
+
     # INTELLECT_WEBUI_SKIP_ONBOARDING=1 lets hosting providers (e.g. Agent37) ship
     # a pre-configured instance without the wizard blocking the first load.
     # This is an operator-level override and is honoured unconditionally —
@@ -2092,7 +2107,7 @@ def get_onboarding_status() -> dict:
         _current_provider and _current_provider not in _SUPPORTED_PROVIDER_SETUPS
     )
 
-    config_auto_completed = config_exists and (
+    config_auto_completed = config_exists and not _members_owner_pending and (
         bool(runtime.get("chat_ready"))
         or (_is_non_wizard_provider and bool(runtime.get("provider_configured")))
         or _is_owner_provisioned()
@@ -2130,8 +2145,25 @@ def get_onboarding_status() -> dict:
         except Exception:
             logger.debug("Failed to clear stale onboarding_completed", exc_info=True)
 
+    # Clear a stale onboarding_completed flag when multi-user members are
+    # enabled but no provisioned owner exists — the auth first-run window is
+    # still open, so the wizard must run its owner step.  Without this, a flag
+    # persisted by an earlier config_auto_completed run (or complete_onboarding
+    # before members were enabled) would keep completed=True and re-trigger the
+    # /login ⇄ / loop.  The operator SKIP_ONBOARDING override is exempt — in
+    # that mode /login is not bounced and the operator owns provisioning.
+    if _members_owner_pending and not auto_completed and settings.get("onboarding_completed"):
+        try:
+            save_settings({"onboarding_completed": False})
+            settings["onboarding_completed"] = False
+        except Exception:
+            logger.debug("Failed to clear stale onboarding_completed (members owner pending)", exc_info=True)
+
     return {
-        "completed": bool(settings.get("onboarding_completed")) or auto_completed or config_auto_completed,
+        "completed": auto_completed or (
+            (not _members_owner_pending)
+            and (bool(settings.get("onboarding_completed")) or config_auto_completed)
+        ),
         "settings": {
             "default_model": settings.get("default_model") or DEFAULT_MODEL,
             "default_workspace": settings.get("default_workspace")
@@ -2149,7 +2181,7 @@ def get_onboarding_status() -> dict:
             **runtime,
         },
         "database": _get_database_status(cfg),
-        "owner": _get_owner_status(cfg),
+        "owner": _owner_status,
         "setup": _build_setup_catalog(cfg),
         "workspaces": {
             "items": workspaces,

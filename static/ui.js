@@ -113,7 +113,13 @@ else initOfflineMonitor();
 // Redirect to login when the server responds with 401 (auth session expired).
 // Handles iOS PWA standalone mode and keeps subpath mounts like /intellect/ from
 // escaping to the personal site root /login.
-function _redirectIfUnauth(res){if(res&&res.status===401){var loginUrl=new URL('login',document.baseURI||window.location.href);loginUrl.searchParams.set('next',window.location.pathname+window.location.search);window.location.href=loginUrl.href;return true;}return false;}
+function _redirectIfUnauth(res){if(res&&res.status===401){// During the first-run onboarding wizard the user is not logged in yet — a
+// 401 means the auth window closed prematurely, not an expired session.
+// Suppress the redirect (mirrors the api() helper) so the wizard stays
+// visible instead of bouncing / → /login → / (check_auth 302s /login while
+// the first-run window is open, producing the flashing loop).
+var inOnboarding=typeof ONBOARDING!=='undefined'&&ONBOARDING&&ONBOARDING.active;
+if(inOnboarding) return false;var loginUrl=new URL('login',document.baseURI||window.location.href);loginUrl.searchParams.set('next',window.location.pathname+window.location.search);window.location.href=loginUrl.href;return true;}return false;}
 function _getSessionQueue(sid, create=false){
   if(!sid) return [];
   if(!SESSION_QUEUES[sid]&&create) SESSION_QUEUES[sid]=[];
