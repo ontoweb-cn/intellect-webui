@@ -206,3 +206,25 @@ def test_infer_unknown_provider_slash_prefix_not_relabeled(tmp_path, monkeypatch
     result = config.get_available_models()
 
     assert result["active_provider"] is None
+
+
+def test_models_does_not_infer_provider_for_custom_provider_model(tmp_path, monkeypatch):
+    """A catalog-named default model served by a custom_providers endpoint must
+    NOT be inferred to the catalog provider — the endpoint governs routing, so
+    labeling it 'deepseek' (or any catalog owner) would mislabel the endpoint."""
+    _configure_isolated_sources(
+        tmp_path,
+        monkeypatch,
+        "model:\n"
+        "  default: deepseek-v4-flash\n"
+        "custom_providers:\n"
+        "  - name: local-llm\n"
+        "    base_url: http://127.0.0.1:1234/v1\n"
+        "    models:\n"
+        "      - id: deepseek-v4-flash\n",
+    )
+
+    result = config.get_available_models()
+
+    assert result["active_provider"] is None
+    assert not result["configured_model_badges"]

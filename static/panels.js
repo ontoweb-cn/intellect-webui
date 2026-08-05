@@ -5552,7 +5552,7 @@ async function switchToProfile(name) {
     if (sessionInProgress) {
       // The current session has messages and belongs to the previous profile.
       // Start a new session for the new profile so nothing gets cross-tagged.
-      const workspaceVisible = typeof _workspacePanelMode !== 'undefined' && _workspacePanelMode !== 'closed';
+      const workspaceVisible = (typeof _workspacePanelIsVisible === 'function') ? _workspacePanelIsVisible() : false;
       await newSession(false, {awaitWorkspaceLoad: workspaceVisible});
       if (_switchGen !== _profileSwitchGeneration) return;
       // Keep topbar chips (workspace/profile) in sync after creating the
@@ -5569,7 +5569,7 @@ async function switchToProfile(name) {
       // profile's workspace, not the previous one (#1214).
       if (S.session && S.session.workspace) {
         const dirLoad = loadDir('.');
-        if (typeof _workspacePanelMode !== 'undefined' && _workspacePanelMode !== 'closed') await dirLoad;
+        if (typeof _workspacePanelIsVisible === 'function' && _workspacePanelIsVisible()) await dirLoad;
       }
       showToast(t('profile_switched', name));
     }

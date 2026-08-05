@@ -1204,6 +1204,55 @@ def _infer_provider_from_model(model_id: object) -> str:
     return ""
 
 
+def _model_served_by_custom_endpoint(cfg: object, model_id: object) -> bool:
+    """True when ``model_id`` is routed through a custom OpenAI-compatible endpoint.
+
+    A custom endpoint governs routing whenever ``model.base_url`` is set, or the
+    model id matches a ``custom_providers`` entry that declares a ``base_url``.
+    Static-catalog provider inference is meaningless in that case — the endpoint
+    defines the provider, and inferring a catalog owner would mislabel it (e.g.
+    a local server serving a catalog id).  This is the read-side of
+    ``_resolve_model_provider``'s custom-endpoint detection, kept deliberately
+    narrow (id-list match) so the save path and the read paths agree on whether
+    to infer a provider at all.
+    """
+    if not isinstance(cfg, dict):
+        return False
+    model_cfg = cfg.get("model", {})
+    if isinstance(model_cfg, dict) and str(model_cfg.get("base_url") or "").strip():
+        return True
+    customs = cfg.get("custom_providers")
+    if isinstance(customs, dict):
+        customs = list(customs.values())
+    if not isinstance(customs, list):
+        return False
+    bare = str(model_id or "").strip()
+    if not bare:
+        return False
+    # Normalize routing hints to the bare id, matching how custom_providers
+    # list their models (e.g. @provider:model or provider/model → model).
+    if bare.startswith("@") and ":" in bare:
+        bare = bare.split(":", 1)[-1]
+    _tail = bare.split("/", 1)[-1] if "/" in bare else bare
+    for cp in customs:
+        if not isinstance(cp, dict):
+            continue
+        if not str(cp.get("base_url") or "").strip():
+            continue  # no endpoint declared — does not govern routing
+        _models = cp.get("models")
+        if _models is None:
+            _models = cp.get("model")
+        if isinstance(_models, list):
+            for _m in _models:
+                if isinstance(_m, dict) and str(_m.get("id") or "").strip() in (bare, _tail):
+                    return True
+                if isinstance(_m, str) and _m.strip() in (bare, _tail):
+                    return True
+        elif isinstance(_models, str) and _models.strip() in (bare, _tail):
+            return True
+    return False
+
+
 def _canonicalise_provider_id(name: object) -> str:
     """Normalise a provider id slug into a stable lowercase-hyphenated form.
 
@@ -3776,14 +3825,14 @@ def get_available_models() -> dict:
         # provider from the static catalog so the configured state is
         # recognized without hand-writing model.provider.  Only fills — never
         # overrides an explicit provider from config/auth store.  Skip when a
-        # custom endpoint base_url is in play (mirrors set_intellect_default_model):
-        # there the base_url governs routing and inference would mislabel the
+        # custom endpoint is in play (mirrors set_intellect_default_model): a
+        # base_url there governs routing and inference would mislabel the
         # provider (e.g. a local server serving a catalog id).  Deliberately
         # does NOT add the provider to detected_providers, so a keyless default
         # model does not suddenly expose a large static catalog group; the
         # badges-driven "Configured" group plus the default-model injection
         # below already keep it visible.
-        if not active_provider and default_model and not cfg_base_url:
+        if not active_provider and default_model and not _model_served_by_custom_endpoint(cfg, default_model):
             _inferred_provider = _infer_provider_from_model(default_model)
             if _inferred_provider:
                 active_provider = _inferred_provider
@@ -5186,12 +5235,11 @@ def load_settings() -> dict:
         # infer the owning provider from the default model so the settings
         # payload stays consistent with /api/models even before the provider
         # key is hand-written back into config.yaml.  Skip inference when a
-        # custom endpoint base_url is in play (mirrors set_intellect_default_model
-        # and get_available_models): the base_url governs routing, so inferring a
+        # custom endpoint is in play (mirrors set_intellect_default_model and
+        # get_available_models): the endpoint governs routing, so inferring a
         # catalog provider would mislabel the model.
         _prov = str(model_cfg.get("provider") or "").strip() if isinstance(model_cfg, dict) else ""
-        _base_url = str(model_cfg.get("base_url") or "").strip() if isinstance(model_cfg, dict) else ""
-        if not _prov and not _base_url:
+        if not _prov and not _model_served_by_custom_endpoint(get_config(), settings.get("default_model") or ""):
             _prov = _infer_provider_from_model(settings.get("default_model") or "")
         if _prov:
             settings["default_model_provider"] = _prov
