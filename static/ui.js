@@ -1057,9 +1057,14 @@ async function populateModelDropdown(opts={}){
     // until the fragment is fully built, avoiding a blank intermediate state.
     sel.innerHTML='';
     sel.appendChild(_fragment);
-    // Set default model from server if no localStorage preference
+    // Set default model from server if no localStorage preference.
+    // Use _ensureModelOptionInDropdown (not _applyModelToDropdown) so a
+    // configured default absent from the static catalog still materializes a
+    // selectable option instead of leaving the picker on a different/blank
+    // selection after the dropdown is rebuilt (e.g. a lazy post-switch refresh
+    // that wiped the option switchToProfile had ensured).
     if(data.default_model && !(typeof _readPersistedModelState==='function'&&_readPersistedModelState()) && !localStorage.getItem('intellect-webui-model')){
-      _applyModelToDropdown(data.default_model, sel, data.active_provider||null);
+      _ensureModelOptionInDropdown(data.default_model, sel, data.active_provider||null);
     }
     if(typeof syncModelChip==='function') syncModelChip();
     const dd=$('composerModelDropdown');

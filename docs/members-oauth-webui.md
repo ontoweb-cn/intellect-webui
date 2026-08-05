@@ -23,11 +23,11 @@ Legacy profile never shows member sign-in. Multi-user redirects unsigned users t
 
 ### INTELLECT_HOME profiles (multi-instance) — temporary gate
 
-Separate from **legacy / multi_user** above: **INTELLECT_HOME profiles** (`coder`, `research`, …) are gated by `profiles.management_enabled` (default **`false`** as of 2026-06).
+Separate from **legacy / multi_user** above: **INTELLECT_HOME profiles** (`coder`, `research`, …) are gated by `profiles.management_enabled` (default **`true`** since the agent-side flip on 2026-06-15 — profile management is restored).
 
 While disabled, WebUI hides the **Profiles** panel and profile chip, ignores profile switch/create/delete APIs (403), and does not list sessions from other INTELLECT_HOME profiles. **`intellect -p <existing>`** and read-only `intellect profile list|show|…` still work.
 
-Re-enable: `profiles.management_enabled: true` in `config.yaml`, restart WebUI. Full file/function restore list: [`intellect-team/docs/plans/2026-06-profile-management-disabled-restore.md`](../../intellect-team/docs/plans/2026-06-profile-management-disabled-restore.md).
+Re-enabled (2026-08-05): default is now `true`. To **re-disable**, set `profiles.management_enabled: false` in `config.yaml`, restart WebUI — the gate is retained on both CLI and WebUI sides. Full file/function restore list: [`intellect-team/docs/plans/2026-06-profile-management-disabled-restore.md`](../../intellect-team/docs/plans/2026-06-profile-management-disabled-restore.md).
 
 Public APIs:
 

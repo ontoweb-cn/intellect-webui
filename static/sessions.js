@@ -688,7 +688,10 @@ async function newSession(flash, options={}){
       });
     }
     updateQueueBadge(S.session.session_id);
-    syncTopbar();renderMessages();loadDir('.');
+    syncTopbar();renderMessages();
+    // loadDir('.') is fire-and-forget while the workspace panel is closed.
+    const dirLoad = loadDir('.');
+    if(options&&options.awaitWorkspaceLoad) await dirLoad;
     // don't call renderSessionList here - callers do it when needed
   }finally{
     _newSessionInFlight=null;
@@ -3816,9 +3819,25 @@ function renderSessionListFromCache(){
     bar.appendChild(addBtn);
     list.appendChild(bar);
   }
-  // TEMPORARY: "show sessions from other profiles" disabled while
-  // profiles.management_enabled is false (server ignores ?all_profiles=1 too).
-  // Profile filter toggle was here; re-enable with profiles.management_enabled.
+  // Profile filter toggle (show sessions from other profiles).
+  // Cross-profile rows live SERVER-SIDE behind ?all_profiles=1, so the toggle
+  // must trigger a refetch — there's no client-cached aggregate to slice through.
+  if (typeof isProfileManagementEnabled !== 'function' || isProfileManagementEnabled()) {
+    const otherProfileCount = _otherProfileCount;
+    if (otherProfileCount > 0 && !_showAllProfiles) {
+      const pfToggle = document.createElement('div');
+      pfToggle.style.cssText = 'font-size:10px;padding:4px 10px;color:var(--muted);cursor:pointer;text-align:center;opacity:.7;';
+      pfToggle.textContent = 'Show ' + otherProfileCount + ' from other profiles';
+      pfToggle.onclick=()=>{_showAllProfiles=true;renderSessionList();};
+      list.appendChild(pfToggle);
+    } else if (_showAllProfiles) {
+      const pfToggle = document.createElement('div');
+      pfToggle.style.cssText = 'font-size:10px;padding:4px 10px;color:var(--muted);cursor:pointer;text-align:center;opacity:.7;';
+      pfToggle.textContent = 'Show active profile only';
+      pfToggle.onclick=()=>{_showAllProfiles=false;renderSessionList();};
+      list.appendChild(pfToggle);
+    }
+  }
   // Show/hide archived toggle if there are archived sessions
   if(archivedCount>0){
     const toggle=document.createElement('div');
