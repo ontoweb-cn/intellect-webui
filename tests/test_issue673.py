@@ -122,22 +122,16 @@ class TestSidebarDensitySessionRendering(unittest.TestCase):
 
 
 class TestSidebarDensityI18N(unittest.TestCase):
-    def _extract_locale_block(self, start_marker, end_marker):
-        start = I18N_JS.find(start_marker)
-        end = I18N_JS.find(end_marker, start)
-        self.assertGreater(start, -1)
-        self.assertGreater(end, start)
-        return I18N_JS[start:end]
-
     def test_all_locale_blocks_have_sidebar_density_keys(self):
-        locale_ranges = [
-            ("\n  en: {", "\n  ru: {"),
-            ("\n  ru: {", "\n  es: {"),
-            ("\n  es: {", "\n  de: {"),
-            ("\n  de: {", "\n  zh: {"),
-            ("\n  zh: {", "\n  // Traditional Chinese (zh-Hant)"),
-            ("\n  // Traditional Chinese (zh-Hant)\n  'zh-Hant': {", "\n};"),
-        ]
+        # Locale blocks are keyed at column 0 (en:, it:, ja:, …, 'zh-Hant':) and
+        # new locales get added over time (en, it, ja, ru, es, de, zh, zh-Hant,
+        # pt, ko, fr, tr …) — don't hardcode block boundaries. Detect every
+        # block and assert the sidebar-density keys exist in each.
+        locale_key_re = re.compile(r"(?m)^\s*([A-Za-z\x27-]+): \{")
+        matches = list(locale_key_re.finditer(I18N_JS))
+        assert len(matches) >= 8, (
+            f"expected the shipped locales in LOCALES, found {len(matches)}"
+        )
         required = (
             "settings_label_sidebar_density",
             "settings_desc_sidebar_density",
@@ -145,10 +139,12 @@ class TestSidebarDensityI18N(unittest.TestCase):
             "settings_sidebar_density_detailed",
             "session_meta_messages",
         )
-        for start, end in locale_ranges:
-            block = self._extract_locale_block(start, end)
-            for key in required:
-                self.assertIn(key, block, f"{key} missing from locale block {start}")
+        for i, m in enumerate(matches):
+            end = matches[i + 1].start() if i + 1 < len(matches) else len(I18N_JS)
+            block = I18N_JS[m.start():end]
+            key = m.group(1)
+            for rkey in required:
+                self.assertIn(rkey, block, f"{rkey} missing from locale block {key}")
 
 
 class TestSidebarDensitySettingsAPI(unittest.TestCase):
