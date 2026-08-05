@@ -828,6 +828,10 @@ function prevOnboardingStep(){
 }
 
 async function _saveOnboardingProviderSetup(){
+  // Reset any prior decline decision — the flag only applies to THIS submission.
+  // Without this, a stale decline from an earlier step would suppress the model
+  // UI write on a later confirmed overwrite that actually persisted the model.
+  ONBOARDING._declinedProviderOverwrite=false;
   const provider=(ONBOARDING.form.provider||'').trim();
   const model=(ONBOARDING.form.model||'').trim();
   const apiKey=(ONBOARDING.form.apiKey||'').trim();
@@ -845,8 +849,41 @@ async function _saveOnboardingProviderSetup(){
   const body={provider,model};
   if(apiKey) body.api_key=apiKey;
   if(baseUrl) body.base_url=baseUrl;
-  const status=await api('/api/onboarding/setup',{method:'POST',body:JSON.stringify(body)});
+  let status=await api('/api/onboarding/setup',{method:'POST',body:JSON.stringify(body)});
+  // config.yaml already exists with real user configuration — the server
+  // refuses to overwrite it without explicit consent.  Show a confirmation;
+  // if the user declines, keep their existing setup and let the wizard finish
+  // (declining means there's a valid config to keep).  Without this branch the
+  // config_exists response was silently swallowed and the model/provider the
+  // user just picked was never persisted.
+  if(status&&status.error==='config_exists'&&status.requires_confirm){
+    const ok=await _confirmOnboardingOverwrite();
+    if(!ok){
+      // Keep the existing config.yaml and let the wizard finish, but the chosen
+      // model/provider was NOT persisted — flag it so _saveOnboardingDefaults
+      // and _finishOnboarding don't surface an un-saved model in the UI.
+      ONBOARDING._declinedProviderOverwrite=true;
+      ONBOARDING.status=status;
+      return;
+    }
+    status=await api('/api/onboarding/setup',{method:'POST',body:JSON.stringify(Object.assign({},body,{confirm_overwrite:true}))});
+  }
+  if(status&&status.error) throw new Error(status.message||status.error);
   ONBOARDING.status=status;
+}
+
+async function _confirmOnboardingOverwrite(){
+  const title=_t('onboarding_confirm_overwrite_title')||'Overwrite existing configuration?';
+  const message=_t('onboarding_confirm_overwrite_message')||'Intellect is already configured (config.yaml exists). Saving will overwrite the current model/provider settings. Continue?';
+  const confirmLabel=_t('onboarding_confirm_overwrite_confirm')||'Overwrite';
+  const cancelLabel=_t('onboarding_confirm_overwrite_cancel')||'Cancel';
+  if(typeof showConfirmDialog==='function'){
+    return !!await showConfirmDialog({title:title,message:message,confirmLabel:confirmLabel,cancelLabel:cancelLabel,danger:true,focusCancel:true});
+  }
+  if(typeof window!=='undefined'&&window.confirm) return !!window.confirm(message);
+  // Fail-safe: with no dialog/confirm available we cannot ask for consent — do
+  // NOT silently approve the destructive overwrite.
+  return false;
 }
 
 async function _saveOnboardingDefaults(){
@@ -860,8 +897,13 @@ async function _saveOnboardingDefaults(){
   }
   // Model persisted by /api/onboarding/setup — no /api/default-model call needed here
   const saved=await api('/api/settings',{method:'POST',body:JSON.stringify({default_workspace:workspace})});
-  try{localStorage.setItem('intellect-webui-model',model)}catch{}
-  if($('modelSelect')) _applyModelToDropdown(model,$('modelSelect'));
+  // Only reflect the chosen model in the UI if it was actually persisted by
+  // /api/onboarding/setup.  On a declined overwrite the existing config.yaml is
+  // kept, so the form's model must NOT be written to localStorage / the dropdown.
+  if(!ONBOARDING._declinedProviderOverwrite){
+    try{localStorage.setItem('intellect-webui-model',model)}catch{}
+    if($('modelSelect')) _applyModelToDropdown(model,$('modelSelect'));
+  }
 }
 
 async function _finishOnboarding(){
@@ -900,7 +942,9 @@ async function _finishOnboarding(){
   // If the model catalog refresh above succeeded this is a no-op; if it failed
   // (e.g. network error) this at least points newSession() at the right model.
   const chosenModel=(ONBOARDING.form.model||'').trim();
-  if(chosenModel) window._defaultModel=chosenModel;
+  // Same decline guard as _saveOnboardingDefaults: a declined overwrite kept the
+  // existing config, so point the default model at what was actually saved.
+  if(chosenModel && !ONBOARDING._declinedProviderOverwrite) window._defaultModel=chosenModel;
   await loadWorkspaceList();
   if(typeof renderSessionList==='function') await renderSessionList();
   if(!S.session && typeof newSession==='function'){

@@ -164,32 +164,168 @@ class TestOnboardingGate:
 class TestApplyOnboardingSetupGuard:
     """Fix #2: apply_onboarding_setup must not silently overwrite config.yaml."""
 
-    def _call_setup(self, body: dict, config_yaml_exists: bool):
-        import api.onboarding as mod
-
-        fake_config_path = pathlib.Path("/tmp/_test_config.yaml")
-
-        with (
-            mock.patch.object(mod, "_get_config_path", return_value=fake_config_path),
-            mock.patch.object(pathlib.Path, "exists", return_value=config_yaml_exists),
-        ):
-            return mod.apply_onboarding_setup(body)
-
+    @_needs_yaml
     def test_setup_blocked_when_config_exists_without_confirm(self):
-        """Must return an error dict (not raise) if config.yaml exists and no confirm_overwrite."""
-        result = self._call_setup(
-            {
-                "provider": "openrouter",
-                "model": "anthropic/claude-sonnet-4.6",
-                "api_key": "test-key",
-            },
-            config_yaml_exists=True,
-        )
+        """Must return config_exists when an existing config.yaml carries real
+        user model configuration and no confirm_overwrite was passed."""
+        import api.onboarding as mod
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp_home:
+            tmp_home_path = pathlib.Path(tmp_home)
+            fake_config_path = tmp_home_path / "config.yaml"
+            fake_config_path.write_text(
+                "model:\n"
+                "  provider: openrouter\n"
+                "  default: anthropic/claude-sonnet-4.6\n",
+                encoding="utf-8",
+            )
+            with (
+                mock.patch.object(mod, "_get_config_path", return_value=fake_config_path),
+                mock.patch.object(mod, "_get_active_intellect_home", return_value=tmp_home_path),
+            ):
+                result = mod.apply_onboarding_setup(
+                    {
+                        "provider": "openrouter",
+                        "model": "anthropic/claude-sonnet-4.6",
+                        "api_key": "test-key",
+                    }
+                )
         assert isinstance(result, dict), "Expected a dict response, not an exception"
         assert result.get("error") == "config_exists", (
             f"Expected error='config_exists', got: {result}"
         )
         assert result.get("requires_confirm") is True
+
+    @_needs_yaml
+    def test_setup_allowed_when_config_exists_but_boilerplate_only(self):
+        """A config.yaml written by the wizard's own DB-init step (storage only,
+        no model section) must NOT trip the config_exists guard — otherwise a
+        fresh install silently skips persisting the chosen model/provider."""
+        import api.onboarding as mod
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp_home:
+            tmp_home_path = pathlib.Path(tmp_home)
+            fake_config_path = tmp_home_path / "config.yaml"
+            fake_config_path.write_text(
+                "storage:\n"
+                "  backend: postgresql\n"
+                "  postgresql:\n"
+                "    dsn: postgresql://intellect:intellect@127.0.0.1:5432/intellect\n",
+                encoding="utf-8",
+            )
+            with (
+                mock.patch.object(mod, "_get_config_path", return_value=fake_config_path),
+                mock.patch.object(mod, "_get_active_intellect_home", return_value=tmp_home_path),
+            ):
+                result = mod.apply_onboarding_setup(
+                    {
+                        "provider": "openrouter",
+                        "model": "anthropic/claude-sonnet-4.6",
+                        "api_key": "test-key-bp",
+                    }
+                )
+            if isinstance(result, dict):
+                assert result.get("error") != "config_exists"
+            # The chosen model/provider must have been persisted.
+            persisted = _yaml.safe_load(fake_config_path.read_text(encoding="utf-8"))
+            model_cfg = persisted.get("model", {})
+            assert model_cfg.get("provider") == "openrouter"
+            assert model_cfg.get("default") == "anthropic/claude-sonnet-4.6"
+
+    @_needs_yaml
+    def test_setup_blocked_when_config_corrupt(self):
+        """An existing but unparseable config.yaml must NOT be silently overwritten:
+        the guard treats a file we cannot read as user-meaningful (corrupt YAML is
+        real data, not the wizard's storage-only boilerplate)."""
+        import api.onboarding as mod
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp_home:
+            tmp_home_path = pathlib.Path(tmp_home)
+            fake_config_path = tmp_home_path / "config.yaml"
+            fake_config_path.write_text(
+                "model:\n  provider: [unclosed\n  bad: 'yaml\n",
+                encoding="utf-8",
+            )
+            with (
+                mock.patch.object(mod, "_get_config_path", return_value=fake_config_path),
+                mock.patch.object(mod, "_get_active_intellect_home", return_value=tmp_home_path),
+            ):
+                result = mod.apply_onboarding_setup(
+                    {
+                        "provider": "openrouter",
+                        "model": "anthropic/claude-sonnet-4.6",
+                        "api_key": "test-key-corrupt",
+                    }
+                )
+        assert isinstance(result, dict)
+        assert result.get("error") == "config_exists"
+        assert result.get("requires_confirm") is True
+
+    @_needs_yaml
+    def test_setup_blocked_when_config_model_base_url_only(self):
+        """A model section carrying only a custom endpoint base_url is real user
+        routing config and must trip the guard (base_url-only, no provider/default)."""
+        import api.onboarding as mod
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp_home:
+            tmp_home_path = pathlib.Path(tmp_home)
+            fake_config_path = tmp_home_path / "config.yaml"
+            fake_config_path.write_text(
+                "model:\n  base_url: http://127.0.0.1:1234/v1\n",
+                encoding="utf-8",
+            )
+            with (
+                mock.patch.object(mod, "_get_config_path", return_value=fake_config_path),
+                mock.patch.object(mod, "_get_active_intellect_home", return_value=tmp_home_path),
+            ):
+                result = mod.apply_onboarding_setup(
+                    {
+                        "provider": "openrouter",
+                        "model": "anthropic/claude-sonnet-4.6",
+                        "api_key": "test-key-baseurl",
+                    }
+                )
+        assert isinstance(result, dict)
+        assert result.get("error") == "config_exists"
+        assert result.get("requires_confirm") is True
+
+    @_needs_yaml
+    def test_setup_allowed_when_config_comments_only(self):
+        """A config.yaml that is only comments/whitespace carries zero user
+        config and must NOT trip the guard (distinct from corrupt YAML, which
+        does — never silently overwrite a file we cannot parse)."""
+        import api.onboarding as mod
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp_home:
+            tmp_home_path = pathlib.Path(tmp_home)
+            fake_config_path = tmp_home_path / "config.yaml"
+            fake_config_path.write_text(
+                "# Intellect configuration\n# (empty boilerplate)\n",
+                encoding="utf-8",
+            )
+            with (
+                mock.patch.object(mod, "_get_config_path", return_value=fake_config_path),
+                mock.patch.object(mod, "_get_active_intellect_home", return_value=tmp_home_path),
+            ):
+                result = mod.apply_onboarding_setup(
+                    {
+                        "provider": "openrouter",
+                        "model": "anthropic/claude-sonnet-4.6",
+                        "api_key": "test-key-comment",
+                    }
+                )
+            if isinstance(result, dict):
+                assert result.get("error") != "config_exists"
+            # The chosen model/provider must have been persisted.
+            persisted = _yaml.safe_load(fake_config_path.read_text(encoding="utf-8"))
+            model_cfg = persisted.get("model", {})
+            assert model_cfg.get("provider") == "openrouter"
+            assert model_cfg.get("default") == "anthropic/claude-sonnet-4.6"
 
     @_needs_yaml
     def test_setup_allowed_with_confirm_overwrite(self):

@@ -560,15 +560,45 @@ def _extract_current_provider(cfg: dict) -> str:
         default_model = str(model_cfg.get("default") or "").strip()
         if default_model:
             try:
-                from api.config import _PROVIDER_MODELS as _PM
-                for _pid, _models in _PM.items():
-                    if isinstance(_models, list):
-                        for _m in _models:
-                            if isinstance(_m, dict) and _m.get("id") == default_model:
-                                return str(_pid).strip().lower()
+                # Delegates to api.config's shared catalog lookup so the same
+                # inference powers /api/models and /api/settings.
+                from api.config import _infer_provider_from_model as _ipm
+
+                return _ipm(default_model)
             except Exception:
                 pass
     return ""
+
+
+def _config_yaml_has_model_config(cfg: dict) -> bool:
+    """True when an existing config.yaml carries user model configuration.
+
+    The onboarding wizard's own database-init step writes a storage-only
+    config.yaml *before* the model-setup step runs.  That boilerplate must NOT
+    trip the config_exists overwrite guard — otherwise fresh installs are
+    silently blocked (the frontend used to swallow the response entirely).  A
+    config counts as user-configured only when it has an explicit model
+    provider / default model (dict or bare-string form) or custom providers.
+    """
+    if not isinstance(cfg, dict):
+        return False
+    model_cfg = cfg.get("model", "")
+    if isinstance(model_cfg, dict):
+        if str(model_cfg.get("provider") or "").strip():
+            return True
+        if str(model_cfg.get("default") or "").strip():
+            return True
+        if str(model_cfg.get("base_url") or "").strip():
+            # A custom endpoint base_url is real user routing config — must not
+            # be silently overwritten by onboarding.
+            return True
+    elif isinstance(model_cfg, str) and model_cfg.strip():
+        # `model: gpt-4` bare-string form — still a user model selection.
+        return True
+    custom = cfg.get("custom_providers")
+    if isinstance(custom, (list, dict)) and custom:
+        return True
+    return False
 
 
 def _extract_current_model(cfg: dict) -> str:
@@ -2163,10 +2193,43 @@ def apply_onboarding_setup(body: dict) -> dict:
             raise ValueError("base_url must start with http:// or https://")
 
     config_path = _get_config_path()
-    # Guard: if config.yaml already exists and the caller did not explicitly
-    # acknowledge the overwrite, refuse to proceed.  The frontend must pass
-    # confirm_overwrite=True after showing the user a confirmation step.
-    if Path(config_path).exists() and not body.get("confirm_overwrite"):
+    # Read the existing config once and classify it for the overwrite guard.
+    # Three cases:
+    #   - real user model config (model.provider/default/base_url, bare-string
+    #     model, or custom_providers) → block without confirm_overwrite;
+    #   - unreadable/corrupt YAML or a non-dict root → block (never silently
+    #     overwrite a file we cannot parse);
+    #   - empty / whitespace / comments-only, or the wizard's own storage-only
+    #     boilerplate → no user config to protect, proceed.
+    raw_text = config_path.read_text(encoding="utf-8") if config_path.exists() else ""
+    cfg = {}
+    _corrupt_or_nondict = False
+    if raw_text.strip():
+        try:
+            import yaml as _yaml
+            _parsed = _yaml.safe_load(raw_text)
+            if isinstance(_parsed, dict):
+                cfg = _parsed
+            elif _parsed is not None:
+                # Parses to a non-dict root (bare string/list) — not boilerplate.
+                _corrupt_or_nondict = True
+        except ImportError:
+            pass  # yaml unavailable — nothing to protect, treat as empty
+        except Exception:
+            _corrupt_or_nondict = True
+    existing_cfg_is_meaningful = _config_yaml_has_model_config(cfg) or _corrupt_or_nondict
+    # Guard: if config.yaml already exists with real user configuration and the
+    # caller did not explicitly acknowledge the overwrite, refuse to proceed.
+    # The frontend passes confirm_overwrite=True after showing the user a
+    # confirmation step.  Configs that only carry onboarding-written boilerplate
+    # (e.g. the storage section created by the wizard's own database-init step)
+    # do NOT trip the guard — blocking on those made fresh installs silently
+    # skip the model write.
+    if (
+        config_path.exists()
+        and existing_cfg_is_meaningful
+        and not body.get("confirm_overwrite")
+    ):
         return {
             "error": "config_exists",
             "message": (
@@ -2176,7 +2239,6 @@ def apply_onboarding_setup(body: dict) -> dict:
             "requires_confirm": True,
         }
 
-    cfg = _load_yaml_config(config_path)
     env_path = _get_active_intellect_home() / ".env"
     env_values = _load_env_file(env_path)
 
