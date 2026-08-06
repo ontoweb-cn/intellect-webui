@@ -1,0 +1,61 @@
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix ex: <http://intellect.local/kg/personal/test/schema-kg/> .
+
+# ── 类层次 ──────────────────────────────────────
+ex:Animal a owl:Class ;
+    rdfs:label "Animal" ;
+    rdfs:comment "All animals" .
+
+ex:Dog a owl:Class ;
+    rdfs:label "Dog" ;
+    rdfs:subClassOf ex:Animal ;
+    rdfs:comment "Man's best friend" .
+
+ex:Cat a owl:Class ;
+    rdfs:label "Cat" ;
+    rdfs:subClassOf ex:Animal ;
+    rdfs:comment "Independent pet" .
+
+ex:Poodle a owl:Class ;
+    rdfs:label "Poodle" ;
+    rdfs:subClassOf ex:Dog ;
+    rdfs:comment "A fancy breed" .
+
+# ── 属性 ────────────────────────────────────────
+ex:hasName a owl:DatatypeProperty ;
+    rdfs:label "hasName" ;
+    rdfs:domain ex:Animal ;
+    rdfs:range xsd:string ;
+    rdfs:comment "The name of an animal" .
+
+ex:hasAge a owl:DatatypeProperty ;
+    rdfs:label "hasAge" ;
+    rdfs:domain ex:Animal ;
+    rdfs:range xsd:integer ;
+    rdfs:comment "Age in years" .
+
+ex:hasParent a owl:ObjectProperty ;
+    rdfs:label "hasParent" ;
+    rdfs:domain ex:Animal ;
+    rdfs:range ex:Animal ;
+    rdfs:comment "Parent relationship" .
+
+# ── Individuals ─────────────────────────────────
+ex:Buddy a ex:Dog ;
+    rdfs:label "Buddy" ;
+    ex:hasName "Buddy" ;
+    ex:hasAge 3 .
+
+ex:Whiskers a ex:Cat ;
+    rdfs:label "Whiskers" ;
+    ex:hasName "Whiskers" ;
+    ex:hasAge 5 .
+
+ex:Rex a ex:Poodle ;
+    rdfs:label "Rex" ;
+    ex:hasName "Rex" ;
+    ex:hasAge 2 ;
+    ex:hasParent ex:Buddy .

@@ -671,6 +671,8 @@ def handle_post(handler, parsed) -> bool:
             return _handle_save_query(handler)
         if path.startswith("/api/ontology/queries/") and method == "DELETE":
             return _handle_delete_query(handler, parsed)
+        if path == "/api/ontology/property/domain" and method == "POST":
+            return _handle_add_property_domain(handler, parsed)
         if path == "/api/ontology/reason" and method == "POST":
             return _handle_reason(handler, parsed)
         return False
@@ -823,6 +825,9 @@ def _handle_upsert_class(handler, parsed=None) -> bool:
     if not uri:
         return bad(handler, "uri is required", 400) and True
     err = _validate_uri_strict(uri, required=True)
+    if err:
+        return bad(handler, err, 400) and True
+    err = _validate_label(label)
     if err:
         return bad(handler, err, 400) and True
     # v3: localName → 完整 URI 拼接
@@ -980,6 +985,61 @@ def _handle_get_properties(handler, parsed) -> bool:
     return True
 
 
+def _handle_add_property_domain(handler, parsed) -> bool:
+    """POST /api/ontology/property/domain
+
+    为属性添加 domain（rdfs:domain）声明，使当前选中的类成为该属性的主语类型。
+    可选 range（rdfs:range）。
+
+    Body: {prop_uri, domain_uri, range_uri?, namespace, scope, topic?}
+    """
+    if _require_kg_ready(handler):
+        return True
+    body = read_body(handler)
+    namespace = body.get("namespace", "schema-kg")
+    err = _validate_namespace(namespace)
+    if err:
+        return bad(handler, err, 400) and True
+    scope = body.get("scope", "").strip() or resolve_scope_ontology(handler, parsed)
+    if _check_write_allowed(handler, scope, namespace):
+        return True
+
+    topic = body.get("topic") or body.get("sub_scope")
+    prop_uri = (body.get("prop_uri", "") or "").strip()
+    domain_uri = (body.get("domain_uri", "") or "").strip()
+    range_uri = (body.get("range_uri", "") or "").strip()
+
+    if not prop_uri:
+        return bad(handler, "prop_uri is required", 400) and True
+    if not domain_uri:
+        return bad(handler, "domain_uri is required", 400) and True
+
+    for fname, fval in [("prop_uri", prop_uri), ("domain_uri", domain_uri)]:
+        if _validate_uri_or_bad(handler, fval, fname):
+            return True
+    if range_uri and _validate_uri_or_bad(handler, range_uri, "range_uri"):
+        return True
+
+    store = _get_store()
+    graph_uri = _get_graph_uri(namespace, scope, topic)
+
+    # 先删除该属性已有的 domain/range 三元组，再插入新的
+    del_domain = f"DELETE WHERE {{ GRAPH <{graph_uri}> {{ <{prop_uri}> <http://www.w3.org/2000/01/rdf-schema#domain> ?o }} }}"
+    _sparql_update(store, del_domain)
+    if range_uri:
+        del_range = f"DELETE WHERE {{ GRAPH <{graph_uri}> {{ <{prop_uri}> <http://www.w3.org/2000/01/rdf-schema#range> ?o }} }}"
+        _sparql_update(store, del_range)
+
+    triples = [f"<{prop_uri}> <http://www.w3.org/2000/01/rdf-schema#domain> <{domain_uri}> ."]
+    if range_uri:
+        triples.append(f"<{prop_uri}> <http://www.w3.org/2000/01/rdf-schema#range> <{range_uri}> .")
+    insert_q = f"INSERT DATA {{ GRAPH <{graph_uri}> {{ {' '.join(triples)} }} }}"
+    _sparql_update(store, insert_q)
+
+    j(handler, {"ok": True, "prop_uri": prop_uri, "domain_uri": domain_uri, "range_uri": range_uri or None})
+    return True
+
+
 def _handle_upsert_property(handler, parsed=None) -> bool:
     if _require_kg_ready(handler):
         return True
@@ -1020,6 +1080,9 @@ def _handle_upsert_property(handler, parsed=None) -> bool:
     if not uri:
         return bad(handler, "uri is required", 400) and True
     err = _validate_uri_strict(uri, required=True)
+    if err:
+        return bad(handler, err, 400) and True
+    err = _validate_label(label)
     if err:
         return bad(handler, err, 400) and True
     uri = _build_full_uri(uri, scope, namespace, topic)
@@ -1193,6 +1256,9 @@ def _handle_upsert_individual(handler, parsed=None) -> bool:
     if not uri:
         return bad(handler, "uri is required", 400) and True
     err = _validate_uri_strict(uri, required=True)
+    if err:
+        return bad(handler, err, 400) and True
+    err = _validate_label(label)
     if err:
         return bad(handler, err, 400) and True
     uri = _build_full_uri(uri, scope, namespace, topic)
@@ -1433,10 +1499,16 @@ def _handle_sparql_query(handler, parsed=None) -> bool:
         if not query.strip().upper().startswith("CONSTRUCT") and not query.strip().upper().startswith("DESCRIBE"):
             if not _re.search(r'\bGRAPH\s+<', query, _re.IGNORECASE):
                 query = query.replace('WHERE {', f'WHERE {{ GRAPH <{graph_uri}> {{')
-                query = query.replace('} LIMIT', '}} LIMIT')
-                query = query.replace('} OFFSET', '}} OFFSET')
-                if not ' LIMIT ' in query.upper() and not ' OFFSET ' in query.upper():
-                    if query.endswith('}'):
+                # WHERE 块结束 } 需要多闭合一个 } 来关闭注入的 GRAPH { }
+                # 用 flag 追踪是否已通过后缀关键字闭合
+                _injected = 'GRAPH <' + graph_uri + '>' in query
+                if _injected:
+                    # 用 lookahead 找到 WHERE 块结束的 }（后跟后缀关键字），只多加一个 }
+                    if _re.search(r'\}\s*(?:LIMIT|OFFSET|ORDER\s+BY|GROUP\s+BY|HAVING|VALUES)\b',
+                                  query, _re.IGNORECASE):
+                        query = _re.sub(r'\}(?=\s*(?:LIMIT|OFFSET|ORDER\s+BY|GROUP\s+BY|HAVING|VALUES)\b)',
+                                        '}}', query, count=1, flags=_re.IGNORECASE)
+                    elif query.endswith('}'):
                         query = query[:-1] + '}}'
                     else:
                         query = query + '}}'

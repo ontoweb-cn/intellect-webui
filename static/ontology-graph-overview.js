@@ -25,6 +25,7 @@
   var _selectedNode = null;
   var _selectedEdge = null;
   var _highlightUris = {}; // 快速查询高亮的节点 URI 集合
+  var _collapsedUris = {};  // 双击折叠的节点 URI 集合（邻接节点被隐藏）
   var _svg = null;
   var _svgContainer = null;
   var _svgGroup = null;
@@ -179,6 +180,7 @@
       if (_state.sub_scope) url += '&topic=' + encodeURIComponent(_state.sub_scope);
       var data = await _api(url);
       _graphData = data;
+      _collapsedUris = {};  // 重置折叠状态
       _nodeMap = {};
       (data.nodes || []).forEach(function (n) { _nodeMap[n.uri] = n; });
       _renderVisualization();
@@ -291,8 +293,11 @@
 
     _ensureGlobalDragHandlers();
 
-    var nodes = _graphData.nodes || [];
-    var links = _graphData.links || [];
+    var hidden = _hiddenUris();
+    var nodes = (_graphData.nodes || []).filter(function (n) { return !hidden[n.uri]; });
+    var links = (_graphData.links || []).filter(function (l) {
+      return !hidden[l.source] && !hidden[l.target];
+    });
     if (!nodes.length) {
       var t = document.createElementNS('http://www.w3.org/2000/svg', 'text');
       t.setAttribute('x', _width / 2);
@@ -345,6 +350,7 @@
       nodeG.setAttribute('data-uri', n.uri);
 
       var isHighlighted = _highlightUris[n.uri];
+      var isCollapsed = _collapsedUris[n.uri];
       var color = _nodeColor(n);
       var circle = document.createElementNS(svgNS, 'circle');
       circle.setAttribute('r', isHighlighted ? '9' : '6');
@@ -352,6 +358,17 @@
       circle.setAttribute('stroke', isHighlighted ? '#ff0' : '#fff');
       circle.setAttribute('stroke-width', isHighlighted ? '2' : '1');
       nodeG.appendChild(circle);
+
+      // 折叠指示器：虚线外环表示有隐藏的邻居节点
+      if (isCollapsed) {
+        var ring = document.createElementNS(svgNS, 'circle');
+        ring.setAttribute('r', '10');
+        ring.setAttribute('fill', 'none');
+        ring.setAttribute('stroke', '#f80');
+        ring.setAttribute('stroke-width', '1.5');
+        ring.setAttribute('stroke-dasharray', '3,2');
+        nodeG.appendChild(ring);
+      }
 
       var text = document.createElementNS(svgNS, 'text');
       text.setAttribute('x', '10');
@@ -365,7 +382,7 @@
       nodeG.appendChild(text);
 
       var title = document.createElementNS(svgNS, 'title');
-      title.textContent = n.uri;
+      title.textContent = n.uri + (isCollapsed ? ' (已折叠，双击展开)' : ' (双击折叠邻居)');
       nodeG.appendChild(title);
 
       _attachDragHandlers(nodeG, n);
@@ -673,22 +690,56 @@
   }
 
   // ── 双击展开/收起邻接子图 ────────────────────────────────────────────────
-  function _toggleNeighbors(node) {
-    // v3: Graph Overview 中双击节点 — 高亮其邻接节点
-    var neighbors = {};
+  // 计算节点的直接邻居 URI 集合
+  function _neighborUris(uri) {
+    var result = {};
     (_graphData.links || []).forEach(function (l) {
-      if (l.source === node.uri) neighbors[l.target] = true;
-      if (l.target === node.uri) neighbors[l.source] = true;
+      if (l.source === uri) result[l.target] = true;
+      if (l.target === uri) result[l.source] = true;
     });
-    // 切换高亮
-    if (Object.keys(_highlightUris).length && _highlightUris[node.uri]) {
-      // 已高亮则清空
-      _highlightUris = {};
+    return result;
+  }
+
+  function _toggleNeighbors(node) {
+    var uri = node.uri;
+    if (_collapsedUris[uri]) {
+      // 已折叠 → 展开
+      delete _collapsedUris[uri];
     } else {
-      _highlightUris = Object.assign({}, neighbors);
-      _highlightUris[node.uri] = true;
+      // 展开 → 折叠（隐藏仅通过此节点连接的邻居）
+      _collapsedUris[uri] = true;
     }
     _renderVisualization();
+  }
+
+  // 计算被折叠隐藏的节点集合
+  function _hiddenUris() {
+    if (Object.keys(_collapsedUris).length === 0) return {};
+    var hidden = {};
+    var allLinks = _graphData.links || [];
+    Object.keys(_collapsedUris).forEach(function (collapsedUri) {
+      var neighbors = _neighborUris(collapsedUri);
+      Object.keys(neighbors).forEach(function (nbUri) {
+        // 只隐藏「仅通过折叠节点连接」的邻居：
+        // 如果该邻居还有其他未被折叠的连接，则保持可见
+        var hasOtherConnection = false;
+        for (var i = 0; i < allLinks.length; i++) {
+          var l = allLinks[i];
+          var otherEnd = null;
+          if (l.source === nbUri) otherEnd = l.target;
+          else if (l.target === nbUri) otherEnd = l.source;
+          if (!otherEnd || otherEnd === collapsedUri) continue;
+          if (_collapsedUris[otherEnd]) continue;
+          if (otherEnd === nbUri) continue;
+          hasOtherConnection = true;
+          break;
+        }
+        if (!hasOtherConnection && !_collapsedUris[nbUri]) {
+          hidden[nbUri] = true;
+        }
+      });
+    });
+    return hidden;
   }
 
   // ── 快速查询 ─────────────────────────────────────────────────────────────

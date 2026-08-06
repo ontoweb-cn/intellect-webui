@@ -143,6 +143,19 @@
 main.main.showing-ontology ~ .app-titlebar {
   display: none !important;
 }
+#ontologyContent .ontology-subtitle-bar {
+  height: 28px;
+  background: var(--bg);
+  font-size: 12px;
+  color: var(--muted);
+  padding: 6px 12px;
+  display: flex;
+  align-items: center;
+  border-bottom: 1px solid var(--border);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
 #ontologyContent .ontology-tabbar {
   justify-content: flex-start !important;
 }
