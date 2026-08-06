@@ -522,6 +522,10 @@
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg>
           <span data-i18n="settings_tab_oauth_providers">认证服务</span>
         </button>
+        <button type="button" class="side-menu-item" data-settings-section="rag" onclick="switchSettingsSection('rag')">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg>
+          <span data-i18n="settings_tab_rag">RAG/KAG</span>
+        </button>
         <button type="button" class="side-menu-item" data-settings-section="system" onclick="switchSettingsSection('system')">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="8" rx="2"/><rect x="2" y="13" width="20" height="8" rx="2"/><line x1="6" y1="7" x2="6.01" y2="7"/><line x1="6" y1="17" x2="6.01" y2="17"/></svg>
           <span data-i18n="settings_tab_system">System</span>
@@ -1455,6 +1459,45 @@
               <!-- Populated by loadOAuthProvidersPanel() -->
             </div>
           </div>
+          <div class="settings-pane" id="settingsPaneRag">
+            <div class="settings-section-head">
+              <div>
+                <div class="settings-section-title" data-i18n="settings_rag_title">RAG Configuration</div>
+                <div class="settings-section-meta" data-i18n="settings_rag_meta">Enable retrieval-augmented generation plugins and configure their parameters.</div>
+              </div>
+            </div>
+            <div id="ragProvidersHeading" style="margin-bottom:8px;font-size:12px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.04em" data-i18n="settings_rag_providers_heading">RAG Providers</div>
+            <div id="ragProvidersList" style="display:flex;flex-direction:column;margin-bottom:20px">
+              <!-- Populated by loadRagPanel() -->
+            </div>
+            <div id="ragProvidersEmpty" style="display:none;text-align:center;padding:32px 0;color:var(--muted);font-size:13px" data-i18n="settings_rag_empty">No RAG providers found. Install or configure a RAG plugin to get started.</div>
+
+            <!-- Layer 2: Provider-specific plugin config (e.g. lightrag/config.json) -->
+            <div id="ragProviderConfig" style="display:none">
+              <div class="rag-config-separator"></div>
+              <div class="rag-config-section-head">
+                <div class="settings-section-title" style="font-size:14px;margin-bottom:2px" data-i18n="settings_rag_plugin_config">Plugin Configuration</div>
+                <div class="settings-section-meta" id="ragProviderConfigMeta" data-i18n="settings_rag_plugin_config_meta">Provider-specific settings stored in its own config file.</div>
+              </div>
+              <div id="ragProviderConfigFields"><!-- dynamic --></div>
+              <div class="rag-autosave-row">
+                <span id="ragProviderAutosaveStatus" class="settings-autosave-status"></span>
+              </div>
+            </div>
+
+            <!-- Layer 3: Agent-level RAG config (config.yaml rag.* + auxiliary.lightrag.*) -->
+            <div id="ragAgentConfig" style="display:none">
+              <div class="rag-config-separator"></div>
+              <div class="rag-config-section-head">
+                <div class="settings-section-title" style="font-size:14px;margin-bottom:2px" data-i18n="settings_rag_agent_config">Agent RAG Configuration</div>
+                <div class="settings-section-meta" data-i18n="settings_rag_agent_config_meta">Agent-wide RAG behavior and auxiliary LLM settings stored in config.yaml.</div>
+              </div>
+              <div id="ragAgentConfigFields"><!-- dynamic --></div>
+              <div class="rag-autosave-row">
+                <span id="ragAgentAutosaveStatus" class="settings-autosave-status"></span>
+              </div>
+            </div>
+          </div>
           <div class="settings-pane" id="settingsPaneSystem">
             <div class="settings-section-head">
               <div>
@@ -1668,6 +1711,7 @@
 <script src="static/onboarding.js?v=__WEBUI_VERSION__" defer></script>
 <script src="static/oauth.js?v=__WEBUI_VERSION__" defer></script>
 <script src="static/oauth-providers.js?v=__WEBUI_VERSION__" defer></script>
+<script src="static/rag-settings.js?v=__WEBUI_VERSION__" defer></script>
 <script src="static/member-auth.js?v=__WEBUI_VERSION__" defer></script>
 <script src="static/member-oauth-providers.js?v=__WEBUI_VERSION__" defer></script>
 <script src="static/user-profile.js?v=__WEBUI_VERSION__" defer></script>

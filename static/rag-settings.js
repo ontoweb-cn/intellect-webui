@@ -64,7 +64,7 @@ async function loadRagPanel() {
 
 function _ragDisplayName(name) {
   // Capitalize known provider names for display.
-  var map = { lightrag: 'LightRAG' };
+  var map = { lightrag: 'LightRAG', kag: 'KAG' };
   var lower = (name || '').toLowerCase();
   return map[lower] || name;
 }

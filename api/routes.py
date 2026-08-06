@@ -11760,32 +11760,30 @@ def _handle_rag_provider_get(handler, provider_name):
     values = {}
     env_values = {}
     try:
-        if provider_name == "lightrag":
-            from plugins.rag.lightrag.config import load_config as lr_load_config
-            import os
-            lr_config = lr_load_config(intellect_home)
-            for field in schema:
-                key = field.get("key", "")
-                if not key:
-                    continue
-                secret = field.get("secret", False)
-                if secret:
-                    env_var = "LIGHTRAG_API_KEY" if key == "server.api_key" else key.replace(".", "_").upper()
-                    env_val = os.environ.get(env_var) or os.environ.get("LIGHTRAG_SERVER_API_KEY") if key == "server.api_key" else os.environ.get(env_var)
-                    env_values[key] = "(set)" if env_val else None
-                else:
-                    # Walk nested keys: "server.base_url" → lr_config["server"]["base_url"]
-                    parts = key.split(".")
-                    cur = lr_config
-                    for p in parts:
-                        if isinstance(cur, dict) and p in cur:
-                            cur = cur[p]
-                        else:
-                            cur = field.get("default")
-                            break
-                    values[key] = cur
+        import os
+        provider_config = _load_rag_provider_config(provider_name, intellect_home)
+        for field in schema:
+            key = field.get("key", "")
+            if not key:
+                continue
+            secret = field.get("secret", False)
+            if secret:
+                env_var = _rag_secret_env_var(provider_name, key)
+                env_val = os.environ.get(env_var)
+                env_values[key] = "(set)" if env_val else None
+            else:
+                # Walk nested keys: "server.base_url" → cfg["server"]["base_url"]
+                parts = key.split(".")
+                cur = provider_config if isinstance(provider_config, dict) else {}
+                for p in parts:
+                    if isinstance(cur, dict) and p in cur:
+                        cur = cur[p]
+                    else:
+                        cur = field.get("default")
+                        break
+                values[key] = cur
     except Exception as e:
-        logger.warning("Failed to read LightRAG config values: %s", e)
+        logger.warning("Failed to read %s config values: %s", provider_name, e)
         for field in schema:
             key = field.get("key", "")
             if key and "default" in field:
@@ -11799,6 +11797,35 @@ def _handle_rag_provider_get(handler, provider_name):
     })
 
 
+def _load_rag_provider_config(provider_name: str, intellect_home: str):
+    """Load a RAG provider's JSON config dict, or None if unsupported/missing."""
+    try:
+        if provider_name == "lightrag":
+            from plugins.rag.lightrag.config import load_config as lr_load
+            return lr_load(intellect_home)
+        if provider_name == "kag":
+            from plugins.rag.kag.config import load_config as kag_load
+            return kag_load(intellect_home)
+    except ImportError:
+        return None
+    return None
+
+
+def _rag_secret_env_var(provider_name: str, key: str) -> str:
+    """Resolve the env var to read for a secret config key.
+
+    Keeps the historical ``LIGHTRAG_API_KEY`` / ``LIGHTRAG_SERVER_API_KEY``
+    aliases for LightRAG's ``server.api_key`` while defaulting to the
+    dot-notation uppercase name (``SERVER.API_KEY`` → ``SERVER_API_KEY``).
+    """
+    env_var = key.replace(".", "_").upper()
+    if provider_name == "lightrag" and key == "server.api_key":
+        for alias in (env_var, "LIGHTRAG_API_KEY", "LIGHTRAG_SERVER_API_KEY"):
+            if os.environ.get(alias):
+                return alias
+    return env_var
+
+
 def _handle_rag_provider_set_active(handler, body):
     """Enable or disable a RAG provider in config.yaml."""
     if not body:
@@ -11809,6 +11836,17 @@ def _handle_rag_provider_set_active(handler, body):
 
     if not provider:
         return j(handler, {"error": "provider is required"}, status=400)
+
+    # Enabling must reference a provider that is actually discoverable.
+    # Disabling is idempotent and does not require the provider to exist.
+    if enabled:
+        try:
+            from plugins.rag import load_rag_provider
+        except ImportError:
+            return j(handler, {"error": "intellect-team not found"}, status=503)
+        provider_obj = load_rag_provider(provider)
+        if not provider_obj:
+            return j(handler, {"error": f"Provider '{provider}' not found"}, status=404)
 
     try:
         config_path = _get_config_path()
@@ -11858,8 +11896,13 @@ def _handle_rag_provider_save(handler, body, provider_name):
             current = lr_load_config(intellect_home)
             _deep_merge_dict(current, fields)
             lr_save_config(current, intellect_home)
+        elif provider_name == "kag" and fields:
+            from plugins.rag.kag.config import load_config as kag_load_config, save_config as kag_save_config
+            current = kag_load_config(intellect_home)
+            _deep_merge_dict(current, fields)
+            kag_save_config(current, intellect_home)
     except Exception as e:
-        logger.exception("Failed to save LightRAG plugin config")
+        logger.exception("Failed to save %s plugin config", provider_name)
         return j(handler, {"error": f"Failed to save config: {e}"}, status=500)
 
     # Write secrets to environment
