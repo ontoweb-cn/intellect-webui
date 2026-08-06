@@ -243,6 +243,34 @@ def test_rag_env_is_set_checks_process_env_and_dotenv(tmp_path, monkeypatch):
     assert routes._rag_env_is_set("intellect-rag", "server.api_key") is True
 
 
+def test_rag_env_is_set_detects_lightrag_legacy_alias_in_dotenv(tmp_path, monkeypatch):
+    import api.routes as routes
+    import api.intellect_home
+
+    monkeypatch.setattr(api.intellect_home, "resolve_active_intellect_home", lambda: tmp_path)
+    monkeypatch.delenv("SERVER_API_KEY", raising=False)
+    monkeypatch.delenv("LIGHTRAG_API_KEY", raising=False)
+    monkeypatch.delenv("LIGHTRAG_SERVER_API_KEY", raising=False)
+
+    # Nothing set anywhere -> unset.
+    assert routes._rag_env_is_set("lightrag", "server.api_key") is False
+
+    # Legacy alias present only in ~/.intellect/.env -> set (review P3).
+    (tmp_path / ".env").write_text("LIGHTRAG_API_KEY=tok\n")
+    assert routes._rag_env_is_set("lightrag", "server.api_key") is True
+
+    # The other legacy alias name is detected too.
+    (tmp_path / ".env").write_text("LIGHTRAG_SERVER_API_KEY=tok\n")
+    assert routes._rag_env_is_set("lightrag", "server.api_key") is True
+
+
+def test_rag_env_is_set_detects_lightrag_legacy_alias_in_process_env(monkeypatch):
+    import api.routes as routes
+
+    monkeypatch.setenv("LIGHTRAG_SERVER_API_KEY", "tok")
+    assert routes._rag_env_is_set("lightrag", "server.api_key") is True
+
+
 def test_rag_save_env_var_maps_intellect_rag_secret():
     import api.routes as routes
 

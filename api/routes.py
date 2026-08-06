@@ -11833,24 +11833,37 @@ def _load_rag_provider_config(provider_name: str, intellect_home: str):
     return None
 
 
-def _rag_secret_env_var(provider_name: str, key: str) -> str:
-    """Resolve the env var to read for a secret config key.
+def _rag_secret_env_vars(provider_name: str, key: str) -> list[str]:
+    """Return every env var name that may carry a secret config key.
 
     Keeps the historical ``LIGHTRAG_API_KEY`` / ``LIGHTRAG_SERVER_API_KEY``
-    aliases for LightRAG's ``server.api_key`` while defaulting to the
-    dot-notation uppercase name (``SERVER.API_KEY`` → ``SERVER_API_KEY``).
+    aliases for LightRAG's ``server.api_key`` alongside the dot-notation
+    canonical name (``SERVER.API_KEY`` → ``SERVER_API_KEY``).  The panel's
+    ``(set)`` indicator must consult all candidates in both the process env
+    and ``~/.intellect/.env`` — a legacy alias stored only in the file would
+    otherwise read as unset (review P3).
     """
     env_var = key.replace(".", "_").upper()
     if provider_name == "lightrag" and key == "server.api_key":
-        for alias in (env_var, "LIGHTRAG_API_KEY", "LIGHTRAG_SERVER_API_KEY"):
-            if os.environ.get(alias):
-                return alias
+        return [env_var, "LIGHTRAG_API_KEY", "LIGHTRAG_SERVER_API_KEY"]
     if provider_name == "intellect-rag" and key == "server.api_key":
         # Only the canonical name: the plugin never read the generic
         # SERVER_API_KEY, and a random env var of that name would show a
         # false "(set)".  .env state is consulted by _rag_env_is_set.
-        return "INTELLECT_RAG_API_KEY"
-    return env_var
+        return ["INTELLECT_RAG_API_KEY"]
+    return [env_var]
+
+
+def _rag_secret_env_var(provider_name: str, key: str) -> str:
+    """Resolve the effective env var for a secret config key.
+
+    Returns the first candidate present in the process env (aliases win
+    when set), otherwise the canonical candidate.
+    """
+    for candidate in _rag_secret_env_vars(provider_name, key):
+        if os.environ.get(candidate):
+            return candidate
+    return _rag_secret_env_vars(provider_name, key)[0]
 
 
 def _rag_save_env_var(provider_name: str, env_var: str) -> str:
@@ -11868,14 +11881,15 @@ def _rag_env_is_set(provider_name: str, key: str) -> bool:
     ``os.environ``, so a secret just saved through the panel would
     otherwise still read as unset until the process restarts.
     """
-    env_var = _rag_secret_env_var(provider_name, key)
-    if os.environ.get(env_var):
+    candidates = _rag_secret_env_vars(provider_name, key)
+    if any(os.environ.get(c) for c in candidates):
         return True
     try:
         from api.providers import _load_env_file
         from api.intellect_home import resolve_active_intellect_home
         env_path = Path(resolve_active_intellect_home()) / ".env"
-        return env_var in _load_env_file(env_path)
+        dotenv = _load_env_file(env_path)
+        return any(c in dotenv for c in candidates)
     except Exception:
         return False
 
