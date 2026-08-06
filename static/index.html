@@ -1466,36 +1466,68 @@
                 <div class="settings-section-meta" data-i18n="settings_rag_meta">Enable retrieval-augmented generation plugins and configure their parameters.</div>
               </div>
             </div>
-            <div id="ragProvidersHeading" style="margin-bottom:8px;font-size:12px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.04em" data-i18n="settings_rag_providers_heading">RAG Providers</div>
-            <div id="ragProvidersList" style="display:flex;flex-direction:column;margin-bottom:20px">
-              <!-- Populated by loadRagPanel() -->
+            <div class="rag-kb-tabs" id="ragKbTabs">
+              <button type="button" class="rag-kb-tab active" data-rag-kb-tab="providers" onclick="switchRagKbTab('providers')" data-i18n="settings_rag_tab_providers">Providers</button>
+              <button type="button" class="rag-kb-tab" data-rag-kb-tab="kb" onclick="switchRagKbTab('kb')" data-i18n="settings_rag_tab_kb">Knowledge Bases</button>
             </div>
-            <div id="ragProvidersEmpty" style="display:none;text-align:center;padding:32px 0;color:var(--muted);font-size:13px" data-i18n="settings_rag_empty">No RAG providers found. Install or configure a RAG plugin to get started.</div>
-
-            <!-- Layer 2: Provider-specific plugin config (e.g. lightrag/config.json) -->
-            <div id="ragProviderConfig" style="display:none">
-              <div class="rag-config-separator"></div>
-              <div class="rag-config-section-head">
-                <div class="settings-section-title" style="font-size:14px;margin-bottom:2px" data-i18n="settings_rag_plugin_config">Plugin Configuration</div>
-                <div class="settings-section-meta" id="ragProviderConfigMeta" data-i18n="settings_rag_plugin_config_meta">Provider-specific settings stored in its own config file.</div>
+            <div id="ragProvidersSection">
+              <div id="ragProvidersHeading" style="margin-bottom:8px;font-size:12px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.04em" data-i18n="settings_rag_providers_heading">RAG Providers</div>
+              <div id="ragProvidersList" style="display:flex;flex-direction:column;margin-bottom:20px">
+                <!-- Populated by loadRagPanel() -->
               </div>
-              <div id="ragProviderConfigFields"><!-- dynamic --></div>
-              <div class="rag-autosave-row">
-                <span id="ragProviderAutosaveStatus" class="settings-autosave-status"></span>
+              <div id="ragProvidersEmpty" style="display:none;text-align:center;padding:32px 0;color:var(--muted);font-size:13px" data-i18n="settings_rag_empty">No RAG providers found. Install or configure a RAG plugin to get started.</div>
+
+              <!-- Layer 2: Provider-specific plugin config (e.g. lightrag/config.json) -->
+              <div id="ragProviderConfig" style="display:none">
+                <div class="rag-config-separator"></div>
+                <div class="rag-config-section-head">
+                  <div class="settings-section-title" style="font-size:14px;margin-bottom:2px" data-i18n="settings_rag_plugin_config">Plugin Configuration</div>
+                  <div class="settings-section-meta" id="ragProviderConfigMeta" data-i18n="settings_rag_plugin_config_meta">Provider-specific settings stored in its own config file.</div>
+                </div>
+                <div id="ragProviderConfigFields"><!-- dynamic --></div>
+                <div class="rag-autosave-row">
+                  <span id="ragProviderAutosaveStatus" class="settings-autosave-status"></span>
+                </div>
+              </div>
+
+              <!-- Layer 3: Agent-level RAG config (config.yaml rag.* + auxiliary.lightrag.*) -->
+              <div id="ragAgentConfig" style="display:none">
+                <div class="rag-config-separator"></div>
+                <div class="rag-config-section-head">
+                  <div class="settings-section-title" style="font-size:14px;margin-bottom:2px" data-i18n="settings_rag_agent_config">Agent RAG Configuration</div>
+                  <div class="settings-section-meta" data-i18n="settings_rag_agent_config_meta">Agent-wide RAG behavior and auxiliary LLM settings stored in config.yaml.</div>
+                </div>
+                <div id="ragAgentConfigFields"><!-- dynamic --></div>
+                <div class="rag-autosave-row">
+                  <span id="ragAgentAutosaveStatus" class="settings-autosave-status"></span>
+                </div>
               </div>
             </div>
-
-            <!-- Layer 3: Agent-level RAG config (config.yaml rag.* + auxiliary.lightrag.*) -->
-            <div id="ragAgentConfig" style="display:none">
-              <div class="rag-config-separator"></div>
-              <div class="rag-config-section-head">
-                <div class="settings-section-title" style="font-size:14px;margin-bottom:2px" data-i18n="settings_rag_agent_config">Agent RAG Configuration</div>
-                <div class="settings-section-meta" data-i18n="settings_rag_agent_config_meta">Agent-wide RAG behavior and auxiliary LLM settings stored in config.yaml.</div>
+            <div id="ragKbSection" style="display:none">
+              <div class="settings-section-head">
+                <div>
+                  <div class="settings-section-title" data-i18n="settings_rag_kb_title">Knowledge Bases</div>
+                  <div class="settings-section-meta" data-i18n="settings_rag_kb_meta">Manage RAG knowledge bases and documents through the agent gateway.</div>
+                </div>
+                <button class="sm-btn" id="ragKbRefreshBtn" onclick="loadRagKbPanel()" style="padding:6px 12px;white-space:nowrap" data-i18n="settings_rag_kb_refresh">Refresh</button>
               </div>
-              <div id="ragAgentConfigFields"><!-- dynamic --></div>
-              <div class="rag-autosave-row">
-                <span id="ragAgentAutosaveStatus" class="settings-autosave-status"></span>
+              <div class="settings-field" style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;margin-bottom:12px">
+                <div style="flex:1;min-width:160px">
+                  <label data-i18n="settings_rag_kb_name">Name</label>
+                  <input type="text" id="ragKbName" placeholder="My KB" autocomplete="off">
+                </div>
+                <div style="min-width:120px">
+                  <label data-i18n="settings_rag_kb_visibility">Visibility</label>
+                  <select id="ragKbVisibility">
+                    <option value="tenant">tenant</option>
+                    <option value="team">team</option>
+                    <option value="project">project</option>
+                    <option value="private">private</option>
+                  </select>
+                </div>
+                <button class="sm-btn" onclick="createRagKb()" style="padding:6px 12px;white-space:nowrap" data-i18n="settings_rag_kb_create">Create KB</button>
               </div>
+              <div id="ragKbList"><!-- Populated by loadRagKbPanel() --></div>
             </div>
           </div>
           <div class="settings-pane" id="settingsPaneSystem">

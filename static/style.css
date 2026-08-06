@@ -5384,6 +5384,34 @@ main.main.showing-logs > #mainLogs{display:flex;}
   color: var(--muted);
 }
 
+/* Phase 4d: RAG Knowledge Base management tabs */
+.rag-kb-tabs {
+  display: flex;
+  gap: 4px;
+  margin: 12px 0 14px;
+  border-bottom: 1px solid var(--border);
+}
+.rag-kb-tab {
+  appearance: none;
+  background: transparent;
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: 6px 6px 0 0;
+  padding: 6px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  cursor: pointer;
+}
+.rag-kb-tab:hover {
+  color: var(--text);
+}
+.rag-kb-tab.active {
+  color: var(--text);
+  background: var(--panel-bg, rgba(127,127,127,.08));
+  border-color: var(--border);
+}
+
 .rag-config-section-head {
   margin-bottom: 10px;
 }

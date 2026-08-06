@@ -1,11 +1,12 @@
 # WEBUI 下 RAG 知识库管理功能分析
 
 > 分析日期：2026-08-04
-> 修订日期：2026-08-07（rev6，按评审修复修订：P3 LightRAG legacy 别名 `.env` 探测 + 死代码清理，测试 19 → 21）
+> 修订日期：2026-08-07（rev7，Phase 4d：WebUI KB 管理前端 + 网关代理落地）
 > 分析对象：`intellect-webui` 仓库（main 分支，HEAD `b0bd22f`）
 > 分析范围：WEBUI 前端面板、`api/routes.py` 后端 API、`intellect-team` 包（源码在 **`intellect-team` 仓库** `plugins/rag/`，本仓库通过 pip 依赖该包）中的 RAG provider 插件、Agent 运行期集成。
 
 > **修订记录**
+> - rev7（2026-08-07）：① **Phase 4d 前端落地**——RAG 设置面板新增 Providers / Knowledge Bases 双 tab；KB 列表、创建、删除、文档列表/上传/删除、统计按钮；② **后端代理**——`api/routes.py` 新增 `/api/rag/kb*` 代理（GET/POST/PUT/DELETE + multipart 上传转发），`RemoteAgentClient` 补 `raw_put/raw_delete/raw_post_bytes`；依赖远程 agent 网关模式（否则 503）；③ 测试：`tests/test_rag_kb_proxy.py` 13 项 + 原面板 21 项，共 34 项全绿；④ 完整闭环仍需远程网关可访问（引擎镜像未发布，E2E 待复跑）。
 > - rev6（2026-08-07）：① P3 修复——`_rag_env_is_set` 改为经 `_rag_secret_env_vars` 候选列表同时检查进程 env 与 `~/.intellect/.env`，`LIGHTRAG_API_KEY` / `LIGHTRAG_SERVER_API_KEY` 仅存于 `.env` 时面板不再误报未设置；② 死代码清理——删除已无生产调用的单数 helper `_rag_secret_env_var`，测试改断言候选列表；③ 测试 19 → 21 项（webui）。
 > - rev5（2026-08-07）：① 状态同步——intellect-team 缺口评审 v4 已把 B2/B3/B4/B5/B6/B7/B8/B9/B11/B12/B13/B14/B15/B16 全部关闭（B3 关闭为「引擎外部化 + 部署前提文档化」决策），§四.3 剩余阻塞清单同步为 v4 状态，§六「执行状态」刷新为 rev5；② 修订元数据更新——修订日期、章节标题与修订记录保持一致。
 > - rev4（2026-08-06）：① 密钥链路闭环——插件侧 `config.py load_config` 现读取 `INTELLECT_RAG_API_KEY`（进程 env + `~/.intellect/.env`，与 README/schema 声明一致），webui 侧 `_rag_secret_env_var` 只解析规范名（不再误读通用 `SERVER_API_KEY`）、新增 `_rag_env_is_set`（同时查 env 与 `.env` 文件，修「保存后面板仍显示未设置」）；② intellect-rag 保存语义收紧——save 只把「变更字段」传给 `save_config`（不再全量往返），插件侧 `save_config` 同步 `plugins.entries` 前先展平为点号键（密钥路由到 `.env`、不再明文写入 config.yaml），`load_config` 的 overlay 对历史嵌套条目逐叶合并并跳过空值（不再整棵替换 `server` 子树、不再清空文件内 api_key）；③ webui save 对未接线 provider 无条件 400（含空载荷，不再假成功）；④ 测试 17 → 19 项（webui），插件侧 `test_intellect_rag_config.py` 6 项全绿。
@@ -186,4 +187,4 @@ initialize() → system_prompt_block() → prefetch()
 - ✅ **4. schema/README 一致性（T4）已完成**：`plugins/rag/intellect-rag/README.md` 全面修订——out-of-process 架构描述（移除「进程内取代 LightRAG」）、`search.backend` enum 收敛为 `[elasticsearch, milvus]`、`default_mode` enum 修正为 `[mix, hybrid, semantic, keyword]`、工具表 3 → 8（含 RBAC）、配置表补 `server.*` 并核对 `config.py` 真源。`plugin.yaml`/`config.py` 本就一致，未改。
 - ⏳ **5. 跨仓库闭环（T5）**：webui 本分析文档（rev3）、team 设计文档 Phase 4d 注记、gap review B1 状态更新，已在两仓库文档中完成（见下）。
 - ✅ **原「仍待修复」清单已全部关闭（2026-08-06，见 intellect-team gap review v4）**：B2 网关原生 multipart 上传、B4 chat/completions 会话 RAG 配置透传/取回、B11 liveness + prefetch 降级标记、B12 rerank_id 进检索、B3 引擎外部化部署决策、B5 File 所有权列（engine migration 012）、B14 k8s/compose RAG 部署、B6 会话 hook 实现、B7 注入位置统一 user 消息、B8 工具命名映射、B9 `.env.example` 文档、B13/B15 `tenant_model_config` 消费、B16 RAG 代理端点身份/RBAC。
-- ⏳ **Phase 4d**：WebUI 知识库管理前端（CRUD/stats/文档列表）未实现——4c 的 9 个 `/v1/rag/knowledge-bases*` REST 端点已就绪（Python 网关），前端 UI 归 webui 仓库任务，见 team 设计文档 Phase 4d 注记。
+- ✅ **Phase 4d（rev7 已实现，待真机验证）**：RAG 设置面板新增 Knowledge Bases tab——KB 列表/创建/删除、文档列表/上传/删除、统计按钮；webui 后端 `/api/rag/kb*` 代理到 agent 网关（依赖远程网关模式，未启用时 503）；4c 的 9 个 `/v1/rag/knowledge-bases*` REST 端点由网关承载。剩余：引擎镜像发布后跑通真实网关闭环 E2E。

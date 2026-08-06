@@ -23,7 +23,7 @@ import uuid
 import re
 from pathlib import Path
 from contextlib import closing
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 from api.agent_sessions import (
     MESSAGING_SOURCES,
     is_cli_session_row,
@@ -7149,6 +7149,19 @@ def handle_get(handler, parsed) -> bool:
     if parsed.path == "/api/rag/agent-config":
         return _handle_rag_agent_config_get(handler)
 
+    # ── RAG Knowledge Base management (Phase 4d, GET) ──
+    if parsed.path == "/api/rag/kb":
+        return _handle_rag_kb_list(handler)
+    m = re.match(r"^/api/rag/kb/([^/]+)$", parsed.path)
+    if m:
+        return _handle_rag_kb_list(handler, unquote(m.group(1)))
+    m = re.match(r"^/api/rag/kb/([^/]+)/documents$", parsed.path)
+    if m:
+        return _handle_rag_kb_documents_list(handler, unquote(m.group(1)))
+    m = re.match(r"^/api/rag/kb/([^/]+)/stats$", parsed.path)
+    if m:
+        return _handle_rag_kb_stats(handler, unquote(m.group(1)))
+
     return False  # 404
 
 
@@ -7231,6 +7244,17 @@ def handle_post(handler, parsed) -> bool:
                 if diag:
                     diag.finish()
                 return True
+
+    # RAG KB document upload — multipart; skip the JSON pre-read.
+    kb_doc_upload_m = re.match(r"^/api/rag/kb/([^/]+)/documents$", parsed.path)
+    if kb_doc_upload_m and "multipart/form-data" in handler.headers.get("Content-Type", ""):
+        try:
+            return _handle_rag_kb_document_upload(
+                handler, unquote(kb_doc_upload_m.group(1)),
+            )
+        finally:
+            if diag:
+                diag.finish()
 
     if diag:
         diag.stage("read_body")
@@ -9262,6 +9286,9 @@ def handle_post(handler, parsed) -> bool:
     if parsed.path == "/api/rag/agent-config":
         return _handle_rag_agent_config_save(handler, body)
 
+    if parsed.path == "/api/rag/kb":
+        return _handle_rag_kb_create(handler, body)
+
     return False  # 404
 
 
@@ -9296,6 +9323,9 @@ def handle_put(handler, parsed) -> bool:
     if parsed.path.startswith("/api/mcp/servers/"):
         name = parsed.path[len("/api/mcp/servers/"):]
         return _handle_mcp_server_update(handler, name, body)
+    m = re.match(r"^/api/rag/kb/([^/]+)$", parsed.path)
+    if m:
+        return _handle_rag_kb_update(handler, unquote(m.group(1)), body)
     return False
 
 
@@ -9331,6 +9361,16 @@ def handle_delete(handler, parsed) -> bool:
         name = unquote(parsed.path[len("/api/mcp/servers/"):])
         if name:
             return _handle_mcp_server_delete(handler, name)
+
+    # ── RAG Knowledge Base management (DELETE) ──
+    m = re.match(r"^/api/rag/kb/([^/]+)/documents/([^/]+)$", parsed.path)
+    if m:
+        return _handle_rag_kb_document_delete(
+            handler, unquote(m.group(1)), unquote(m.group(2)),
+        )
+    m = re.match(r"^/api/rag/kb/([^/]+)$", parsed.path)
+    if m:
+        return _handle_rag_kb_delete(handler, unquote(m.group(1)))
 
     # ── OAuth provider management (DELETE) ──
     if parsed.path.startswith("/api/providers/oauth/"):
@@ -12068,6 +12108,137 @@ def _deep_merge_dict(base: dict, overlay: dict) -> None:
             _deep_merge_dict(base[key], val)
         else:
             base[key] = val
+
+
+# ── RAG Knowledge Base management (Phase 4d) ────────────────────────────────
+
+
+def _rag_kb_gateway_client():
+    """Return the remote agent gateway client when remote mode is active."""
+    from api.config import is_remote_mode_safe, get_remote_client
+    if not is_remote_mode_safe():
+        return None
+    return get_remote_client()
+
+
+def _build_kb_multipart(files: dict, fields: dict) -> tuple[str, bytes]:
+    """Build a multipart/form-data payload for gateway KB document upload."""
+    boundary = "----IntellectWebUIRagKB"
+    chunks: list[bytes] = []
+    for key, value in fields.items():
+        chunks.append(
+            (
+                f"--{boundary}\r\n"
+                f'Content-Disposition: form-data; name="{key}"\r\n\r\n'
+                f"{value}\r\n"
+            ).encode("utf-8")
+        )
+    for name, (filename, data) in files.items():
+        chunks.append(
+            (
+                f"--{boundary}\r\n"
+                f'Content-Disposition: form-data; name="{name}"; '
+                f'filename="{filename}"\r\n'
+                "Content-Type: application/octet-stream\r\n\r\n"
+            ).encode("utf-8")
+            + data
+            + b"\r\n"
+        )
+    chunks.append(f"--{boundary}--\r\n".encode("utf-8"))
+    return f"multipart/form-data; boundary={boundary}", b"".join(chunks)
+
+
+def _rag_kb_gateway_call(handler, method: str, path: str, body=None, files=None):
+    """Proxy a knowledge-base request to the remote agent gateway."""
+    rc = _rag_kb_gateway_client()
+    if rc is None:
+        return j(
+            handler,
+            {"error": "Knowledge base management requires remote agent gateway mode"},
+            status=503,
+        )
+    try:
+        if method == "GET":
+            data = rc.raw_get(path)
+        elif method == "POST" and files:
+            content_type, payload = _build_kb_multipart(files, body or {})
+            data = rc.raw_post_bytes(path, payload, content_type)
+        elif method == "POST":
+            data = rc.raw_post(path, body or {})
+        elif method == "PUT":
+            data = rc.raw_put(path, body or {})
+        elif method == "DELETE":
+            data = rc.raw_delete(path)
+        else:
+            return bad(handler, "unsupported method")
+        return j(handler, data)
+    except Exception as e:
+        logger.warning("RAG gateway %s %s failed: %s", method, path, e)
+        return j(handler, {"error": f"RAG gateway request failed: {e}"}, status=502)
+
+
+def _handle_rag_kb_list(handler, kb_id: str | None = None):
+    path = (
+        f"/v1/rag/knowledge-bases/{quote(kb_id, safe='')}"
+        if kb_id
+        else "/v1/rag/knowledge-bases"
+    )
+    return _rag_kb_gateway_call(handler, "GET", path)
+
+
+def _handle_rag_kb_create(handler, body):
+    if not isinstance(body, dict):
+        return bad(handler, "request body is required")
+    return _rag_kb_gateway_call(handler, "POST", "/v1/rag/knowledge-bases", body)
+
+
+def _handle_rag_kb_update(handler, kb_id: str, body):
+    if not isinstance(body, dict):
+        return bad(handler, "request body is required")
+    path = f"/v1/rag/knowledge-bases/{quote(kb_id, safe='')}"
+    return _rag_kb_gateway_call(handler, "PUT", path, body)
+
+
+def _handle_rag_kb_delete(handler, kb_id: str):
+    path = f"/v1/rag/knowledge-bases/{quote(kb_id, safe='')}"
+    return _rag_kb_gateway_call(handler, "DELETE", path)
+
+
+def _handle_rag_kb_documents_list(handler, kb_id: str):
+    path = f"/v1/rag/knowledge-bases/{quote(kb_id, safe='')}/documents"
+    return _rag_kb_gateway_call(handler, "GET", path)
+
+
+def _handle_rag_kb_document_upload(handler, kb_id: str):
+    from api.upload import parse_multipart
+
+    content_type = handler.headers.get("Content-Type", "")
+    try:
+        content_length = int(handler.headers.get("Content-Length") or 0)
+    except (TypeError, ValueError):
+        content_length = 0
+    try:
+        fields, files = parse_multipart(handler.rfile, content_type, content_length)
+    except Exception as e:
+        return bad(handler, f"multipart parse failed: {e}")
+    if "file" not in files:
+        return bad(handler, "missing 'file' part")
+    fields.setdefault("kb_id", kb_id)
+    path = f"/v1/rag/knowledge-bases/{quote(kb_id, safe='')}/documents"
+    return _rag_kb_gateway_call(handler, "POST", path, body=fields, files=files)
+
+
+def _handle_rag_kb_document_delete(handler, kb_id: str, doc_id: str):
+    path = (
+        f"/v1/rag/knowledge-bases/{quote(kb_id, safe='')}/"
+        f"documents/{quote(doc_id, safe='')}"
+    )
+    return _rag_kb_gateway_call(handler, "DELETE", path)
+
+
+def _handle_rag_kb_stats(handler, kb_id: str):
+    path = f"/v1/rag/knowledge-bases/{quote(kb_id, safe='')}/stats"
+    return _rag_kb_gateway_call(handler, "GET", path)
 
 
 # ── POST route helpers ────────────────────────────────────────────────────────
