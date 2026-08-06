@@ -90,9 +90,16 @@ _bootstrap_quartz_project() {
     git -C "$dest" init >/dev/null
     git -C "$dest" remote add origin "$QUARTZ_GIT_URL"
     if ! git -C "$dest" fetch --depth 1 origin "$QUARTZ_GIT_REF"; then
-        echo "Error: failed to fetch Quartz ref $QUARTZ_GIT_REF from $QUARTZ_GIT_URL"
-        echo "Hint: provide a reachable mirror or a valid tag/commit."
-        exit 2
+        # A pinned bare SHA may not be served by mirrors that only advertise
+        # refs (GitLab/Gitee and some proxies reject "unadvertised object"
+        # fetches). Fall back to the default branch so the build still works;
+        # the pin is the preferred path and wins whenever it is fetchable.
+        echo "── Ref $QUARTZ_GIT_REF unavailable; fetching default branch ──"
+        if ! git -C "$dest" fetch --depth 1 origin; then
+            echo "Error: failed to fetch Quartz from $QUARTZ_GIT_URL"
+            echo "Hint: provide a reachable mirror or a valid tag/commit."
+            exit 2
+        fi
     fi
     git -C "$dest" checkout --detach FETCH_HEAD >/dev/null
 

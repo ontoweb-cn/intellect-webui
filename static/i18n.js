@@ -1679,6 +1679,10 @@ const LOCALES = {
   onboarding_error_workspace_required: 'Workspace is required.',
   onboarding_error_model_required: 'Model is required.',
   onboarding_complete: 'Onboarding complete',
+  onboarding_confirm_overwrite_title: 'Overwrite existing configuration?',
+  onboarding_confirm_overwrite_message: 'Intellect is already configured (config.yaml exists). Saving will overwrite the current model/provider settings. Continue?',
+  onboarding_confirm_overwrite_confirm: 'Overwrite',
+  onboarding_confirm_overwrite_cancel: 'Cancel',
 
   // panel/runtime i18n
   error_prefix: 'Error: ',
@@ -12029,6 +12033,10 @@ path_copied: '\u6587\u4ef6\u8def\u5f84\u5df2\u590d\u5236\u5230\u526a\u8d34\u677f
   onboarding_error_workspace_required: '必须填写工作区。',
   onboarding_error_model_required: '必须填写模型。',
   onboarding_complete: '引导完成',
+  onboarding_confirm_overwrite_title: '覆盖现有配置？',
+  onboarding_confirm_overwrite_message: 'Intellect 已有配置（config.yaml 已存在）。保存将覆盖当前的模型/服务商设置，是否继续？',
+  onboarding_confirm_overwrite_confirm: '覆盖',
+  onboarding_confirm_overwrite_cancel: '取消',
 
   // panel/runtime i18n
   error_prefix: '错误：',

@@ -199,6 +199,6 @@
 
 ### 联合 PR 之后（非 P0 门禁）
 - [ ] **OAuth §9 人工 QA** — [oauth-qa-signoff.md](../../intellect-team/docs/plans/oauth-qa-signoff.md)（自动化已覆盖子集）
-- [ ] **Profile 管理恢复** — `profile-management-disabled-restore.md`
+- [x] **Profile 管理恢复** — `profile-management-disabled-restore.md`（2026-08-05：agent 默认已翻 true，WebUI 跨 profile 会话切换 UI 已恢复，门控保留）
 - [ ] **OAuth 设备码 / MSAL** — [oauth-device-code-msal-p3.md](../../intellect-team/docs/plans/oauth-device-code-msal-p3.md)（P3 可选）
 - [ ] **Deferred §17** — RAG / Graphiti / Helm（独立 PR，不进联合 train）

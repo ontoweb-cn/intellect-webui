@@ -76,6 +76,13 @@ async function _savedSessionShouldStaySidebarOnly(sid){
 // ── Mobile navigation ──────────────────────────────────────────────────────
 let _workspacePanelMode='closed'; // 'closed' | 'browse' | 'preview'
 
+// Shared source of truth for "should a workspace-tree load block?" — used by
+// switchToProfile (panels.js) and newSession (sessions.js) so both sites can't
+// drift on what "panel visible" means.
+function _workspacePanelIsVisible(){
+  return typeof _workspacePanelMode !== 'undefined' && _workspacePanelMode !== 'closed';
+}
+
 function _isCompactWorkspaceViewport(){
   return window.matchMedia('(max-width: 900px)').matches;
 }

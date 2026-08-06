@@ -496,8 +496,12 @@ def _handle_enable(handler, key: str) -> bool:
     if _reject_unmanageable_plugin(handler, mgr, key):
         return True
     result = mgr.enable_plugin(key)
-    _invalidate_agent_cache()
-    if not result.get("loaded"):
+    # A config-level enable "succeeds" even when the general loader cannot
+    # activate the plugin (e.g. a register()-less plugin loaded by its own
+    # subsystem — status "skipped_no_register"). Only a hard load failure
+    # (status "failed") should be surfaced as an error; the plugin was still
+    # written to plugins.enabled and its skills/config are active.
+    if result.get("status") == "failed":
         return _error(
             handler,
             "PLUGIN_NOT_LOADED",
@@ -505,6 +509,8 @@ def _handle_enable(handler, key: str) -> bool:
             status=409,
             details=result,
         )
+    # Only invalidate the agent cache when the toolset actually changed.
+    _invalidate_agent_cache()
     return _ok(handler, result)
 
 
@@ -536,9 +542,10 @@ def _handle_bulk(handler, parsed) -> bool:
     avoids N×30s socket timeouts when toggling many plugins one-by-one
     (each toggle previously triggered its own force reload).
 
-    Keys not currently discovered are skipped (reported in ``skipped``),
-    not treated as errors — the bulk operation should be idempotent for
-    the rest of the set.
+    Keys not currently discovered, and keys whose plugin is not toggleable
+    (subsystem-managed kinds or remote mode), are skipped (reported in
+    ``skipped``) — not treated as errors, so the bulk operation stays
+    idempotent for the rest of the set and cannot bypass the per-plugin gate.
     """
     body = read_body(handler)
     keys = body.get("keys") or []
@@ -570,6 +577,13 @@ def _handle_bulk(handler, parsed) -> bool:
         loaded = mgr._find_loaded(key)
         if loaded is None:
             skipped.append({"key": key, "reason": "not_found"})
+            continue
+        # Respect the same non-toggleable gate as the single-key endpoints:
+        # subsystem-managed kinds (exclusive/model-provider/rag) and any
+        # plugin under a remote agent runtime must not be toggled here either,
+        # otherwise the bulk path silently bypasses the per-plugin protection.
+        if not _plugin_management_fields({"kind": loaded.manifest.kind})["toggleable"]:
+            skipped.append({"key": key, "reason": "not_toggleable"})
             continue
         reg_key = mgr._config_plugin_key(loaded.manifest)
         if action == "enable":

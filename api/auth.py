@@ -98,6 +98,13 @@ _READ_ONLY_API_PATHS = frozenset({
     '/api/projects',
     '/api/user/profile',
     '/api/updates/check',
+    # Live model list for the active provider.  Boot's model-dropdown hydration
+    # calls this via raw fetch() + _redirectIfUnauth() (static/ui.js) — a path
+    # that has no first-run guard and can fire before the onboarding status
+    # resolves.  If it 401s here the browser bounces / → /login → / (check_auth
+    # 302s /login during the first-run window), the flashing loop.  The endpoint
+    # only returns read-only model IDs, so it is safe without a session.
+    '/api/models/live',
 })
 
 COOKIE_NAME = 'intellect_session'

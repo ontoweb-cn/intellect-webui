@@ -5472,29 +5472,53 @@ async function switchToProfile(name) {
     // state is still close to the profile API response.
     if (typeof applyBotName === 'function') applyBotName();
 
-    // ── Model + Workspace (parallelized) ───────────────────────────────────
-    // populateModelDropdown hits /api/models; loadWorkspaceList hits /api/workspaces.
-    // They are fully independent — run both simultaneously to cut switch time ~50%.
+    // ── Model + Workspace (lazy, non-blocking) ─────────────────────────────
+    // Do NOT hold the visible switch open on catalog loads.  The model dropdown
+    // and workspace tree refresh fire-and-forget via _refreshProfileSwitchBackground
+    // below; invalidating _modelDropdownReady makes the next picker-open refetch
+    // lazily re-hydrate instead of blocking the switch (#2726).
     if(typeof _clearPersistedModelState==='function') _clearPersistedModelState();
     else localStorage.removeItem('intellect-webui-model');
     _skillsData = null;
     _workspaceList = null;
-    await Promise.all([populateModelDropdown(), loadWorkspaceList()]);
+    window._modelDropdownReady = null;
 
-    // ── Apply model ────────────────────────────────────────────────────────
+    // ── Apply model (best-effort, no catalog wait) ─────────────────────────
+    // The switch response carries the NEW profile's default model + provider;
+    // prefer them over the still-stale window._activeProvider / boot-hydrated
+    // dropdown (both belong to the OLD profile until the lazy refresh lands).
+    // Publishing window._defaultModel up-front also keeps newSession() below
+    // from creating the new session with the previous profile's default model.
+    window._defaultModel = data.default_model || '';
     if (data.default_model) {
       const sel = $('modelSelect');
-      const resolved = _applyModelToDropdown(data.default_model, sel, window._activeProvider||null);
+      const providerId = data.default_model_provider
+        || window._activeProvider
+        || null;
+      const _esc = (typeof CSS !== 'undefined' && typeof CSS.escape === 'function')
+        ? (v) => CSS.escape(v)
+        : (v) => String(v).replace(/["\\]/g, '\\$&');
+      // Stamp the provider onto the existing default option so the picker shows
+      // the right provider immediately.  _ensureModelOptionInDropdown appends the
+      // option when the (possibly stale) dropdown lacks it, so the pending model
+      // stays correct even before the lazy catalog refresh lands.
+      const existingDefaultOpt = sel ? sel.querySelector('option[value="' + _esc(data.default_model) + '"]') : null;
+      if (existingDefaultOpt && providerId) {
+        existingDefaultOpt.dataset.provider = providerId;
+      }
+      const resolved = (typeof _ensureModelOptionInDropdown === 'function')
+        ? _ensureModelOptionInDropdown(data.default_model, sel, providerId)
+        : (_applyModelToDropdown(data.default_model, sel, providerId) || data.default_model);
       const modelToUse = resolved || data.default_model;
       const modelState = (typeof _modelStateForSelect==='function')
         ? _modelStateForSelect(sel, modelToUse)
-        : {model:modelToUse,model_provider:null};
+        : {model:modelToUse,model_provider:providerId};
       S._pendingProfileModel = modelToUse;
-      S._pendingProfileModelProvider = modelState.model_provider||null;
+      S._pendingProfileModelProvider = modelState.model_provider || providerId;
       // Only patch the in-memory session model if we're NOT about to replace the session
       if (S.session && !sessionInProgress) {
         S.session.model = modelToUse;
-        S.session.model_provider = modelState.model_provider||null;
+        S.session.model_provider = modelState.model_provider || providerId;
       }
     }
 
@@ -5528,7 +5552,7 @@ async function switchToProfile(name) {
     if (sessionInProgress) {
       // The current session has messages and belongs to the previous profile.
       // Start a new session for the new profile so nothing gets cross-tagged.
-      const workspaceVisible = typeof _workspacePanelMode !== 'undefined' && _workspacePanelMode !== 'closed';
+      const workspaceVisible = (typeof _workspacePanelIsVisible === 'function') ? _workspacePanelIsVisible() : false;
       await newSession(false, {awaitWorkspaceLoad: workspaceVisible});
       if (_switchGen !== _profileSwitchGeneration) return;
       // Keep topbar chips (workspace/profile) in sync after creating the
@@ -5545,7 +5569,7 @@ async function switchToProfile(name) {
       // profile's workspace, not the previous one (#1214).
       if (S.session && S.session.workspace) {
         const dirLoad = loadDir('.');
-        if (typeof _workspacePanelMode !== 'undefined' && _workspacePanelMode !== 'closed') await dirLoad;
+        if (typeof _workspacePanelIsVisible === 'function' && _workspacePanelIsVisible()) await dirLoad;
       }
       showToast(t('profile_switched', name));
     }

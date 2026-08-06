@@ -1143,6 +1143,116 @@ def _resolve_configured_provider_id(
     return resolved
 
 
+def _infer_provider_from_model(model_id: object) -> str:
+    """Best-effort provider inference from a bare model id.
+
+    Mirrors onboarding's ``_extract_current_provider`` fallback (onboarding.py):
+    configs written by the CLI's ``intellect model``, the Settings default-model
+    save path, or manual edits often carry ``model.default`` without
+    ``model.provider``.  Reading surfaces that key off ``model.provider`` then
+    report "not configured" even though a default model exists.  This helper
+    searches the static ``_PROVIDER_MODELS`` catalog for the provider that owns
+    ``model_id`` so those surfaces can recover the provider without requiring
+    the key to be hand-written.
+
+    Returns the canonical provider slug (lowercase) or ``""`` when no provider
+    owns the model.
+    """
+    raw = str(model_id or "").strip()
+    if not raw:
+        return ""
+    # A routing-hint prefix is authoritative: "@provider:model" or
+    # "provider/model".  The stripped model must resolve under that provider —
+    # a first-match scan over the shared catalog would otherwise relabel it
+    # (e.g. "@openai-codex:gpt-5.4" → openai, the first provider that also owns
+    # "gpt-5.4").  Bare ids fall through to the catalog-wide first-match scan.
+    norm = raw
+    explicit_provider = ""
+    if norm.startswith("@") and ":" in norm:
+        explicit_provider = norm[1:].split(":", 1)[0].strip().lower()
+        norm = norm.split(":", 1)[-1]
+    if "/" in norm:
+        _head, _, _tail = norm.partition("/")
+        _head_l = _head.strip().lower()
+        if _head.strip() and _tail.strip() and _resolve_provider_alias(_head_l) in _PROVIDER_MODELS:
+            # provider/model routing hint — only when the head is a known
+            # provider slug; otherwise '/' is part of a bare id and must not be
+            # stripped (the exact raw id then scans the catalog intact instead
+            # of being relabeled to a first-match owner of the stripped tail).
+            explicit_provider = explicit_provider or _resolve_provider_alias(_head_l)
+            norm = _tail
+    norm = norm.strip()
+    if explicit_provider:
+        _models = _PROVIDER_MODELS.get(explicit_provider)
+        if isinstance(_models, list):
+            for _m in _models:
+                if isinstance(_m, dict) and str(_m.get("id") or "").strip() == norm:
+                    return explicit_provider
+        return ""
+    candidates = {raw}
+    if norm and norm != raw:
+        candidates.add(norm)
+    for _pid, _models in _PROVIDER_MODELS.items():
+        if not isinstance(_models, list):
+            continue
+        for _m in _models:
+            if not isinstance(_m, dict):
+                continue
+            _mid = str(_m.get("id") or "").strip()
+            if _mid in candidates:
+                return str(_pid).strip().lower()
+    return ""
+
+
+def _model_served_by_custom_endpoint(cfg: object, model_id: object) -> bool:
+    """True when ``model_id`` is routed through a custom OpenAI-compatible endpoint.
+
+    A custom endpoint governs routing whenever ``model.base_url`` is set, or the
+    model id matches a ``custom_providers`` entry that declares a ``base_url``.
+    Static-catalog provider inference is meaningless in that case — the endpoint
+    defines the provider, and inferring a catalog owner would mislabel it (e.g.
+    a local server serving a catalog id).  This is the read-side of
+    ``_resolve_model_provider``'s custom-endpoint detection, kept deliberately
+    narrow (id-list match) so the save path and the read paths agree on whether
+    to infer a provider at all.
+    """
+    if not isinstance(cfg, dict):
+        return False
+    model_cfg = cfg.get("model", {})
+    if isinstance(model_cfg, dict) and str(model_cfg.get("base_url") or "").strip():
+        return True
+    customs = cfg.get("custom_providers")
+    if isinstance(customs, dict):
+        customs = list(customs.values())
+    if not isinstance(customs, list):
+        return False
+    bare = str(model_id or "").strip()
+    if not bare:
+        return False
+    # Normalize routing hints to the bare id, matching how custom_providers
+    # list their models (e.g. @provider:model or provider/model → model).
+    if bare.startswith("@") and ":" in bare:
+        bare = bare.split(":", 1)[-1]
+    _tail = bare.split("/", 1)[-1] if "/" in bare else bare
+    for cp in customs:
+        if not isinstance(cp, dict):
+            continue
+        if not str(cp.get("base_url") or "").strip():
+            continue  # no endpoint declared — does not govern routing
+        _models = cp.get("models")
+        if _models is None:
+            _models = cp.get("model")
+        if isinstance(_models, list):
+            for _m in _models:
+                if isinstance(_m, dict) and str(_m.get("id") or "").strip() in (bare, _tail):
+                    return True
+                if isinstance(_m, str) and _m.strip() in (bare, _tail):
+                    return True
+        elif isinstance(_models, str) and _models.strip() in (bare, _tail):
+            return True
+    return False
+
+
 def _canonicalise_provider_id(name: object) -> str:
     """Normalise a provider id slug into a stable lowercase-hyphenated form.
 
@@ -2624,6 +2734,16 @@ def set_intellect_default_model(model_id: str) -> dict:
         # matcher — see `static/panels.js` (#895).
         persisted_model = str(resolved_model or selected_model).strip()
         persisted_provider = str(resolved_provider or previous_provider or "").strip()
+        # Bare model names carry no provider hint, and resolve_model_provider()
+        # returns provider=None when config.yaml has no model.provider to lean
+        # on.  Without a fallback the save path writes only model.default and
+        # the missing-provider state self-perpetuates — Settings keeps showing
+        # the model as "not configured" (active_provider stays null).  Infer the
+        # owning provider from the static catalog.  Skip when a custom endpoint
+        # base_url is in play: there the base_url governs routing and inference
+        # would mislabel the provider (e.g. a local server serving a catalog id).
+        if not persisted_provider and not resolved_base_url:
+            persisted_provider = _infer_provider_from_model(persisted_model)
         # Never persist the bogus ``local`` value — see #1384. The auto-detect
         # block in ``_build_available_models_uncached`` was rewriting unknown
         # loopback hosts to ``provider: "local"``, which is not registered and
@@ -3693,6 +3813,29 @@ def get_available_models() -> dict:
         detected_providers = set()
         if active_provider:
             detected_providers.add(active_provider)
+
+        # 3b. Provider inference fallback.  config.yaml frequently carries
+        # model.default without model.provider (configs written by the CLI's
+        # `intellect model`, the Settings default-model save path, or an
+        # onboarding setup that was blocked by the config_exists guard).  The
+        # config/auth-store surfaces above leave active_provider None in that
+        # case — which empties configured_model_badges (it only emits the
+        # "Primary" badge when active_provider is truthy) and makes the picker
+        # treat the configured default as "not configured".  Infer the owning
+        # provider from the static catalog so the configured state is
+        # recognized without hand-writing model.provider.  Only fills — never
+        # overrides an explicit provider from config/auth store.  Skip when a
+        # custom endpoint is in play (mirrors set_intellect_default_model): a
+        # base_url there governs routing and inference would mislabel the
+        # provider (e.g. a local server serving a catalog id).  Deliberately
+        # does NOT add the provider to detected_providers, so a keyless default
+        # model does not suddenly expose a large static catalog group; the
+        # badges-driven "Configured" group plus the default-model injection
+        # below already keep it visible.
+        if not active_provider and default_model and not _model_served_by_custom_endpoint(cfg, default_model):
+            _inferred_provider = _infer_provider_from_model(default_model)
+            if _inferred_provider:
+                active_provider = _inferred_provider
 
         try:
             _pool = auth_store.get("credential_pool", {}) if isinstance(auth_store, dict) else {}
@@ -5087,8 +5230,19 @@ def load_settings() -> dict:
     settings["default_model"] = get_effective_default_model()
     try:
         model_cfg = get_config().get("model", {})
-        if isinstance(model_cfg, dict) and model_cfg.get("provider"):
-            settings["default_model_provider"] = str(model_cfg.get("provider"))
+        # model may be a dict {provider, default} or the bare string form
+        # `model: gpt-4` (CLI writes both).  When model.provider is missing,
+        # infer the owning provider from the default model so the settings
+        # payload stays consistent with /api/models even before the provider
+        # key is hand-written back into config.yaml.  Skip inference when a
+        # custom endpoint is in play (mirrors set_intellect_default_model and
+        # get_available_models): the endpoint governs routing, so inferring a
+        # catalog provider would mislabel the model.
+        _prov = str(model_cfg.get("provider") or "").strip() if isinstance(model_cfg, dict) else ""
+        if not _prov and not _model_served_by_custom_endpoint(get_config(), settings.get("default_model") or ""):
+            _prov = _infer_provider_from_model(settings.get("default_model") or "")
+        if _prov:
+            settings["default_model_provider"] = _prov
     except Exception:
         logger.debug("Failed to resolve default model provider for settings")
     return settings

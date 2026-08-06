@@ -101,9 +101,17 @@ class TestParallelizedFetches:
         assert "_refreshProfileSwitchBackground(_switchGen)" in fn, (
             "switchToProfile() must schedule non-visible refreshes after the switch."
         )
-        assert "window._modelDropdownReady=null" in self.JS
+        # Model catalog is invalidated for a lazy refresh — the switch must NOT
+        # block on /api/models + /api/workspaces.
+        assert "window._modelDropdownReady = null" in fn
         assert "await Promise.all([populateModelDropdown(), loadWorkspaceList()])" not in fn, (
             "Profile switching still awaits full model/workspace catalog refreshes."
+        )
+        # The background refresh pass must be fire-and-forget — never block the switch.
+        bg = self.JS.find("function _refreshProfileSwitchBackground")
+        assert bg != -1, "_refreshProfileSwitchBackground is not defined"
+        assert "Promise.resolve(" in self.JS[bg:bg + 1200], (
+            "background refresh must be fire-and-forget"
         )
 
     def test_no_sequential_await_pattern(self):
@@ -127,6 +135,7 @@ class TestParallelizedFetches:
         assert apply_model_idx < background_idx, (
             "Model defaults must apply before background refresh starts."
         )
+        assert "S._pendingProfileModelProvider = modelState.model_provider" in fn
         assert "existingDefaultOpt.dataset.provider = providerId" in fn
 
     def test_workspace_load_is_awaited_only_when_visible(self):

@@ -84,7 +84,13 @@ RUN mkdir -p /opt/intellect/quartz/project \
     && cd /opt/intellect/quartz/project \
     && git init \
     && git remote add origin "${QUARTZ_GIT_URL}" \
-    && git fetch --depth 1 origin "${QUARTZ_GIT_REF}" \
+    && if git fetch --depth 1 origin "${QUARTZ_GIT_REF}"; then \
+         :; \
+       else \
+         echo "Ref ${QUARTZ_GIT_REF} unavailable; fetching default branch" \
+         && git fetch --depth 1 origin \
+         || { echo "Failed to fetch Quartz from ${QUARTZ_GIT_URL}"; exit 1; }; \
+       fi \
     && git checkout --detach FETCH_HEAD \
     && if [ -n "${NPM_CONFIG_REGISTRY:-}" ]; then \
          npm ci --ignore-engines --registry "${NPM_CONFIG_REGISTRY}"; \
