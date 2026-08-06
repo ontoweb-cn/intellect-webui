@@ -203,25 +203,27 @@ def test_load_rag_provider_config_supports_intellect_rag(monkeypatch):
     assert cfg["server"]["base_url"] == "http://rag:9380"
 
 
-def test_rag_secret_env_var_keeps_lightrag_legacy_alias(monkeypatch):
+def test_rag_secret_env_vars_lightrag_includes_legacy_aliases():
     import api.routes as routes
 
-    monkeypatch.setenv("LIGHTRAG_API_KEY", "x")
-    assert routes._rag_secret_env_var("lightrag", "server.api_key") == "LIGHTRAG_API_KEY"
-    assert routes._rag_secret_env_var("kag", "writer_token") == "WRITER_TOKEN"
+    assert routes._rag_secret_env_vars("lightrag", "server.api_key") == [
+        "SERVER_API_KEY",
+        "LIGHTRAG_API_KEY",
+        "LIGHTRAG_SERVER_API_KEY",
+    ]
+    # Non-LightRAG providers keep a single canonical candidate.
+    assert routes._rag_secret_env_vars("kag", "writer_token") == ["WRITER_TOKEN"]
 
 
-def test_rag_secret_env_var_intellect_rag_uses_canonical_name(monkeypatch):
+def test_rag_secret_env_vars_intellect_rag_canonical_only(monkeypatch):
     import api.routes as routes
 
     # Canonical INTELLECT_RAG_API_KEY is the only name consulted — a generic
     # SERVER_API_KEY must not be picked up (it would show a false "(set)").
-    monkeypatch.setenv("INTELLECT_RAG_API_KEY", "canonical")
     monkeypatch.setenv("SERVER_API_KEY", "legacy")
-    assert routes._rag_secret_env_var("intellect-rag", "server.api_key") == "INTELLECT_RAG_API_KEY"
-
-    monkeypatch.delenv("INTELLECT_RAG_API_KEY")
-    assert routes._rag_secret_env_var("intellect-rag", "server.api_key") == "INTELLECT_RAG_API_KEY"
+    assert routes._rag_secret_env_vars("intellect-rag", "server.api_key") == [
+        "INTELLECT_RAG_API_KEY",
+    ]
 
 
 def test_rag_env_is_set_checks_process_env_and_dotenv(tmp_path, monkeypatch):

@@ -11854,18 +11854,6 @@ def _rag_secret_env_vars(provider_name: str, key: str) -> list[str]:
     return [env_var]
 
 
-def _rag_secret_env_var(provider_name: str, key: str) -> str:
-    """Resolve the effective env var for a secret config key.
-
-    Returns the first candidate present in the process env (aliases win
-    when set), otherwise the canonical candidate.
-    """
-    for candidate in _rag_secret_env_vars(provider_name, key):
-        if os.environ.get(candidate):
-            return candidate
-    return _rag_secret_env_vars(provider_name, key)[0]
-
-
 def _rag_save_env_var(provider_name: str, env_var: str) -> str:
     """Map a frontend secret key (uppercased dot-notation, e.g. ``SERVER_API_KEY``)
     to the env var the provider actually reads.  Falls back to the key as-is."""
