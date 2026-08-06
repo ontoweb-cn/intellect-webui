@@ -11746,6 +11746,11 @@ def _handle_rag_provider_get(handler, provider_name):
     if not provider:
         return j(handler, {"error": f"Provider '{provider_name}' not found"}, status=404)
 
+    if provider_name not in _RAG_CONFIG_PROVIDERS:
+        return j(handler, {
+            "error": f"Provider '{provider_name}' has no WebUI config support",
+        }, status=400)
+
     # Get config schema from the provider instance
     try:
         schema = provider.get_config_schema() if hasattr(provider, 'get_config_schema') else []
@@ -11768,9 +11773,7 @@ def _handle_rag_provider_get(handler, provider_name):
                 continue
             secret = field.get("secret", False)
             if secret:
-                env_var = _rag_secret_env_var(provider_name, key)
-                env_val = os.environ.get(env_var)
-                env_values[key] = "(set)" if env_val else None
+                env_values[key] = "(set)" if _rag_env_is_set(provider_name, key) else None
             else:
                 # Walk nested keys: "server.base_url" → cfg["server"]["base_url"]
                 parts = key.split(".")
@@ -11797,6 +11800,12 @@ def _handle_rag_provider_get(handler, provider_name):
     })
 
 
+# RAG providers whose config module is wired for WebUI read/write.
+# Any other discoverable provider gets an explicit 4xx instead of a fake
+# success / silently-defaulted form.
+_RAG_CONFIG_PROVIDERS = ("lightrag", "kag", "intellect-rag")
+
+
 def _load_rag_provider_config(provider_name: str, intellect_home: str):
     """Load a RAG provider's JSON config dict, or None if unsupported/missing."""
     try:
@@ -11806,7 +11815,20 @@ def _load_rag_provider_config(provider_name: str, intellect_home: str):
         if provider_name == "kag":
             from plugins.rag.kag.config import load_config as kag_load
             return kag_load(intellect_home)
-    except ImportError:
+        if provider_name == "intellect-rag":
+            # Hyphenated plugin dir: importable once plugins.rag has loaded
+            # the provider (the plugin loader registers the module).
+            from importlib import import_module
+            cfg_mod = import_module("plugins.rag.intellect-rag.config")
+            load = getattr(cfg_mod, "load_config", None)
+            if load is None:
+                logger.warning("intellect-rag config module has no load_config")
+                return None
+            return load(intellect_home)
+    except Exception as e:
+        # A broken/half-registered config module must not silently fall back
+        # to schema defaults; log the cause so the failure is visible.
+        logger.warning("Failed to load %s config: %s", provider_name, e)
         return None
     return None
 
@@ -11823,7 +11845,39 @@ def _rag_secret_env_var(provider_name: str, key: str) -> str:
         for alias in (env_var, "LIGHTRAG_API_KEY", "LIGHTRAG_SERVER_API_KEY"):
             if os.environ.get(alias):
                 return alias
+    if provider_name == "intellect-rag" and key == "server.api_key":
+        # Only the canonical name: the plugin never read the generic
+        # SERVER_API_KEY, and a random env var of that name would show a
+        # false "(set)".  .env state is consulted by _rag_env_is_set.
+        return "INTELLECT_RAG_API_KEY"
     return env_var
+
+
+def _rag_save_env_var(provider_name: str, env_var: str) -> str:
+    """Map a frontend secret key (uppercased dot-notation, e.g. ``SERVER_API_KEY``)
+    to the env var the provider actually reads.  Falls back to the key as-is."""
+    if provider_name == "intellect-rag" and env_var == "SERVER_API_KEY":
+        return "INTELLECT_RAG_API_KEY"
+    return env_var
+
+
+def _rag_env_is_set(provider_name: str, key: str) -> bool:
+    """True when a secret's env var is set in the process env or ``~/.intellect/.env``.
+
+    ``save_env_value`` writes the ``.env`` file without updating
+    ``os.environ``, so a secret just saved through the panel would
+    otherwise still read as unset until the process restarts.
+    """
+    env_var = _rag_secret_env_var(provider_name, key)
+    if os.environ.get(env_var):
+        return True
+    try:
+        from api.providers import _load_env_file
+        from api.intellect_home import resolve_active_intellect_home
+        env_path = Path(resolve_active_intellect_home()) / ".env"
+        return env_var in _load_env_file(env_path)
+    except Exception:
+        return False
 
 
 def _handle_rag_provider_set_active(handler, body):
@@ -11889,6 +11943,11 @@ def _handle_rag_provider_save(handler, body, provider_name):
     from api.intellect_home import resolve_active_intellect_home
     intellect_home = str(resolve_active_intellect_home())
 
+    if provider_name not in _RAG_CONFIG_PROVIDERS:
+        return j(handler, {
+            "error": f"Provider '{provider_name}' has no WebUI config support",
+        }, status=400)
+
     # Save non-secret config via provider's own save mechanism
     try:
         if provider_name == "lightrag" and fields:
@@ -11901,6 +11960,14 @@ def _handle_rag_provider_save(handler, body, provider_name):
             current = kag_load_config(intellect_home)
             _deep_merge_dict(current, fields)
             kag_save_config(current, intellect_home)
+        elif provider_name == "intellect-rag" and fields:
+            # save_config re-loads and deep-merges internally, so only the
+            # changed fields are passed — round-tripping the full merged
+            # config would persist defaults/env-derived values (and the
+            # api_key) back through save_plugin_config.
+            from importlib import import_module
+            cfg_mod = import_module("plugins.rag.intellect-rag.config")
+            cfg_mod.save_config(fields, intellect_home)
     except Exception as e:
         logger.exception("Failed to save %s plugin config", provider_name)
         return j(handler, {"error": f"Failed to save config: {e}"}, status=500)
@@ -11910,7 +11977,7 @@ def _handle_rag_provider_save(handler, body, provider_name):
         from intellect_cli.config import save_env_value
         for env_var, value in secrets.items():
             if value:
-                save_env_value(env_var, str(value))
+                save_env_value(_rag_save_env_var(provider_name, env_var), str(value))
     except Exception as e:
         logger.exception("Failed to save env values for RAG provider")
         return j(handler, {"error": f"Failed to save secrets: {e}"}, status=500)

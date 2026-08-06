@@ -6,7 +6,9 @@ Covers the review fix plan:
   - static/style.css: rag panel styles restored
   - static/rag-settings.js: kag display name
   - api/routes.py: _handle_rag_provider_set_active validates provider exists;
-    provider config get/save support lightrag + kag loaders
+    provider config get/save support lightrag + kag + intellect-rag loaders;
+    unwired providers get an explicit 400 instead of a fake success;
+    intellect-rag secrets map to INTELLECT_RAG_* env vars
 """
 
 import sys
@@ -168,12 +170,86 @@ def test_load_rag_provider_config_supports_lightrag_and_kag(monkeypatch):
     assert routes._load_rag_provider_config("unknown", "/tmp/home") is None
 
 
+def _install_fake_intellect_rag_config(monkeypatch, load_config=None, save_config=None):
+    """Register a fake plugins.rag.intellect-rag[.config] module tree.
+
+    Mirrors the runtime state after load_rag_provider("intellect-rag") has
+    registered the hyphenated module in sys.modules.
+    """
+    plugin_mod = types.ModuleType("plugins.rag.intellect-rag")
+    plugin_mod.__path__ = []
+    monkeypatch.setitem(sys.modules, "plugins.rag.intellect-rag", plugin_mod)
+
+    cfg_mod = types.ModuleType("plugins.rag.intellect-rag.config")
+    if load_config is not None:
+        cfg_mod.load_config = load_config
+    if save_config is not None:
+        cfg_mod.save_config = save_config
+    plugin_mod.config = cfg_mod
+    monkeypatch.setitem(sys.modules, "plugins.rag.intellect-rag.config", cfg_mod)
+    return cfg_mod
+
+
+def test_load_rag_provider_config_supports_intellect_rag(monkeypatch):
+    import api.routes as routes
+
+    _install_fake_plugins_pkg(monkeypatch)
+    _install_fake_intellect_rag_config(
+        monkeypatch,
+        load_config=lambda intellect_home: {"server": {"base_url": "http://rag:9380"}},
+    )
+
+    cfg = routes._load_rag_provider_config("intellect-rag", "/tmp/home")
+    assert cfg["server"]["base_url"] == "http://rag:9380"
+
+
 def test_rag_secret_env_var_keeps_lightrag_legacy_alias(monkeypatch):
     import api.routes as routes
 
     monkeypatch.setenv("LIGHTRAG_API_KEY", "x")
     assert routes._rag_secret_env_var("lightrag", "server.api_key") == "LIGHTRAG_API_KEY"
     assert routes._rag_secret_env_var("kag", "writer_token") == "WRITER_TOKEN"
+
+
+def test_rag_secret_env_var_intellect_rag_uses_canonical_name(monkeypatch):
+    import api.routes as routes
+
+    # Canonical INTELLECT_RAG_API_KEY is the only name consulted — a generic
+    # SERVER_API_KEY must not be picked up (it would show a false "(set)").
+    monkeypatch.setenv("INTELLECT_RAG_API_KEY", "canonical")
+    monkeypatch.setenv("SERVER_API_KEY", "legacy")
+    assert routes._rag_secret_env_var("intellect-rag", "server.api_key") == "INTELLECT_RAG_API_KEY"
+
+    monkeypatch.delenv("INTELLECT_RAG_API_KEY")
+    assert routes._rag_secret_env_var("intellect-rag", "server.api_key") == "INTELLECT_RAG_API_KEY"
+
+
+def test_rag_env_is_set_checks_process_env_and_dotenv(tmp_path, monkeypatch):
+    import api.routes as routes
+    import api.intellect_home
+
+    monkeypatch.setattr(api.intellect_home, "resolve_active_intellect_home", lambda: tmp_path)
+    monkeypatch.delenv("INTELLECT_RAG_API_KEY", raising=False)
+
+    # Nothing set anywhere -> unset.
+    assert routes._rag_env_is_set("intellect-rag", "server.api_key") is False
+
+    # Set only in ~/.intellect/.env (save_env_value's target) -> set.
+    (tmp_path / ".env").write_text("INTELLECT_RAG_API_KEY=tok\n")
+    assert routes._rag_env_is_set("intellect-rag", "server.api_key") is True
+
+    # Process env alone also counts.
+    monkeypatch.setenv("INTELLECT_RAG_API_KEY", "proc")
+    assert routes._rag_env_is_set("intellect-rag", "server.api_key") is True
+
+
+def test_rag_save_env_var_maps_intellect_rag_secret():
+    import api.routes as routes
+
+    assert routes._rag_save_env_var("intellect-rag", "SERVER_API_KEY") == "INTELLECT_RAG_API_KEY"
+    # Other providers keep their key verbatim (existing behavior preserved).
+    assert routes._rag_save_env_var("kag", "WRITER_TOKEN") == "WRITER_TOKEN"
+    assert routes._rag_save_env_var("intellect-rag", "OTHER_SECRET") == "OTHER_SECRET"
 
 
 def test_save_kag_provider_config(tmp_path, monkeypatch):
@@ -227,3 +303,173 @@ def test_save_kag_provider_config(tmp_path, monkeypatch):
     assert captured["status"] == 200
     assert saved["kag_server_url"] == "http://new:8887"
     assert saved["_env"]["WRITER_TOKEN"] == "tok"
+
+
+def _call_provider_get(provider_name: str):
+    import api.routes as routes
+
+    captured = {}
+
+    def fake_j(handler, payload, status=200, extra_headers=None):
+        captured["payload"] = payload
+        captured["status"] = status
+        return True
+
+    handler = MagicMock()
+    with patch.object(routes, "j", side_effect=fake_j):
+        routes._handle_rag_provider_get(handler, provider_name)
+    return captured
+
+
+def test_get_rag_provider_returns_schema_values_env(tmp_path, monkeypatch):
+    import api.intellect_home
+
+    # The handler imports load_rag_provider from the fake plugins.rag package,
+    # so rewire the fake module's loader with the schema-carrying provider.
+    rag_mod = _install_fake_plugins_pkg(monkeypatch, known_provider="kag")
+    _install_fake_intellect_rag_config(monkeypatch)
+    kag_cfg = types.ModuleType("plugins.rag.kag.config")
+    kag_cfg.load_config = lambda intellect_home: {"kag_server_url": "http://kag:8887"}
+    kag_mod = types.ModuleType("plugins.rag.kag")
+    kag_mod.config = kag_cfg
+    monkeypatch.setitem(sys.modules, "plugins.rag.kag", kag_mod)
+    monkeypatch.setitem(sys.modules, "plugins.rag.kag.config", kag_cfg)
+
+    provider = MagicMock()
+    provider.get_config_schema.return_value = [
+        {"key": "kag_server_url", "default": "http://default:8887"},
+        {"key": "writer_token", "secret": True},
+    ]
+    rag_mod.load_rag_provider = lambda name: provider if name == "kag" else None
+
+    monkeypatch.setattr(api.intellect_home, "resolve_active_intellect_home", lambda: tmp_path)
+
+    captured = _call_provider_get("kag")
+
+    assert captured["status"] == 200
+    # Values come from the config file, not the schema default.
+    assert captured["payload"]["values"]["kag_server_url"] == "http://kag:8887"
+    # Secret key reported via env var state, never its value.
+    assert captured["payload"]["env_values"]["writer_token"] is None
+
+
+def test_get_unwired_provider_returns_400(monkeypatch):
+    import api.routes as routes
+
+    _install_fake_plugins_pkg(monkeypatch, known_provider="custom-plugin")
+
+    captured = _call_provider_get("custom-plugin")
+    assert captured["status"] == 400
+    assert "no WebUI config support" in captured["payload"]["error"]
+
+
+def test_save_intellect_rag_provider_config(tmp_path, monkeypatch):
+    import api.routes as routes
+    import api.intellect_home
+
+    _install_fake_plugins_pkg(monkeypatch, known_provider="intellect-rag")
+    saved = {}
+    # The real plugin save_config re-loads and deep-merges internally, so the
+    # handler must pass only the changed fields — never the full merged blob
+    # (which would round-trip defaults/env values and api_key into config.yaml).
+    _install_fake_intellect_rag_config(
+        monkeypatch,
+        save_config=lambda cfg, intellect_home: saved.update(cfg),
+    )
+
+    cli_mod = types.ModuleType("intellect_cli")
+    cli_mod.__path__ = []
+    cli_cfg = types.ModuleType("intellect_cli.config")
+
+    def fake_save_env_value(name, value):
+        saved.setdefault("_env", {})[name] = value
+
+    cli_cfg.save_env_value = fake_save_env_value
+    monkeypatch.setitem(sys.modules, "intellect_cli", cli_mod)
+    monkeypatch.setitem(sys.modules, "intellect_cli.config", cli_cfg)
+
+    monkeypatch.setattr(api.intellect_home, "resolve_active_intellect_home", lambda: tmp_path)
+
+    captured = {}
+    handler = MagicMock()
+
+    def fake_j(handler, payload, status=200, extra_headers=None):
+        captured["payload"] = payload
+        captured["status"] = status
+        return True
+
+    with patch.object(routes, "j", side_effect=fake_j):
+        routes._handle_rag_provider_save(
+            handler,
+            {
+                "fields": {"server": {"base_url": "http://new:9380"}},
+                "secrets": {"SERVER_API_KEY": "tok"},
+            },
+            "intellect-rag",
+        )
+
+    assert captured["status"] == 200
+    # Fields merged over existing config and persisted.
+    assert saved["server"]["base_url"] == "http://new:9380"
+    # Secrets land on the env var the plugin actually reads, not SERVER_API_KEY.
+    assert saved["_env"]["INTELLECT_RAG_API_KEY"] == "tok"
+    assert "SERVER_API_KEY" not in saved["_env"]
+
+
+def test_save_unwired_provider_returns_400_not_fake_success(tmp_path, monkeypatch):
+    import api.routes as routes
+    import api.intellect_home
+
+    _install_fake_plugins_pkg(monkeypatch, known_provider="custom-plugin")
+
+    env_written = {}
+    cli_mod = types.ModuleType("intellect_cli")
+    cli_mod.__path__ = []
+    cli_cfg = types.ModuleType("intellect_cli.config")
+    cli_cfg.save_env_value = lambda name, value: env_written.update({name: value})
+    monkeypatch.setitem(sys.modules, "intellect_cli", cli_mod)
+    monkeypatch.setitem(sys.modules, "intellect_cli.config", cli_cfg)
+    monkeypatch.setattr(api.intellect_home, "resolve_active_intellect_home", lambda: tmp_path)
+
+    captured = {}
+    handler = MagicMock()
+
+    def fake_j(handler, payload, status=200, extra_headers=None):
+        captured["payload"] = payload
+        captured["status"] = status
+        return True
+
+    with patch.object(routes, "j", side_effect=fake_j):
+        routes._handle_rag_provider_save(
+            handler,
+            {"fields": {"server": {"base_url": "http://x"}}, "secrets": {"TOKEN": "v"}},
+            "custom-plugin",
+        )
+
+    assert captured["status"] == 400
+    assert "no WebUI config support" in captured["payload"]["error"]
+    # Nothing must have been written: no fake success, no env side effects.
+    assert env_written == {}
+
+
+def test_save_unwired_provider_empty_body_still_400(tmp_path, monkeypatch):
+    import api.routes as routes
+    import api.intellect_home
+
+    _install_fake_plugins_pkg(monkeypatch, known_provider="custom-plugin")
+    monkeypatch.setattr(api.intellect_home, "resolve_active_intellect_home", lambda: tmp_path)
+
+    captured = {}
+
+    def fake_j(handler, payload, status=200, extra_headers=None):
+        captured["payload"] = payload
+        captured["status"] = status
+        return True
+
+    handler = MagicMock()
+    with patch.object(routes, "j", side_effect=fake_j):
+        routes._handle_rag_provider_save(handler, {"fields": {}, "secrets": {}}, "custom-plugin")
+
+    # Even an empty save to an unwired provider must not fake success.
+    assert captured["status"] == 400
+    assert "no WebUI config support" in captured["payload"]["error"]

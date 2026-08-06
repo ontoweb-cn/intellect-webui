@@ -1,11 +1,13 @@
 # WEBUI 下 RAG 知识库管理功能分析
 
 > 分析日期：2026-08-04
-> 修订日期：2026-08-06（rev2，按评审修订：仓库路径纠正、KAG 归属纠正、补 intellect-rag 插件章节、补执行状态）
-> 分析对象：`intellect-webui` 仓库（main 分支，HEAD `7c145a6`）
+> 修订日期：2026-08-06（rev4，按评审修复修订：T1 密钥链路闭环、save 语义收紧、`_rag_env_is_set`）
+> 分析对象：`intellect-webui` 仓库（main 分支，HEAD `b0bd22f`）
 > 分析范围：WEBUI 前端面板、`api/routes.py` 后端 API、`intellect-team` 包（源码在 **`intellect-team` 仓库** `plugins/rag/`，本仓库通过 pip 依赖该包）中的 RAG provider 插件、Agent 运行期集成。
 
 > **修订记录**
+> - rev4（2026-08-06）：① 密钥链路闭环——插件侧 `config.py load_config` 现读取 `INTELLECT_RAG_API_KEY`（进程 env + `~/.intellect/.env`，与 README/schema 声明一致），webui 侧 `_rag_secret_env_var` 只解析规范名（不再误读通用 `SERVER_API_KEY`）、新增 `_rag_env_is_set`（同时查 env 与 `.env` 文件，修「保存后面板仍显示未设置」）；② intellect-rag 保存语义收紧——save 只把「变更字段」传给 `save_config`（不再全量往返），插件侧 `save_config` 同步 `plugins.entries` 前先展平为点号键（密钥路由到 `.env`、不再明文写入 config.yaml），`load_config` 的 overlay 对历史嵌套条目逐叶合并并跳过空值（不再整棵替换 `server` 子树、不再清空文件内 api_key）；③ webui save 对未接线 provider 无条件 400（含空载荷，不再假成功）；④ 测试 17 → 19 项（webui），插件侧 `test_intellect_rag_config.py` 6 项全绿。
+> - rev3（2026-08-06）：① 修订 rev2 过时表述——`2f0623e`（面板恢复 + set_active 校验 + KAG 泛化）**已合入 main**（`git merge-base --is-ancestor 2f0623e main` 为真）；② 执行状态刷新——§六 原待办 1–4 已实施（后端泛化覆盖 intellect-rag、B1 摄取外置、B10 RBAC、schema/README 一致性），见 §六「执行状态（rev3）」；③ §四.3 intellect-rag 章节更新（8 工具、out-of-process 摄取、`pipeline.py` 引用移除）；④ 待办基线改指 team 仓库缺口评审文档 B2/B4/B11–B16。
 > - rev2（2026-08-06）：① 纠正源码路径——原稿将 intellect-team 仓库源码写作本仓库 `.build-agent-src/plugins/rag/`，该路径在本仓库 git 历史中从未存在（`git log --all -- .build-agent-src` 为空），现统一标注为 `intellect-team` 仓库路径并复核行号；② 纠正 KAG 归属——`4c74d73` 实际只在旁支 `BT-integration`，被分析对象 main 上并无 KAG 读/写支持（见 §三）；③ 新增 §四.3「intellect-rag 插件」（原稿完全遗漏的目标后端）；④ §六 补执行状态（恢复分支 `2f0623e` 已实施原稿修复清单）；⑤ schema 字段数 29 更正为 27。
 
 ---
@@ -80,10 +82,11 @@ LightRAG 的完整 schema 定义在 `intellect-team/plugins/rag/lightrag/config.
 实现细节值得注意：
 
 - **密钥处理**：`_handle_rag_provider_save`（`routes.py:11866`）把 `secrets` 通过 `intellect_cli.config.save_env_value` 写入环境变量；且 `intellect-team/plugins/rag/lightrag/config.py:108` 保存时**主动剥离 `server.api_key`**（`existing.get("server", {}).pop("api_key", None)`），避免密钥落盘。
-- **⚠️ KAG 支持（rev2 纠正）**：原稿称 commit `4c74d73`（feat(kag)）已把读取逻辑泛化为 `_load_rag_provider_config`（routes.py:11772），**此说法与事实不符**：
+- **⚠️ KAG 支持（rev2 纠正，rev3 状态刷新）**：原稿称 commit `4c74d73`（feat(kag)）已把读取逻辑泛化为 `_load_rag_provider_config`（routes.py:11772），**此说法与事实不符**：
   - `4c74d73` 仅存在于旁支 **`origin/BT-integration`**（作者 fenggao86，2026-07-29），**不是被分析对象 `7c145a6` 的祖先**，至今未合入 main；
-  - `7c145a6` 与当前 main 的 `api/routes.py` 中均**没有** `_load_rag_provider_config`，grep `kag` 仅命中 1 处无关文案（错误提示）。即被分析代码中 `_handle_rag_provider_get/save` 的读/写路径**只有 LightRAG 硬编码分支**，KAG 与任何第三方 provider 均不支持；
-  - 该泛化逻辑（`_load_rag_provider_config` + kag 分支 + `LIGHTRAG_API_KEY`/`LIGHTRAG_SERVER_API_KEY` 历史别名保留）真正进入 main 路线是在 **2026-08-06 恢复分支 `2f0623e`**（`feat/rag-settings-panel-restore`，见 §六），该分支还新增了 `_rag_secret_env_var` helper 与 set_active 的 provider 存在性校验（503/404）。
+  - `7c145a6` 的 `api/routes.py` 中**没有** `_load_rag_provider_config`，grep `kag` 仅命中 1 处无关文案（错误提示）。即被分析代码中 `_handle_rag_provider_get/save` 的读/写路径**只有 LightRAG 硬编码分支**，KAG 与任何第三方 provider 均不支持；
+  - 该泛化逻辑（`_load_rag_provider_config` + kag 分支 + `LIGHTRAG_API_KEY`/`LIGHTRAG_SERVER_API_KEY` 历史别名保留）已由 **`2f0623e`**（`feat/rag-settings-panel-restore`）**合入 main**（2026-08-06），该分支还新增了 `_rag_secret_env_var` helper 与 set_active 的 provider 存在性校验（503/404）；
+  - **当前 main（rev3 起）**：`_load_rag_provider_config` 与 `_handle_rag_provider_get/save` 覆盖 **lightrag / kag / intellect-rag** 三个内置 provider（T1），`_rag_secret_env_var`/`_rag_save_env_var` 处理各 provider 的密钥环境变量映射（含 `INTELLECT_RAG_API_KEY`）；已发现但未接线的 provider（如第三方 `_intellect_user_rag` 插件）在 get/save 时返回 **400**「no WebUI config support」而非假成功。
 
 ---
 
@@ -118,19 +121,20 @@ initialize() → system_prompt_block() → prefetch()
 
 `delete_document` 与 `clear_workspace` 有 RBAC 审计（必须提供 `reason`，`_check_admin_rbac`，`__init__.py:269`）。
 
-### intellect-rag 实现（`intellect-team/plugins/rag/intellect-rag/`）【rev2 新增】
+### intellect-rag 实现（`intellect-team/plugins/rag/intellect-rag/`）【rev2 新增，rev3 刷新】
 
-**原稿完全遗漏此插件，而它是设计上的目标后端**（intellect-team `docs/plans/2026-07-14-intellect-rag-plugin-integration-design.md`，Phase 0–4c 已完成）：
+**原稿完全遗漏此插件，而它是设计上的目标后端**（intellect-team `docs/plans/2026-07-14-intellect-rag-plugin-integration-design.md`，Phase 0–4c 已完成，4d 待 webui 侧）：
 
-- **集成方式**：与 LightRAG（外部 HTTP 客户端）不同，intellect-rag 是**进程内集成**——`pip install -e ../intellect-rag` 后直接调用引擎的 `rag/*`、`deepdoc/*` 库代码（向量 + BM25 检索、文档解析）；README 明言 "Replaces the external LightRAG HTTP server"。`RAGManager` 强制「最多一个外部 RAG provider」（`agent/rag_manager.py:66` "Orchestrates at most one external RAG provider"）。
-- **工具**：仅 3 个**只读**工具——`intellect_search` / `intellect_list_kb` / `intellect_kb_stats`；写操作（上传/删除等）在 provider 的 KB CRUD 方法与 gateway API 层（Phase 4c：`_build_kb_provider_context` + 9 个 `APIServerAdapter` handler，`tests/gateway/test_api_server_kb.py` 20 测试）。
+- **集成方式（rev3 更新）**：**out-of-process**——插件是外部 intellect-rag 服务（intellect-rag-app，默认 `http://127.0.0.1:9380`）的 HTTP 客户端（`client.py` `RAGHttpClient`），服务端持有解析/分块/向量化/知识图谱。早期「进程内集成」（`pip install -e ../intellect-rag` 直调引擎库）已被 `3d0b24e`/`6bb9c5f` 的 out-of-process 统一方向取代；README 已同步纠正（rev3 T4）。`RAGManager` 强制「最多一个外部 RAG provider」（`agent/rag_manager.py:66`）。
+- **工具（rev3 更新）**：**8 个**——只读 `intellect_search` / `intellect_list_kb` / `intellect_kb_stats` / `intellect_graph_query`，chat 级写 `intellect_create_kb` / `intellect_upload` / `intellect_insert_text`，admin `intellect_build_graph`（需审计 `reason`）。RBAC 已接线（rev3 T3，见下）。写操作另由 gateway API 层承载（Phase 4c：`_build_kb_provider_context` + 9 个 `APIServerAdapter` handler，`tests/gateway/test_api_server_kb.py` 20 测试）。
+- **摄取（rev3 更新）**：`_upload_document`/`_insert_text` 已改为经 `RAGHttpClient` 直传服务端 `POST /api/v1/datasets/{kb_id}/documents`（B1 修复，见 §六-2）；`pipeline.py` 断链引用已移除。
 - **迁移**：`intellect-team/scripts/migrate_lightrag_to_intellect_rag.py` 提供 LightRAG → intellect-rag 文档迁移（前提：原始文档文件在磁盘上 + LightRAG server 运行中）。
-- **配置 schema**：`plugin.yaml` 的 `config_schema` 与 `config.py` `get_config_schema()` 双源；支持 webui 面板 schema 驱动表单（server.base_url / llm.* / search.* / ingest.*），secrets（`INTELLECT_RAG_API_KEY`）走环境变量。
-- **⚠️ 已知阻塞（引用 intellect-team `docs/plans/2026-08-05-rag-chat-session-gap-review.md` v2，B1–B16）**：
-  - **B1（P0）**：`intellect-rag/__init__.py:475,607` 无条件 import **不存在的** `pipeline.py`——会话内 `intellect_upload`/`intellect_insert_text` 一调用即报错，**摄取入口是断的**；
-  - **B2（P0）**：Gateway 无原生文件上传（`/v1/rag/*/documents` 仅透传 proxy 到 intellect-rag-app）；
-  - **B10（P1·安全）**：intellect-rag 工具完全绕过 member RBAC，`TOOL_RBAC` 为死配置。
-- **对 WEBUI 面板的直接影响**：provider 列表会显示 intellect-rag（发现机制通用），但 main 后端（§三）只支持 lightrag 读/写——**打开其配置页拿不到真实值（静默回退默认值），保存时 `fields` 被静默丢弃（返回 `ok:true` 但不落盘）**。此断链须与面板接线一并修复。
+- **配置 schema**：`plugin.yaml` 的 `config_schema` 与 `config.py` `get_config_schema()` 双源且一致；支持 webui 面板 schema 驱动表单（server.base_url / server.api_key / llm.* / search.* / ingest.*），secrets（`INTELLECT_RAG_API_KEY`）走环境变量。
+- **剩余阻塞（引用 intellect-team `docs/plans/2026-08-05-rag-chat-session-gap-review.md` v2，B1–B16）**：
+  - **B1（P0）已修复**（rev3 T2 摄取外置）；**B10（P1·安全）已修复**（rev3 T3 RBAC 接线）；
+  - **B2（P0）**：Rust 网关 `/v1/rag/*/documents` 仍仅透传 proxy 到 intellect-rag-app（Python 网关 4c 已有原生上传）——独立子项目；
+  - **B3–B9、B11–B16**：见缺口评审文档 §二 速览表（检索/存储/Rust 侧多租户/部署等）。
+- **对 WEBUI 面板的影响（rev3 更新）**：provider 列表显示 intellect-rag（发现机制通用），后端（§三）现支持 lightrag/kag/**intellect-rag** 三方读/写（rev3 T1）；其余可发现但未接线的 provider 显式返回 400 而非假成功。
 
 ### Agent 运行期集成（`intellect-team/agent/agent_init.py:1237-1303`）
 
@@ -171,12 +175,13 @@ initialize() → system_prompt_block() → prefetch()
   2. `panels.js`：`switchSettingsSection` 增加 `'rag'` 分支（允许值、map、pane 循环）并在 `section==='rag'` 时调用 `loadRagPanel()`
   3. `style.css`：补回 `.rag-provider-card` / `.rag-toggle` / `.rag-config-section` 等面板样式
 
-### 执行状态（rev2 增补，2026-08-06）
+### 执行状态（rev3 刷新，2026-08-06）
 
-- ✅ **上述修复清单已实施**：commit `2f0623e`（"feat(settings): restore RAG panel wiring + set_active provider validation (P0-1)"，分支 `feat/rag-settings-panel-restore`，**未合入 main**）按 §六 三步恢复接线，并新增 `tests/test_rag_settings_panel_wiring.py`（229 行）与 set_active 的 provider 存在性校验（503/404）；同时携入 §三 所述 KAG 泛化逻辑。
-- ❌ **仍待修复（按优先级）**：
-  1. **后端 provider 泛化**：`_handle_rag_provider_get/save` 对非 lightrag provider（kag、intellect-rag）仍静默丢配置——`_load_rag_provider_config` 需覆盖 intellect-rag，save 对未知 provider 应返回 400 而非假装成功；
-  2. **摄取断链**：intellect-rag 插件 `pipeline.py` 缺失（gap review B1，P0）与 Gateway 无原生上传（B2，P0），否则「上传文档」入口不可用；
-  3. **RBAC**：intellect-rag 工具补 member RBAC（B10，P1·安全）；
-  4. **面板 schema 一致性**：intellect-rag `plugin.yaml` 的 `config_schema` 与 README 存在矛盾（`search.backend` enum：plugin.yaml 为 `[elasticsearch, milvus]`，README 为 `elasticsearch/infinity/opensearch/oceanbase`；README 为进程内集成却声明 `server.base_url` 外部 URL），需统一后再让面板表单上线；
-  5. **跨仓库闭环**：webui 侧面板恢复与 intellect-team 侧设计文档 Phase 4d（"WebUI knowledge-base management (CRUD, stats, document list)"，设计文档未勾选项）应合并为同一任务清单，明确 intellect-rag 为目标后端、lightrag 为迁移源。
+- ✅ **面板恢复（rev2 项）已完成并合入**：commit `2f0623e`（"feat(settings): restore RAG panel wiring + set_active provider validation (P0-1)"）**已在 main 上**（rev2 称「未合入」已过时），按 §六 三步恢复接线，并新增 `tests/test_rag_settings_panel_wiring.py` 与 set_active 的 provider 存在性校验（503/404）；同时携入 §三 所述 KAG 泛化逻辑。
+- ✅ **1. 后端 provider 泛化（T1）已完成，rev4 闭环修复**：`_load_rag_provider_config` 与 `_handle_rag_provider_get/save` 覆盖 lightrag / kag / **intellect-rag**；`_rag_secret_env_var` 解析 intellect-rag 密钥为规范名 `INTELLECT_RAG_API_KEY`（rev4 起不再回退到通用 `SERVER_API_KEY`），save 侧 `_rag_save_env_var` 映射前端 `SERVER_API_KEY` → `INTELLECT_RAG_API_KEY`；rev4 起 `_handle_rag_provider_get` 经 `_rag_env_is_set` 同时检查进程 env 与 `~/.intellect/.env`（`save_env_value` 只写文件、不更新 env，修「保存后仍显示未设置」）；intellect-rag 保存只传变更字段（不再全量往返，密钥/默认值/env 派生值不再回写 config.yaml `plugins.entries`，插件侧 `load_config` 已支持 `INTELLECT_RAG_API_KEY` env/.env 覆盖——面板密钥保存对运行期生效）；未接线 provider（第三方插件）get/save 均返回 **400**「no WebUI config support」而非假成功（rev4 起 save 无条件 400，含空载荷）。测试：`tests/test_rag_settings_panel_wiring.py` 19 项全绿（含 GET/save/400/密钥映射/`.env` 探测用例），插件侧 `test_intellect_rag_config.py` 6 项全绿。
+- ✅ **2. 摄取断链（T2，B1）已完成**：intellect-rag 插件 `_upload_document`/`_insert_text` 改为经 `RAGHttpClient` 直传外部服务（`POST /api/v1/datasets/{kb_id}/documents`），删除 `from .pipeline import` 断链路径与 `_identity_kwargs`；客户端未配置/HTTP 错误/缺 kb_id 均返回可操作错误；Python 网关 4c 原生上传（`adapter.py` `_handle_kb_document_upload`）自动受益。测试：`tests/plugins/rag/test_intellect_rag_plugin.py` 新增 `TestUploadInsertViaHttpClient` 9 项全绿；E2E fixture 陈旧 `IntellectRAGClient` 引用已修为 `RAGHttpClient`。
+- ✅ **3. RBAC（T3，B10）已完成**：`agent/member_rbac.py` `_EXPLICIT_TOOL_ACTIONS` 补 8 个 `intellect_*` 条目（read×4 / chat×3 / admin×1，与 `tools.py` `TOOL_RBAC` 对齐）；插件 `handle_tool_call` 增 `_check_rbac`（镜像 kag/lightrag，admin 操作要求审计 `reason`）；`intellect_build_graph` schema 补 `reason` 必填。测试：`tests/plugins/rag/test_intellect_rag_rbac.py` 9 项全绿。
+- ✅ **4. schema/README 一致性（T4）已完成**：`plugins/rag/intellect-rag/README.md` 全面修订——out-of-process 架构描述（移除「进程内取代 LightRAG」）、`search.backend` enum 收敛为 `[elasticsearch, milvus]`、`default_mode` enum 修正为 `[mix, hybrid, semantic, keyword]`、工具表 3 → 8（含 RBAC）、配置表补 `server.*` 并核对 `config.py` 真源。`plugin.yaml`/`config.py` 本就一致，未改。
+- ⏳ **5. 跨仓库闭环（T5）**：webui 本分析文档（rev3）、team 设计文档 Phase 4d 注记、gap review B1 状态更新，已在两仓库文档中完成（见下）。
+- ❌ **仍待修复（转为 team 缺口评审基线）**：B2（Rust 网关原生 multipart 上传——独立子项目）、B4/B11/B12（Rust 侧会话 RAG 配置/rerank 死配置）、B3/B5/B14（存储与部署）、B6–B9、B13/B15/B16（Rust 侧嵌入/租户配置/代理鉴权）——全部见 intellect-team `docs/plans/2026-08-05-rag-chat-session-gap-review.md` §二 速览与 §六 后续动作。
+- ⏳ **Phase 4d**：WebUI 知识库管理前端（CRUD/stats/文档列表）未实现——4c 的 9 个 `/v1/rag/knowledge-bases*` REST 端点已就绪（Python 网关），前端 UI 归 webui 仓库任务，见 team 设计文档 Phase 4d 注记。
