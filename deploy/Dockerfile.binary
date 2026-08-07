@@ -85,6 +85,8 @@ RUN groupmod --new-name intellect node \
 # ── Offline Quartz runtime ───────────────────────────────────────────────────
 # Prepare Quartz and all npm dependencies while building the image. Runtime
 # Vault builds must work without access to GitHub or an npm registry.
+# 国内 npm 镜像偶尔会在大批量依赖下载时重置单个连接。有限重试会复用当前
+# 构建层已经下载到 npm 缓存的包，提高 amd64/arm64 构建稳定性且不会掩盖持续故障。
 RUN mkdir -p /opt/intellect/quartz/project \
     && cd /opt/intellect/quartz/project \
     && if [ -n "${QUARTZ_ARCHIVE_URL:-}" ]; then \
@@ -103,11 +105,20 @@ RUN mkdir -p /opt/intellect/quartz/project \
             fi \
          && git checkout --detach FETCH_HEAD; \
        fi \
-    && if [ -n "${NPM_CONFIG_REGISTRY:-}" ]; then \
+    && npm_attempt=1 \
+    && until if [ -n "${NPM_CONFIG_REGISTRY:-}" ]; then \
          npm ci --ignore-engines --registry "${NPM_CONFIG_REGISTRY}"; \
        else \
          npm ci --ignore-engines; \
-       fi \
+       fi; do \
+         if [ "${npm_attempt}" -ge 5 ]; then \
+           echo "npm ci failed after ${npm_attempt} attempts" >&2; \
+           exit 1; \
+         fi; \
+         npm_attempt=$((npm_attempt + 1)); \
+         echo "npm ci failed, retrying attempt ${npm_attempt}/5" >&2; \
+         sleep 5; \
+       done \
     && npm cache clean --force \
     && rm -rf /root/.npm /opt/intellect/quartz/project/.git \
     && chown -R intellect:intellect /opt/intellect/quartz \
