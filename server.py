@@ -162,7 +162,16 @@ def _build_csp_report_only_policy() -> str:
     )
 
 from api.auth import check_auth
-from api.config import HOST, PORT, STATE_DIR, SESSION_DIR, DEFAULT_WORKSPACE
+from api.config import (
+    BASE_PATH,
+    HOST,
+    PORT,
+    STATE_DIR,
+    SESSION_DIR,
+    DEFAULT_WORKSPACE,
+    public_path,
+    strip_base_path,
+)
 from api.helpers import j, get_profile_cookie, _CLIENT_DISCONNECT_ERRORS
 from api.profiles import set_request_profile, clear_request_profile
 from api.routes import handle_delete, handle_get, handle_patch, handle_post, handle_put
@@ -260,20 +269,34 @@ class Handler(BaseHTTPRequestHandler):
                 pass
     _ver_suffix = WEBUI_VERSION.removeprefix('v')
     server_version = ('IntellectWebUI/' + _ver_suffix) if _ver_suffix != 'unknown' else 'IntellectWebUI'
-    # Root-absolute /api/csp-report is intentional: CSP report-uri resolves
-    # against the document URL (not <base href>).  Relative paths break when
-    # page URLs have multi-segment paths (e.g. /intellect/session/<id>) or when
-    # the <base> tag resets to /.  The ingress/reverse-proxy must include a
-    # rule for /api/csp-report in addition to the subpath-prefixed rule.
-    _CSP_REPORT_TO = '{"group":"csp-endpoint","max_age":10886400,"endpoints":[{"url":"/api/csp-report"}]}'
-
     @classmethod
     def csp_report_only_policy(cls) -> str:
-        return _build_csp_report_only_policy()
+        # CSP 的 report-uri 不受 HTML <base> 标签影响，因此必须在响应时显式拼接
+        # 部署前缀，不能依赖浏览器对相对地址的解析。
+        return _build_csp_report_only_policy().replace(
+            "report-uri /api/csp-report",
+            f"report-uri {public_path('/api/csp-report', BASE_PATH)}",
+        )
+
+    @classmethod
+    def csp_report_to(cls) -> str:
+        """生成与当前公开路由一致的 Report-To JSON 响应头。"""
+        import json as _json
+
+        return _json.dumps(
+            {
+                "group": "csp-endpoint",
+                "max_age": 10886400,
+                "endpoints": [
+                    {"url": public_path("/api/csp-report", BASE_PATH)}
+                ],
+            },
+            separators=(",", ":"),
+        )
 
     def end_headers(self) -> None:
         self.send_header("Content-Security-Policy-Report-Only", self.csp_report_only_policy())
-        self.send_header("Report-To", self._CSP_REPORT_TO)
+        self.send_header("Report-To", self.csp_report_to())
         super().end_headers()
 
     def log_message(self, fmt, *args): pass  # suppress default Apache-style log
@@ -297,7 +320,9 @@ class Handler(BaseHTTPRequestHandler):
             'ts': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
             'remote': remote,
             'method': getattr(self, 'command', None) or '-',
-            'path': getattr(self, 'path', None) or '-',
+            # 路由处理时 self.path 会被改写为内部根路径；日志保留客户端真实请求，
+            # 这样排查反向代理和前缀配置问题时不会丢失最关键的信息。
+            'path': getattr(self, '_external_path', None) or getattr(self, 'path', None) or '-',
             'status': int(code) if str(code).isdigit() else code,
             'ms': duration_ms,
         }
@@ -306,6 +331,39 @@ class Handler(BaseHTTPRequestHandler):
         record = _json.dumps(record_data)
         print(f'[webui] {record}', flush=True)
 
+    def _prepare_base_path_request(self):
+        """校验公开挂载路径，并把合法请求改写为现有路由表使用的根路径。
+
+        业务路由仍然只认识 ``/api/...``、``/static/...`` 等内部路径；所有 HTTP
+        方法都先经过这里，因此 API、SSE、静态资源、PWA 和健康检查天然共享同一
+        套前缀规则。开启挂载后不接受无前缀请求，避免代理配置错误时意外暴露第二
+        套根路由。
+        """
+        self._external_path = self.path
+        parsed = urlparse(self.path)
+
+        # 挂载根必须带尾斜杠，否则浏览器会把相对资源解析到站点根目录。保留查询串
+        # 能确保书签或代理附加的参数在规范化跳转后不丢失。
+        if BASE_PATH and parsed.path == BASE_PATH:
+            location = public_path("/", BASE_PATH)
+            if parsed.query:
+                location += "?" + parsed.query
+            self.send_response(308)
+            self.send_header("Location", location)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return None
+
+        internal_path = strip_base_path(parsed.path, BASE_PATH)
+        if internal_path is None:
+            j(self, {'error': 'not found'}, status=404)
+            return None
+
+        # 仅替换 URL 的 path 部分，完整保留查询串。self.path 同步改写是为了兼容
+        # 少量直接读取 handler.path 的旧代码；后续统一使用返回的 ParseResult。
+        self.path = parsed._replace(path=internal_path).geturl()
+        return urlparse(self.path)
+
     def do_GET(self) -> None:
         self._req_t0 = time.time()
         # Per-request profile context from cookie (issue #798)
@@ -313,13 +371,15 @@ class Handler(BaseHTTPRequestHandler):
         if cookie_profile:
             set_request_profile(cookie_profile)
         try:
-            parsed = urlparse(self.path)
             from api.members import (
                 bind_request_member_context,
                 check_member_access,
                 clear_request_member_context,
                 maybe_redirect_oauth_canonical_host,
             )
+            parsed = self._prepare_base_path_request()
+            if parsed is None:
+                return
             if maybe_redirect_oauth_canonical_host(self, parsed):
                 return
             if parsed.path.startswith('/static/') or parsed.path.startswith('/api/health/'):
@@ -340,7 +400,13 @@ class Handler(BaseHTTPRequestHandler):
                     index_path = os.path.join(static_root, 'index.html')
                     if os.path.exists(index_path):
                         with open(index_path, 'rb') as f:
-                            content = f.read()
+                            # 未命中明确页面路由时仍可能进入前端客户端路由。至少注入
+                            # 公共前缀，确保该兜底页面不会把资源请求发送到站点根目录。
+                            import json as _json
+                            content = f.read().replace(
+                                b"__INTELLECT_BASE_PATH_JSON__",
+                                _json.dumps(BASE_PATH).encode("utf-8"),
+                            )
                         self.send_response(200)
                         self.send_header('Content-Type', 'text/html; charset=utf-8')
                         self.send_header('Content-Length', len(content))
@@ -389,7 +455,11 @@ class Handler(BaseHTTPRequestHandler):
         if cookie_profile:
             set_request_profile(cookie_profile)
         try:
-            parsed = urlparse(self.path)
+            parsed = self._prepare_base_path_request()
+            if parsed is None:
+                from api.helpers import drain_body
+                drain_body(self)
+                return
             # Stage-346 Opus SHOULD-FIX defense-in-depth: scope the CSP-report
             # auth carve-out to POST only. The endpoint is intentionally
             # unauthenticated (browsers omit cookies on CSP reports), but the
@@ -399,15 +469,19 @@ class Handler(BaseHTTPRequestHandler):
                 parsed.path == "/api/csp-report" and self.command == "POST"
             )
             from api.members import bind_request_member_context, check_member_access, clear_request_member_context
-            bind_request_member_context(self, parsed)
-            if not _is_csp_report_post and not check_auth(self, parsed):
-                from api.helpers import drain_body
-                drain_body(self)
-                return
-            if not _is_csp_report_post and not check_member_access(self, parsed):
-                from api.helpers import drain_body
-                drain_body(self)
-                return
+            if not _is_csp_report_post:
+                # 浏览器的 CSP 上报不会携带可靠的登录上下文。该端点既然明确绕过
+                # 认证，也必须跳过成员上下文解析，否则成员依赖缺失或 Cookie 冲突
+                # 会在到达收集器前产生 500，导致前缀部署下的安全报告全部丢失。
+                bind_request_member_context(self, parsed)
+                if not check_auth(self, parsed):
+                    from api.helpers import drain_body
+                    drain_body(self)
+                    return
+                if not check_member_access(self, parsed):
+                    from api.helpers import drain_body
+                    drain_body(self)
+                    return
             result = route_func(self, parsed)
             if result is False:
                 return j(self, {'error': 'not found'}, status=404)
@@ -458,6 +532,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_OPTIONS(self) -> None:
         """Handle CORS preflight requests."""
         self._req_t0 = time.time()
+        parsed = self._prepare_base_path_request()
+        if parsed is None:
+            return
         self.send_response(200)
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")

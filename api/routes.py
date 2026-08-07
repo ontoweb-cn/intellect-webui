@@ -929,6 +929,7 @@ def _clear_live_models_cache() -> None:
         _LIVE_MODELS_CACHE.clear()
 
 from api.config import (
+    BASE_PATH,
     STATE_DIR,
     SESSION_DIR,
     DEFAULT_WORKSPACE,
@@ -973,6 +974,7 @@ from api.config import (
     _load_yaml_config_file,
     _save_yaml_config_file,
     reload_config,
+    public_path,
     _cfg_lock,
 )
 from api.helpers import (
@@ -980,6 +982,7 @@ from api.helpers import (
     bad,
     safe_resolve,
     j,
+    j_with_cookies,
     t,
     drain_body,
     read_body,
@@ -5709,6 +5712,9 @@ def handle_get(handler, parsed) -> bool:
                 .replace("__WEBUI_VERSION__", version_token)
                 .replace("__MAX_UPLOAD_BYTES__", str(MAX_UPLOAD_BYTES))
                 .replace("__CSRF_TOKEN_JSON__", json.dumps(csrf_token))
+                # 页面运行时需要一个由服务端确认的公开挂载点。不能根据当前 URL
+                # 猜测，因为 /session/<id> 深链和反向代理重写都会让猜测产生歧义。
+                .replace("__INTELLECT_BASE_PATH_JSON__", json.dumps(BASE_PATH))
                 .replace(
                     "__INTELLECT_CONFIG_EXTRA__",
                     f'"agent_backend":{json.dumps(agent_backend())}',
@@ -5925,7 +5931,9 @@ def handle_get(handler, parsed) -> bool:
             handler.send_response(200)
             handler.send_header("Content-Type", "application/javascript; charset=utf-8")
             handler.send_header("Cache-Control", "no-store")
-            handler.send_header("Service-Worker-Allowed", "/")
+            # Service Worker 的最大作用域应与应用公开挂载点一致，既保证子路径下
+            # 的 PWA 页面可用，也避免在共享域名上意外控制其他应用的根路由。
+            handler.send_header("Service-Worker-Allowed", public_path("/"))
             handler.send_header("Content-Length", str(len(data)))
             handler.end_headers()
             handler.wfile.write(data)
@@ -8381,7 +8389,7 @@ def handle_post(handler, parsed) -> bool:
             return bad(handler, "name is required")
         try:
             from api.profiles import switch_profile, _validate_profile_name
-            from api.helpers import build_profile_cookie
+            from api.helpers import build_profile_cookie_lines
             if name != 'default':
                 _validate_profile_name(name)
             # process_wide=False: don't mutate the process-global _active_profile.
@@ -8392,9 +8400,11 @@ def handle_post(handler, parsed) -> bool:
             # the old profile's cached model list (#1200 — profile-switch model bug).
             from api.config import invalidate_models_cache
             invalidate_models_cache()
-            return j(handler, result, extra_headers={
-                'Set-Cookie': build_profile_cookie(name),
-            })
+            return j_with_cookies(
+                handler,
+                result,
+                cookies=build_profile_cookie_lines(name),
+            )
         except (ValueError, FileNotFoundError) as e:
             return bad(handler, _sanitize_error(e), 404)
         except RuntimeError as e:
@@ -9123,7 +9133,7 @@ def handle_post(handler, parsed) -> bool:
             create_session,
             is_auth_enabled,
             is_loopback_client,
-            webui_auth_cookie_line,
+            webui_auth_cookie_lines,
         )
         from api.auth import _check_login_rate, _record_login_attempt
         from api.helpers import j_with_cookies
@@ -9222,7 +9232,7 @@ def handle_post(handler, parsed) -> bool:
             _record_login_attempt(client_ip)
             return bad(handler, "Invalid password", 401)
 
-        cookies = [webui_auth_cookie_line(handler, create_session())]
+        cookies = webui_auth_cookie_lines(handler, create_session())
         payload: dict = {"ok": True}
 
         if resolved_mid:

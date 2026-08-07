@@ -8556,8 +8556,10 @@ function _showFileContextMenu(e, item){
     dlItem.onmouseleave=()=>dlItem.style.background='';
     dlItem.onclick=()=>{
       menu.remove();
-      const url='/api/folder/download?session_id='+encodeURIComponent(S.session.session_id)
-              + '&path='+encodeURIComponent(item.path||'');
+      // 文件夹下载通过页面跳转而不是 api() 发起，因此也必须复用公共 URL 解析器，
+      // 否则开启 INTELLECT_BASE_PATH 后会错误逃逸到站点根目录。
+      const url=window._resolveUrl('/api/folder/download?session_id='+encodeURIComponent(S.session.session_id)
+              + '&path='+encodeURIComponent(item.path||''));
       window.location.href=url;
     };
     menu.appendChild(dlItem);

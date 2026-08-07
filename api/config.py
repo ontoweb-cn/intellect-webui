@@ -109,9 +109,29 @@ def is_remote_mode_safe() -> bool:
 
 
 def remote_agent_url() -> str | None:
-    """Return the configured remote agent base URL, or ``None``."""
+    """Return the public remote agent base URL, or ``None``.
+
+    ``INTELLECT_REMOTE_AGENT_URL`` is intentionally treated as an origin/base
+    URL in deployment files. When the WebUI is mounted below a public prefix,
+    append the same normalized prefix here so every caller (including custom
+    Compose files) shares one source of truth. A URL that already contains the
+    prefix is left unchanged to keep upgrades from producing duplicate paths.
+    """
     raw = os.environ.get("INTELLECT_REMOTE_AGENT_URL", "").strip()
-    return raw or None
+    if not raw:
+        return None
+    if not BASE_PATH:
+        return raw.rstrip("/")
+
+    parsed = urlparse(raw)
+    existing_path = (parsed.path or "").rstrip("/")
+    if existing_path == BASE_PATH or existing_path.startswith(BASE_PATH + "/"):
+        return raw.rstrip("/")
+
+    # 远程地址可能带有用户自定义的源站路径；在该路径后追加公共挂载点，
+    # 保持协议、认证信息、查询串和片段不变，同时避免手工字符串拼接出现双斜杠。
+    joined_path = f"{existing_path}{BASE_PATH}" if existing_path else BASE_PATH
+    return parsed._replace(path=joined_path).geturl().rstrip("/")
 
 
 def remote_agent_token() -> str | None:
@@ -226,6 +246,90 @@ def _intellect_home_has_webui_state(base: Path) -> bool:  # noqa: F811  — inte
 # ── Network config (env-overridable) ─────────────────────────────────────────
 HOST = os.getenv("INTELLECT_WEBUI_HOST", "127.0.0.1")
 PORT = int(os.getenv("INTELLECT_WEBUI_PORT", "9119"))
+
+# ── Public URL base path (optional, env-overridable) ──────────────────────────
+_BASE_PATH_SEGMENT_RE = re.compile(r"^[A-Za-z0-9._~-]+$")
+
+
+def normalize_base_path(raw: str | None) -> str:
+    """将部署子路径标准化为 ``""`` 或以 ``/`` 开头且不以 ``/`` 结尾的路径。
+
+    ``INTELLECT_BASE_PATH`` 会同时参与请求路由、Cookie、OAuth 回调和浏览器资源
+    地址生成，因此这里必须使用严格且唯一的规范。部署值只允许 RFC 3986 的未保留
+    字符组成的普通路径段；拒绝查询串、片段、协议、反斜杠、重复斜杠和 ``..``，
+    可以避免代理层与应用层对同一个字符串产生不同解释。
+    """
+    value = str(raw or "").strip()
+    if value in ("", "/"):
+        return ""
+    if any(token in value for token in ("?", "#", "\\", "://", "%")):
+        raise ValueError(
+            "INTELLECT_BASE_PATH must be a URL path without protocol, query, "
+            "fragment, backslash, or percent-encoding"
+        )
+    if not value.startswith("/"):
+        value = "/" + value
+    value = value.rstrip("/")
+    if "//" in value:
+        raise ValueError("INTELLECT_BASE_PATH must not contain repeated slashes")
+
+    segments = value[1:].split("/")
+    if not segments or any(
+        segment in ("", ".", "..") or not _BASE_PATH_SEGMENT_RE.fullmatch(segment)
+        for segment in segments
+    ):
+        raise ValueError(
+            "INTELLECT_BASE_PATH must contain only safe URL path segments"
+        )
+    return value
+
+
+# 环境变量在进程启动时读取。非法配置直接阻止启动，比静默回退到根路由更安全，
+# 也能让容器编排系统立即暴露错误，而不是部署出一套部分可访问的路由。
+BASE_PATH = normalize_base_path(os.getenv("INTELLECT_BASE_PATH", ""))
+
+
+def public_path(path: str, base_path: str | None = None) -> str:
+    """返回浏览器或外部系统应访问的公开绝对路径。
+
+    ``path`` 表示现有应用内部的根路径，例如 ``/api/models``。调用者通常不需要
+    关心当前是否启用了子路径；测试或少数入口代码可以显式传入 ``base_path``。
+    """
+    mount = BASE_PATH if base_path is None else normalize_base_path(base_path)
+    internal = str(path or "/")
+    if not internal.startswith("/"):
+        internal = "/" + internal
+    if not mount:
+        return internal
+    if internal == "/":
+        return mount + "/"
+    return mount + internal
+
+
+def cookie_path(base_path: str | None = None) -> str:
+    """返回 WebUI Cookie 的作用域；根部署必须显式使用 ``/``。"""
+    mount = BASE_PATH if base_path is None else normalize_base_path(base_path)
+    return mount or "/"
+
+
+def strip_base_path(request_path: str, base_path: str | None = None) -> str | None:
+    """校验外部请求前缀并返回供现有路由表匹配的内部根路径。
+
+    开启子路径后，未携带完整前缀的请求返回 ``None``。这里使用 ``mount + '/'``
+    作为边界，确保 ``/intellectual`` 不会被误判成 ``/intellect`` 的子路径。
+    精确等于挂载点的情况由 HTTP 入口单独重定向到带尾斜杠的公开根路径。
+    """
+    mount = BASE_PATH if base_path is None else normalize_base_path(base_path)
+    path = str(request_path or "/")
+    if not mount:
+        return path
+    if path == mount:
+        return "/"
+    prefix = mount + "/"
+    if not path.startswith(prefix):
+        return None
+    stripped = path[len(mount):]
+    return stripped or "/"
 
 # ── TLS/HTTPS config (optional, env-overridable) ────────────────────────────
 TLS_CERT = os.getenv("INTELLECT_WEBUI_TLS_CERT", "").strip() or None
