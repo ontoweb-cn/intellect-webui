@@ -409,7 +409,11 @@ def _get_store():
             return _KG_STORE_CACHE
         mods = _load_kg_modules()
         cfg = mods["config"].load_config()
-        _KG_STORE_CACHE = mods["stores"].create_store(cfg)
+        store = mods["stores"].create_store(cfg)
+        # GraphDB: 自动创建 repository（如果不存在）
+        if hasattr(store, "ensure_repository"):
+            store.ensure_repository()
+        _KG_STORE_CACHE = store
         _initialize_skill_ontology(_KG_STORE_CACHE, mods)
         return _KG_STORE_CACHE
 
