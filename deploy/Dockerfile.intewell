@@ -10,7 +10,7 @@
 #
 # ── Architecture ────────────────────────────────────────────────────────────
 # Stage 1 (builder):  python:3.11-slim-bullseye  GLIBC 2.31  →  server.bin
-# Stage 2 (runtime):  debian:bookworm-slim        GLIBC 2.36  →  runtime image
+# Stage 2 (runtime):  node:22-bookworm-slim       GLIBC 2.36  →  runtime image
 #
 # The binary compiled on GLIBC 2.31 requires ≥ 2.31 at runtime. The runtime
 # image provides GLIBC 2.36, and INTEWELL's host (2.34) never comes into play
@@ -45,6 +45,10 @@
 #   # Or push to INTEWELL registry:
 #   docker tag intellect-webui:intewell 127.0.0.1:30050/intellect/ontoweb/intellect-webui:intewell
 #   docker push 127.0.0.1:30050/intellect/ontoweb/intellect-webui:intewell
+
+# 官方 Node 22 Bookworm Slim 的摘要指向多架构 manifest，构建时会根据
+# --platform 选择 arm64 子清单；不要改成某个 amd64 平台专属 image digest。
+ARG NODE_BASE_IMAGE=node:22-bookworm-slim@sha256:d649c27dae7ba0137b3cef5dd75baa422c08dc3d9e3fc0c23dfb172dc3cc6436
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # Stage 1 — Build Nuitka binary with GLIBC 2.31
@@ -132,9 +136,9 @@ RUN python -m nuitka \
     && strings server.bin | grep -E 'GLIBC_2\.[0-9]+' | sort -Vu || true
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# Stage 2 — Minimal runtime image
+# Stage 2 — Full runtime image with Node/Quartz
 # ═══════════════════════════════════════════════════════════════════════════════
-FROM debian:bookworm-slim AS runtime
+FROM ${NODE_BASE_IMAGE} AS runtime
 
 LABEL maintainer="ontoweb"
 LABEL description="Intellect WebUI — binary build for INTEWELL (GLIBC ≤ 2.34 compatible)"
@@ -143,6 +147,10 @@ LABEL description="Intellect WebUI — binary build for INTEWELL (GLIBC ≤ 2.34
 ARG HTTP_PROXY
 ARG HTTPS_PROXY
 ARG NO_PROXY
+ARG QUARTZ_GIT_URL=https://github.com/jackyzha0/quartz.git
+ARG QUARTZ_GIT_REF=d25a6eabf96751ffca56f8a8139272def7a65041
+ARG QUARTZ_ARCHIVE_URL
+ARG NPM_CONFIG_REGISTRY
 
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -154,6 +162,7 @@ RUN if [ -n "${HTTP_PROXY:-}" ]; then \
     && apt-get install -y --no-install-recommends \
         ca-certificates \
         curl \
+        git \
         locales \
     && localedef -i en_US -c -f UTF-8 -A /usr/share/locale/locale.alias en_US.UTF-8 \
     && apt-get clean \
@@ -165,13 +174,39 @@ ENV LC_ALL=C
 # ── Application layout ───────────────────────────────────────────────────────
 WORKDIR /apptoo
 
-# Unprivileged runtime user — must match the shared-PVC ownership (UID 1000).
-RUN groupadd -g 1000 intellect \
-    && useradd -u 1000 -d /home/intellect -g intellect -G users -s /bin/bash -m intellect \
+# Node 官方镜像已经占用 UID/GID 1000。直接复用并重命名该账户，既避免
+# groupadd/useradd 冲突，也保持共享 PVC 与 intellect-team 的所有权一致。
+RUN groupmod --new-name intellect node \
+    && usermod --login intellect --home /home/intellect --move-home node \
+    && usermod --shell /bin/bash --append --groups users intellect \
     && mkdir -p /app /workspace \
     && chown -R intellect:intellect /home/intellect /app /workspace \
     && chmod 0755 /home/intellect \
     && chmod 1777 /app /workspace
+
+# 在镜像构建期下载固定版本 Quartz 并安装 npm 依赖。运行期 Vault/Wiki 构建
+# 不再依赖 GitHub 或 npm registry，适合华为内网和离线 K8s 环境。
+RUN mkdir -p /opt/intellect/quartz/project \
+    && cd /opt/intellect/quartz/project \
+    && if [ -n "${QUARTZ_ARCHIVE_URL:-}" ]; then \
+         echo "Fetching pinned Quartz archive from ${QUARTZ_ARCHIVE_URL}" \
+         && curl -fsSL --retry 5 --retry-delay 2 "${QUARTZ_ARCHIVE_URL}" \
+            | tar -xz --strip-components=1; \
+       else \
+         git init \
+         && git remote add origin "${QUARTZ_GIT_URL}" \
+         && git fetch --depth 1 origin "${QUARTZ_GIT_REF}" \
+         && git checkout --detach FETCH_HEAD; \
+       fi \
+    && if [ -n "${NPM_CONFIG_REGISTRY:-}" ]; then \
+         npm ci --ignore-engines --registry "${NPM_CONFIG_REGISTRY}"; \
+       else \
+         npm ci --ignore-engines; \
+       fi \
+    && npm cache clean --force \
+    && rm -rf /root/.npm /opt/intellect/quartz/project/.git \
+    && chown -R intellect:intellect /opt/intellect/quartz \
+    && chmod -R u+rwX,go+rX /opt/intellect/quartz
 
 # ── Entrypoint ───────────────────────────────────────────────────────────────
 COPY deploy/docker_init_binary.bash /intellect_init.bash
@@ -188,6 +223,12 @@ RUN chmod +x /apptoo/server.bin
 # modified static/ (e.g., symlinks), copy from builder; otherwise use local.
 COPY --from=builder /build/static/ /apptoo/static/
 
+# 动态插件注册表需要运行期源码文件来发现工具定义；Python 模块本身已嵌入
+# server.bin，这里仅保留匹配注册表所需的插件和工具目录。
+COPY --from=builder /build/.build-agent-src/plugins/ /opt/intellect/plugins/
+COPY --from=builder /build/.build-agent-src/tools/ /opt/intellect/tools/
+RUN chmod -R a+rX /opt/intellect/plugins /opt/intellect/tools
+
 # ── Version tag ──────────────────────────────────────────────────────────────
 ARG INTELLECT_VERSION=unknown
 RUN mkdir -p /apptoo/api \
@@ -197,11 +238,15 @@ RUN mkdir -p /apptoo/api \
 ENV INTELLECT_WEBUI_STATE_DIR=/home/intellect/.intellect/webui
 ENV INTELLECT_WEBUI_HOST=0.0.0.0
 ENV INTELLECT_WEBUI_PORT=9119
+ENV INTELLECT_BUNDLED_PLUGINS=/opt/intellect/plugins
+ENV INTELLECT_INSTALL_PREFIX=/opt/intellect
+ENV QUARTZ_HOME=/opt/intellect/quartz
+ENV QUARTZ_OFFLINE=1
 
 EXPOSE 9119
 
 HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=2 \
-  CMD sh -c 'curl -fsS "http://localhost:${INTELLECT_WEBUI_PORT:-9119}/health" || exit 1'
+  CMD sh -c 'base="${INTELLECT_BASE_PATH:-}"; [ "$base" = "/" ] && base=""; [ -z "$base" ] || { base="/${base#/}"; base="${base%/}"; }; curl -fsS "http://localhost:${INTELLECT_WEBUI_PORT:-9119}${base}/health" || exit 1'
 
 # Root for UID/GID alignment; entrypoint drops to intellect before exec.
 USER root
