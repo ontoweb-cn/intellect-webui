@@ -43,6 +43,8 @@ ARG HTTPS_PROXY
 ARG NO_PROXY
 ARG QUARTZ_GIT_URL=https://github.com/jackyzha0/quartz.git
 ARG QUARTZ_GIT_REF=d25a6eabf96751ffca56f8a8139272def7a65041
+# 可选的固定提交归档地址。受限网络可绕过 Git 智能协议，amd64/arm64 共用。
+ARG QUARTZ_ARCHIVE_URL
 ARG NPM_CONFIG_REGISTRY
 
 # ── System dependencies ──────────────────────────────────────────────────────
@@ -85,16 +87,22 @@ RUN groupmod --new-name intellect node \
 # Vault builds must work without access to GitHub or an npm registry.
 RUN mkdir -p /opt/intellect/quartz/project \
     && cd /opt/intellect/quartz/project \
-    && git init \
-    && git remote add origin "${QUARTZ_GIT_URL}" \
-    && if git fetch --depth 1 origin "${QUARTZ_GIT_REF}"; then \
-         :; \
+    && if [ -n "${QUARTZ_ARCHIVE_URL:-}" ]; then \
+         echo "Fetching pinned Quartz archive from ${QUARTZ_ARCHIVE_URL}" \
+         && curl -fsSL --retry 5 --retry-delay 2 "${QUARTZ_ARCHIVE_URL}" \
+            | tar -xz --strip-components=1; \
        else \
-         echo "Ref ${QUARTZ_GIT_REF} unavailable; fetching default branch" \
-         && git fetch --depth 1 origin \
-         || { echo "Failed to fetch Quartz from ${QUARTZ_GIT_URL}"; exit 1; }; \
+         git init \
+         && git remote add origin "${QUARTZ_GIT_URL}" \
+         && if git fetch --depth 1 origin "${QUARTZ_GIT_REF}"; then \
+              :; \
+            else \
+              echo "Ref ${QUARTZ_GIT_REF} unavailable; fetching default branch" \
+              && git fetch --depth 1 origin \
+              || { echo "Failed to fetch Quartz from ${QUARTZ_GIT_URL}"; exit 1; }; \
+            fi \
+         && git checkout --detach FETCH_HEAD; \
        fi \
-    && git checkout --detach FETCH_HEAD \
     && if [ -n "${NPM_CONFIG_REGISTRY:-}" ]; then \
          npm ci --ignore-engines --registry "${NPM_CONFIG_REGISTRY}"; \
        else \
