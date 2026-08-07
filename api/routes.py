@@ -23,7 +23,7 @@ import uuid
 import re
 from pathlib import Path
 from contextlib import closing
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 from api.agent_sessions import (
     MESSAGING_SOURCES,
     is_cli_session_row,
@@ -7149,6 +7149,19 @@ def handle_get(handler, parsed) -> bool:
     if parsed.path == "/api/rag/agent-config":
         return _handle_rag_agent_config_get(handler)
 
+    # ── RAG Knowledge Base management (Phase 4d, GET) ──
+    if parsed.path == "/api/rag/kb":
+        return _handle_rag_kb_list(handler)
+    m = re.match(r"^/api/rag/kb/([^/]+)$", parsed.path)
+    if m:
+        return _handle_rag_kb_list(handler, unquote(m.group(1)))
+    m = re.match(r"^/api/rag/kb/([^/]+)/documents$", parsed.path)
+    if m:
+        return _handle_rag_kb_documents_list(handler, unquote(m.group(1)))
+    m = re.match(r"^/api/rag/kb/([^/]+)/stats$", parsed.path)
+    if m:
+        return _handle_rag_kb_stats(handler, unquote(m.group(1)))
+
     return False  # 404
 
 
@@ -7231,6 +7244,17 @@ def handle_post(handler, parsed) -> bool:
                 if diag:
                     diag.finish()
                 return True
+
+    # RAG KB document upload — multipart; skip the JSON pre-read.
+    kb_doc_upload_m = re.match(r"^/api/rag/kb/([^/]+)/documents$", parsed.path)
+    if kb_doc_upload_m and "multipart/form-data" in handler.headers.get("Content-Type", ""):
+        try:
+            return _handle_rag_kb_document_upload(
+                handler, unquote(kb_doc_upload_m.group(1)),
+            )
+        finally:
+            if diag:
+                diag.finish()
 
     if diag:
         diag.stage("read_body")
@@ -9262,6 +9286,9 @@ def handle_post(handler, parsed) -> bool:
     if parsed.path == "/api/rag/agent-config":
         return _handle_rag_agent_config_save(handler, body)
 
+    if parsed.path == "/api/rag/kb":
+        return _handle_rag_kb_create(handler, body)
+
     return False  # 404
 
 
@@ -9296,6 +9323,9 @@ def handle_put(handler, parsed) -> bool:
     if parsed.path.startswith("/api/mcp/servers/"):
         name = parsed.path[len("/api/mcp/servers/"):]
         return _handle_mcp_server_update(handler, name, body)
+    m = re.match(r"^/api/rag/kb/([^/]+)$", parsed.path)
+    if m:
+        return _handle_rag_kb_update(handler, unquote(m.group(1)), body)
     return False
 
 
@@ -9331,6 +9361,16 @@ def handle_delete(handler, parsed) -> bool:
         name = unquote(parsed.path[len("/api/mcp/servers/"):])
         if name:
             return _handle_mcp_server_delete(handler, name)
+
+    # ── RAG Knowledge Base management (DELETE) ──
+    m = re.match(r"^/api/rag/kb/([^/]+)/documents/([^/]+)$", parsed.path)
+    if m:
+        return _handle_rag_kb_document_delete(
+            handler, unquote(m.group(1)), unquote(m.group(2)),
+        )
+    m = re.match(r"^/api/rag/kb/([^/]+)$", parsed.path)
+    if m:
+        return _handle_rag_kb_delete(handler, unquote(m.group(1)))
 
     # ── OAuth provider management (DELETE) ──
     if parsed.path.startswith("/api/providers/oauth/"):
@@ -11746,6 +11786,11 @@ def _handle_rag_provider_get(handler, provider_name):
     if not provider:
         return j(handler, {"error": f"Provider '{provider_name}' not found"}, status=404)
 
+    if provider_name not in _RAG_CONFIG_PROVIDERS:
+        return j(handler, {
+            "error": f"Provider '{provider_name}' has no WebUI config support",
+        }, status=400)
+
     # Get config schema from the provider instance
     try:
         schema = provider.get_config_schema() if hasattr(provider, 'get_config_schema') else []
@@ -11760,32 +11805,28 @@ def _handle_rag_provider_get(handler, provider_name):
     values = {}
     env_values = {}
     try:
-        if provider_name == "lightrag":
-            from plugins.rag.lightrag.config import load_config as lr_load_config
-            import os
-            lr_config = lr_load_config(intellect_home)
-            for field in schema:
-                key = field.get("key", "")
-                if not key:
-                    continue
-                secret = field.get("secret", False)
-                if secret:
-                    env_var = "LIGHTRAG_API_KEY" if key == "server.api_key" else key.replace(".", "_").upper()
-                    env_val = os.environ.get(env_var) or os.environ.get("LIGHTRAG_SERVER_API_KEY") if key == "server.api_key" else os.environ.get(env_var)
-                    env_values[key] = "(set)" if env_val else None
-                else:
-                    # Walk nested keys: "server.base_url" → lr_config["server"]["base_url"]
-                    parts = key.split(".")
-                    cur = lr_config
-                    for p in parts:
-                        if isinstance(cur, dict) and p in cur:
-                            cur = cur[p]
-                        else:
-                            cur = field.get("default")
-                            break
-                    values[key] = cur
+        import os
+        provider_config = _load_rag_provider_config(provider_name, intellect_home)
+        for field in schema:
+            key = field.get("key", "")
+            if not key:
+                continue
+            secret = field.get("secret", False)
+            if secret:
+                env_values[key] = "(set)" if _rag_env_is_set(provider_name, key) else None
+            else:
+                # Walk nested keys: "server.base_url" → cfg["server"]["base_url"]
+                parts = key.split(".")
+                cur = provider_config if isinstance(provider_config, dict) else {}
+                for p in parts:
+                    if isinstance(cur, dict) and p in cur:
+                        cur = cur[p]
+                    else:
+                        cur = field.get("default")
+                        break
+                values[key] = cur
     except Exception as e:
-        logger.warning("Failed to read LightRAG config values: %s", e)
+        logger.warning("Failed to read %s config values: %s", provider_name, e)
         for field in schema:
             key = field.get("key", "")
             if key and "default" in field:
@@ -11799,6 +11840,88 @@ def _handle_rag_provider_get(handler, provider_name):
     })
 
 
+# RAG providers whose config module is wired for WebUI read/write.
+# Any other discoverable provider gets an explicit 4xx instead of a fake
+# success / silently-defaulted form.
+_RAG_CONFIG_PROVIDERS = ("lightrag", "kag", "intellect-rag")
+
+
+def _load_rag_provider_config(provider_name: str, intellect_home: str):
+    """Load a RAG provider's JSON config dict, or None if unsupported/missing."""
+    try:
+        if provider_name == "lightrag":
+            from plugins.rag.lightrag.config import load_config as lr_load
+            return lr_load(intellect_home)
+        if provider_name == "kag":
+            from plugins.rag.kag.config import load_config as kag_load
+            return kag_load(intellect_home)
+        if provider_name == "intellect-rag":
+            # Hyphenated plugin dir: importable once plugins.rag has loaded
+            # the provider (the plugin loader registers the module).
+            from importlib import import_module
+            cfg_mod = import_module("plugins.rag.intellect-rag.config")
+            load = getattr(cfg_mod, "load_config", None)
+            if load is None:
+                logger.warning("intellect-rag config module has no load_config")
+                return None
+            return load(intellect_home)
+    except Exception as e:
+        # A broken/half-registered config module must not silently fall back
+        # to schema defaults; log the cause so the failure is visible.
+        logger.warning("Failed to load %s config: %s", provider_name, e)
+        return None
+    return None
+
+
+def _rag_secret_env_vars(provider_name: str, key: str) -> list[str]:
+    """Return every env var name that may carry a secret config key.
+
+    Keeps the historical ``LIGHTRAG_API_KEY`` / ``LIGHTRAG_SERVER_API_KEY``
+    aliases for LightRAG's ``server.api_key`` alongside the dot-notation
+    canonical name (``SERVER.API_KEY`` → ``SERVER_API_KEY``).  The panel's
+    ``(set)`` indicator must consult all candidates in both the process env
+    and ``~/.intellect/.env`` — a legacy alias stored only in the file would
+    otherwise read as unset (review P3).
+    """
+    env_var = key.replace(".", "_").upper()
+    if provider_name == "lightrag" and key == "server.api_key":
+        return [env_var, "LIGHTRAG_API_KEY", "LIGHTRAG_SERVER_API_KEY"]
+    if provider_name == "intellect-rag" and key == "server.api_key":
+        # Only the canonical name: the plugin never read the generic
+        # SERVER_API_KEY, and a random env var of that name would show a
+        # false "(set)".  .env state is consulted by _rag_env_is_set.
+        return ["INTELLECT_RAG_API_KEY"]
+    return [env_var]
+
+
+def _rag_save_env_var(provider_name: str, env_var: str) -> str:
+    """Map a frontend secret key (uppercased dot-notation, e.g. ``SERVER_API_KEY``)
+    to the env var the provider actually reads.  Falls back to the key as-is."""
+    if provider_name == "intellect-rag" and env_var == "SERVER_API_KEY":
+        return "INTELLECT_RAG_API_KEY"
+    return env_var
+
+
+def _rag_env_is_set(provider_name: str, key: str) -> bool:
+    """True when a secret's env var is set in the process env or ``~/.intellect/.env``.
+
+    ``save_env_value`` writes the ``.env`` file without updating
+    ``os.environ``, so a secret just saved through the panel would
+    otherwise still read as unset until the process restarts.
+    """
+    candidates = _rag_secret_env_vars(provider_name, key)
+    if any(os.environ.get(c) for c in candidates):
+        return True
+    try:
+        from api.providers import _load_env_file
+        from api.intellect_home import resolve_active_intellect_home
+        env_path = Path(resolve_active_intellect_home()) / ".env"
+        dotenv = _load_env_file(env_path)
+        return any(c in dotenv for c in candidates)
+    except Exception:
+        return False
+
+
 def _handle_rag_provider_set_active(handler, body):
     """Enable or disable a RAG provider in config.yaml."""
     if not body:
@@ -11809,6 +11932,17 @@ def _handle_rag_provider_set_active(handler, body):
 
     if not provider:
         return j(handler, {"error": "provider is required"}, status=400)
+
+    # Enabling must reference a provider that is actually discoverable.
+    # Disabling is idempotent and does not require the provider to exist.
+    if enabled:
+        try:
+            from plugins.rag import load_rag_provider
+        except ImportError:
+            return j(handler, {"error": "intellect-team not found"}, status=503)
+        provider_obj = load_rag_provider(provider)
+        if not provider_obj:
+            return j(handler, {"error": f"Provider '{provider}' not found"}, status=404)
 
     try:
         config_path = _get_config_path()
@@ -11851,6 +11985,11 @@ def _handle_rag_provider_save(handler, body, provider_name):
     from api.intellect_home import resolve_active_intellect_home
     intellect_home = str(resolve_active_intellect_home())
 
+    if provider_name not in _RAG_CONFIG_PROVIDERS:
+        return j(handler, {
+            "error": f"Provider '{provider_name}' has no WebUI config support",
+        }, status=400)
+
     # Save non-secret config via provider's own save mechanism
     try:
         if provider_name == "lightrag" and fields:
@@ -11858,8 +11997,21 @@ def _handle_rag_provider_save(handler, body, provider_name):
             current = lr_load_config(intellect_home)
             _deep_merge_dict(current, fields)
             lr_save_config(current, intellect_home)
+        elif provider_name == "kag" and fields:
+            from plugins.rag.kag.config import load_config as kag_load_config, save_config as kag_save_config
+            current = kag_load_config(intellect_home)
+            _deep_merge_dict(current, fields)
+            kag_save_config(current, intellect_home)
+        elif provider_name == "intellect-rag" and fields:
+            # save_config re-loads and deep-merges internally, so only the
+            # changed fields are passed — round-tripping the full merged
+            # config would persist defaults/env-derived values (and the
+            # api_key) back through save_plugin_config.
+            from importlib import import_module
+            cfg_mod = import_module("plugins.rag.intellect-rag.config")
+            cfg_mod.save_config(fields, intellect_home)
     except Exception as e:
-        logger.exception("Failed to save LightRAG plugin config")
+        logger.exception("Failed to save %s plugin config", provider_name)
         return j(handler, {"error": f"Failed to save config: {e}"}, status=500)
 
     # Write secrets to environment
@@ -11867,7 +12019,7 @@ def _handle_rag_provider_save(handler, body, provider_name):
         from intellect_cli.config import save_env_value
         for env_var, value in secrets.items():
             if value:
-                save_env_value(env_var, str(value))
+                save_env_value(_rag_save_env_var(provider_name, env_var), str(value))
     except Exception as e:
         logger.exception("Failed to save env values for RAG provider")
         return j(handler, {"error": f"Failed to save secrets: {e}"}, status=500)
@@ -11956,6 +12108,137 @@ def _deep_merge_dict(base: dict, overlay: dict) -> None:
             _deep_merge_dict(base[key], val)
         else:
             base[key] = val
+
+
+# ── RAG Knowledge Base management (Phase 4d) ────────────────────────────────
+
+
+def _rag_kb_gateway_client():
+    """Return the remote agent gateway client when remote mode is active."""
+    from api.config import is_remote_mode_safe, get_remote_client
+    if not is_remote_mode_safe():
+        return None
+    return get_remote_client()
+
+
+def _build_kb_multipart(files: dict, fields: dict) -> tuple[str, bytes]:
+    """Build a multipart/form-data payload for gateway KB document upload."""
+    boundary = "----IntellectWebUIRagKB"
+    chunks: list[bytes] = []
+    for key, value in fields.items():
+        chunks.append(
+            (
+                f"--{boundary}\r\n"
+                f'Content-Disposition: form-data; name="{key}"\r\n\r\n'
+                f"{value}\r\n"
+            ).encode("utf-8")
+        )
+    for name, (filename, data) in files.items():
+        chunks.append(
+            (
+                f"--{boundary}\r\n"
+                f'Content-Disposition: form-data; name="{name}"; '
+                f'filename="{filename}"\r\n'
+                "Content-Type: application/octet-stream\r\n\r\n"
+            ).encode("utf-8")
+            + data
+            + b"\r\n"
+        )
+    chunks.append(f"--{boundary}--\r\n".encode("utf-8"))
+    return f"multipart/form-data; boundary={boundary}", b"".join(chunks)
+
+
+def _rag_kb_gateway_call(handler, method: str, path: str, body=None, files=None):
+    """Proxy a knowledge-base request to the remote agent gateway."""
+    rc = _rag_kb_gateway_client()
+    if rc is None:
+        return j(
+            handler,
+            {"error": "Knowledge base management requires remote agent gateway mode"},
+            status=503,
+        )
+    try:
+        if method == "GET":
+            data = rc.raw_get(path)
+        elif method == "POST" and files:
+            content_type, payload = _build_kb_multipart(files, body or {})
+            data = rc.raw_post_bytes(path, payload, content_type)
+        elif method == "POST":
+            data = rc.raw_post(path, body or {})
+        elif method == "PUT":
+            data = rc.raw_put(path, body or {})
+        elif method == "DELETE":
+            data = rc.raw_delete(path)
+        else:
+            return bad(handler, "unsupported method")
+        return j(handler, data)
+    except Exception as e:
+        logger.warning("RAG gateway %s %s failed: %s", method, path, e)
+        return j(handler, {"error": f"RAG gateway request failed: {e}"}, status=502)
+
+
+def _handle_rag_kb_list(handler, kb_id: str | None = None):
+    path = (
+        f"/v1/rag/knowledge-bases/{quote(kb_id, safe='')}"
+        if kb_id
+        else "/v1/rag/knowledge-bases"
+    )
+    return _rag_kb_gateway_call(handler, "GET", path)
+
+
+def _handle_rag_kb_create(handler, body):
+    if not isinstance(body, dict):
+        return bad(handler, "request body is required")
+    return _rag_kb_gateway_call(handler, "POST", "/v1/rag/knowledge-bases", body)
+
+
+def _handle_rag_kb_update(handler, kb_id: str, body):
+    if not isinstance(body, dict):
+        return bad(handler, "request body is required")
+    path = f"/v1/rag/knowledge-bases/{quote(kb_id, safe='')}"
+    return _rag_kb_gateway_call(handler, "PUT", path, body)
+
+
+def _handle_rag_kb_delete(handler, kb_id: str):
+    path = f"/v1/rag/knowledge-bases/{quote(kb_id, safe='')}"
+    return _rag_kb_gateway_call(handler, "DELETE", path)
+
+
+def _handle_rag_kb_documents_list(handler, kb_id: str):
+    path = f"/v1/rag/knowledge-bases/{quote(kb_id, safe='')}/documents"
+    return _rag_kb_gateway_call(handler, "GET", path)
+
+
+def _handle_rag_kb_document_upload(handler, kb_id: str):
+    from api.upload import parse_multipart
+
+    content_type = handler.headers.get("Content-Type", "")
+    try:
+        content_length = int(handler.headers.get("Content-Length") or 0)
+    except (TypeError, ValueError):
+        content_length = 0
+    try:
+        fields, files = parse_multipart(handler.rfile, content_type, content_length)
+    except Exception as e:
+        return bad(handler, f"multipart parse failed: {e}")
+    if "file" not in files:
+        return bad(handler, "missing 'file' part")
+    fields.setdefault("kb_id", kb_id)
+    path = f"/v1/rag/knowledge-bases/{quote(kb_id, safe='')}/documents"
+    return _rag_kb_gateway_call(handler, "POST", path, body=fields, files=files)
+
+
+def _handle_rag_kb_document_delete(handler, kb_id: str, doc_id: str):
+    path = (
+        f"/v1/rag/knowledge-bases/{quote(kb_id, safe='')}/"
+        f"documents/{quote(doc_id, safe='')}"
+    )
+    return _rag_kb_gateway_call(handler, "DELETE", path)
+
+
+def _handle_rag_kb_stats(handler, kb_id: str):
+    path = f"/v1/rag/knowledge-bases/{quote(kb_id, safe='')}/stats"
+    return _rag_kb_gateway_call(handler, "GET", path)
 
 
 # ── POST route helpers ────────────────────────────────────────────────────────

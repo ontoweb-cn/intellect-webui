@@ -868,6 +868,74 @@ class RemoteAgentClient:
                 f"Invalid JSON from {path}: {resp_body[:200]}"
             ) from e
 
+    def raw_put(self, path: str, body: dict[str, Any] | None = None) -> Any:
+        """PUT request to an arbitrary path on the remote Gateway."""
+        return self._raw_request(
+            "PUT",
+            path,
+            data=json.dumps(body or {}).encode("utf-8"),
+            content_type="application/json",
+        )
+
+    def raw_delete(self, path: str) -> Any:
+        """DELETE request to an arbitrary path on the remote Gateway."""
+        return self._raw_request("DELETE", path)
+
+    def raw_post_bytes(self, path: str, data: bytes, content_type: str) -> Any:
+        """POST raw bytes (e.g. multipart upload) to the remote Gateway."""
+        return self._raw_request("POST", path, data=data, content_type=content_type)
+
+    def _raw_request(
+        self,
+        method: str,
+        path: str,
+        *,
+        data: bytes | None = None,
+        content_type: str = "application/json",
+    ) -> Any:
+        """Shared raw HTTP helper for PUT/DELETE/multipart gateway calls."""
+        url = f"{self._base_url}{path}"
+        headers: dict[str, str] = {
+            "Accept": "application/json",
+            "Idempotency-Key": uuid.uuid4().hex,
+        }
+        if data is not None:
+            headers["Content-Type"] = content_type
+        if self._api_token:
+            headers["Authorization"] = f"Bearer {self._api_token}"
+
+        req = request.Request(url, data=data, headers=headers, method=method)
+        try:
+            with self._opener.open(req, timeout=self._timeout) as resp:
+                resp_body = resp.read().decode("utf-8", errors="replace")
+        except urllib_error.HTTPError as e:
+            try:
+                err_body = e.read().decode("utf-8", errors="replace")
+                err_data = json.loads(err_body)
+                err_msg = err_data.get("error", {}).get("message", str(e))
+            except Exception:
+                err_msg = str(e)
+            raise RemoteAgentError(
+                e.code or -32603,
+                f"Gateway {path} failed ({e.code}): {err_msg}",
+            ) from e
+        except urllib_error.URLError as e:
+            raise RemoteAgentConnectionError(
+                f"Cannot reach remote agent at {self._base_url}: {e.reason}",
+            ) from e
+        except (ConnectionError, OSError) as e:
+            raise RemoteAgentConnectionError(
+                f"Cannot connect to remote agent: {e}",
+            ) from e
+
+        try:
+            return json.loads(resp_body)
+        except json.JSONDecodeError as e:
+            raise RemoteAgentError(
+                -32700,
+                f"Invalid JSON from {path}: {resp_body[:200]}",
+            ) from e
+
     def get_result(
         self,
         method: str,

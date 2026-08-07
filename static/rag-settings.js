@@ -60,11 +60,266 @@ async function loadRagPanel() {
   }
 }
 
+// ── RAG Knowledge Base management (Phase 4d) ────────────────────────────────
+
+var _ragKbLoaded = false;
+var _ragKbExpanded = {};
+
+function switchRagKbTab(tab) {
+  const providers = $('ragProvidersSection');
+  const kb = $('ragKbSection');
+  if (!providers || !kb) return;
+  providers.style.display = tab === 'providers' ? '' : 'none';
+  kb.style.display = tab === 'kb' ? '' : 'none';
+  document.querySelectorAll('#ragKbTabs .rag-kb-tab').forEach(function (btn) {
+    btn.classList.toggle('active', btn.getAttribute('data-rag-kb-tab') === tab);
+  });
+  if (tab === 'kb' && !_ragKbLoaded) loadRagKbPanel();
+}
+
+async function loadRagKbPanel() {
+  const list = $('ragKbList');
+  if (!list) return;
+  _ragKbLoaded = true;
+  list.innerHTML = '<div style="text-align:center;padding:24px;color:var(--muted)">'
+    + esc(t('loading') || 'Loading…') + '</div>';
+  try {
+    const data = await api('/api/rag/kb');
+    let kbs = Array.isArray(data) ? data : (data && (data.kbs || data.data || []));
+    if (!Array.isArray(kbs)) kbs = [];
+    renderRagKbList(kbs);
+  } catch (e) {
+    list.innerHTML = '<div style="color:var(--danger,#d33);padding:12px">'
+      + esc(e.message || String(e)) + '</div>';
+  }
+}
+
+function _ragKbActionBtn(label, onClick) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'btn-tiny';
+  b.textContent = label;
+  b.style.whiteSpace = 'nowrap';
+  b.onclick = onClick;
+  return b;
+}
+
+function renderRagKbList(kbs) {
+  const list = $('ragKbList');
+  if (!list) return;
+  list.innerHTML = '';
+  if (!kbs.length) {
+    const empty = document.createElement('div');
+    empty.style.textAlign = 'center';
+    empty.style.padding = '24px 0';
+    empty.style.color = 'var(--muted)';
+    empty.style.fontSize = '13px';
+    empty.textContent = t('settings_rag_kb_empty') || 'No knowledge bases found.';
+    list.appendChild(empty);
+    return;
+  }
+  kbs.forEach(function (kb) {
+    const id = kb.id || kb.kb_id || '';
+    const name = kb.name || id;
+    const card = document.createElement('div');
+    card.className = 'provider-card rag-provider-card';
+    card.style.marginBottom = '10px';
+
+    const head = document.createElement('div');
+    head.style.display = 'flex';
+    head.style.alignItems = 'center';
+    head.style.justifyContent = 'space-between';
+    head.style.gap = '8px';
+    let meta = esc(id);
+    if (kb.doc_num != null) meta += ' · ' + (t('settings_rag_kb_documents') || 'Documents') + ' ' + kb.doc_num;
+    if (kb.chunk_num != null) meta += ' · chunks ' + kb.chunk_num;
+    head.innerHTML = '<div style="flex:1;min-width:0">'
+      + '<div style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(name) + '</div>'
+      + '<div style="font-size:11px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + meta + '</div>'
+      + '</div>';
+
+    const actions = document.createElement('div');
+    actions.style.display = 'flex';
+    actions.style.gap = '6px';
+    actions.style.flexWrap = 'wrap';
+    actions.appendChild(_ragKbActionBtn(t('settings_rag_kb_documents') || 'Documents', function () { toggleRagKbDocuments(id); }));
+    actions.appendChild(_ragKbActionBtn(t('settings_rag_kb_stats') || 'Stats', function () { showRagKbStats(id); }));
+    actions.appendChild(_ragKbActionBtn(t('settings_rag_kb_delete') || 'Delete', function () { deleteRagKb(id, name); }));
+    head.appendChild(actions);
+    card.appendChild(head);
+
+    const docs = document.createElement('div');
+    docs.id = 'ragKbDocs-' + CSS.escape(id);
+    docs.style.display = 'none';
+    docs.style.marginTop = '8px';
+    card.appendChild(docs);
+    list.appendChild(card);
+  });
+}
+
+async function toggleRagKbDocuments(kbId) {
+  const box = $('ragKbDocs-' + CSS.escape(kbId));
+  if (!box) return;
+  if (_ragKbExpanded[kbId]) {
+    box.style.display = 'none';
+    _ragKbExpanded[kbId] = false;
+    return;
+  }
+  _ragKbExpanded[kbId] = true;
+  box.style.display = '';
+  await refreshRagKbDocuments(kbId);
+}
+
+async function refreshRagKbDocuments(kbId) {
+  const box = $('ragKbDocs-' + CSS.escape(kbId));
+  if (!box) return;
+  box.innerHTML = '<div style="color:var(--muted);font-size:12px">'
+    + esc(t('loading') || 'Loading…') + '</div>';
+  try {
+    const data = await api('/api/rag/kb/' + encodeURIComponent(kbId) + '/documents');
+    let docs = Array.isArray(data) ? data : (data && (data.docs || data.data || []));
+    if (!Array.isArray(docs)) docs = [];
+    renderRagKbDocuments(box, kbId, docs);
+  } catch (e) {
+    box.innerHTML = '<div style="color:var(--danger,#d33);font-size:12px">'
+      + esc(e.message || String(e)) + '</div>';
+  }
+}
+
+function renderRagKbDocuments(box, kbId, docs) {
+  box.innerHTML = '';
+  const uploadRow = document.createElement('div');
+  uploadRow.style.display = 'flex';
+  uploadRow.style.alignItems = 'center';
+  uploadRow.style.gap = '8px';
+  uploadRow.style.marginBottom = '8px';
+  const fileInput = document.createElement('input');
+  fileInput.type = 'file';
+  const upBtn = _ragKbActionBtn(t('settings_rag_kb_upload') || 'Upload', function () {
+    uploadRagKbDocument(kbId, fileInput.files && fileInput.files[0]);
+  });
+  uploadRow.appendChild(fileInput);
+  uploadRow.appendChild(upBtn);
+  box.appendChild(uploadRow);
+
+  if (!docs.length) {
+    const empty = document.createElement('div');
+    empty.style.color = 'var(--muted)';
+    empty.style.fontSize = '12px';
+    empty.textContent = t('settings_rag_kb_empty') || 'No knowledge bases found.';
+    box.appendChild(empty);
+    return;
+  }
+  docs.forEach(function (doc) {
+    const row = document.createElement('div');
+    row.style.display = 'flex';
+    row.style.alignItems = 'center';
+    row.style.justifyContent = 'space-between';
+    row.style.gap = '8px';
+    row.style.padding = '4px 0';
+    row.style.borderTop = '1px solid var(--border)';
+    const info = document.createElement('span');
+    info.textContent = doc.name || doc.id || '';
+    info.style.flex = '1';
+    info.style.overflow = 'hidden';
+    info.style.textOverflow = 'ellipsis';
+    info.style.whiteSpace = 'nowrap';
+    row.appendChild(info);
+    const del = _ragKbActionBtn(t('settings_rag_kb_delete') || 'Delete', function () {
+      deleteRagKbDocument(kbId, doc.id || doc.document_id);
+    });
+    row.appendChild(del);
+    box.appendChild(row);
+  });
+}
+
+async function uploadRagKbDocument(kbId, file) {
+  if (!file) return;
+  const fd = new FormData();
+  fd.append('file', file, file.name);
+  const url = new URL(
+    'api/rag/kb/' + encodeURIComponent(kbId) + '/documents',
+    document.baseURI || location.href,
+  ).href;
+  try {
+    const res = await fetch(url, { method: 'POST', credentials: 'include', body: fd });
+    if (!res.ok) {
+      let msg = await res.text();
+      try { msg = JSON.parse(msg).error || msg; } catch (_e) { /* keep text */ }
+      throw new Error(msg);
+    }
+    await res.json();
+    if (typeof showToast === 'function') showToast(t('settings_rag_kb_uploaded') || 'Uploaded');
+    await refreshRagKbDocuments(kbId);
+  } catch (e) {
+    if (typeof showToast === 'function') showToast(String(e.message || e));
+  }
+}
+
+async function deleteRagKbDocument(kbId, docId) {
+  if (!docId) return;
+  if (!window.confirm((t('settings_rag_kb_confirm_delete') || 'Delete') + '?')) return;
+  try {
+    await api(
+      '/api/rag/kb/' + encodeURIComponent(kbId) + '/documents/' + encodeURIComponent(docId),
+      { method: 'DELETE' },
+    );
+    if (typeof showToast === 'function') showToast(t('settings_rag_kb_deleted') || 'Deleted');
+    await refreshRagKbDocuments(kbId);
+  } catch (e) {
+    if (typeof showToast === 'function') showToast(String(e.message || e));
+  }
+}
+
+async function createRagKb() {
+  const nameInput = $('ragKbName');
+  const visSel = $('ragKbVisibility');
+  const name = (nameInput && nameInput.value || '').trim();
+  if (!name) {
+    if (typeof showToast === 'function') showToast('Name is required');
+    return;
+  }
+  try {
+    await api('/api/rag/kb', {
+      method: 'POST',
+      body: JSON.stringify({ name: name, visibility: visSel ? visSel.value : 'tenant' }),
+    });
+    if (nameInput) nameInput.value = '';
+    if (typeof showToast === 'function') showToast(t('settings_rag_kb_created') || 'Created');
+    await loadRagKbPanel();
+  } catch (e) {
+    if (typeof showToast === 'function') showToast(String(e.message || e));
+  }
+}
+
+async function deleteRagKb(kbId, name) {
+  if (!kbId) return;
+  if (!window.confirm((t('settings_rag_kb_confirm_delete') || 'Delete') + ' ' + (name || kbId) + '?')) return;
+  try {
+    await api('/api/rag/kb/' + encodeURIComponent(kbId), { method: 'DELETE' });
+    if (typeof showToast === 'function') showToast(t('settings_rag_kb_deleted') || 'Deleted');
+    await loadRagKbPanel();
+  } catch (e) {
+    if (typeof showToast === 'function') showToast(String(e.message || e));
+  }
+}
+
+async function showRagKbStats(kbId) {
+  try {
+    const data = await api('/api/rag/kb/' + encodeURIComponent(kbId) + '/stats');
+    const text = typeof data === 'string' ? data : JSON.stringify(data);
+    if (typeof showToast === 'function') showToast(text);
+    else window.alert(text);
+  } catch (e) {
+    if (typeof showToast === 'function') showToast(String(e.message || e));
+  }
+}
+
 // ── Provider card ───────────────────────────────────────────────────────────
 
 function _ragDisplayName(name) {
   // Capitalize known provider names for display.
-  var map = { lightrag: 'LightRAG' };
+  var map = { lightrag: 'LightRAG', kag: 'KAG' };
   var lower = (name || '').toLowerCase();
   return map[lower] || name;
 }
