@@ -3773,9 +3773,10 @@ def _handle_llm_wiki_status(handler, parsed) -> bool:
 
 
 def _vault_url_for_scope(scope: str, scope_id: str | None) -> str:
+    """返回浏览器可直接访问的 Vault URL，并统一带上部署前缀。"""
     if scope in _VAULT_SCOPE_DIRS and scope_id:
-        return f"/vault/{scope[0]}/{scope_id}/"
-    return "/vault/"
+        return public_path(f"/vault/{scope[0]}/{scope_id}/", BASE_PATH)
+    return public_path("/vault/", BASE_PATH)
 
 
 def _llm_wiki_members_enabled() -> bool:
@@ -4227,9 +4228,10 @@ def _queue_vault_build(handler, body, *, wiki_path: Path | None = None) -> dict:
             title = "LLM Wiki"
             if scope_id:
                 title = f"{scope.title()} Wiki — {scope_id}"
-            base_path = "/vault"
-            if scope in _VAULT_SCOPE_DIRS and scope_id:
-                base_path = f"/vault/{scope[0]}/{scope_id}"
+            # Quartz 会把 base_path 编译进 HTML、搜索索引和客户端脚本。这里必须
+            # 使用浏览器看到的完整公开路径；否则新构建产物仍会写出 /vault，
+            # 部署在 /intellect 后点击知识页或加载搜索索引时会逃逸到站点根目录。
+            base_path = _vault_url_for_scope(scope, scope_id).rstrip("/")
 
             timeout = int(vcfg.get("build_timeout_seconds", 300))
             build_env = os.environ.copy()
@@ -4338,6 +4340,26 @@ def _vault_resolve_static_file(vault_dir: Path, file_path: str) -> Path | None:
     return None
 
 
+# 旧版 Quartz 包可能把 /vault 或 /static/vault 编译成根相对 URL。负向后顾
+# 排除了协议、主机名和普通标识符中的斜杠；``~`` 也是部署前缀允许的字符，
+# 必须一并排除，避免已经带前缀的 ``/tenant~/vault`` 被重复改写。因此
+# https://example.test/static/vault/og.png 不会被错误改写。
+_VAULT_ROOT_ABSOLUTE_PATH_RE = re.compile(
+    rb"(?<![A-Za-z0-9_:+.~\-])/(?:static/)?vault(?=[/\"'?#])"
+)
+
+
+def _rewrite_vault_public_paths(data: bytes) -> bytes:
+    """把旧 Quartz 产物中的根相对 Vault URL 映射到当前公开挂载点。
+
+    新构建会直接使用包含 ``INTELLECT_BASE_PATH`` 的 Quartz base_path；此兼容
+    层用于已经存在的用户 Vault 和随程序分发的静态示例包，使升级后无需立即
+    重建全部知识库。根路径部署时替换目标仍是 ``/vault``，行为与现状一致。
+    """
+    public_vault_path = public_path("/vault", BASE_PATH).encode("ascii")
+    return _VAULT_ROOT_ABSOLUTE_PATH_RE.sub(public_vault_path, data)
+
+
 def _handle_vault_serve(handler, parsed) -> bool:
     """Serve Quartz vault static files with tenant-aware routing.
 
@@ -4390,12 +4412,12 @@ def _handle_vault_serve(handler, parsed) -> bool:
                     project_id = resolve_project_id(handler, parsed_url, member_id=member_id)
                     if project_id:
                         from api.helpers import redirect
-                        redirect(handler, f"/vault/p/{project_id}/")
+                        redirect(handler, _vault_url_for_scope("project", project_id))
                         return True
                     team_id = resolve_team_id(handler, parsed_url, member_id=member_id)
                     if team_id:
                         from api.helpers import redirect
-                        redirect(handler, f"/vault/t/{team_id}/")
+                        redirect(handler, _vault_url_for_scope("team", team_id))
                         return True
             except Exception:
                 pass
@@ -4466,6 +4488,10 @@ def _handle_vault_serve(handler, parsed) -> bool:
     cache_control = "no-cache"
 
     data = target.read_bytes()
+    if suffix in {".html", ".css", ".js", ".json", ".xml"}:
+        # HTML 之外，Quartz 的搜索索引和客户端脚本也可能包含编译期 base_path，
+        # 因此只对明确的文本资源执行兼容改写；图片、字体等二进制内容保持原样。
+        data = _rewrite_vault_public_paths(data)
     handler.send_response(200)
     handler.send_header("Content-Type", content_type)
     handler.send_header("Content-Length", str(len(data)))

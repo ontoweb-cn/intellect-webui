@@ -251,6 +251,62 @@ class BasePathGeneratedUrlTests(unittest.TestCase):
         self.assertIn("window._resolveUrl(`/api/session/export", boot)
         self.assertIn("window._resolveUrl('/api/folder/download", ui)
 
+    def test_first_run_login_redirect_stays_under_configured_mount(self):
+        """首次初始化时从登录页返回首页也不能跳出公开部署前缀。"""
+        import api.auth as auth
+        import api.config as config
+
+        handler = SimpleNamespace(
+            responses=[],
+            headers_sent=[],
+            send_response=lambda status: handler.responses.append(status),
+            send_header=lambda key, value: handler.headers_sent.append((key, value)),
+            end_headers=lambda: None,
+        )
+        parsed = SimpleNamespace(path="/login")
+
+        with (
+            patch.object(auth, "is_auth_enabled", return_value=True),
+            patch.object(auth, "_first_run_onboarding_open", return_value=True),
+            patch.object(config, "BASE_PATH", "/intellect"),
+            patch.dict("os.environ", {"INTELLECT_WEBUI_SKIP_ONBOARDING": ""}, clear=False),
+        ):
+            self.assertFalse(auth.check_auth(handler, parsed))
+
+        self.assertEqual(handler.responses, [302])
+        self.assertIn(("Location", "/intellect/"), handler.headers_sent)
+
+
+class BasePathKubernetesDeploymentTests(unittest.TestCase):
+    """验证独立 K8s 清单能够透传前缀，并用相同路径执行健康检查。"""
+
+    def test_configmap_and_deployments_expose_base_path(self):
+        configmap = (ROOT / "deploy" / "k8s" / "webui-configmap.yaml").read_text(
+            encoding="utf-8"
+        )
+        shared = (ROOT / "deploy" / "k8s" / "webui-shared-deployment.yaml").read_text(
+            encoding="utf-8"
+        )
+        remote = (ROOT / "deploy" / "k8s" / "webui-sse-deployment.yaml").read_text(
+            encoding="utf-8"
+        )
+
+        self.assertIn('INTELLECT_BASE_PATH: ""', configmap)
+        for deployment in (shared, remote):
+            self.assertIn("- name: INTELLECT_BASE_PATH", deployment)
+            self.assertIn("key: INTELLECT_BASE_PATH", deployment)
+            self.assertIn('base="${INTELLECT_BASE_PATH:-}"', deployment)
+            self.assertNotIn("httpGet:\n              path: /health", deployment)
+
+    def test_ingress_preserves_the_configured_prefix(self):
+        ingress = (ROOT / "deploy" / "k8s" / "webui-ingress.yaml").read_text(
+            encoding="utf-8"
+        )
+
+        # 应用自身负责校验并剥离 INTELLECT_BASE_PATH，Ingress 不能提前改写为 /。
+        self.assertNotIn("nginx.ingress.kubernetes.io/rewrite-target", ingress)
+        self.assertIn("INTELLECT_BASE_PATH", ingress)
+
 
 if __name__ == "__main__":
     unittest.main()

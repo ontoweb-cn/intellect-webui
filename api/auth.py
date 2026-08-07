@@ -14,7 +14,7 @@ import tempfile
 import threading
 import time
 
-from api.config import STATE_DIR, cookie_path, load_settings
+from api.config import STATE_DIR, cookie_path, load_settings, public_path
 
 logger = logging.getLogger(__name__)
 
@@ -852,7 +852,10 @@ def check_auth(handler, parsed) -> bool:
         _skip_requested = _skip_env in {"1", "true", "yes"}
         if _first_run_onboarding_open() and not _skip_requested:
             handler.send_response(302)
-            handler.send_header('Location', '/')
+            # 请求进入认证层前已经剥离了 INTELLECT_BASE_PATH，因此 parsed.path
+            # 只包含内部路由。返回给浏览器的 Location 必须重新拼回公开前缀，
+            # 否则 /intellect/login 会被重定向到宿主站点根目录 /。
+            handler.send_header('Location', public_path('/'))
             handler.end_headers()
             return False
     # Public paths don't require auth

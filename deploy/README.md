@@ -28,6 +28,28 @@ scripts/
 
 ## INTEWELL 集群部署（重要）
 
+## 可配置子路径部署
+
+WebUI、Remote Gateway 和 RAG 服务统一读取 `INTELLECT_BASE_PATH`。不设置或
+设置为空时保持原有根路由；设置为 `/intellect` 后，页面、API、SSE、OAuth、
+PWA、Vault/Wiki 和健康检查都通过 `/intellect/...` 访问。
+
+Docker Compose 可在启动前直接导出变量：
+
+```bash
+export INTELLECT_BASE_PATH=/intellect
+docker compose -f docker-compose.remote.yml up -d
+```
+
+Kubernetes 部署需要同时修改两处：
+
+1. `deploy/k8s/webui-configmap.yaml` 中设置 `INTELLECT_BASE_PATH: "/intellect"`。
+2. `deploy/k8s/webui-ingress.yaml` 中将 Ingress `path` 改为 `/intellect`。
+
+Ingress 不应配置 `rewrite-target`。应用本身会校验并剥离公共前缀；代理只需把
+`/intellect/...` 原样转发到服务。恢复根路径时把变量清空，并把 Ingress path
+改回 `/`。
+
 ### GLIBC 兼容性问题
 
 INTEWELL 集群运行 openEuler (GLIBC **2.34**，aarch64)。如果 `server.bin` 在 Ubuntu 24.04

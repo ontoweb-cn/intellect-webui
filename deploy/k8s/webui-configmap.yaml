@@ -16,6 +16,10 @@ data:
   WEBUI_HOST: "0.0.0.0"
   WEBUI_PORT: "9119"
 
+  # 可选公共挂载路径。留空时继续使用 /、/api/...、/health；当 Ingress
+  # 直接保留 /intellect 前缀转发时改为 "/intellect"。
+  INTELLECT_BASE_PATH: ""
+
   # State directory inside the container
   INTELLECT_WEBUI_STATE_DIR: "/opt/data/webui"
 

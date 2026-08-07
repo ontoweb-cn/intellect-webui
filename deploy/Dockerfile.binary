@@ -167,7 +167,7 @@ ENV QUARTZ_OFFLINE=1
 EXPOSE 9119
 
 HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=2 \
-  CMD sh -c 'curl -fsS "http://localhost:${INTELLECT_WEBUI_PORT:-9119}/health" || exit 1'
+  CMD sh -c 'base="${INTELLECT_BASE_PATH:-}"; [ "$base" = "/" ] && base=""; [ -z "$base" ] || { base="/${base#/}"; base="${base%/}"; }; curl -fsS "http://localhost:${INTELLECT_WEBUI_PORT:-9119}${base}/health" || exit 1'
 
 # Entrypoint runs as root for UID/GID alignment, then drops to intellect.
 USER root
