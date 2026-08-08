@@ -53,6 +53,28 @@ rsync -a --delete \
   --exclude='logs' \
   "${AGENT_REPO}/" "${AGENT_STAGE}/"
 
+# Team 仓库原有的 .dockerignore 面向 Nuitka 二进制镜像，会排除 agent、
+# intellect_cli 和 run_agent.py 等 Python 后端运行时源码。这里在隔离的
+# BuildKit 命名上下文中追加反向规则，仅恢复 Python 模式真正需要的模块；
+# Git、缓存、测试和构建产物仍由上面的 rsync 排除项及原有规则过滤。
+printf '%s\n' \
+  '!agent/' '!agent/**' \
+  '!intellect_cli/' '!intellect_cli/**' \
+  '!gateway/' '!gateway/**' \
+  '!tui_gateway/' '!tui_gateway/**' \
+  '!acp_adapter/' '!acp_adapter/**' \
+  '!cron/' '!cron/**' \
+  '!providers/' '!providers/**' \
+  '!python_tool_server/' '!python_tool_server/**' \
+  '!intellect_rust/' '!intellect_rust/**' \
+  '!/run_agent.py' '!/model_tools.py' '!/toolsets.py' \
+  '!/batch_runner.py' '!/trajectory_compressor.py' \
+  '!/toolset_distributions.py' '!/cli.py' \
+  '!/intellect_bootstrap.py' '!/intellect_constants.py' \
+  '!/intellect_logging.py' '!/intellect_state.py' \
+  '!/intellect_time.py' '!/utils.py' '!/mcp_serve.py' \
+  >> "${AGENT_STAGE}/.dockerignore"
+
 echo "[python-image] building and pushing ${FULL_IMAGE} (${PLATFORMS})"
 docker buildx build \
   --platform "${PLATFORMS}" \

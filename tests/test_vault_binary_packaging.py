@@ -60,6 +60,13 @@ def test_python_image_build_script_targets_both_cluster_architectures():
     assert "--build-arg \"NPM_CONFIG_REGISTRY=" in PYTHON_IMAGE_BUILD_SCRIPT
 
 
+def test_python_image_context_restores_team_runtime_sources():
+    """Team 自带 .dockerignore 不能把 Python 模式所需模块从命名上下文过滤掉。"""
+    assert "!agent/**" in PYTHON_IMAGE_BUILD_SCRIPT
+    assert "!intellect_cli/**" in PYTHON_IMAGE_BUILD_SCRIPT
+    assert "!/run_agent.py" in PYTHON_IMAGE_BUILD_SCRIPT
+
+
 def test_python_image_uses_configurable_https_debian_mirrors():
     """两个构建阶段都必须使用可覆盖的 HTTPS Debian 源，避免跨架构构建被 HTTP 源阻塞。"""
     assert PYTHON_DOCKERFILE.count(
