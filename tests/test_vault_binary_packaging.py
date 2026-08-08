@@ -96,6 +96,9 @@ def test_python_k8s_deployment_isolated_and_nfs_backed():
     assert "rewrite-target" not in PYTHON_K8S_MANIFEST
     assert "secretKeyRef:" in PYTHON_K8S_MANIFEST
     assert "value: CHANGE_ME" not in PYTHON_K8S_MANIFEST
+    assert PYTHON_K8S_MANIFEST.count(
+        "intellect-webui-python@sha256:04ff4addb9971fdea84514930b5c2be0b2dad9ca67ee0489b254b120bbf808e0"
+    ) == 2
 
 
 def test_arm64_intewell_image_keeps_full_node_quartz_runtime():

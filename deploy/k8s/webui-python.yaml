@@ -1,8 +1,8 @@
 # Intellect WebUI Python backend 独立部署。
 #
 # 该清单和现有 intellect-webui Remote Deployment 完全隔离：不同的 Deployment、
-# Service、PVC 和公共前缀。镜像先使用脚本生成的 dev-zjh-python 标签，生产发布时
-# 应将 image 替换为同一多架构 manifest 的不可变 digest。
+# Service、PVC 和公共前缀。init 容器与主容器固定到同一个多架构 manifest
+# digest，确保配置初始化逻辑和实际运行代码不会因标签更新而产生版本漂移。
 #
 # 依赖约定：
 #   - 命名空间中已存在 intellect-config、intellect-secrets、webui-secrets；
@@ -55,7 +55,7 @@ spec:
         fsGroupChangePolicy: OnRootMismatch
       initContainers:
         - name: seed-python-config
-          image: crpi-okdl7kgk1p2exqcm.cn-hangzhou.personal.cr.aliyuncs.com/ontoweb/intellect-webui-python:dev-zjh-python
+          image: crpi-okdl7kgk1p2exqcm.cn-hangzhou.personal.cr.aliyuncs.com/ontoweb/intellect-webui-python@sha256:04ff4addb9971fdea84514930b5c2be0b2dad9ca67ee0489b254b120bbf808e0
           imagePullPolicy: Always
           command:
             - /bin/sh
@@ -93,7 +93,7 @@ spec:
               readOnly: true
       containers:
         - name: webui
-          image: crpi-okdl7kgk1p2exqcm.cn-hangzhou.personal.cr.aliyuncs.com/ontoweb/intellect-webui-python:dev-zjh-python
+          image: crpi-okdl7kgk1p2exqcm.cn-hangzhou.personal.cr.aliyuncs.com/ontoweb/intellect-webui-python@sha256:04ff4addb9971fdea84514930b5c2be0b2dad9ca67ee0489b254b120bbf808e0
           imagePullPolicy: Always
           ports:
             - name: http
