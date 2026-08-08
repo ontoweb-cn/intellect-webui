@@ -37,4 +37,10 @@ test_ontology_standalone.py
 pyproject.toml
 package-lock.json
 bootstrap.py
-quartz/
+# Quartz 的源码和 node_modules 在镜像构建阶段由 Dockerfile 的 quartz-runtime
+# 阶段生成；运行层仍需保留本仓库的 build.sh/config/layout 模板。
+quartz/*
+!quartz/build.sh
+!quartz/build.ps1
+!quartz/quartz.config.ts
+!quartz/quartz.layout.ts

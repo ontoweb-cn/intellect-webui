@@ -1,0 +1,261 @@
+# Intellect WebUI Python backend 独立部署。
+#
+# 该清单和现有 intellect-webui Remote Deployment 完全隔离：不同的 Deployment、
+# Service、PVC 和公共前缀。镜像先使用脚本生成的 dev-zjh-python 标签，生产发布时
+# 应将 image 替换为同一多架构 manifest 的不可变 digest。
+#
+# 依赖约定：
+#   - 命名空间中已存在 intellect-config、intellect-secrets、webui-secrets；
+#   - intellect-rag Service 在 9380 端口提供现有 /intellect RAG API；
+#   - aliyun-acr-secret 已配置为杭州 ontoweb 仓库的拉取凭据；
+#   - nfs-csi StorageClass 负责本部署的全部持久化数据。
+
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: intellect-webui-py-data
+  namespace: intellect
+  labels:
+    app: intellect-webui-py
+    component: webui-python
+spec:
+  accessModes:
+    - ReadWriteMany
+  storageClassName: nfs-csi
+  resources:
+    requests:
+      storage: 10Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: intellect-webui-py
+  namespace: intellect
+  labels:
+    app: intellect-webui-py
+    component: webui-python
+    deployment-mode: python
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: intellect-webui-py
+      deployment-mode: python
+  template:
+    metadata:
+      labels:
+        app: intellect-webui-py
+        component: webui-python
+        deployment-mode: python
+    spec:
+      imagePullSecrets:
+        - name: aliyun-acr-secret
+      securityContext:
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+      initContainers:
+        - name: seed-python-config
+          image: crpi-okdl7kgk1p2exqcm.cn-hangzhou.personal.cr.aliyuncs.com/ontoweb/intellect-webui-python:dev-zjh-python
+          imagePullPolicy: Always
+          command:
+            - /bin/sh
+            - -ec
+            - |
+              # 第一次启动把现有非敏感 Team 配置复制到独立 PVC，并显式启用
+              # intellect-rag provider；后续重启保留 WebUI 产生的用户设置。
+              target=/home/intellect/.intellect/config.yaml
+              if [ ! -f "$target" ]; then
+                mkdir -p "$(dirname "$target")"
+                cp /config-source/config.yaml "$target"
+              fi
+              /apptoo/venv/bin/python - "$target" <<'PY'
+              import pathlib
+              import sys
+              import yaml
+
+              path = pathlib.Path(sys.argv[1])
+              config = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+              rag = config.setdefault("rag", {})
+              rag["enabled"] = True
+              rag["provider"] = "intellect-rag"
+              path.write_text(yaml.safe_dump(config, allow_unicode=True, sort_keys=False), encoding="utf-8")
+              PY
+              chown -R 1000:1000 /home/intellect/.intellect
+              chmod 600 "$target"
+          securityContext:
+            runAsUser: 0
+            runAsGroup: 0
+          volumeMounts:
+            - name: webui-data
+              mountPath: /home/intellect/.intellect
+            - name: intellect-config
+              mountPath: /config-source
+              readOnly: true
+      containers:
+        - name: webui
+          image: crpi-okdl7kgk1p2exqcm.cn-hangzhou.personal.cr.aliyuncs.com/ontoweb/intellect-webui-python:dev-zjh-python
+          imagePullPolicy: Always
+          ports:
+            - name: http
+              containerPort: 9119
+              protocol: TCP
+          env:
+            # Python backend 进程内加载 run_agent.py；源码和依赖均已进入镜像。
+            - name: INTELLECT_WEBUI_AGENT_BACKEND
+              value: "python"
+            - name: INTELLECT_WEBUI_AGENT_DIR
+              value: /opt/intellect-team
+            - name: INTELLECT_WEBUI_PYTHON
+              value: /app/venv/bin/python
+
+            # 独立 WebUI 状态目录，避免和 Remote WebUI 会话文件互相覆盖。
+            - name: INTELLECT_HOME
+              value: /home/intellect/.intellect
+            - name: INTELLECT_WEBUI_STATE_DIR
+              value: /home/intellect/.intellect/webui
+            - name: INTELLECT_CONFIG_PATH
+              value: /home/intellect/.intellect/config.yaml
+            - name: INTELLECT_WEBUI_DEFAULT_WORKSPACE
+              value: /workspace
+
+            # Python WebUI 的全部浏览器路由使用 /intellect-python 前缀。
+            - name: INTELLECT_BASE_PATH
+              value: /intellect-python
+            - name: INTELLECT_WEBUI_HOST
+              value: 0.0.0.0
+            - name: INTELLECT_WEBUI_PORT
+              value: "9119"
+            - name: WANTED_UID
+              value: "1000"
+            - name: WANTED_GID
+              value: "1000"
+
+            # RAG 是独立 HTTP 服务；其现有公网/应用前缀仍是 /intellect。
+            - name: INTELLECT_RAG_SERVICE_URL
+              value: http://intellect-rag:9380/intellect
+            - name: INTELLECT_RAG_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: intellect-rag-secrets
+                  key: RAG_SERVICE_TOKEN
+                  optional: true
+            - name: INTELLECT_TENANT_ID
+              value: "00000000000000000000000000000000"
+            # RAG 的 embedding/抽取模型网关沿用当前公网 GPUStack OpenAI 兼容入口；
+            # 若集群已提供独立 intellect-llm Service，可在部署补丁中覆盖该值。
+            - name: INTELLECT_LLM_SERVICE_URL
+              value: https://ai.wust.edu.cn/gpustack/v1
+            - name: INTELLECT_LLM_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: intellect-secrets
+                  key: OPENAI_API_KEY
+                  optional: true
+            # 兼容现有命名空间 Secret 的可选 WebUI 密码，不在清单中落明文。
+            - name: INTELLECT_WEBUI_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: webui-secrets
+                  key: WEBUI_PASSWORD
+                  optional: true
+          volumeMounts:
+            - name: webui-data
+              mountPath: /home/intellect/.intellect
+            - name: webui-data
+              mountPath: /workspace
+              subPath: workspace
+          readinessProbe:
+            httpGet:
+              path: /intellect-python/health
+              port: http
+              scheme: HTTP
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
+          livenessProbe:
+            httpGet:
+              path: /intellect-python/health
+              port: http
+              scheme: HTTP
+            initialDelaySeconds: 45
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 3
+          startupProbe:
+            httpGet:
+              path: /intellect-python/health
+              port: http
+              scheme: HTTP
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 120
+          resources:
+            requests:
+              cpu: 500m
+              memory: 1Gi
+            limits:
+              cpu: "2"
+              memory: 4Gi
+      volumes:
+        - name: webui-data
+          persistentVolumeClaim:
+            claimName: intellect-webui-py-data
+        - name: intellect-config
+          configMap:
+            name: intellect-config
+            items:
+              - key: config.yaml
+                path: config.yaml
+      terminationGracePeriodSeconds: 30
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: intellect-webui-py
+  namespace: intellect
+  labels:
+    app: intellect-webui-py
+    component: webui-python
+spec:
+  type: ClusterIP
+  selector:
+    app: intellect-webui-py
+    deployment-mode: python
+  ports:
+    - name: http
+      port: 9119
+      targetPort: http
+      protocol: TCP
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: intellect-webui-py
+  namespace: intellect
+  labels:
+    app: intellect-webui-py
+    component: webui-python
+  annotations:
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/proxy-http-version: "1.1"
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts:
+        - ai.wust.edu.cn
+      secretName: intellect-wust2026
+  rules:
+    - host: ai.wust.edu.cn
+      http:
+        paths:
+          - path: /intellect-python
+            pathType: Prefix
+            backend:
+              service:
+                name: intellect-webui-py
+                port:
+                  name: http

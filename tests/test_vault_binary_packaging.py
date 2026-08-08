@@ -4,8 +4,11 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 BUILD_SCRIPT = (REPO / "build.sh").read_text(encoding="utf-8")
 DOCKERFILE = (REPO / "deploy" / "Dockerfile.binary").read_text(encoding="utf-8")
+PYTHON_DOCKERFILE = (REPO / "Dockerfile").read_text(encoding="utf-8")
 IMAGE_BUILD_SCRIPT = (REPO / "scripts" / "build-image.sh").read_text(encoding="utf-8")
+PYTHON_IMAGE_BUILD_SCRIPT = (REPO / "scripts" / "build-python-image.sh").read_text(encoding="utf-8")
 INTEWELL_DOCKERFILE = (REPO / "deploy" / "Dockerfile.intewell").read_text(encoding="utf-8")
+PYTHON_K8S_MANIFEST = (REPO / "deploy" / "k8s" / "webui-python.yaml").read_text(encoding="utf-8")
 
 
 def test_nuitka_build_includes_quartz_assets():
@@ -26,6 +29,47 @@ def test_binary_image_provides_quartz_runtime_dependencies():
     assert "ENV LC_ALL=en_US.utf8" in DOCKERFILE
     assert "ENV PYTHONUTF8=1" in DOCKERFILE
     assert "ENV LC_ALL=C" not in DOCKERFILE
+
+
+def test_python_image_bundles_offline_quartz_runtime():
+    """Python backend 镜像必须在构建阶段固定 Quartz 和 Node，运行时不可临时下载。"""
+    assert "AS quartz-runtime" in PYTHON_DOCKERFILE
+    assert "ARG QUARTZ_ARCHIVE_URL" in PYTHON_DOCKERFILE
+    assert "npm ci --ignore-engines" in PYTHON_DOCKERFILE
+    assert "COPY --from=quartz-runtime /usr/local/ /usr/local/" in PYTHON_DOCKERFILE
+    assert "COPY --from=quartz-runtime /opt/intellect/quartz" in PYTHON_DOCKERFILE
+    assert "COPY --from=intellect_team" in PYTHON_DOCKERFILE
+    assert "ENV QUARTZ_OFFLINE=1" in PYTHON_DOCKERFILE
+    assert "ENV INTELLECT_WEBUI_AGENT_DIR=/opt/intellect-team" in PYTHON_DOCKERFILE
+    assert "ENV INTELLECT_WEBUI_PYTHON=/app/venv/bin/python" in PYTHON_DOCKERFILE
+
+
+def test_python_image_keeps_quartz_build_templates_in_context():
+    """源码镜像不能因 .dockerignore 排除 build.sh 而让 Wiki 首次构建失效。"""
+    dockerignore = (REPO / ".dockerignore").read_text(encoding="utf-8")
+    assert "quartz/*" in dockerignore
+    assert "!quartz/build.sh" in dockerignore
+    assert "!quartz/quartz.config.ts" in dockerignore
+
+
+def test_python_image_build_script_targets_both_cluster_architectures():
+    """Python 镜像构建必须显式产出 amd64/arm64 manifest，不能绑定单一架构。"""
+    assert "linux/amd64,linux/arm64" in PYTHON_IMAGE_BUILD_SCRIPT
+    assert "intellect-webui-python" in PYTHON_IMAGE_BUILD_SCRIPT
+    assert '--build-context "intellect_team=${AGENT_STAGE}"' in PYTHON_IMAGE_BUILD_SCRIPT
+    assert "--build-arg \"NPM_CONFIG_REGISTRY=" in PYTHON_IMAGE_BUILD_SCRIPT
+
+
+def test_python_k8s_deployment_isolated_and_nfs_backed():
+    """Python WebUI 使用独立服务、PVC、前缀，并且只引用集群 Secret。"""
+    assert "name: intellect-webui-py" in PYTHON_K8S_MANIFEST
+    assert "name: intellect-webui-py-data" in PYTHON_K8S_MANIFEST
+    assert "storageClassName: nfs-csi" in PYTHON_K8S_MANIFEST
+    assert "value: /intellect-python" in PYTHON_K8S_MANIFEST
+    assert "path: /intellect-python" in PYTHON_K8S_MANIFEST
+    assert "rewrite-target" not in PYTHON_K8S_MANIFEST
+    assert "secretKeyRef:" in PYTHON_K8S_MANIFEST
+    assert "value: CHANGE_ME" not in PYTHON_K8S_MANIFEST
 
 
 def test_arm64_intewell_image_keeps_full_node_quartz_runtime():

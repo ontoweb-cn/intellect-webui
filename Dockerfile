@@ -1,4 +1,51 @@
-FROM python:3.12-slim
+# Python backend 镜像也必须携带完整的 Quartz/Node 离线运行时。这里使用官方
+# Node 多架构镜像作为独立构建阶段，避免在 Python 运行层通过 apt 固定单一
+# 架构的 Node 版本；最终镜像只复制 Node 用户态文件和已经安装好的 Quartz。
+ARG NODE_BASE_IMAGE=docker.m.daocloud.io/library/node:22-bookworm-slim
+ARG PYTHON_BASE_IMAGE=docker.m.daocloud.io/library/python:3.12-slim
+FROM ${NODE_BASE_IMAGE} AS quartz-runtime
+
+ARG HTTP_PROXY
+ARG HTTPS_PROXY
+ARG NO_PROXY
+ARG QUARTZ_GIT_URL=https://github.com/jackyzha0/quartz.git
+ARG QUARTZ_GIT_REF=d25a6eabf96751ffca56f8a8139272def7a65041
+ARG QUARTZ_ARCHIVE_URL
+ARG NPM_CONFIG_REGISTRY=https://registry.npmmirror.com
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+# Quartz 的源码和 npm 依赖只在镜像构建阶段下载一次。构建参数支持使用
+# 固定提交归档和国内 npm 镜像，运行时由 QUARTZ_OFFLINE=1 强制禁止回源。
+RUN set -eux; \
+    sed -i 's|http://deb.debian.org/debian|http://mirrors.ustc.edu.cn/debian|g' \
+        /etc/apt/sources.list.d/debian.sources || true; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends ca-certificates curl git; \
+    rm -rf /var/lib/apt/lists/*; \
+    mkdir -p /opt/intellect/quartz/project; \
+    cd /opt/intellect/quartz/project; \
+    if [ -n "${QUARTZ_ARCHIVE_URL:-}" ]; then \
+        curl -fsSL --retry 5 --retry-delay 2 "${QUARTZ_ARCHIVE_URL}" \
+            | tar -xz --strip-components=1; \
+    else \
+        git init; \
+        git remote add origin "${QUARTZ_GIT_URL}"; \
+        if git fetch --depth 1 origin "${QUARTZ_GIT_REF}"; then :; \
+        else git fetch --depth 1 origin; fi; \
+        git checkout --detach FETCH_HEAD; \
+    fi; \
+    npm_attempt=1; \
+    until npm ci --ignore-engines --registry "${NPM_CONFIG_REGISTRY}"; do \
+        if [ "${npm_attempt}" -ge 5 ]; then \
+            echo "npm ci failed after ${npm_attempt} attempts" >&2; exit 1; \
+        fi; \
+        npm_attempt=$((npm_attempt + 1)); sleep 5; \
+    done; \
+    npm cache clean --force; \
+    rm -rf /root/.npm /opt/intellect/quartz/project/.git
+
+FROM ${PYTHON_BASE_IMAGE}
 
 LABEL maintainer="ontoweb"
 LABEL description="Intellect Web UI — browser interface"
@@ -36,6 +83,7 @@ RUN apt-get update -y --fix-missing --no-install-recommends \
     rsync \
     openssh-client \
     git \
+    libstdc++6 \
     xz-utils \
     && apt-get upgrade -y \
     && apt-get clean \
@@ -88,13 +136,25 @@ RUN if [ -n "${HTTP_PROXY}" ]; then \
 # resolves in-container. Nuitka builds (build.sh) also default to static.
 COPY --chown=root:root . /apptoo
 
-# Copy intellect-team source for BUILD-TIME dependency installation.
-# Stage the agent source into .build-agent-src/ before building:
-#   rsync -a --exclude '.git' --exclude 'target' --exclude 'dist' \
-#       ../intellect-team/ .build-agent-src/
-# The agent source is removed after venv creation — it is NOT shipped in the
-# final image; only the pre-built /apptoo/venv/ is retained.
-COPY --chown=root:root .build-agent-src /tmp/intellect-team-src
+# 复制构建阶段的 Node/Quartz 运行时。此处不复制 npm 缓存，也不允许启动脚本
+# 在运行时执行 npm install；Wiki 首次构建只能使用镜像内的固定依赖。
+COPY --from=quartz-runtime /usr/local/ /usr/local/
+COPY --from=quartz-runtime /opt/intellect/quartz /opt/intellect/quartz
+
+# Wiki 构建由降权后的 intellect 用户执行，需要能够更新 Quartz 配置、content
+# 链接和 public 输出目录；目录内的固定 Node/npm 依赖仍保持只读语义之外的可执行权限。
+RUN chown -R intellect:intellect /opt/intellect/quartz \
+    && chmod -R u+rwX,go+rX /opt/intellect/quartz
+
+# intellect-team 通过 BuildKit 独立上下文传入，避免其源码被 COPY . 重复写入
+# /apptoo。构建脚本会先排除 Git、缓存、.env 和本地产物，再传入该上下文：
+#   docker build --build-context intellect_team=.build-agent-src ...
+COPY --from=intellect_team --chown=root:root . /tmp/intellect-team-src
+
+# Python backend 的能力探测要求磁盘上存在包含 run_agent.py 的 Team 根目录；
+# pip 安装只提供模块，不会满足 WebUI 的 _INTELLECT_FOUND 判定。将同一份
+# 已审计源码以只读方式放入固定路径，避免再挂载第三方源码卷。
+COPY --from=intellect_team --chown=root:root . /opt/intellect-team
 
 # ── Pre-install ALL Python dependencies at BUILD TIME ──────────────────────
 # The venv is placed under /apptoo/ so the K8S seed-app init container copies
@@ -136,6 +196,10 @@ RUN set -eux; \
 
 # Default state directory — required by docker_init.bash, can be overridden at runtime
 ENV INTELLECT_WEBUI_STATE_DIR=/home/intellect/.intellect/webui
+ENV INTELLECT_WEBUI_AGENT_DIR=/opt/intellect-team
+ENV INTELLECT_WEBUI_PYTHON=/app/venv/bin/python
+ENV QUARTZ_HOME=/opt/intellect/quartz
+ENV QUARTZ_OFFLINE=1
 
 # Bake the git version tag into the image so the settings badge works even
 # when .git is not present (it is excluded by .dockerignore).
