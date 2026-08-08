@@ -17,6 +17,10 @@ PYTHON_BASE_IMAGE="${PYTHON_BASE_IMAGE:-docker.m.daocloud.io/library/python:3.12
 QUARTZ_GIT_REF="${QUARTZ_GIT_REF:-d25a6eabf96751ffca56f8a8139272def7a65041}"
 QUARTZ_ARCHIVE_URL="${QUARTZ_ARCHIVE_URL:-https://codeload.github.com/jackyzha0/quartz/tar.gz/${QUARTZ_GIT_REF}}"
 NPM_CONFIG_REGISTRY="${NPM_CONFIG_REGISTRY:-https://registry.npmmirror.com}"
+# 默认使用国内可访问的 HTTPS Debian 镜像；调用方仍可通过环境变量切换到
+# 集群或企业内部镜像，普通仓库与 security 仓库分开配置以避免路径误替换。
+DEBIAN_MIRROR="${DEBIAN_MIRROR:-https://mirrors.aliyun.com/debian}"
+DEBIAN_SECURITY_MIRROR="${DEBIAN_SECURITY_MIRROR:-https://mirrors.aliyun.com/debian-security}"
 FULL_IMAGE="${REGISTRY}/${IMAGE_NAME}:${TAG}"
 AGENT_STAGE="${PROJECT_ROOT}/.build-agent-src"
 
@@ -59,6 +63,8 @@ docker buildx build \
   --build-arg "QUARTZ_GIT_REF=${QUARTZ_GIT_REF}" \
   --build-arg "QUARTZ_ARCHIVE_URL=${QUARTZ_ARCHIVE_URL}" \
   --build-arg "NPM_CONFIG_REGISTRY=${NPM_CONFIG_REGISTRY}" \
+  --build-arg "DEBIAN_MIRROR=${DEBIAN_MIRROR}" \
+  --build-arg "DEBIAN_SECURITY_MIRROR=${DEBIAN_SECURITY_MIRROR}" \
   --build-arg "INTELLECT_VERSION=${TAG}" \
   --tag "${FULL_IMAGE}" \
   --push \

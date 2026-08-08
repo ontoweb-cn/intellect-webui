@@ -12,14 +12,24 @@ ARG QUARTZ_GIT_URL=https://github.com/jackyzha0/quartz.git
 ARG QUARTZ_GIT_REF=d25a6eabf96751ffca56f8a8139272def7a65041
 ARG QUARTZ_ARCHIVE_URL
 ARG NPM_CONFIG_REGISTRY=https://registry.npmmirror.com
+ARG DEBIAN_MIRROR=https://mirrors.aliyun.com/debian
+ARG DEBIAN_SECURITY_MIRROR=https://mirrors.aliyun.com/debian-security
 
 ENV DEBIAN_FRONTEND=noninteractive
 
 # Quartz 的源码和 npm 依赖只在镜像构建阶段下载一次。构建参数支持使用
-# 固定提交归档和国内 npm 镜像，运行时由 QUARTZ_OFFLINE=1 强制禁止回源。
+# 固定提交归档、国内 npm 镜像和可覆盖的 Debian HTTPS 镜像，运行时由
+# QUARTZ_OFFLINE=1 强制禁止回源。security 地址必须先替换，避免被普通
+# Debian 地址的前缀规则提前吞掉。
 RUN set -eux; \
-    sed -i 's|http://deb.debian.org/debian|http://mirrors.ustc.edu.cn/debian|g' \
-        /etc/apt/sources.list.d/debian.sources || true; \
+    for source_file in /etc/apt/sources.list /etc/apt/sources.list.d/debian.sources; do \
+        [ -f "${source_file}" ] || continue; \
+        sed -i \
+            -e "s|https\?://deb.debian.org/debian-security|${DEBIAN_SECURITY_MIRROR}|g" \
+            -e "s|https\?://security.debian.org/debian-security|${DEBIAN_SECURITY_MIRROR}|g" \
+            -e "s|https\?://deb.debian.org/debian|${DEBIAN_MIRROR}|g" \
+            "${source_file}"; \
+    done; \
     apt-get update; \
     apt-get install -y --no-install-recommends ca-certificates curl git; \
     rm -rf /var/lib/apt/lists/*; \
@@ -56,13 +66,24 @@ LABEL description="Intellect Web UI — browser interface"
 ARG HTTP_PROXY
 ARG HTTPS_PROXY
 ARG NO_PROXY
+ARG DEBIAN_MIRROR=https://mirrors.aliyun.com/debian
+ARG DEBIAN_SECURITY_MIRROR=https://mirrors.aliyun.com/debian-security
 
 # Install system packages
 ENV DEBIAN_FRONTEND=noninteractive
 
-# Use USTC Debian mirror for faster installs in China (ARM64/amd64 QEMU builds)
-RUN sed -i 's|http://deb.debian.org/debian|http://mirrors.ustc.edu.cn/debian|g' \
-    /etc/apt/sources.list.d/debian.sources || true
+# Python 运行阶段与 Quartz 阶段使用同一组可覆盖的 HTTPS 镜像参数。
+# 同时兼容 Debian 新版 deb822 文件和旧版 sources.list，保证 amd64、arm64
+# 基础镜像格式变化时仍能正确替换，并优先处理 security 仓库地址。
+RUN set -eux; \
+    for source_file in /etc/apt/sources.list /etc/apt/sources.list.d/debian.sources; do \
+        [ -f "${source_file}" ] || continue; \
+        sed -i \
+            -e "s|https\?://deb.debian.org/debian-security|${DEBIAN_SECURITY_MIRROR}|g" \
+            -e "s|https\?://security.debian.org/debian-security|${DEBIAN_SECURITY_MIRROR}|g" \
+            -e "s|https\?://deb.debian.org/debian|${DEBIAN_MIRROR}|g" \
+            "${source_file}"; \
+    done
 
 # Make use of apt-cacher-ng if available
 RUN if [ "A${BUILD_APT_PROXY:-}" != "A" ]; then \

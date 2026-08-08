@@ -60,6 +60,22 @@ def test_python_image_build_script_targets_both_cluster_architectures():
     assert "--build-arg \"NPM_CONFIG_REGISTRY=" in PYTHON_IMAGE_BUILD_SCRIPT
 
 
+def test_python_image_uses_configurable_https_debian_mirrors():
+    """两个构建阶段都必须使用可覆盖的 HTTPS Debian 源，避免跨架构构建被 HTTP 源阻塞。"""
+    assert PYTHON_DOCKERFILE.count(
+        "ARG DEBIAN_MIRROR=https://mirrors.aliyun.com/debian"
+    ) == 2
+    assert PYTHON_DOCKERFILE.count(
+        "ARG DEBIAN_SECURITY_MIRROR=https://mirrors.aliyun.com/debian-security"
+    ) == 2
+    assert "http://mirrors.ustc.edu.cn" not in PYTHON_DOCKERFILE
+    assert '--build-arg "DEBIAN_MIRROR=${DEBIAN_MIRROR}"' in PYTHON_IMAGE_BUILD_SCRIPT
+    assert (
+        '--build-arg "DEBIAN_SECURITY_MIRROR=${DEBIAN_SECURITY_MIRROR}"'
+        in PYTHON_IMAGE_BUILD_SCRIPT
+    )
+
+
 def test_python_k8s_deployment_isolated_and_nfs_backed():
     """Python WebUI 使用独立服务、PVC、前缀，并且只引用集群 Secret。"""
     assert "name: intellect-webui-py" in PYTHON_K8S_MANIFEST
