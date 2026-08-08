@@ -3,6 +3,12 @@
 # 架构的 Node 版本；最终镜像只复制 Node 用户态文件和已经安装好的 Quartz。
 ARG NODE_BASE_IMAGE=docker.m.daocloud.io/library/node:22-bookworm-slim
 ARG PYTHON_BASE_IMAGE=docker.m.daocloud.io/library/python:3.12-slim
+
+# Node bookworm-slim 为缩小体积没有预装 CA bundle，直接切换 HTTPS apt 源会
+# 在安装 ca-certificates 之前就失败。复用最终 Python 多架构基础镜像自带的
+# 证书文件完成引导，不需要临时退回 HTTP，也不会引入任何平台专属二进制。
+FROM ${PYTHON_BASE_IMAGE} AS certificate-runtime
+
 FROM ${NODE_BASE_IMAGE} AS quartz-runtime
 
 ARG HTTP_PROXY
@@ -16,6 +22,10 @@ ARG DEBIAN_MIRROR=https://mirrors.aliyun.com/debian
 ARG DEBIAN_SECURITY_MIRROR=https://mirrors.aliyun.com/debian-security
 
 ENV DEBIAN_FRONTEND=noninteractive
+
+# 证书必须在第一次 apt-get update 之前存在；后续 apt 安装会用 Debian 包
+# 更新完整证书集合。该文件是平台无关的 PEM bundle，可同时用于 amd64/arm64。
+COPY --from=certificate-runtime /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 
 # Quartz 的源码和 npm 依赖只在镜像构建阶段下载一次。构建参数支持使用
 # 固定提交归档、国内 npm 镜像和可覆盖的 Debian HTTPS 镜像，运行时由
