@@ -13,8 +13,20 @@ function _wikiEsc(s) {
 }
 
 function _wikiVaultAbsUrl(relativeUrl) {
-  const rel = String(relativeUrl || '').startsWith('/') ? String(relativeUrl).slice(1) : String(relativeUrl || '');
-  return new URL(rel, document.baseURI || location.href).href;
+  const raw = String(relativeUrl || '').trim();
+  if (!raw) return '';
+
+  // Catalog 返回的 Vault URL 可能已经是站点根绝对路径，例如
+  // ``/intellect/vault/m/alice/``。这种路径必须相对 origin 解析；如果先删除
+  // 开头斜杠再相对 document.baseURI=/intellect/ 拼接，就会错误生成
+  // ``/intellect/intellect/vault/...``。
+  if (raw.startsWith('/')) {
+    return new URL(raw, location.origin || location.href).href;
+  }
+
+  // 保留相对路径兼容能力：旧数据若只存 ``vault/...``，仍然需要相对页面
+  // 注入的 <base> 路径解析，从而在子路径部署中落到 /intellect/vault/...。
+  return new URL(raw, document.baseURI || location.href).href;
 }
 
 function _wikiScopeKey(entry) {
