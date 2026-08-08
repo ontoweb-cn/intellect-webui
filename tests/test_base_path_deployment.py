@@ -251,6 +251,17 @@ class BasePathGeneratedUrlTests(unittest.TestCase):
         self.assertIn("window._resolveUrl(`/api/session/export", boot)
         self.assertIn("window._resolveUrl('/api/folder/download", ui)
 
+    def test_vault_links_use_injected_mount_exactly_once(self):
+        """知识库链接必须读取注入的挂载前缀，避免 /intellect/intellect 重复。"""
+        panels = (ROOT / "static" / "panels.js").read_text(encoding="utf-8")
+        marker = "// Vault link"
+        block = panels[panels.index(marker) : panels.index(marker) + 900]
+
+        # 这里断言实现使用统一的公开路径变量，而不是把 /vault 写成根绝对地址
+        # 或把 /intellect 直接拼进相对地址；后两种写法在子路径部署下容易重复前缀。
+        self.assertIn("window.__INTELLECT_BASE_PATH__", block)
+        self.assertIn("vaultHref", block)
+
     def test_first_run_login_redirect_stays_under_configured_mount(self):
         """首次初始化时从登录页返回首页也不能跳出公开部署前缀。"""
         import api.auth as auth

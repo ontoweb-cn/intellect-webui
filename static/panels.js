@@ -3240,10 +3240,14 @@ function _renderLlmWikiStatus(d, buildStatus) {
   const scopeLabel = scopeLabels[scope] || 'Global';
 
   // Vault link
-  var vaultHref = '/vault/';
-  if (scope === 'project' && status.scope_id) vaultHref = '/vault/p/' + encodeURIComponent(status.scope_id) + '/';
-  else if (scope === 'team' && status.scope_id) vaultHref = '/vault/t/' + encodeURIComponent(status.scope_id) + '/';
-  else if (scope === 'member' && status.scope_id) vaultHref = '/vault/m/' + encodeURIComponent(status.scope_id) + '/';
+  // 服务端在 index.html 中注入规范化的 INTELLECT_BASE_PATH。这里显式从该值
+  // 生成绝对公开路径，确保根部署为 /vault/、子路径部署为 /intellect/vault/，
+  // 并且不会把已经带前缀的字符串再次拼接成 /intellect/intellect/vault/。
+  var vaultBasePath = String(window.__INTELLECT_BASE_PATH__ || '').replace(/\/+$/, '');
+  var vaultHref = vaultBasePath + '/vault/';
+  if (scope === 'project' && status.scope_id) vaultHref = vaultBasePath + '/vault/p/' + encodeURIComponent(status.scope_id) + '/';
+  else if (scope === 'team' && status.scope_id) vaultHref = vaultBasePath + '/vault/t/' + encodeURIComponent(status.scope_id) + '/';
+  else if (scope === 'member' && status.scope_id) vaultHref = vaultBasePath + '/vault/m/' + encodeURIComponent(status.scope_id) + '/';
 
   // Build status
   var buildInfo = '';

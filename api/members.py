@@ -1136,18 +1136,28 @@ def _project_cookie_line(project_id: str) -> str:
 
 
 def _member_is_project_admin_on_any(store, member_id: str) -> bool:
+    """检查成员是否在任一项目中担任管理员。
+
+    当前成员存储的生产实现使用 PostgreSQL；因此这里必须使用 psycopg2
+    兼容的 ``%s`` 参数占位符，而不能沿用 SQLite 专用的 ``?``。
+    """
     row = store.conn.execute(
         "SELECT 1 FROM project_memberships "
-        "WHERE member_id=? AND role='project_admin' AND joined_at IS NOT NULL LIMIT 1",
+        "WHERE member_id=%s AND role='project_admin' AND joined_at IS NOT NULL LIMIT 1",
         (member_id,),
     ).fetchone()
     return row is not None
 
 
 def _member_is_team_admin_on_any(store, member_id: str) -> bool:
+    """检查成员是否在任一团队中担任管理员。
+
+    与项目管理员查询保持同一 PostgreSQL 参数约定，避免仅在某些成员接口
+    触发数据库语法错误。
+    """
     row = store.conn.execute(
         "SELECT 1 FROM team_memberships "
-        "WHERE member_id=? AND role='admin' AND joined_at IS NOT NULL LIMIT 1",
+        "WHERE member_id=%s AND role='admin' AND joined_at IS NOT NULL LIMIT 1",
         (member_id,),
     ).fetchone()
     return row is not None
