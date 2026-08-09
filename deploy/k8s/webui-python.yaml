@@ -63,6 +63,9 @@ spec:
             - |
               # 第一次启动把现有非敏感 Team 配置复制到独立 PVC，并显式启用
               # intellect-rag provider；后续重启保留 WebUI 产生的用户设置。
+              # 主容器通过 subPath=workspace 挂载同一 NFS PVC；先创建目录，
+              # 避免首次动态制备的空卷因 subPath 不存在而无法启动 Pod。
+              mkdir -p /home/intellect/.intellect/workspace
               target=/home/intellect/.intellect/config.yaml
               if [ ! -f "$target" ]; then
                 mkdir -p "$(dirname "$target")"

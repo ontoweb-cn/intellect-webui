@@ -102,6 +102,7 @@ def test_python_k8s_deployment_isolated_and_nfs_backed():
     assert "path: /intellect-python" in PYTHON_K8S_MANIFEST
     assert "rewrite-target" not in PYTHON_K8S_MANIFEST
     assert "secretKeyRef:" in PYTHON_K8S_MANIFEST
+    assert "mkdir -p /home/intellect/.intellect/workspace" in PYTHON_K8S_MANIFEST
     assert "value: CHANGE_ME" not in PYTHON_K8S_MANIFEST
     assert PYTHON_K8S_MANIFEST.count(
         "intellect-webui-python@sha256:2db6f5b4f11066b3c4e468f1f5de22b78291c1f4373180ecfb8a36f185a70fed"
