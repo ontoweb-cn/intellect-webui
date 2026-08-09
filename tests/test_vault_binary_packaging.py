@@ -104,7 +104,7 @@ def test_python_k8s_deployment_isolated_and_nfs_backed():
     assert "secretKeyRef:" in PYTHON_K8S_MANIFEST
     assert "value: CHANGE_ME" not in PYTHON_K8S_MANIFEST
     assert PYTHON_K8S_MANIFEST.count(
-        "intellect-webui-python@sha256:04ff4addb9971fdea84514930b5c2be0b2dad9ca67ee0489b254b120bbf808e0"
+        "intellect-webui-python@sha256:2db6f5b4f11066b3c4e468f1f5de22b78291c1f4373180ecfb8a36f185a70fed"
     ) == 2
 
 

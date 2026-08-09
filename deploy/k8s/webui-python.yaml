@@ -55,7 +55,7 @@ spec:
         fsGroupChangePolicy: OnRootMismatch
       initContainers:
         - name: seed-python-config
-          image: crpi-okdl7kgk1p2exqcm.cn-hangzhou.personal.cr.aliyuncs.com/ontoweb/intellect-webui-python@sha256:04ff4addb9971fdea84514930b5c2be0b2dad9ca67ee0489b254b120bbf808e0
+          image: crpi-okdl7kgk1p2exqcm.cn-hangzhou.personal.cr.aliyuncs.com/ontoweb/intellect-webui-python@sha256:2db6f5b4f11066b3c4e468f1f5de22b78291c1f4373180ecfb8a36f185a70fed
           imagePullPolicy: Always
           command:
             - /bin/sh
@@ -93,7 +93,7 @@ spec:
               readOnly: true
       containers:
         - name: webui
-          image: crpi-okdl7kgk1p2exqcm.cn-hangzhou.personal.cr.aliyuncs.com/ontoweb/intellect-webui-python@sha256:04ff4addb9971fdea84514930b5c2be0b2dad9ca67ee0489b254b120bbf808e0
+          image: crpi-okdl7kgk1p2exqcm.cn-hangzhou.personal.cr.aliyuncs.com/ontoweb/intellect-webui-python@sha256:2db6f5b4f11066b3c4e468f1f5de22b78291c1f4373180ecfb8a36f185a70fed
           imagePullPolicy: Always
           ports:
             - name: http
