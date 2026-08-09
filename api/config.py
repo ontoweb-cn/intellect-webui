@@ -3644,6 +3644,23 @@ def _read_visible_codex_cache_model_ids() -> list[str]:
     return ordered
 
 
+# Short-lived in-process cache for _read_custom_endpoint_models.  During a single
+# get_available_models() cold rebuild the same custom base_url can be probed more
+# than once (the active-provider probe and each matching custom_providers entry),
+# so a short TTL avoids repeated network round-trips.  Keeping it bounded to a few
+# minutes means transient provider outages still surface on the next warm request
+# without wedging the model picker for seconds at a time.
+_CUSTOM_ENDPOINT_MODELS_CACHE: dict = {}
+_CUSTOM_ENDPOINT_MODELS_CACHE_TTL = 120.0  # seconds
+_CUSTOM_ENDPOINT_MODELS_CACHE_LOCK = threading.RLock()
+
+
+def _store_custom_endpoint_cache(key, models, error) -> None:
+    """Record a _read_custom_endpoint_models result under the short-TTL cache."""
+    with _CUSTOM_ENDPOINT_MODELS_CACHE_LOCK:
+        _CUSTOM_ENDPOINT_MODELS_CACHE[key] = (time.monotonic(), (models, error))
+
+
 def _read_custom_endpoint_models(
     base_url: str,
     provider: str,
@@ -3664,6 +3681,16 @@ def _read_custom_endpoint_models(
     if not base:
         return [], {"error": "Empty base URL"}
 
+    # Short-TTL cache: same (base_url, api_key) within a few minutes reuses the
+    # prior result, so the active-provider probe and every matching
+    # custom_providers entry only hit the network once per cold rebuild.
+    _cache_key = (base, api_key)
+    _now = time.monotonic()
+    with _CUSTOM_ENDPOINT_MODELS_CACHE_LOCK:
+        _hit = _CUSTOM_ENDPOINT_MODELS_CACHE.get(_cache_key)
+        if _hit and (_now - _hit[0]) < _CUSTOM_ENDPOINT_MODELS_CACHE_TTL:
+            return _hit[1][0], _hit[1][1]
+
     if base.endswith("/v1"):
         endpoint_url = base + "/models"
     else:
@@ -3679,7 +3706,24 @@ def _read_custom_endpoint_models(
         return [], {"error": f"Invalid URL scheme: {parsed.scheme}"}
     if parsed.hostname:
         try:
-            resolved = socket.getaddrinfo(parsed.hostname, None)
+            # DNS resolution can block indefinitely (no socket timeout applies to
+            # getaddrinfo), which on an unreachable custom endpoint would wedge the
+            # whole model-catalog cold rebuild.  Guard it with a bounded thread so a
+            # stuck DNS lookup fails fast instead of stalling the picker for seconds.
+            _dns_result: list = []
+            _dns_done = threading.Event()
+
+            def _resolve():
+                try:
+                    _dns_result.extend(socket.getaddrinfo(parsed.hostname, None))
+                except Exception:
+                    pass
+                finally:
+                    _dns_done.set()
+
+            threading.Thread(target=_resolve, daemon=True).start()
+            _dns_done.wait(3.0)
+            resolved = _dns_result
             for _, _, _, _, addr in resolved:
                 try:
                     addr_obj = ipaddress.ip_address(addr[0])
@@ -3702,7 +3746,7 @@ def _read_custom_endpoint_models(
         req = urllib.request.Request(endpoint_url, method="GET")
         for k, v in headers.items():
             req.add_header(k, v)
-        with urllib.request.urlopen(req, timeout=10) as response:
+        with urllib.request.urlopen(req, timeout=4.0) as response:
             data = json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         err_body = ""
@@ -3710,8 +3754,10 @@ def _read_custom_endpoint_models(
             err_body = exc.read().decode("utf-8", errors="replace")[:500]
         except Exception:
             pass
+        _store_custom_endpoint_cache(_cache_key, [], {"error": f"HTTP {exc.code} from {provider} models endpoint", "detail": err_body})
         return [], {"error": f"HTTP {exc.code} from {provider} models endpoint", "detail": err_body}
     except Exception as exc:
+        _store_custom_endpoint_cache(_cache_key, [], {"error": f"Failed to reach {provider} models endpoint: {exc}"})
         return [], {"error": f"Failed to reach {provider} models endpoint: {exc}"}
 
     raw_models: list[dict] = []
@@ -3732,6 +3778,7 @@ def _read_custom_endpoint_models(
         seen.add(mid)
         label = str(m.get("name") or m.get("label") or mid).strip()
         models.append({"id": mid, "label": label})
+    _store_custom_endpoint_cache(_cache_key, models, None)
     return models, None
 
 
