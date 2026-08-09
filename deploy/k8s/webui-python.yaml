@@ -81,6 +81,53 @@ spec:
               rag = config.setdefault("rag", {})
               rag["enabled"] = True
               rag["provider"] = "intellect-rag"
+
+              # Python Agent 从 custom_providers 读取自定义 OpenAI 兼容服务。
+              # 这里只保存环境变量名，真实密钥由主容器的 Secret 环境变量注入，
+              # 从而避免把敏感信息写入 PVC、ConfigMap 或 Deployment 清单。
+              provider_name = "gpustack"
+              provider_model = "DeepSeek-V4-Flash-0731-hellobike"
+              custom_providers = config.setdefault("custom_providers", [])
+              if not isinstance(custom_providers, list):
+                  # 兼容旧配置中 custom_providers 缺失或类型异常的情况；异常值无法
+                  # 被 Team runtime 正确消费，因此恢复为受支持的列表结构。
+                  custom_providers = []
+                  config["custom_providers"] = custom_providers
+
+              # 复用已有 gpustack 条目并原位更新，既保留其他 Provider，又保证 Pod
+              # 每次启动都能幂等补齐当前集群要求的地址、密钥变量和模型。
+              provider = next(
+                  (
+                      item
+                      for item in custom_providers
+                      if isinstance(item, dict) and item.get("name") == provider_name
+                  ),
+                  None,
+              )
+              if provider is None:
+                  provider = {"name": provider_name}
+                  custom_providers.append(provider)
+              provider["base_url"] = "https://ai.wust.edu.cn/gpustack/v1"
+              provider["key_env"] = "GPUSTACK_API_KEY"
+              provider.pop("api_key", None)
+
+              # 保留管理员后来添加到 gpustack 的其他模型，只在目标模型尚不存在时
+              # 追加一次；若旧值不是列表，则转换为 runtime 支持的列表结构。
+              provider_models = provider.get("models")
+              if not isinstance(provider_models, list):
+                  provider_models = []
+                  provider["models"] = provider_models
+              if provider_model not in provider_models:
+                  provider_models.append(provider_model)
+
+              # 仅在用户尚未选择 Provider 或默认模型时写入推荐默认值，避免 Pod
+              # 重启覆盖 WebUI/PVC 中后续由用户主动调整的模型设置。
+              model = config.setdefault("model", {})
+              if not isinstance(model, dict):
+                  model = {}
+                  config["model"] = model
+              model.setdefault("provider", f"custom:{provider_name}")
+              model.setdefault("default", provider_model)
               path.write_text(yaml.safe_dump(config, allow_unicode=True, sort_keys=False), encoding="utf-8")
               PY
               chown -R 1000:1000 /home/intellect/.intellect
@@ -154,6 +201,14 @@ spec:
                   name: intellect-secrets
                   key: OPENAI_API_KEY
                   optional: true
+            # Python Agent 的 gpustack Provider 通过 key_env 读取该变量；真实密钥
+            # 只来自专用 Secret，不能写入清单明文或持久化配置。
+            - name: GPUSTACK_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: intellect-webui-python-provider
+                  key: GPUSTACK_API_KEY
+                  optional: false
             # 兼容现有命名空间 Secret 的可选 WebUI 密码，不在清单中落明文。
             - name: INTELLECT_WEBUI_PASSWORD
               valueFrom:
@@ -221,7 +276,7 @@ metadata:
     app: intellect-webui-py
     component: webui-python
 spec:
-  type: ClusterIP
+  type: NodePort
   selector:
     app: intellect-webui-py
     deployment-mode: python
@@ -230,6 +285,7 @@ spec:
       port: 9119
       targetPort: http
       protocol: TCP
+      nodePort: 31097
 ---
 apiVersion: networking.k8s.io/v1
 kind: Ingress
