@@ -71,6 +71,11 @@ spec:
                 mkdir -p "$(dirname "$target")"
                 cp /config-source/config.yaml "$target"
               fi
+              # initContainer 以 root 身份运行，不能依赖 HOME 推导数据目录；显式
+              # 指向 PVC 与镜像内 Team 源码，确保 Skill 同步器把官方 Skill 写到
+              # /home/intellect/.intellect/skills，而不是 /root/.intellect/skills。
+              INTELLECT_HOME=/home/intellect/.intellect \
+              PYTHONPATH=/opt/intellect-team \
               /apptoo/venv/bin/python - "$target" <<'PY'
               import pathlib
               import sys
@@ -129,6 +134,13 @@ spec:
               model.setdefault("provider", f"custom:{provider_name}")
               model.setdefault("default", provider_model)
               path.write_text(yaml.safe_dump(config, allow_unicode=True, sort_keys=False), encoding="utf-8")
+
+              # 复用 Team 自带的幂等同步器初始化官方 Skill。同步器通过
+              # .bundled_manifest 区分官方版本和用户修改，因此 Pod 重启或镜像升级
+              # 时会补充、更新未修改的内置 Skill，同时保留用户自定义内容。
+              from tools.skills_sync import sync_skills
+
+              sync_skills(quiet=True)
               PY
               chown -R 1000:1000 /home/intellect/.intellect
               chmod 600 "$target"

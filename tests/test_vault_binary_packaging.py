@@ -109,6 +109,16 @@ def test_python_k8s_deployment_isolated_and_nfs_backed():
     ) == 2
 
 
+def test_python_k8s_init_syncs_bundled_skills_into_pvc():
+    """Python WebUI 启动时必须把镜像内置 Skill 幂等同步到持久化用户目录。"""
+    # initContainer 以 root 身份运行；必须显式指定 Intellect 数据目录和 Team
+    # 源码路径，否则同步器会错误写入 /root/.intellect 或无法导入同步模块。
+    assert "INTELLECT_HOME=/home/intellect/.intellect" in PYTHON_K8S_MANIFEST
+    assert "PYTHONPATH=/opt/intellect-team" in PYTHON_K8S_MANIFEST
+    assert "from tools.skills_sync import sync_skills" in PYTHON_K8S_MANIFEST
+    assert "sync_skills(quiet=True)" in PYTHON_K8S_MANIFEST
+
+
 def test_arm64_intewell_image_keeps_full_node_quartz_runtime():
     assert "ARG NODE_BASE_IMAGE=node:22-bookworm-slim@sha256:" in INTEWELL_DOCKERFILE
     assert "FROM ${NODE_BASE_IMAGE} AS runtime" in INTEWELL_DOCKERFILE
