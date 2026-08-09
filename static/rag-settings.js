@@ -799,7 +799,9 @@ function _ragSectionLabel(name) {
   var labels = {
     'server': 'Server Connection',
     'workspace': 'Workspace',
+    'llm': 'LLM / Embedding',
     'query': 'Query / Search',
+    'search': 'Search & Rerank',
     'ingest': 'Conversation Ingest',
     'circuit_breaker': 'Circuit Breaker',
     'upload': 'Document Upload',
