@@ -1,0 +1,62 @@
+FROM harbor.test.wust.edu.cn/common/python:3.12-slim
+LABEL maintainer="ontoweb"
+LABEL description="Intellect Web UI - intranet variant (pure-pip, no uv)"
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+# USTC mirror + remove docker-clean (avoids apt Post-Invoke error on python:slim)
+RUN rm -f /etc/apt/apt.conf.d/docker-clean 2>/dev/null || true; \
+    sed -i 's|deb.debian.org|mirrors.ustc.edu.cn|g' /etc/apt/sources.list.d/debian.sources 2>/dev/null || \
+    sed -i 's|deb.debian.org|mirrors.ustc.edu.cn|g' /etc/apt/sources.list 2>/dev/null || true
+RUN apt-get update -o APT::Update::Post-Invoke-Success='' || apt-get update || true; \
+    apt-get install -y --no-install-recommends \
+      ca-certificates wget gnupg apt-utils curl rsync openssh-client git xz-utils || \
+    apt-get install -y --no-install-recommends \
+      ca-certificates wget gnupg apt-utils curl rsync openssh-client git xz-utils; \
+    rm -rf /var/lib/apt/lists/*
+
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PYTHONIOENCODING=utf-8
+
+WORKDIR /apptoo
+
+# unprivileged runtime user (same as original)
+RUN groupadd -g 1000 intellect \
+    && useradd -u 1000 -d /home/intellect -g intellect -G users -s /bin/bash -m intellect \
+    && mkdir -p /app /uv_cache /workspace \
+    && chown -R intellect:intellect /home/intellect /app /uv_cache /workspace \
+    && chmod 0755 /home/intellect \
+    && chmod 1777 /app /uv_cache /workspace
+
+COPY docker_init.bash /intellect_init.bash
+RUN chmod 555 /intellect_init.bash && touch /.within_container
+
+ENV PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/ \
+    PIP_NO_PROGRESS_BAR=1 PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_PROGRESS_BAR=off
+
+COPY . /apptoo
+COPY .build-agent-src /tmp/intellect-team-src
+
+# Build-time dependency install: pure pip (no uv). Do NOT upgrade pip (keeps
+# --progress-bar off working on old-pip rich path). venv under /apptoo/venv.
+RUN set -eux; \
+    python3 -m venv /apptoo/venv; \
+    /apptoo/venv/bin/pip install --progress-bar off --no-cache-dir --requirement /apptoo/requirements.txt "hindsight-client>=0.4.22"; \
+    /apptoo/venv/bin/pip install --progress-bar off --no-cache-dir "/tmp/intellect-team-src[all]"; \
+    rm -rf /tmp/intellect-team-src; \
+    touch /apptoo/venv/.deps_installed; \
+    chown -R intellect:intellect /apptoo/venv; \
+    echo "== Pre-install complete"
+
+ENV INTELLECT_WEBUI_STATE_DIR=/home/intellect/.intellect/webui
+ARG INTELLECT_VERSION=unknown
+RUN echo "__version__ = '${INTELLECT_VERSION}'" > /apptoo/api/_version.py
+
+ENV INTELLECT_WEBUI_HOST=0.0.0.0
+ENV INTELLECT_WEBUI_PORT=9119
+EXPOSE 9119
+
+HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=2 \
+  CMD sh -c 'base="${INTELLECT_BASE_PATH:-}"; [ "$base" = "/" ] && base=""; [ -z "$base" ] || { base="/${base#/}"; base="${base%/}"; }; curl -fsS "http://localhost:${INTELLECT_WEBUI_PORT:-9119}${base}/health" || exit 1'
+
+USER root
+CMD ["/intellect_init.bash"]
