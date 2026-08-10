@@ -245,15 +245,35 @@ def _profiles_match(row_profile, active_profile) -> bool:
     return False
 
 
+_PM_ENABLED_CACHE: dict = {}
+_PM_ENABLED_CACHE_TTL = 5.0  # seconds
+
+
 def is_profile_management_enabled() -> bool:
-    """Profile management gate — delegates to agent's profile_gate module (P2-4, 2026-06-15)."""
+    """Profile management gate — delegates to agent's profile_gate module (P2-4, 2026-06-15).
+
+    Uses a short-TTL cache because the underlying profile_gate call loads and
+    parses config.yaml from disk every invocation, and this is on the hot path
+    for every /api/sessions poll (via get_active_profile_name, load_settings,
+    and member-scope resolution). The toggle is changed rarely, so a 5s lag on
+    propagation is acceptable and buys a large latency reduction.
+    """
+    import time as _time
+    now = _time.monotonic()
+    cached = _PM_ENABLED_CACHE.get("value")
+    exp = _PM_ENABLED_CACHE.get("exp")
+    if cached is not None and exp is not None and now < exp:
+        return bool(cached)
     try:
         from intellect_cli.profile_gate import is_profile_management_enabled as _enabled
 
-        return _enabled()
+        val = bool(_enabled())
     except ImportError:
         # Agent tree unavailable (minimal checkout): do not block WebUI.
-        return True
+        val = True
+    _PM_ENABLED_CACHE["value"] = val
+    _PM_ENABLED_CACHE["exp"] = now + _PM_ENABLED_CACHE_TTL
+    return val
 
 
 def _require_profile_management_enabled() -> None:
