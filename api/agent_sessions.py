@@ -8,6 +8,12 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
+# The `sessions` schema is static at runtime; querying information_schema on
+# every /api/sessions poll was a multi-hundred-ms cost while holding the shared
+# PG connection. Cache column names with a short TTL.
+_SESSION_COLUMNS_CACHE: dict = {}
+_SESSION_COLUMNS_CACHE_TTL = 15.0  # seconds
+
 
 def _warn_deprecated_db_path_api(api_name: str) -> None:
     warnings.warn(
@@ -871,24 +877,21 @@ def _conn_execute(conn, sql: str, params: tuple = ()):
 
 
 def _session_columns(conn) -> set[str]:
+    import time as _time
+    now = _time.monotonic()
+    cached = _SESSION_COLUMNS_CACHE.get("cols")
+    exp = _SESSION_COLUMNS_CACHE.get("exp")
+    if cached is not None and exp is not None and now < exp:
+        return cached
     try:
         from api.storage_bridge import table_column_names_from_conn
 
-        return table_column_names_from_conn(conn, "sessions")
+        cols = table_column_names_from_conn(conn, "sessions")
     except Exception:
-        rows = _conn_execute(
-            conn,
-            "SELECT column_name FROM information_schema.columns "
-            "WHERE table_schema = current_schema() AND table_name = %s",
-            ("sessions",),
-        ).fetchall()
-        out: set[str] = set()
-        for row in rows:
-            if hasattr(row, "keys"):
-                out.add(row["column_name"])
-            else:
-                out.add(row[0])
-        return out
+        cols = set()
+    _SESSION_COLUMNS_CACHE["cols"] = cols
+    _SESSION_COLUMNS_CACHE["exp"] = now + _SESSION_COLUMNS_CACHE_TTL
+    return cols
 
 
 def _read_session_lineage_metadata_with_conn(conn, wanted: set[str]) -> dict[str, dict]:

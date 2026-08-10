@@ -6667,11 +6667,18 @@ def handle_get(handler, parsed) -> bool:
                 diag.stage("cli_cap")
                 scoped = _cap_recent_cli_sessions(scoped, cli_cap=CLI_VISIBLE_SESSION_CAP)
             diag.stage("redact_sessions")
+            # Read the redaction toggle ONCE (settings already loaded above) and
+            # thread it through _redact_text so we don't reload settings.json
+            # from disk for every session title (matches redact_session_data's
+            # per-response optimization). Each load_settings() paid for config
+            # parsing + ensure_intellect_home mkdir, so this was O(n) disk I/O
+            # per sidebar poll.
+            _redact_enabled = bool(settings.get("api_redact_enabled", True))
             safe_merged = []
             for s in scoped:
                 item = dict(s)
                 if isinstance(item.get("title"), str):
-                    item["title"] = _redact_text(item["title"])
+                    item["title"] = _redact_text(item["title"], _enabled=_redact_enabled)
                 # Attach attention metadata for pending approvals / clarify
                 try:
                     attention = _session_attention_summary(item.get("session_id", ""))
