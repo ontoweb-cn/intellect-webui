@@ -1718,7 +1718,56 @@ def _should_attach_codex_provider_context(model: str, raw_active_provider: str, 
     return False
 
 
+# Short-TTL cache for session-model resolution (``resolve_model=1`` request
+# fired by the frontend after every session load).  ``_resolve_compatible_session_model_state``
+# calls ``get_available_models()`` which deep-copies the full model catalog on
+# the warm path (~100ms) and can rebuild it with network calls on the cold path
+# (~200ms+).  A session's effective display model is stable across loads, so
+# caching the computed (effective_model, provider, changed) tuple keyed on the
+# (model, provider) inputs eliminates the repeated catalog overhead during a
+# burst of session-load / sidebar requests.  Keyed on inputs + catalog fingerprint
+# so provider/catalog changes are picked up promptly; TTL bounds staleness.
+from api.config import _models_cache_source_fingerprint as _SMS_cfg_fp  # noqa: E402
+_SESSION_MODEL_RESOLVE_CACHE: dict[tuple, tuple[float, str, str | None, bool]] = {}
+_SESSION_MODEL_RESOLVE_LOCK = threading.Lock()
+_SESSION_MODEL_RESOLVE_TTL: float = 6.0  # seconds
+
+
 def _resolve_compatible_session_model_state(
+    model_id: str | None,
+    model_provider: str | None = None,
+) -> tuple[str, str | None, bool]:
+    """Cached wrapper around :func:`_resolve_compatible_session_model_state_uncached`.
+
+    Caches on (model, provider) inputs + the current model-catalog source
+    fingerprint so repeat resolutions (frontend ``resolve_model=1`` burst) avoid
+    the expensive ``get_available_models()`` deepcopy / cold rebuild.
+    """
+    model = str(model_id or "").strip()
+    provider = str(model_provider or "").strip() or None
+    try:
+        _fp = _SMS_cfg_fp()
+        if _fp is None:
+            _fp = "?"
+    except Exception:
+        _fp = "?"
+    _key = (model, provider, str(_fp))
+    _now = time.time()
+    with _SESSION_MODEL_RESOLVE_LOCK:
+        _hit = _SESSION_MODEL_RESOLVE_CACHE.get(_key)
+        if _hit is not None and (_now - _hit[0]) < _SESSION_MODEL_RESOLVE_TTL:
+            _eff, _prov, _changed = _hit[1], _hit[2], _hit[3]
+            return _eff, _prov, _changed
+    _eff, _prov, _changed = _resolve_compatible_session_model_state_uncached(model_id, model_provider)
+    try:
+        with _SESSION_MODEL_RESOLVE_LOCK:
+            _SESSION_MODEL_RESOLVE_CACHE[_key] = (_now, _eff, _prov, _changed)
+    except Exception:
+        pass
+    return _eff, _prov, _changed
+
+
+def _resolve_compatible_session_model_state_uncached(
     model_id: str | None,
     model_provider: str | None = None,
 ) -> tuple[str, str | None, bool]:

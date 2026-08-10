@@ -1233,8 +1233,58 @@ def build_runtime_context(
 _membership_available_cache: tuple[float, bool] | None = None
 _MEMBERSHIP_AVAILABLE_CACHE_TTL: float = 60.0
 
+# Per-request member-context cache. The WebUI dispatcher calls
+# ``bind_request_member_context`` on EVERY HTTP request (before the route
+# handler), and the frontend fires several API calls in a burst when the user
+# loads/switches a session (metadata, messages, model resolution, sidebar
+# list). Re-resolving member/team/project + session-scope on each of those
+# requests is pure overhead that dominates the perceived latency of loading a
+# conversation. Resolving the identity once per authenticated browser session
+# and reusing it for a short window collapses that burst cost while remaining
+# correct: the cache is keyed on the identity cookies/headers themselves (so
+# login/logout/switch produce a new key) and expires after a few seconds, so a
+# team/project switch is picked up promptly.
+_MEMBER_CTX_CACHE: dict[str, tuple[float, str | None, str | None, str | None, object | None, object | None]] = {}
+_MEMBER_CTX_CACHE_LOCK = threading.Lock()
+_MEMBER_CTX_CACHE_TTL: float = 3.0  # seconds
+
+def _member_ctx_cache_key(handler, parsed) -> str:
+    """Stable key for the per-request member-context cache.
+
+    Must capture every identity input the resolution reads so a login/logout,
+    profile switch, or team/project change yields a fresh key instead of a
+    stale cached context.  Falls back to ``""`` when cookies are unavailable
+    so unauthenticated/loopback requests simply bypass the cache.
+    """
+    try:
+        import hashlib
+
+        req = _WebUIRequest(handler, parsed)
+        cookies = dict(req.cookies or {})
+        # Order-independent cookie fingerprint.
+        sorted_items = sorted((str(k), str(v)) for k, v in cookies.items())
+        parts = [f"{k}={v}" for k, v in sorted_items]
+        fwd = handler.headers.get("X-Forwarded-For", "") if getattr(handler, "headers", None) else ""
+        if fwd:
+            parts.append(f"fwd={fwd.split(',')[0].strip()}")
+        payload = ",".join(parts)
+        if not payload:
+            return ""
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+    except Exception:
+        return ""
+
+
 def bind_request_member_context(handler, parsed) -> None:
-    """Resolve member/team/project for this HTTP request (thread-local)."""
+    """Resolve member/team/project for this HTTP request (thread-local).
+
+    Results are cached per browser session (keyed on the identity cookies) for
+    a short TTL so the frontend's burst of session-load API calls does not each
+    re-pay the cost of resolving member/team/project + session scope (3+ DB
+    queries and runtime-context construction).  The thread-local values are
+    still installed on every call so existing per-request teardown semantics
+    are unchanged; only the expensive *resolution* is skipped on a cache hit.
+    """
     _tls.member_id = None
     _tls.team_id = None
     _tls.project_id = None
@@ -1258,7 +1308,23 @@ def bind_request_member_context(handler, parsed) -> None:
         from agent.members_team import TeamRequiredError, resolve_member_team_id
     except ImportError:
         return
-    
+
+    # ── Fast path: reuse a freshly-resolved context for the same browser
+    #    session (burst of session-load API calls).  The key uses the identity
+    #    cookies themselves, so auth changes naturally invalidate it.
+    _cache_key = _member_ctx_cache_key(handler, parsed)
+    if _cache_key:
+        with _MEMBER_CTX_CACHE_LOCK:
+            _cached = _MEMBER_CTX_CACHE.get(_cache_key)
+        if _cached is not None and (now - _cached[0]) < _MEMBER_CTX_CACHE_TTL:
+            (_ts, _c_mid, _c_tid, _c_pid, _c_ctx, _c_scope) = _cached
+            _tls.member_id = _c_mid
+            _tls.team_id = _c_tid
+            _tls.project_id = _c_pid
+            _tls.runtime_context = _c_ctx
+            _tls.session_scope = _c_scope
+            return
+
     config = _load_config()
     if not is_members_enabled(config):
         return
@@ -1309,6 +1375,15 @@ def bind_request_member_context(handler, parsed) -> None:
                 _tls.session_scope = SessionListScope(unrestricted=True)
         except ImportError:
             pass
+        # ── Slow path: persist the resolved context for the burst window.
+        if _cache_key:
+            try:
+                with _MEMBER_CTX_CACHE_LOCK:
+                    _MEMBER_CTX_CACHE[_cache_key] = (
+                        time.time(), mid, tid, pid, ctx, _tls.session_scope,
+                    )
+            except Exception:
+                pass
     finally:
         store.close()
 
