@@ -52,11 +52,14 @@ echo ""
 echo "[1/5] extracting archive..."
 tar xzf "$ARCHIVE" -C "$TEST_DIR"
 
-# Find the binary (it is named 'intellect-webui' inside the package)
-BINARY="$(find "$TEST_DIR" -name 'intellect-webui' -type f -perm +111 2>/dev/null | head -1)"
+# Find the binary (it is named 'intellect-webui' inside the package).
+# -print -quit is portable across GNU, BSD/macOS and bfs find, and avoids the
+# SIGPIPE/pipefail hazard of piping find into `head -1` (bfs find returns
+# non-zero and no output for `-perm +111` in that case).
+BINARY="$(find "$TEST_DIR" -name 'intellect-webui' -type f -perm -111 -print -quit 2>/dev/null || true)"
 if [ -z "$BINARY" ]; then
-  # macOS find doesn't support -perm +111; try without perm filter
-  BINARY="$(find "$TEST_DIR" -name 'intellect-webui' -type f | head -1)"
+  # fallback: BSD/macOS find's -perm semantics differ; match by name only
+  BINARY="$(find "$TEST_DIR" -name 'intellect-webui' -type f -print -quit 2>/dev/null || true)"
 fi
 
 if [ -z "$BINARY" ]; then

@@ -5,6 +5,7 @@
 #   1. Verifies the platform is Linux (required for K8S deployment)
 #   2. Compiles server.bin with the Team Python packages required by Wiki,
 #      members, projects, and other full-function WebUI APIs (unless --skip-build)
+#      — on arm64/aarch64 the binary is SLIM (webui core only, no agent).
 #   3. Builds a Docker image from the pre-compiled binary
 #   4. Pushes to the configured registry (if --push)
 #
@@ -98,6 +99,13 @@ case "$ARCH" in
 esac
 echo "[platform] $PLATFORM"
 
+if [ "$PLATFORM" = "linux-arm64" ]; then
+  echo "[notice] arm64: the Nuitka binary is SLIM (webui core only, no agent)."
+  echo "         --bundle-agent degrades on aarch64 (aarch64 BL ±128MB branch range)."
+  echo "         Full agent features on arm64: use the pure-pip Docker images"
+  echo "         (Dockerfile.intranet / Dockerfile) instead."
+fi
+
 if [ "$DO_IMAGE" -eq 1 ]; then
   if [ ! -d "$AGENT_REPO/plugins" ]; then
     echo "ERROR: intellect-team plugins not found at $AGENT_REPO/plugins" >&2
@@ -128,7 +136,11 @@ fi
 # ── Step 2: Compile ─────────────────────────────────────────────────────────
 if [ "$DO_BUILD" -eq 1 ]; then
   echo ""
-  echo "[build] Compiling full-function server.bin via Nuitka..."
+  if [ "$PLATFORM" = "linux-arm64" ]; then
+    echo "[build] Compiling slim server.bin (arm64: no agent embedded) via Nuitka..."
+  else
+    echo "[build] Compiling full-function server.bin via Nuitka..."
+  fi
   cd "$PROJECT_ROOT"
   ./build.sh --onefile --clean --bundle-agent
   echo "[build] Done. Binary: $(du -h server.bin | cut -f1)"
@@ -150,8 +162,8 @@ if [ "$DO_IMAGE" -eq 1 ]; then
   cd "$PROJECT_ROOT"
   docker build \
     -f deploy/Dockerfile.binary \
-    --build-context intellect_plugins="${_plugins_ctx}" \
-    --build-context intellect_tools="${_tools_ctx}" \
+    --build-context intellect_plugins="tar://${_plugins_ctx}" \
+    --build-context intellect_tools="tar://${_tools_ctx}" \
     --build-arg QUARTZ_GIT_URL="${QUARTZ_GIT_URL}" \
     --build-arg QUARTZ_GIT_REF="${QUARTZ_GIT_REF}" \
     --build-arg NPM_CONFIG_REGISTRY="${NPM_CONFIG_REGISTRY}" \

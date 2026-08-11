@@ -12,14 +12,15 @@
 #   ./scripts/build-intewell.sh --push                   # build + push to INTEWELL registry
 #   ./scripts/build-intewell.sh --save                   # build + save as tar.gz for air-gapped transfer
 #   ./scripts/build-intewell.sh --tag v1.2.3 --push      # custom tag
-#   ./scripts/build-intewell.sh --bundle-agent           # include intellect-team in binary
+#   ./scripts/build-intewell.sh --bundle-agent           # accepted; agent NOT embedded on arm64 (slim binary)
 #
 # Prerequisites:
 #   - Docker with QEMU binfmt for arm64 (if building on amd64)
 #   - Base images available for arm64:
 #       docker pull --platform linux/arm64 python:3.11-slim-bullseye
 #       docker pull --platform linux/arm64 debian:bookworm-slim
-#   - For --bundle-agent: ../intellect-team/ checkout exists
+#   - (--bundle-agent is accepted but the agent is NOT embedded on arm64 —
+#     this image is arm64-only; the compiled binary is slim)
 #
 # Environment:
 #   INTELLECT_WEBUI_VERSION    Version override (default: git describe)
@@ -57,7 +58,8 @@ while [[ $# -gt 0 ]]; do
       echo "  --tag TAG         Image tag (default: intewell)"
       echo "  --push            Push to INTEWELL registry after build"
       echo "  --save            Save image as tar.gz for air-gapped transfer"
-      echo "  --bundle-agent    Include intellect-team[all] in the binary"
+      echo "  --bundle-agent    Accepted for CLI compat; the agent is NOT embedded on arm64 (slim binary only)."
+      echo "                    For full agent use the pure-pip images: Dockerfile.intranet / Dockerfile."
       echo "  --version VER     Version string (default: git describe)"
       echo "  --registry REG    INTEWELL registry (default: 127.0.0.1:30050/intellect/ontoweb)"
       echo ""
@@ -83,7 +85,7 @@ echo "  Tag      : ${TAG}"
 echo "  Version  : ${VERSION}"
 echo "  Platform : ${PLATFORM}"
 echo "  Full     : ${FULL_IMAGE}"
-echo "  Bundle   : $([ "$BUNDLE_AGENT" -eq 1 ] && echo 'YES' || echo 'NO')"
+echo "  Bundle   : $([ "$BUNDLE_AGENT" -eq 1 ] && echo 'YES (ignored on arm64 — slim binary)' || echo 'NO')"
 echo "============================================"
 echo ""
 
@@ -111,26 +113,34 @@ check_image() {
 check_image "python:3.11-slim-bullseye"
 check_image "debian:bookworm-slim"
 
-# ── Step 2: Prepare agent source (if bundling) ──────────────────────────────
-# Always create .build-agent-src/ so Docker COPY doesn't fail.
-# The Dockerfile checks for pyproject.toml to decide if agent should be bundled.
+# ── Step 2: Prepare agent source dir ───────────────────────────────────────
+# This image is arm64/aarch64 ONLY, so the agent stack is never embedded in
+# the compiled binary (aarch64 BL ±128MB branch range — see Dockerfile.intewell).
+# .build-agent-src/ is still created (with .gitkeep) so the Dockerfile's
+# COPY .build-agent-src never fails.
 mkdir -p "${PROJECT_ROOT}/.build-agent-src"
 touch "${PROJECT_ROOT}/.build-agent-src/.gitkeep"
 
 if [ "$BUNDLE_AGENT" -eq 1 ]; then
-  AGENT_REPO="${INTELLECT_AGENT_REPO:-${PROJECT_ROOT}/../intellect-team}"
-  if [ ! -f "${AGENT_REPO}/pyproject.toml" ]; then
-    echo "ERROR: intellect-team not found at ${AGENT_REPO}" >&2
-    exit 1
-  fi
   echo ""
-  echo "[prepare] Syncing agent source for --bundle-agent..."
-  rsync -a --exclude '.git' --exclude 'target' --exclude 'dist' \
-    "${AGENT_REPO}/" "${PROJECT_ROOT}/.build-agent-src/"
-  echo "  ✓ Agent source staged at .build-agent-src/"
-  BUNDLE_BUILD_ARG="--build-arg BUNDLE_AGENT=true"
+  echo "WARNING: --bundle-agent is NOT supported on arm64/aarch64 (this image is arm64-only)."
+  echo "         The Nuitka binary stays SLIM (webui core only, no agent)."
+  echo "         Bundling intellect-team[all] compiles to ~230MB of .text, beyond the"
+  echo "         aarch64 BL instruction's ±128MB branch range, and the link fails with"
+  echo "         'relocation truncated to fit: R_AARCH64_CALL26'."
+  echo "         The agent is NOT staged and NOT embedded."
+  echo "         For full agent features on arm64 use the pure-pip images:"
+  echo "         Dockerfile.intranet / Dockerfile."
+  echo ""
+  BUNDLE_BUILD_ARG="--build-arg BUNDLE_AGENT=true"   # lets Dockerfile.intewell emit its own warning
 else
   BUNDLE_BUILD_ARG="--build-arg BUNDLE_AGENT=false"
+fi
+
+# Optional PyPI mirror override (defaults to USTC inside Dockerfile.intewell).
+PIP_INDEX_URL_ARG=""
+if [ -n "${PIP_INDEX_URL:-}" ]; then
+  PIP_INDEX_URL_ARG="--build-arg PIP_INDEX_URL=${PIP_INDEX_URL}"
 fi
 
 # ── Step 3: Build Docker image ──────────────────────────────────────────────
@@ -147,6 +157,7 @@ docker build \
   --platform "${PLATFORM}" \
   --build-arg INTELLECT_VERSION="${VERSION}" \
   ${BUNDLE_BUILD_ARG} \
+  ${PIP_INDEX_URL_ARG} \
   -t "${FULL_IMAGE}" \
   .
 
@@ -157,8 +168,9 @@ echo "[build] Image built: ${FULL_IMAGE} (${IMAGE_SIZE})"
 # ── Step 4: Verify binary GLIBC requirements ────────────────────────────────
 echo ""
 echo "[verify] Checking server.bin GLIBC symbol requirements..."
+# Use grep -a (not strings): the slim runtime image has no binutils installed.
 REQUIRED_GLIBC=$(docker run --rm --entrypoint sh "${FULL_IMAGE}" \
-  -c 'strings /apptoo/server.bin 2>/dev/null | grep -o "GLIBC_2\.[0-9]*" | sort -Vu | tail -1' 2>/dev/null || echo "unknown")
+  -c 'grep -aoE "GLIBC_2\.[0-9]+" /apptoo/server.bin 2>/dev/null | sort -Vu | tail -1' 2>/dev/null || echo "unknown")
 echo "  Maximum GLIBC symbol required: ${REQUIRED_GLIBC}"
 if [ "${REQUIRED_GLIBC}" != "unknown" ]; then
   MAX_VER=$(echo "${REQUIRED_GLIBC}" | cut -d_ -f2)

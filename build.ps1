@@ -9,7 +9,7 @@
   Usage:
     .\build.ps1                         # standalone build → server.dist\
     .\build.ps1 -Onefile                # single-file build → server.exe
-    .\build.ps1 -Onefile -BundleAgent   # release build with intellect-team[all]
+    .\build.ps1 -Onefile -BundleAgent   # release build with intellect-team[all] (x86_64 only; arm64 is always slim)
     .\build.ps1 -Clean                  # remove all build artifacts
 
   Environment:
@@ -42,6 +42,24 @@ try {
     $archInfo = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture
     if ($archInfo -eq "Arm64") { $Arch = "arm64" }
 } catch { }
+
+# ── arm64/aarch64 guard: -BundleAgent is unsupported ─────────────────────
+# Nuitka compiles the bundled agent stack to ~230MB of .text; on aarch64 the
+# BL instruction can only reach ±128MB and the linker emits no long-branch
+# veneers for internal calls, so the link fails with
+# "relocation truncated to fit: R_AARCH64_CALL26". On arm64 the compiled
+# binary is always slim (webui core only). Full agent on arm64 uses the
+# pure-pip Docker images (Dockerfile.intranet / Dockerfile).
+if ($BundleAgent -and $Arch -eq "arm64") {
+    Write-Host "WARNING: -BundleAgent is NOT supported on arm64/aarch64." -ForegroundColor Yellow
+    Write-Host "         The agent stack compiles to ~230MB of .text, beyond the aarch64"
+    Write-Host "         BL instruction's ±128MB branch range; the link fails with"
+    Write-Host "         'relocation truncated to fit: R_AARCH64_CALL26'."
+    Write-Host "         Building a SLIM binary (webui core only, NO agent bundled)."
+    Write-Host "         For full agent features on arm64, use the pure-pip Docker images"
+    Write-Host "         (Dockerfile.intranet / Dockerfile)."
+    $BundleAgent = $false
+}
 
 $Platform = if ($OS -eq "Windows") { "windows" } else { $OS.ToLower() }
 $Target = "${Platform}-${Arch}"

@@ -78,6 +78,7 @@ RUN if [ -n "${HTTP_PROXY:-}" ]; then \
     && apt-get install -y --no-install-recommends \
         build-essential \
         gcc g++ make \
+        patchelf \
         python3-dev \
         ca-certificates \
     && rm -rf /var/lib/apt/lists/* /etc/apt/apt.conf.d/01proxy \
@@ -86,6 +87,10 @@ RUN if [ -n "${HTTP_PROXY:-}" ]; then \
 # ── Python build dependencies ───────────────────────────────────────────────
 # Install Nuitka + required Python packages.
 # Pinned versions for reproducible builds.
+# PyPI mirror for intranet builds (pypi.org is often unreachable in CN
+# deployments; the apt mirror above is USTC — keep pip consistent). Override
+# with --build-arg PIP_INDEX_URL=... (build-intewell.sh forwards PIP_INDEX_URL).
+ARG PIP_INDEX_URL=https://mirrors.ustc.edu.cn/pypi/simple/
 COPY requirements.txt /build/requirements.txt
 
 RUN _http_proxy="${HTTP_PROXY:-}"; \
@@ -94,7 +99,7 @@ RUN _http_proxy="${HTTP_PROXY:-}"; \
         export HTTPS_PROXY="${HTTPS_PROXY:-}"; \
         export NO_PROXY="${NO_PROXY:-}"; \
     fi; \
-    pip install --no-cache-dir \
+    pip install --no-cache-dir --index-url "$PIP_INDEX_URL" \
         "nuitka==2.8.10" \
         "cython>=3.0" \
         "ordered-set>=4.1" \
@@ -105,16 +110,25 @@ COPY . /build
 WORKDIR /build
 
 # ── Optional: bundle intellect-team ────────────────────────────────────────
-# To embed the agent: set --build-arg BUNDLE_AGENT=true and ensure
-# .build-agent-src/ contains a pyproject.toml (run build-intewell.sh --bundle-agent).
-# The directory always exists (build script creates it with .gitkeep).
+# This image is arm64/aarch64 ONLY. Bundling the agent stack is NOT possible
+# here: Nuitka compiles it to ~230MB of .text, beyond the aarch64 BL
+# instruction's ±128MB branch range (GNU ld adds no long-branch veneers), so
+# the link fails with "relocation truncated to fit: R_AARCH64_CALL26".
+# The compiled binary in this image is ALWAYS slim (webui core only).
+# BUNDLE_AGENT=true is accepted only so existing build-intewell.sh
+# invocations keep working; the agent (and hindsight-client) is excluded
+# regardless. Full agent on arm64 is delivered by the pure-pip images
+# (Dockerfile.intranet / Dockerfile).
 ARG BUNDLE_AGENT=false
 COPY .build-agent-src /tmp/intellect-team-src
-RUN if [ "$BUNDLE_AGENT" = "true" ] && [ -f /tmp/intellect-team-src/pyproject.toml ]; then \
-      echo "== Bundling intellect-team[all] into binary"; \
-      pip install --no-cache-dir \
-        "/tmp/intellect-team-src[all]" \
-        "hindsight-client>=0.4.22"; \
+RUN if [ "$BUNDLE_AGENT" = "true" ]; then \
+      echo "== WARNING: BUNDLE_AGENT=true ignored on arm64/aarch64"; \
+      echo "   Bundling intellect-team[all] would inflate the Nuitka binary past the"; \
+      echo "   aarch64 BL ±128MB branch range and fail the link with"; \
+      echo "   'relocation truncated to fit: R_AARCH64_CALL26'."; \
+      echo "   The compiled binary is SLIM (webui core only, no agent)."; \
+      echo "   For full agent on arm64 use the pure-pip images:"; \
+      echo "   Dockerfile.intranet / Dockerfile."; \
       rm -rf /tmp/intellect-team-src; \
     else \
       echo "== Skipping agent bundle (BUNDLE_AGENT=$BUNDLE_AGENT)"; \
@@ -125,15 +139,20 @@ RUN if [ "$BUNDLE_AGENT" = "true" ] && [ -f /tmp/intellect-team-src/pyproject.to
 # --onefile produces a single self-extracting binary (server.bin).
 # Nuitka embeds the Python interpreter + all deps into the binary.
 # The resulting binary's minimum GLIBC = this container's GLIBC (2.31).
-RUN python -m nuitka \
+# NOTE: `rm -f server.bin` first — the build context (`COPY . /build`) may
+# contain a stale host-built server.bin, which must never be shipped.
+# NOTE: no `|| true` here — a Nuitka failure must abort the image build
+# instead of silently shipping a stale/missing binary.
+RUN rm -f server.bin && python -m nuitka \
     --onefile \
     --include-data-dir=static=static \
     --assume-yes-for-downloads \
     server.py \
     && chmod +x server.bin \
-    && echo "== Build complete: $(du -h server.bin | cut -f1)" \
-    && echo "== GLIBC symbols required:" \
-    && strings server.bin | grep -E 'GLIBC_2\.[0-9]+' | sort -Vu || true
+    && echo "== Build complete: $(du -h server.bin | cut -f1)"
+
+# Report the GLIBC floor of the produced binary (info only).
+RUN strings server.bin | grep -E 'GLIBC_2\.[0-9]+' | sort -Vu || true
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # Stage 2 — Full runtime image with Node/Quartz
