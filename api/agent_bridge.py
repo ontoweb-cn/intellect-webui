@@ -38,6 +38,15 @@ _DEFAULT_BINARY = "intellect-team-rust"
 _STARTUP_TIMEOUT_S = int(os.environ.get("RUST_AGENT_STARTUP_S", "15"))
 _READY_TIMEOUT_S = int(os.environ.get("RUST_AGENT_READY_TIMEOUT_S", "30"))
 
+# ── Python-agent binary (方案 A) ──────────────────────────────────────
+# The compiled `intellect-agent` binary (Nuitka) exposes run_agent:main.
+# When launched with INTELLECT_AGENT_BRIDGE=stdio it runs the stdio
+# JSON-RPC service (mirroring intellect-team-rust's protocol) instead of
+# the one-shot CLI.  WebUI drives it with the same bridge semantics.
+_PYTHON_AGENT_BINARY_ENV = "PYTHON_AGENT_BINARY"
+_DEFAULT_PYTHON_AGENT_BINARY = "intellect-agent"
+_PYTHON_AGENT_BRIDGE_ENV = "INTELLECT_AGENT_BRIDGE"
+
 # SSE event type mapping: Rust stdout JSON type → WebUI SSE type.
 # Frontend (messages.js) expects these exact SSE event types: token,
 # reasonong, tool, tool_complete, done, error.
@@ -65,28 +74,80 @@ _RUST_TO_SSE_FIELDS = {
 }
 
 
-def _resolve_binary_path() -> str:
-    """Resolve the intellect-team-rust binary path.
+def _resolve_binary_path(binary_name: str = _DEFAULT_BINARY, env_var: str = _RUST_AGENT_BINARY_ENV) -> str:
+    """Resolve an agent stdio bridge binary path.
 
-    Order: environment override → sibling target/debug → PATH lookup → default.
+    Order: environment override → sibling project target → PATH lookup → default.
     """
-    explicit = os.environ.get(_RUST_AGENT_BINARY_ENV, "").strip()
+    explicit = os.environ.get(env_var, "").strip()
     if explicit:
         return explicit
 
     # Sibling project target directory (dev workflow: intellect-team/target/debug)
     _repo = Path(__file__).resolve().parent.parent  # api/ → webui repo root
-    _sibling_target = _repo.parent / "intellect-team" / "target" / "debug" / _DEFAULT_BINARY
+    _sibling_target = _repo.parent / "intellect-team" / "target" / "debug" / binary_name
     if _sibling_target.is_file() and os.access(_sibling_target, os.X_OK):
         return str(_sibling_target)
 
     # Search PATH
     for dir_candidate in os.environ.get("PATH", "").split(os.pathsep):
-        candidate = Path(dir_candidate) / _DEFAULT_BINARY
+        candidate = Path(dir_candidate) / binary_name
         if candidate.is_file() and os.access(candidate, os.X_OK):
             return str(candidate)
 
-    return _DEFAULT_BINARY  # trust the system PATH
+    return binary_name  # trust the system PATH
+
+
+def _resolve_python_agent_binary() -> str:
+    """Resolve the compiled ``intellect-agent`` binary for the python backend.
+
+    Order:
+      1. ``PYTHON_AGENT_BINARY`` env override
+      2. ``INTELLECT_WEBUI_AGENT_DIR/bin/intellect-agent``
+      3. ``INTELLECT_HOME/intellect-agent/bin/intellect-agent`` (helm seed layout)
+      4. sibling team build tree
+      5. PATH lookup
+      6. default name
+    """
+    explicit = os.environ.get(_PYTHON_AGENT_BINARY_ENV, "").strip()
+    if explicit:
+        return explicit
+
+    candidates: list[Path] = []
+
+    agent_dir_env = os.environ.get("INTELLECT_WEBUI_AGENT_DIR", "").strip()
+    if agent_dir_env:
+        candidates.append(Path(agent_dir_env).expanduser().resolve() / "bin" / _DEFAULT_PYTHON_AGENT_BINARY)
+
+    try:
+        from api.config import get_intellect_home, _AGENT_DIR
+    except Exception:
+        _AGENT_DIR = None
+        get_intellect_home = None
+
+    if _AGENT_DIR is not None:
+        candidates.append(Path(_AGENT_DIR) / "bin" / _DEFAULT_PYTHON_AGENT_BINARY)
+        candidates.append(Path(_AGENT_DIR) / _DEFAULT_PYTHON_AGENT_BINARY)
+
+    if get_intellect_home is not None:
+        try:
+            home = get_intellect_home()
+            candidates.append(Path(home) / "intellect-agent" / "bin" / _DEFAULT_PYTHON_AGENT_BINARY)
+        except Exception:
+            pass
+
+    # Sibling team dist tree (dev workflow)
+    _repo = Path(__file__).resolve().parent.parent
+    for sub in ("intellect-agent", "bin/intellect-agent"):
+        c = _repo.parent / "intellect-team" / "dist" / "release" / sub
+        if c.is_file() and os.access(c, os.X_OK):
+            return str(c)
+
+    for cand in candidates:
+        if cand.is_file() and os.access(cand, os.X_OK):
+            return str(cand)
+
+    return _resolve_binary_path(_DEFAULT_PYTHON_AGENT_BINARY, _PYTHON_AGENT_BINARY_ENV)
 
 
 def _to_sse_event(raw: dict) -> dict:
@@ -503,3 +564,35 @@ class RustAgentBridge:
         result = resp.get("result", {})
         assert isinstance(result, dict)
         return result
+
+
+# ── Python-agent bridge (方案 A) ────────────────────────────────────────
+# Same JSON-RPC-over-stdio protocol as RustAgentBridge, but drives the
+# Nuitka-compiled `intellect-agent` binary in stdio service mode.  The
+# compiled binary exposes run_agent:main; with INTELLECT_AGENT_BRIDGE=stdio
+# it runs the bridge service (see intellect-team/run_agent.py) instead of
+# the one-shot CLI.  Reuses every protocol helper from the base class.
+
+
+class PythonAgentBridge(RustAgentBridge):
+    """JSON-RPC over stdio proxy for the compiled ``intellect-agent`` binary.
+
+    Functionally identical to :class:`RustAgentBridge` — same line-delimited
+    JSON-RPC and streaming-event protocol — but resolves and launches the
+    Python agent binary and sets ``INTELLECT_AGENT_BRIDGE=stdio`` so the
+    compiled binary enters bridge service mode.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self._binary = _resolve_python_agent_binary()
+
+    def start(self, extra_env: dict[str, str] | None = None) -> None:
+        # Force stdio bridge service mode on the compiled binary.
+        merged = dict(extra_env or {})
+        merged.setdefault(_PYTHON_AGENT_BRIDGE_ENV, "stdio")
+        super().start(extra_env=merged)
+
+    @property
+    def binary(self) -> str:
+        return self._binary

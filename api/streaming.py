@@ -3660,6 +3660,37 @@ def cleanup_rust_bridge(session_id: str) -> None:
                         pass
 
 
+# ── Persistent Python-agent bridge (方案 A) helpers ───────────────────
+# The compiled `intellect-agent` binary runs a stdio JSON-RPC service that
+# mirrors the Rust protocol.  We cache these bridges per (session, model,
+# provider) exactly like the Rust ones, in a separate cache so a python
+# backend never collides with a rust backend on the same session key.
+
+_PYTHON_BRIDGE_LOCK = threading.Lock()
+_PYTHON_BRIDGE_CACHE: "OrderedDict[str, object]" = OrderedDict()
+
+
+def _python_bridge_init_lock():
+    return _PYTHON_BRIDGE_LOCK
+
+
+def _python_bridge_init_cache():
+    return _PYTHON_BRIDGE_CACHE
+
+
+def cleanup_python_bridge(session_id: str) -> None:
+    """Stop and remove persistent Python-agent bridges for a session."""
+    with _PYTHON_BRIDGE_LOCK:
+        for key in list(_PYTHON_BRIDGE_CACHE.keys()):
+            if key.startswith(session_id + ":"):
+                old = _PYTHON_BRIDGE_CACHE.pop(key, None)
+                if old is not None:
+                    try:
+                        old.stop()
+                    except Exception:
+                        pass
+
+
 def _run_agent_streaming_rust(
     session_id,
     msg_text,
@@ -4126,6 +4157,403 @@ def _run_agent_streaming_rust(
             STREAMS.pop(stream_id, None)
             CANCEL_FLAGS.pop(stream_id, None)
         unregister_active_run(stream_id)
+
+def _run_agent_streaming_python_binary(
+    session_id,
+    msg_text,
+    model,
+    model_provider,
+    stream_id,
+    q,
+    member_id=None,
+    member_team_id=None,
+    member_project_id=None,
+    ephemeral=False,
+    workspace=None,
+    attachments=None,
+):
+    """Run agent via the compiled Python binary (方案 A), SSE events to *q*.
+
+    Spawns the Nuitka-compiled ``intellect-agent`` binary in stdio bridge
+    service mode (INTELLECT_AGENT_BRIDGE=stdio) and drives it over the same
+    JSON-RPC protocol as the Rust backend.  This keeps python-mode
+    self-contained: the WebUI never imports run_agent.py source — it talks
+    to the compiled binary, so customer images carry no proprietary source.
+
+    Multi-turn history is restored by the binary's ``session.create``
+    ``messages`` (the bridge keeps a persistent AIAgent per session) and
+    via the per-turn ``run_turn`` call.
+    """
+    from api.agent_bridge import PythonAgentBridge
+
+    import sys as _sys
+    _sys.stderr.write(f"[pybin-stream] _run_agent_streaming_python_binary START session={session_id} stream={stream_id}\n")
+    _sys.stderr.flush()
+
+    # ── Persistent bridge cache ──────────────────────────────────────
+    _PYB_LOCK = _python_bridge_init_lock()
+    _bridge_cache = _python_bridge_init_cache()
+
+    extra_env = {}
+    try:
+        extra_env = _resolve_runtime_credentials(model, model_provider)
+    except Exception:
+        logger.exception(
+            "_resolve_runtime_credentials failed for model=%s provider=%s",
+            model, model_provider,
+        )
+        extra_env = {}
+
+    # The compiled binary reads config from INTELLECT_HOME / config.yaml.
+    # Credentials resolved above are passed through AGENT_* env vars and
+    # session.create params (which the bridge forwards to the AIAgent).
+
+    _bridge_key = f"{session_id}:{model or ''}:{model_provider or ''}"
+    with _PYB_LOCK:
+        bridge = _bridge_cache.get(_bridge_key)
+        if bridge is not None and bridge.is_running:
+            _bridge_cache.move_to_end(_bridge_key)  # bump LRU position
+            _sys.stderr.write(f"[pybin-stream] reusing persistent bridge key={_bridge_key[:40]}\n")
+            _sys.stderr.flush()
+        else:
+            if bridge is not None:
+                try: bridge.stop()
+                except Exception: pass
+            bridge = PythonAgentBridge()
+            _evict_lru_bridge(_bridge_cache, _PYB_LOCK, max_size=_BRIDGE_CACHE_MAX)
+            _bridge_cache[_bridge_key] = bridge
+
+    if not bridge.is_running:
+        try:
+            bridge.start(extra_env=extra_env or None)
+        except RuntimeError as e:
+            _write_to_queue(q, {"type": "error", "message": f"Python agent start failed: {e}"})
+            _write_to_queue(q, {"type": "done", "text": ""})
+            with _PYB_LOCK:
+                _bridge_cache.pop(_bridge_key, None)
+            if not ephemeral and session_id:
+                try:
+                    from api.models import get_session as _get_session
+                    _s = _get_session(session_id)
+                    _s.active_stream_id = None
+                    _s.pending_user_message = None
+                    _s.pending_attachments = []
+                    _s.pending_started_at = None
+                    _s.save()
+                except Exception:
+                    pass
+            return
+
+    # ── Run journal ────────────────────────────────────────────────────
+    try:
+        run_journal = RunJournalWriter(session_id, stream_id)
+    except Exception:
+        logger.debug(
+            "Failed to initialize run journal for stream %s", stream_id,
+            exc_info=True,
+        )
+        run_journal = None
+
+    def _put(event_name: str, data: dict) -> None:
+        if run_journal is not None:
+            try:
+                journaled = run_journal.append_sse_event(event_name, data)
+                event_id = (
+                    (journaled or {}).get("event_id")
+                    if isinstance(journaled, dict)
+                    else None
+                )
+                if event_id:
+                    STREAM_LAST_EVENT_ID[stream_id] = event_id
+            except Exception:
+                logger.debug(
+                    "Failed to append run journal event %s for stream %s",
+                    event_name, stream_id, exc_info=True,
+                )
+        if "type" not in data:
+            data = dict(data, type=event_name)
+        _write_to_queue(q, data)
+
+    streaming_done = threading.Event()
+    _completed: dict = {}
+
+    try:
+        mc = _build_member_context(member_id, member_team_id, member_project_id)
+
+        create_params: dict = {
+            "session_id": session_id,
+            "model": model,
+            "source": "webui",
+        }
+        if mc is not None:
+            create_params["member_context"] = mc
+
+        # Pass resolved credentials through session.create so the bridge
+        # AIAgent is configured with the runtime-selected model/creds.
+        if extra_env:
+            if "AGENT_API_KEY" in extra_env:
+                create_params["api_key"] = extra_env["AGENT_API_KEY"]
+            if "AGENT_BASE_URL" in extra_env:
+                create_params["base_url"] = extra_env["AGENT_BASE_URL"]
+            if "AGENT_MODEL" in extra_env:
+                create_params["model"] = extra_env["AGENT_MODEL"]
+
+        if not ephemeral:
+            from api.models import get_session as _get_session
+            s = _get_session(session_id)
+            pending = getattr(s, "pending_user_message", None)
+            if pending:
+                already = any(
+                    isinstance(m, dict) and m.get("role") == "user"
+                    and m.get("content") == pending
+                    for m in s.messages[-8:]
+                )
+                if not already:
+                    s.messages.append(
+                        {"role": "user", "content": pending}
+                    )
+                s.pending_user_message = None
+                s.pending_attachments = []
+                s.pending_started_at = None
+                s.save()
+        else:
+            s = None
+
+        _sys.stderr.write(f"[pybin-stream] calling session.create session={session_id}\n")
+        _sys.stderr.flush()
+        bridge.get_result("session.create", create_params)
+        _sys.stderr.write(f"[pybin-stream] session.create OK, starting run_turn session={session_id}\n")
+        _sys.stderr.flush()
+
+        run_turn_params: dict = {
+            "session_id": session_id,
+            "message": msg_text,
+        }
+        if mc is not None:
+            run_turn_params["member_context"] = mc
+
+        _last_event_time = [time.time()]
+        try:
+            from api.config import get_config
+            _IDLE_TIMEOUT = int(get_config().get("agent", {}).get(
+                "rust_streaming_idle_timeout", 300))
+        except Exception:
+            _IDLE_TIMEOUT = 300
+        _TOTAL_TIMEOUT = 1800
+        _start_time = time.time()
+
+        def on_event(raw_event: dict) -> None:
+            _sys.stderr.write(f"[pybin-stream] on_event type={raw_event.get('type')} sess={session_id[:12]}\n")
+            _sys.stderr.flush()
+            _last_event_time[0] = time.time()
+            if raw_event.get("type") == "message.complete":
+                _completed["raw"] = raw_event
+                if s is not None:
+                    try:
+                        display = list(s.messages) if s.messages else []
+                        assistant = raw_event.get("text", "")
+                        if assistant:
+                            display = display + [
+                                {"role": "assistant", "content": assistant}
+                            ]
+                        _saved = s.messages
+                        s.messages = display
+                        try:
+                            done_data = {
+                                "session": s.compact() | {"messages": display},
+                                "usage": {
+                                    "input": raw_event.get("usage", {}).get("input", 0),
+                                    "output": raw_event.get("usage", {}).get("output", 0),
+                                },
+                            }
+                        finally:
+                            s.messages = _saved
+                        _put("done", done_data)
+                        return
+                    except Exception:
+                        logger.exception(
+                            "PythonAgentBridge: failed to build done event "
+                            "for stream=%s", stream_id,
+                        )
+            sse = _to_sse_event(raw_event)
+            logger.debug(
+                "PythonAgentBridge: SSE event type=%s -> queue=%s",
+                sse.get("type", "?"), stream_id,
+            )
+            _put(sse.get("type", "message"), sse)
+
+        def on_done() -> None:
+            _sys.stderr.write(f"[pybin-stream] on_done called session={session_id[:12]}\n")
+            _sys.stderr.flush()
+            streaming_done.set()
+
+        # ── Wire up clarify handler ──────────────────────────────────
+        def _clarify_bridge_handler(clarify_id, question, choices):
+            from api.clarify import submit_pending, clear_pending
+            timeout = _clarify_timeout_seconds()
+            data = {
+                "question": str(question or ""),
+                "choices_offered": [str(c) for c in (choices or [])],
+                "session_id": session_id,
+                "kind": "clarify",
+                "requested_at": time.time(),
+                "timeout_seconds": timeout,
+            }
+            entry = submit_pending(session_id, data)
+            _put("clarify", data)
+            deadline = time.monotonic() + timeout
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    clear_pending(session_id)
+                    return (
+                        "The user did not provide a response within the time limit. "
+                        "Use your best judgement to make the choice and proceed."
+                    )
+                if entry.event.wait(timeout=min(1.0, remaining)):
+                    return str(entry.result or "").strip()
+
+        bridge.set_clarify_handler(_clarify_bridge_handler)
+
+        _sys.stderr.write(f"[pybin-stream] calling start_streaming session={session_id[:12]}\n")
+        _sys.stderr.flush()
+        bridge.start_streaming(
+            "run_turn",
+            params=run_turn_params,
+            on_event=on_event,
+            on_done=on_done,
+        )
+        _sys.stderr.write(f"[pybin-stream] start_streaming returned, waiting for streaming_done session={session_id[:12]}\n")
+        _sys.stderr.flush()
+
+        _timed_out = False
+        _timeout_reason = ""
+        while not streaming_done.is_set():
+            elapsed_total = time.time() - _start_time
+            idle_since = time.time() - _last_event_time[0]
+
+            if elapsed_total > _TOTAL_TIMEOUT:
+                _timed_out = True
+                _timeout_reason = f"total wall-clock exceeded {_TOTAL_TIMEOUT}s"
+                break
+            if idle_since > _IDLE_TIMEOUT and _IDLE_TIMEOUT > 0:
+                _timed_out = True
+                _timeout_reason = f"no event for {_IDLE_TIMEOUT}s (idle timeout)"
+                break
+
+            _wait = 5
+            if _IDLE_TIMEOUT > 0:
+                _wait = min(_wait, _IDLE_TIMEOUT - idle_since)
+            _wait = min(_wait, _TOTAL_TIMEOUT - elapsed_total)
+            streaming_done.wait(timeout=max(_wait, 1))
+
+        if _timed_out:
+            _sys.stderr.write(f"[pybin-stream] TIMEOUT {_timeout_reason} session={session_id[:12]}\n")
+            _sys.stderr.flush()
+            logger.warning(
+                "PythonAgentBridge: run_turn timed out for stream=%s: %s",
+                stream_id, _timeout_reason,
+            )
+            try:
+                bridge.cancel_streaming(session_id)
+            except Exception:
+                logger.debug("PythonAgentBridge: cancel_streaming failed for %s", stream_id, exc_info=True)
+            if not ephemeral and s is not None:
+                try:
+                    from api.helpers import redact_session_data
+                    s.active_stream_id = None
+                    s.messages.append({
+                        "role": "assistant",
+                        "content": (
+                            f"**Python agent timed out.**\n\n"
+                            f"The backend did not respond within the time limit "
+                            f"({_timeout_reason})."
+                        ),
+                        "_error": True,
+                    })
+                    s.save()
+                    display = list(s.messages)
+                    raw_session = s.compact() | {"messages": display}
+                    done_data = {
+                        "session": redact_session_data(raw_session),
+                        "usage": {},
+                    }
+                    _put("done", done_data)
+                except Exception:
+                    logger.exception(
+                        "PythonAgentBridge: session persistence failed for %s",
+                        session_id,
+                    )
+                    _put("done", {"type": "done", "text": ""})
+            else:
+                _put("done", {"type": "done", "text": ""})
+            _put("error", {"type": "error", "message": f"Python agent timed out: {_timeout_reason}"})
+            _put("stream_end", {"type": "stream_end"})
+        else:
+            _sys.stderr.write(f"[pybin-stream] streaming_done OK session={session_id[:12]}\n")
+            _sys.stderr.flush()
+            if not ephemeral and s is not None:
+                try:
+                    s.active_stream_id = None
+                    if _completed.get("raw"):
+                        assistant_text = _completed["raw"].get("text", "")
+                        if assistant_text:
+                            s.messages.append(
+                                {"role": "assistant", "content": assistant_text}
+                            )
+                    else:
+                        s.messages.append({
+                            "role": "assistant",
+                            "content": "**Python agent error.**\n\nThe backend encountered an error after executing tools.",
+                            "_error": True,
+                        })
+                    s.save()
+                except Exception:
+                    logger.exception(
+                        "PythonAgentBridge: session persistence failed for %s",
+                        session_id,
+                    )
+            _put("stream_end", {"type": "stream_end"})
+    except Exception as e:
+        logger.exception("PythonAgentBridge: run_turn failed for stream=%s", stream_id)
+        with _PYB_LOCK:
+            for key in list(_PYTHON_BRIDGE_CACHE.keys()):
+                if key.startswith(session_id + ":"):
+                    old = _PYTHON_BRIDGE_CACHE.pop(key, None)
+                    if old is not None:
+                        try: old.stop()
+                        except Exception: pass
+        if not ephemeral and 's' in locals() and s is not None:
+            try:
+                from api.helpers import redact_session_data
+                s.active_stream_id = None
+                s.messages.append({
+                    "role": "assistant",
+                    "content": f"**Python agent error.**\n\n{e}",
+                    "_error": True,
+                })
+                s.save()
+                display = list(s.messages)
+                raw_session = s.compact() | {"messages": display}
+                done_data = {
+                    "session": redact_session_data(raw_session),
+                    "usage": {},
+                }
+                _put("done", done_data)
+            except Exception:
+                _put("done", {"type": "done", "text": ""})
+        else:
+            _put("done", {"type": "done", "text": ""})
+        _put("error", {"type": "error", "message": f"Python agent error: {e}"})
+        _put("stream_end", {"type": "stream_end"})
+    finally:
+        STREAM_LAST_EVENT_ID.pop(stream_id, None)
+        with STREAMS_LOCK:
+            STREAMS.pop(stream_id, None)
+            CANCEL_FLAGS.pop(stream_id, None)
+        unregister_active_run(stream_id)
+
+
 
 
 def _run_agent_streaming_llm_service(
@@ -5013,6 +5441,34 @@ def _run_agent_streaming(
             attachments=attachments,
         )
         return
+
+    # ── Python compiled-binary path (方案 A) ───────────────────────────
+    # When python mode AND a compiled `intellect-agent` binary is available
+    # (self-contained customer image), drive the compiled binary over stdio
+    # instead of importing run_agent.py source.  This keeps the image free
+    # of proprietary source while keeping python-mode agent fully functional.
+    if _ab == "python":
+        try:
+            from api.agent_bridge import _resolve_python_agent_binary
+            _pybin = _resolve_python_agent_binary()
+        except Exception:
+            _pybin = ""
+        if _pybin and os.path.isfile(_pybin) and os.access(_pybin, os.X_OK):
+            _run_agent_streaming_python_binary(
+                session_id=session_id,
+                msg_text=msg_text,
+                model=model,
+                model_provider=model_provider,
+                stream_id=stream_id,
+                q=q,
+                member_id=member_id,
+                member_team_id=member_team_id,
+                member_project_id=member_project_id,
+                ephemeral=bool(ephemeral),
+                workspace=workspace,
+                attachments=attachments,
+            )
+            return
 
     # ── Python AIAgent path (default) ────────────────────────────────────
     try:

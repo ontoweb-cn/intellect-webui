@@ -441,7 +441,13 @@ def _discover_agent_dir() -> Path | None:
         candidates.extend(_candidate_agent_dirs(Path(sys_prefix)))
 
     for path in candidates:
-        if path.exists() and (path / "run_agent.py").exists():
+        if path.exists() and (
+            # Source checkout (dev workflow): run_agent.py present.
+            (path / "run_agent.py").exists()
+            # Self-contained (方案 A): compiled Nuitka binary, no source.
+            or (path / "bin" / "intellect-agent").is_file()
+            or (path / "intellect-agent").is_file()
+        ):
             return path.resolve()
 
     return None

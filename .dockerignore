@@ -44,3 +44,10 @@ quartz/*
 !quartz/build.ps1
 !quartz/quartz.config.ts
 !quartz/quartz.layout.ts
+
+# ── Large build binaries (must never enter the build context) ───────────
+server.bin
+server.build/
+server.dist/
+artifacts-*.bin
+intellect-webui-*-linux-*
