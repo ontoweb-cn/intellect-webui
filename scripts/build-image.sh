@@ -162,8 +162,8 @@ if [ "$DO_IMAGE" -eq 1 ]; then
   cd "$PROJECT_ROOT"
   docker build \
     -f deploy/Dockerfile.binary \
-    --build-context intellect_plugins="${_plugins_ctx}" \
-    --build-context intellect_tools="${_tools_ctx}" \
+    --build-context intellect_plugins="tar://${_plugins_ctx}" \
+    --build-context intellect_tools="tar://${_tools_ctx}" \
     --build-arg QUARTZ_GIT_URL="${QUARTZ_GIT_URL}" \
     --build-arg QUARTZ_GIT_REF="${QUARTZ_GIT_REF}" \
     --build-arg NPM_CONFIG_REGISTRY="${NPM_CONFIG_REGISTRY}" \
