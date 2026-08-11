@@ -121,16 +121,17 @@ if [ "$DO_IMAGE" -eq 1 ]; then
   echo "[plugins] $AGENT_REPO/plugins"
   echo "[tools] $AGENT_REPO/tools"
 
-  # Package plugins/tools as tar build contexts so junk (.git, __pycache__,
-  # *.pyc) is excluded. Docker's .dockerignore only applies from the context
-  # root, and the agent repo's lives one level above these subdirs, so without
-  # this the image copies every stray artifact inside the source trees.
-  _plugins_ctx="$(mktemp)"
-  _tools_ctx="$(mktemp)"
+  # Stage plugins/tools into clean temp dirs so junk (.git, __pycache__,
+  # *.pyc) is excluded. Docker's .dockerignore only applies from the main
+  # context root (the agent repo's lives one level above these subdirs), and
+  # buildx does not support tar:// named contexts, so we materialize clean
+  # copies and hand buildx plain directory paths.
+  _plugins_ctx="$(mktemp -d)"
+  _tools_ctx="$(mktemp -d)"
   tar --exclude='.git' --exclude='__pycache__' --exclude='*.pyc' --exclude='*.pyo' \
-      -C "$AGENT_REPO/plugins" -cf "$_plugins_ctx" .
+      -C "$AGENT_REPO/plugins" -cf - . | tar -C "$_plugins_ctx" -xf -
   tar --exclude='.git' --exclude='__pycache__' --exclude='*.pyc' --exclude='*.pyo' \
-      -C "$AGENT_REPO/tools" -cf "$_tools_ctx" .
+      -C "$AGENT_REPO/tools" -cf - . | tar -C "$_tools_ctx" -xf -
 fi
 
 # ── Step 2: Compile ─────────────────────────────────────────────────────────
@@ -162,8 +163,8 @@ if [ "$DO_IMAGE" -eq 1 ]; then
   cd "$PROJECT_ROOT"
   docker build \
     -f deploy/Dockerfile.binary \
-    --build-context intellect_plugins="tar://${_plugins_ctx}" \
-    --build-context intellect_tools="tar://${_tools_ctx}" \
+    --build-context intellect_plugins="${_plugins_ctx}" \
+    --build-context intellect_tools="${_tools_ctx}" \
     --build-arg QUARTZ_GIT_URL="${QUARTZ_GIT_URL}" \
     --build-arg QUARTZ_GIT_REF="${QUARTZ_GIT_REF}" \
     --build-arg NPM_CONFIG_REGISTRY="${NPM_CONFIG_REGISTRY}" \
@@ -171,7 +172,7 @@ if [ "$DO_IMAGE" -eq 1 ]; then
     -t "${FULL_IMAGE}" \
     .
 
-  rm -f "${_plugins_ctx}" "${_tools_ctx}"
+  rm -rf "${_plugins_ctx}" "${_tools_ctx}"
 
   echo "[image] Built: ${FULL_IMAGE}"
   docker images --format "table {{.Repository}}:{{.Tag}}\t{{.Size}}\t{{.CreatedAt}}" \
