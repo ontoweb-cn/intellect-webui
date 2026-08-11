@@ -88,7 +88,9 @@ intellect-webui/
 ./build.sh --onefile --clean
 ```
 
-**`--bundle-agent` 模式的额外要求：**
+> **⚠️ arm64/aarch64 限制：** `--bundle-agent` 在 arm64/aarch64 上不受支持，会被自动忽略——编译出的二进制始终是**精简版**（仅 WebUI 核心，不含 agent）。原因：aarch64 的 `BL` 指令最多只能跳转 ±128MB，而 agent 栈（sqlalchemy/openai/intellect_cli/agent 等）经 Nuitka 编译后 `.text` 约 230MB，GNU ld 不会为内部调用插入长跳转 veneer，链接阶段直接报错 `relocation truncated to fit: R_AARCH64_CALL26`。arm64 需要完整 agent 功能时，请使用纯 pip 安装的 Docker 镜像（`Dockerfile.intranet` / `Dockerfile`），不要使用编译二进制。
+
+**`--bundle-agent` 模式的额外要求（仅 x86_64 / amd64）：**
 - `uv` 工具已安装
 - `intellect-team` 源码仓库位于 `../intellect-team`（或通过 `INTELLECT_AGENT_REPO` 指定）
 
@@ -119,6 +121,8 @@ intellect-webui/
 # 编译 + 捆绑 agent + 打包
 ./package.sh --build --bundle-agent
 ```
+
+> 在 arm64/aarch64 上，`./package.sh --build --bundle-agent` 会自动降级为**精简版**打包（二进制不含 agent，原因见 2.1 节）。
 
 **环境变量：**
 
@@ -769,6 +773,8 @@ ls ../intellect-team/pyproject.toml
 # 或指定路径
 INTELLECT_AGENT_REPO=/path/to/intellect-team ./build.sh --onefile --bundle-agent
 ```
+
+> 在 **arm64/aarch64** 上执行 `--bundle-agent` 时，该参数会被自动忽略（编译产物为精简版，无需准备 `intellect-team` 仓库，也不会有此报错）；完整 agent 功能请使用 `Dockerfile.intranet` / `Dockerfile` 纯 pip 镜像（见 2.1 节）。
 
 ### 7.2 Docker 问题
 

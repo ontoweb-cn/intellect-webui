@@ -4,7 +4,7 @@
 # Usage:
 #   ./build.sh                         # standalone build → server.dist/
 #   ./build.sh --onefile               # single-file build → server.bin
-#   ./build.sh --onefile --bundle-agent  # release build with intellect-team[all]
+#   ./build.sh --onefile --bundle-agent  # release build with intellect-team[all] (x86_64 only; arm64 is always slim)
 #   ./build.sh --clean                 # remove all build artifacts
 #
 # Environment:
@@ -48,6 +48,26 @@ case "$ARCH" in
   x86_64)        NORM_ARCH="amd64" ;;
   *)             echo "ERROR: unsupported arch: $ARCH"; exit 1 ;;
 esac
+
+# ── arm64/aarch64 guard: --bundle-agent is unsupported ─────────────────────
+# Nuitka compiles the bundled agent stack (sqlalchemy/openai/intellect_cli/agent)
+# to ~230MB of .text. On aarch64 the BL instruction can only reach ±128MB and
+# GNU ld inserts no long-branch veneers for internal calls, so the final link
+# fails with "relocation truncated to fit: R_AARCH64_CALL26". The compiled
+# binary on arm64 is therefore ALWAYS slim (webui core only). Full agent
+# features on arm64 come from the pure-pip Docker images
+# (Dockerfile.intranet / Dockerfile), NOT from the compiled binary.
+if [ "$BUNDLE_AGENT" -eq 1 ] && [ "$NORM_ARCH" = "arm64" ]; then
+  echo "WARNING: --bundle-agent is NOT supported on arm64/aarch64." >&2
+  echo "         The agent stack compiles to ~230MB of .text, beyond the aarch64" >&2
+  echo "         BL instruction's ±128MB branch range; GNU ld adds no long-branch" >&2
+  echo "         veneers for internal calls, so the link fails with" >&2
+  echo "         'relocation truncated to fit: R_AARCH64_CALL26'." >&2
+  echo "         Building a SLIM binary (webui core only, NO agent bundled)." >&2
+  echo "         For full agent features on arm64, use the pure-pip Docker" >&2
+  echo "         images (Dockerfile.intranet / Dockerfile)." >&2
+  BUNDLE_AGENT=0
+fi
 
 STATIC_DIR="${INTELLECT_WEBUI_STATIC_DIR:-static}"
 QUARTZ_DIR="${INTELLECT_WEBUI_QUARTZ_DIR:-quartz}"
@@ -159,6 +179,9 @@ if [ "$MODE" = "standalone" ]; then
     echo "  binary  : server.dist/server.bin"
     echo "  dist    : server.dist/"
     echo "  target  : $TARGET"
+    if [ "$NORM_ARCH" = "arm64" ]; then
+      echo "  note    : slim build (arm64) — no agent bundled; full agent via Dockerfile.intranet/Dockerfile"
+    fi
   else
     echo "ERROR: build failed — server.dist/server.bin not found"
     exit 1
@@ -172,6 +195,9 @@ else
     echo "  version : $VERSION"
     echo "  binary  : $OUTPUT_DIR/$OUTPUT_NAME ($(du -h "$OUTPUT_DIR/$OUTPUT_NAME" | cut -f1))"
     echo "  target  : $TARGET"
+    if [ "$NORM_ARCH" = "arm64" ]; then
+      echo "  note    : slim build (arm64) — no agent bundled; full agent via Dockerfile.intranet/Dockerfile"
+    fi
   else
     echo "ERROR: build failed — server.bin not found"
     exit 1
