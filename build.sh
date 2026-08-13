@@ -6,6 +6,12 @@
 #   ./build.sh --onefile               # single-file build → server.bin
 #   ./build.sh --onefile --bundle-agent  # release build with intellect-team[all] (x86_64 only; arm64 is always slim)
 #   ./build.sh --clean                 # remove all build artifacts
+#   ./build.sh --host                  # force host build (skip the GLIBC-2.31 docker container)
+#
+# GLIBC compatibility: on Linux amd64 with docker available, --onefile --bundle-agent
+# compiles server.bin inside the intellect-webui-nuitka-builder:glibc31 container
+# (python:3.12-slim-bullseye, GLIBC 2.31) so the binary runs on any GLIBC >= 2.31
+# runtime. Set INTELLECT_BUILD_DOCKER=0 (or pass --host) to build on the host instead.
 #
 # Environment:
 #   INTELLECT_WEBUI_VERSION  Version override (default: auto-detect from git/VERSION file)
@@ -21,6 +27,7 @@ set -euo pipefail
 MODE="standalone"
 CLEAN_FIRST=0
 BUNDLE_AGENT=0
+FORCE_HOST=0
 HINDSIGHT_CLIENT_VERSION="${HINDSIGHT_CLIENT_VERSION:-0.6.1}"
 NUITKA_VERSION="${NUITKA_VERSION:-2.8.10}"
 
@@ -30,6 +37,7 @@ for arg in "$@"; do
     --standalone)    MODE="standalone" ;;
     --clean)         CLEAN_FIRST=1 ;;
     --bundle-agent)  BUNDLE_AGENT=1 ;;
+    --host)          FORCE_HOST=1 ;;
     *)               echo "Unknown flag: $arg"; exit 1 ;;
   esac
 done
@@ -122,6 +130,85 @@ if [ ! -f "$SCRIPT_DIR/$QUARTZ_DIR/build.sh" ]; then
   exit 1
 fi
 
+# ── GLIBC-compat container build (Linux amd64 + docker, --onefile --bundle-agent) ──
+# Mirrors intellect-team's build_binary.sh: when docker is available we compile
+# server.bin inside the GLIBC-2.31 builder container (python:3.12-slim-bullseye,
+# system Python 3.12 + gcc 10), so the produced binary runs on any GLIBC >= 2.31
+# runtime. Otherwise we fall back to the host build.
+#
+# Overrides:
+#   --host                  force host build even when docker is available
+#   INTELLECT_BUILD_DOCKER=0  force host build
+#   INTELLECT_BUILD_DOCKER=1  force container build (requires docker)
+BUILDER_IMAGE="intellect-webui-nuitka-builder:glibc31"
+BUILDER_DOCKERFILE="${SCRIPT_DIR}/deploy/docker/Dockerfile.nuitka-builder"
+BUILDER_COMPILE="${SCRIPT_DIR}/deploy/docker/build_nuitka_glibc31.sh"
+
+_have_docker() { command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; }
+_detect_host_glibc() {
+    ldd --version 2>/dev/null | head -1 | sed -n 's/.*GLIBC \([0-9]*\.[0-9]*\).*/\1/p'
+}
+
+USE_CONTAINER=false
+if [ "${INTELLECT_BUILD_DOCKER:-}" = "1" ]; then
+    USE_CONTAINER=true
+elif [ "$FORCE_HOST" -eq 1 ] || [ "${INTELLECT_BUILD_DOCKER:-1}" = "0" ]; then
+    USE_CONTAINER=false
+elif [ "$PLATFORM" = "linux" ] && [ "$NORM_ARCH" = "amd64" ] \
+     && [ "$MODE" = "onefile" ] && [ "$BUNDLE_AGENT" -eq 1 ] && _have_docker; then
+    USE_CONTAINER=true
+fi
+
+if $USE_CONTAINER; then
+    echo "=============================================="
+    echo " GLIBC-2.31 container build"
+    echo "  image:  ${BUILDER_IMAGE}"
+    echo "  host GLIBC: $(_detect_host_glibc || echo unknown)"
+    echo "=============================================="
+
+    if [ ! -f "$BUILDER_DOCKERFILE" ]; then
+        echo "ERROR: builder Dockerfile not found: $BUILDER_DOCKERFILE" >&2
+        exit 1
+    fi
+    if [ ! -f "$BUILDER_COMPILE" ]; then
+        echo "ERROR: builder compile script not found: $BUILDER_COMPILE" >&2
+        exit 1
+    fi
+    if [ ! -f "${AGENT_REPO}/pyproject.toml" ]; then
+        echo "ERROR: intellect-team not found at ${AGENT_REPO}" >&2
+        exit 1
+    fi
+
+    docker build -f "$BUILDER_DOCKERFILE" -t "$BUILDER_IMAGE" .
+
+    mkdir -p "$OUTPUT_DIR"
+    docker run --rm \
+        -v "${SCRIPT_DIR}:/src:rw" \
+        -v "${AGENT_REPO}:/team:rw" \
+        -v "${OUTPUT_DIR}:/out:rw" \
+        -e NUITKA_VERSION="${NUITKA_VERSION}" \
+        -e HINDSIGHT_CLIENT_VERSION="${HINDSIGHT_CLIENT_VERSION}" \
+        -e PIP_INDEX="${PIP_INDEX:-https://mirrors.aliyun.com/pypi/simple/}" \
+        -e SRC=/src \
+        -e TEAM=/team \
+        -e OUT=/out \
+        -w /src \
+        --entrypoint /bin/bash \
+        "$BUILDER_IMAGE" \
+        /src/deploy/docker/build_nuitka_glibc31.sh
+
+    if [ ! -f "${OUTPUT_DIR}/server.bin" ]; then
+        echo "ERROR: container build failed — server.bin not produced in ${OUTPUT_DIR}" >&2
+        exit 1
+    fi
+    echo ""
+    echo "=== Build complete ==="
+    echo "  version : $VERSION"
+    echo "  binary  : ${OUTPUT_DIR}/server.bin (GLIBC-2.31 compatible)"
+    echo "  target  : $TARGET"
+    exit 0
+fi
+
 if [ "$BUNDLE_AGENT" -eq 1 ]; then
   if ! command -v uv >/dev/null 2>&1; then
     echo "ERROR: uv required for --bundle-agent (install: https://docs.astral.sh/uv/)" >&2
@@ -203,3 +290,4 @@ else
     exit 1
   fi
 fi
+

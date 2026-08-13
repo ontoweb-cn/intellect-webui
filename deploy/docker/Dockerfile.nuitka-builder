@@ -1,0 +1,49 @@
+# ============================================================================
+# Intellect WebUI Nuitka Builder — GLIBC 2.31 (amd64)
+# ============================================================================
+# Provides a GLIBC-2.31 compile environment so the Nuitka-compiled server.bin
+# (the WebUI binary, with the agent stack bundled via --bundle-agent) links
+# against GLIBC <= 2.31 and runs on any GLIBC >= 2.31 runtime — including
+# node:22-bookworm-slim (GLIBC 2.36) and the Python-mode runtime containers.
+#
+# IMPORTANT: compilation must use THIS container's SYSTEM Python 3.12 + gcc 10
+# (both GLIBC 2.31). Do NOT use a host bind-mounted .venv (uv standalone
+# Python 3.13 drags in a newer toolchain that emits GLIBC_2.38 code).
+#
+# The existing script chain is UNCHANGED. build.sh detects a GLIBC>2.31 host
+# with docker available and runs the compile inside this container via
+# deploy/docker/build_nuitka_glibc31.sh.
+#
+# Build (usually automatic via build.sh):
+#   docker build -f deploy/docker/Dockerfile.nuitka-builder \
+#     -t intellect-webui-nuitka-builder:glibc31 .
+# ============================================================================
+
+ARG NUITKA_BASE_IMAGE=docker.1ms.run/library/python:3.12-slim-bullseye
+
+FROM ${NUITKA_BASE_IMAGE}
+
+# apt mirror for China + full C build toolchain (system python stays GLIBC 2.31)
+ENV DEBIAN_FRONTEND=noninteractive
+RUN sed -i 's|http://deb.debian.org/debian|http://mirrors.ustc.edu.cn/debian|g' \
+        /etc/apt/sources.list 2>/dev/null || true \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends \
+        build-essential gcc g++ make patchelf python3-dev python3-venv ca-certificates curl git \
+    && rm -rf /var/lib/apt/lists/* \
+    && apt-get clean \
+    && python3 --version \
+    && gcc --version | head -1 \
+    && ldd --version | head -1
+
+# Keep PATH minimal so the container's system python3/gcc win over any
+# bind-mounted host .venv toolchain.
+ENV PATH="/usr/local/bin:/usr/bin:/bin"
+ENV PYTHONUNBUFFERED=1
+
+# The webui repo is bind-mounted at /src (rw) and the team repo at /team (rw)
+# at runtime; compilation itself is driven by
+# deploy/docker/build_nuitka_glibc31.sh.
+WORKDIR /src
+
+LABEL description="Intellect WebUI Nuitka builder — GLIBC 2.31 for bookworm/2.36 compatibility (amd64)"
