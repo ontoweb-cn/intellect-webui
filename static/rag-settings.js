@@ -803,6 +803,7 @@ function _ragSectionLabel(name) {
     'query': 'Query / Search',
     'search': 'Search & Rerank',
     'ingest': 'Conversation Ingest',
+    'storage': 'Object Storage (S3)',
     'circuit_breaker': 'Circuit Breaker',
     'upload': 'Document Upload',
   };

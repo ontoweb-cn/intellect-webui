@@ -11804,6 +11804,7 @@ def _handle_rag_provider_get(handler, provider_name):
     # Read current config values from provider's config file
     values = {}
     env_values = {}
+    schema_keys = {field.get("key") for field in schema}
     try:
         import os
         provider_config = _load_rag_provider_config(provider_name, intellect_home)
@@ -11831,6 +11832,22 @@ def _handle_rag_provider_get(handler, provider_name):
             key = field.get("key", "")
             if key and "default" in field:
                 values[key] = field["default"]
+
+    # Overlay the live RAG service object-storage configuration so the panel
+    # shows values that were applied directly on the service (not only the
+    # plugin config.json mirror).
+    if provider_name == "intellect-rag":
+        live_storage = _fetch_intellect_rag_storage(intellect_home)
+        if live_storage:
+            live_s3 = live_storage.get("s3") or {}
+            for s3_key, s3_value in live_s3.items():
+                field_key = f"storage.s3.{s3_key}"
+                if field_key not in schema_keys or s3_value is None:
+                    continue
+                if s3_key in ("secret_key", "session_token"):
+                    env_values[field_key] = s3_value
+                else:
+                    values[field_key] = s3_value
 
     return j(handler, {
         "name": provider_name,
@@ -11891,6 +11908,10 @@ def _rag_secret_env_vars(provider_name: str, key: str) -> list[str]:
         # SERVER_API_KEY, and a random env var of that name would show a
         # false "(set)".  .env state is consulted by _rag_env_is_set.
         return ["INTELLECT_RAG_API_KEY"]
+    if provider_name == "intellect-rag" and key == "storage.s3.secret_key":
+        return ["S3_SECRET_KEY", env_var]
+    if provider_name == "intellect-rag" and key == "storage.s3.session_token":
+        return ["S3_SESSION_TOKEN", env_var]
     return [env_var]
 
 
@@ -11899,6 +11920,14 @@ def _rag_save_env_var(provider_name: str, env_var: str) -> str:
     to the env var the provider actually reads.  Falls back to the key as-is."""
     if provider_name == "intellect-rag" and env_var == "SERVER_API_KEY":
         return "INTELLECT_RAG_API_KEY"
+    if provider_name == "intellect-rag" and env_var in (
+        "STORAGE_S3_SECRET_KEY", "S3_SECRET_KEY",
+    ):
+        return "S3_SECRET_KEY"
+    if provider_name == "intellect-rag" and env_var in (
+        "STORAGE_S3_SESSION_TOKEN", "S3_SESSION_TOKEN",
+    ):
+        return "S3_SESSION_TOKEN"
     return env_var
 
 
@@ -11920,6 +11949,90 @@ def _rag_env_is_set(provider_name: str, key: str) -> bool:
         return any(c in dotenv for c in candidates)
     except Exception:
         return False
+
+
+def _push_intellect_rag_storage(s3_update: dict, intellect_home: str) -> dict:
+    """Persist S3 settings to the intellect-rag service (service_conf.yaml).
+
+    The WebUI panel stores S3 values in the plugin config.json so they survive
+    independently; this helper applies the same values to the running RAG
+    service through ``PUT /api/v1/system/storage/config``.
+    """
+    try:
+        from importlib import import_module
+        import urllib.request
+
+        cfg_mod = import_module("plugins.rag.intellect-rag.config")
+        cfg = cfg_mod.load_config(intellect_home)
+        server = cfg.get("server", {}) if isinstance(cfg, dict) else {}
+        base_url = (
+            str(server.get("base_url") or "").strip()
+            or os.environ.get("INTELLECT_RAG_SERVICE_URL", "").strip()
+        )
+        if not base_url:
+            return {"applied": False, "error": "RAG service URL not configured"}
+        base = base_url.rstrip("/")
+        if base.endswith("/api/v1"):
+            base = base[: -len("/api/v1")]
+        api_key = (
+            str(server.get("api_key") or "").strip()
+            or os.environ.get("INTELLECT_RAG_API_KEY", "").strip()
+        )
+        headers = {"Content-Type": "application/json"}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        req = urllib.request.Request(
+            f"{base}/api/v1/system/storage/config",
+            data=json.dumps({"s3": s3_update}).encode("utf-8"),
+            headers=headers,
+            method="PUT",
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            raw = resp.read().decode("utf-8") or "{}"
+            payload = json.loads(raw)
+        return {"applied": True, "response": payload}
+    except Exception as exc:
+        logger.warning("Failed to push intellect-rag S3 config: %s", exc)
+        return {"applied": False, "error": str(exc)}
+
+
+def _fetch_intellect_rag_storage(intellect_home: str) -> dict | None:
+    """Fetch the live S3 config from the intellect-rag service, if reachable."""
+    try:
+        from importlib import import_module
+        import urllib.request
+
+        cfg_mod = import_module("plugins.rag.intellect-rag.config")
+        cfg = cfg_mod.load_config(intellect_home)
+        server = cfg.get("server", {}) if isinstance(cfg, dict) else {}
+        base_url = (
+            str(server.get("base_url") or "").strip()
+            or os.environ.get("INTELLECT_RAG_SERVICE_URL", "").strip()
+        )
+        if not base_url:
+            return None
+        base = base_url.rstrip("/")
+        if base.endswith("/api/v1"):
+            base = base[: -len("/api/v1")]
+        api_key = (
+            str(server.get("api_key") or "").strip()
+            or os.environ.get("INTELLECT_RAG_API_KEY", "").strip()
+        )
+        headers = {}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        req = urllib.request.Request(
+            f"{base}/api/v1/system/storage/config",
+            headers=headers,
+            method="GET",
+        )
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            raw = resp.read().decode("utf-8") or "{}"
+            payload = json.loads(raw)
+        return payload.get("data") if isinstance(payload, dict) else None
+    except Exception as exc:
+        logger.debug("Failed to fetch intellect-rag S3 config: %s", exc)
+        return None
 
 
 def _handle_rag_provider_set_active(handler, body):
@@ -12024,7 +12137,29 @@ def _handle_rag_provider_save(handler, body, provider_name):
         logger.exception("Failed to save env values for RAG provider")
         return j(handler, {"error": f"Failed to save secrets: {e}"}, status=500)
 
-    return j(handler, {"ok": True, "provider": provider_name})
+    # Apply S3-compatible storage settings to the RAG service (best-effort;
+    # the plugin config.json is still saved even if the service is offline).
+    storage_push = None
+    storage_section = fields.get("storage") if isinstance(fields.get("storage"), dict) else {}
+    s3_update = dict(storage_section.get("s3") or {})
+    if secrets.get("STORAGE_S3_SECRET_KEY"):
+        s3_update["secret_key"] = secrets["STORAGE_S3_SECRET_KEY"]
+    if secrets.get("STORAGE_S3_SESSION_TOKEN"):
+        s3_update["session_token"] = secrets["STORAGE_S3_SESSION_TOKEN"]
+    if s3_update:
+        storage_push = _push_intellect_rag_storage(s3_update, intellect_home)
+        if not storage_push.get("applied"):
+            logger.warning(
+                "intellect-rag S3 config saved locally but not applied to "
+                "the RAG service: %s",
+                storage_push.get("error"),
+            )
+
+    return j(handler, {
+        "ok": True,
+        "provider": provider_name,
+        "storage_push": storage_push,
+    })
 
 
 def _handle_rag_agent_config_get(handler):

@@ -224,6 +224,12 @@ def test_rag_secret_env_vars_intellect_rag_canonical_only(monkeypatch):
     assert routes._rag_secret_env_vars("intellect-rag", "server.api_key") == [
         "INTELLECT_RAG_API_KEY",
     ]
+    assert routes._rag_secret_env_vars(
+        "intellect-rag", "storage.s3.secret_key"
+    ) == ["S3_SECRET_KEY", "STORAGE_S3_SECRET_KEY"]
+    assert routes._rag_secret_env_vars(
+        "intellect-rag", "storage.s3.session_token"
+    ) == ["S3_SESSION_TOKEN", "STORAGE_S3_SESSION_TOKEN"]
 
 
 def test_rag_env_is_set_checks_process_env_and_dotenv(tmp_path, monkeypatch):
@@ -277,6 +283,8 @@ def test_rag_save_env_var_maps_intellect_rag_secret():
     import api.routes as routes
 
     assert routes._rag_save_env_var("intellect-rag", "SERVER_API_KEY") == "INTELLECT_RAG_API_KEY"
+    assert routes._rag_save_env_var("intellect-rag", "STORAGE_S3_SECRET_KEY") == "S3_SECRET_KEY"
+    assert routes._rag_save_env_var("intellect-rag", "STORAGE_S3_SESSION_TOKEN") == "S3_SESSION_TOKEN"
     # Other providers keep their key verbatim (existing behavior preserved).
     assert routes._rag_save_env_var("kag", "WRITER_TOKEN") == "WRITER_TOKEN"
     assert routes._rag_save_env_var("intellect-rag", "OTHER_SECRET") == "OTHER_SECRET"
@@ -444,6 +452,71 @@ def test_save_intellect_rag_provider_config(tmp_path, monkeypatch):
     # Secrets land on the env var the plugin actually reads, not SERVER_API_KEY.
     assert saved["_env"]["INTELLECT_RAG_API_KEY"] == "tok"
     assert "SERVER_API_KEY" not in saved["_env"]
+
+
+def test_save_intellect_rag_storage_pushes_to_service(tmp_path, monkeypatch):
+    import api.routes as routes
+    import api.intellect_home
+
+    _install_fake_plugins_pkg(monkeypatch, known_provider="intellect-rag")
+    saved = {}
+    _install_fake_intellect_rag_config(
+        monkeypatch,
+        save_config=lambda cfg, intellect_home: saved.update(cfg),
+    )
+
+    cli_mod = types.ModuleType("intellect_cli")
+    cli_mod.__path__ = []
+    cli_cfg = types.ModuleType("intellect_cli.config")
+
+    def fake_save_env_value(name, value):
+        saved.setdefault("_env", {})[name] = value
+
+    cli_cfg.save_env_value = fake_save_env_value
+    monkeypatch.setitem(sys.modules, "intellect_cli", cli_mod)
+    monkeypatch.setitem(sys.modules, "intellect_cli.config", cli_cfg)
+    monkeypatch.setattr(api.intellect_home, "resolve_active_intellect_home", lambda: tmp_path)
+
+    pushed = {}
+    monkeypatch.setattr(
+        routes,
+        "_push_intellect_rag_storage",
+        lambda s3_update, intellect_home: (
+            pushed.update(s3=s3_update, home=str(intellect_home)) or {"applied": True}
+        ),
+    )
+
+    captured = {}
+    handler = MagicMock()
+
+    def fake_j(handler, payload, status=200, extra_headers=None):
+        captured["payload"] = payload
+        captured["status"] = status
+        return True
+
+    with patch.object(routes, "j", side_effect=fake_j):
+        routes._handle_rag_provider_save(
+            handler,
+            {
+                "fields": {
+                    "storage": {
+                        "s3": {
+                            "endpoint_url": "https://s3.example.com",
+                            "bucket": "intellect",
+                        },
+                    },
+                },
+                "secrets": {"STORAGE_S3_SECRET_KEY": "sk"},
+            },
+            "intellect-rag",
+        )
+
+    assert captured["status"] == 200
+    assert saved["storage"]["s3"]["endpoint_url"] == "https://s3.example.com"
+    assert saved["_env"]["S3_SECRET_KEY"] == "sk"
+    assert pushed["s3"]["secret_key"] == "sk"
+    assert pushed["s3"]["endpoint_url"] == "https://s3.example.com"
+    assert pushed["home"] == str(tmp_path)
 
 
 def test_save_unwired_provider_returns_400_not_fake_success(tmp_path, monkeypatch):
