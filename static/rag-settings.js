@@ -431,11 +431,42 @@ async function _expandRagProvider(key) {
     const values = data.values || {};
     const envValues = data.env_values || {};
     _renderRagProviderFields(schema, values, envValues);
+    _ragStorageOverlayHint(data.storage_overlay, data.storage_impl);
   } catch (e) {
     fields.innerHTML = '<div style="color:var(--error);padding:12px;font-size:13px">'
       + esc(t('rag_load_failed') || 'Failed to load config: ')
       + esc(e.message || String(e)) + '</div>';
   }
+}
+
+// Show a local-vs-live hint in the intellect-rag storage section: without it
+// the panel displays local mirror values indistinguishable from live service
+// state, and a non-S3 service would silently accept a rogue pushed config.
+function _ragStorageOverlayHint(overlay, impl) {
+  const container = $('ragProviderConfigFields');
+  if (!container) return;
+  const sec = container.querySelector('[data-rag-section="storage"]');
+  if (!sec) return;
+  sec.querySelectorAll('.rag-storage-overlay-hint').forEach(function (n) { n.remove(); });
+  let msg = '';
+  if (overlay === 'unavailable') {
+    msg = t('rag_storage_overlay_unavailable')
+      || 'RAG service unreachable (or endpoint unsupported) — showing locally saved values; S3 changes are stored locally only.';
+  } else if (overlay === 'empty') {
+    msg = t('rag_storage_overlay_empty')
+      || 'The RAG service reports no S3 configuration — showing locally saved values.';
+  }
+  if (overlay && impl) {
+    msg += (msg ? ' ' : '') + (t('rag_storage_impl') || 'Service storage backend: {impl}.').replace('{impl}', impl);
+  }
+  if (!msg) return;
+  const hint = document.createElement('div');
+  hint.className = 'rag-field-hint rag-storage-overlay-hint';
+  hint.style.marginBottom = '6px';
+  hint.textContent = msg;
+  const title = sec.querySelector('.rag-config-section-title');
+  if (title && title.nextSibling) sec.insertBefore(hint, title.nextSibling);
+  else sec.appendChild(hint);
 }
 
 function _renderRagProviderFields(schema, values, envValues) {
@@ -459,6 +490,7 @@ function _renderRagProviderFields(schema, values, envValues) {
     const fields = sections[secName];
     const secDiv = document.createElement('div');
     secDiv.className = 'rag-config-section';
+    secDiv.dataset.ragSection = secName;
 
     const title = document.createElement('div');
     title.className = 'rag-config-section-title';
@@ -680,10 +712,30 @@ async function _applyRagPluginConfig() {
   if (_ragPluginAutosaveTimer) clearTimeout(_ragPluginAutosaveTimer);
   var payload = _ragCollectPluginFields();
   try {
-    await api('/api/rag/providers/' + encodeURIComponent(_ragActiveProvider || 'lightrag'), {
+    const res = await api('/api/rag/providers/' + encodeURIComponent(_ragActiveProvider || 'lightrag'), {
       method: 'POST',
       body: JSON.stringify(payload)
     });
+    const sp = res && res.storage_push;
+    if (sp && sp.applied === false) {
+      // The local mirror was saved but the service rejected/is unreachable —
+      // saying just "Saved" would leave the user believing the S3 config
+      // reached the service (and the next live overlay would repaint the
+      // service's stale values over theirs).
+      const failMsg = (t('rag_storage_push_failed')
+        || 'Saved locally, but applying S3 config to the RAG service failed: ')
+        + (sp.error || 'unknown error');
+      _setRagAutosaveStatus('ragProviderAutosaveStatus', failMsg, true);
+      showToast(failMsg);
+      return;
+    }
+    if (sp && sp.applied && sp.restart_required) {
+      const restartMsg = t('rag_storage_restart_required')
+        || 'Saved — restart the RAG service for the new S3 credentials to take effect';
+      _setRagAutosaveStatus('ragProviderAutosaveStatus', restartMsg, false);
+      showToast(restartMsg);
+      return;
+    }
     _setRagAutosaveStatus('ragProviderAutosaveStatus', t('rag_plugin_config_saved') || 'Saved', false);
   } catch (e) {
     _setRagAutosaveStatus('ragProviderAutosaveStatus', t('rag_load_failed') + (e.message || ''), true);
