@@ -46,7 +46,6 @@ quartz/*
 !quartz/quartz.layout.ts
 
 # ── Large build binaries (must never enter the build context) ───────────
-server.bin
 server.build/
 server.dist/
 artifacts-*.bin
