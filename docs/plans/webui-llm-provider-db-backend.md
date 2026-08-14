@@ -1,0 +1,311 @@
+# WebUI LLM Provider 管理切换为共享数据库方案
+
+> 创建日期: 2026-08-14
+> 状态: v3.1 —— 已评审(request-changes 已并入);多类型 provider schema 评估(§7,**多值能力联接表**)与首跑导入设计(§8)
+> 约束: **WebUI 在设计上不依赖 Gateway**(不走 `/v1/admin` HTTP API)
+> 相关分析: Settings → LLM Providers 与 intellect-llm 执行策略对比(2026-08-14 会话)
+> 评审记录: 见 §10
+
+---
+
+## 1. 背景与问题
+
+WebUI Settings → LLM Providers 面板当前采用**硬编码注册表 + 文件内省**策略:
+
+- provider 全集 = `_PROVIDER_DISPLAY` / `_PROVIDER_MODELS` / `_PROVIDER_ENV_VAR` / `_OAUTH_PROVIDERS` 等硬编码表(`api/config.py:925`、`api/config.py:1394`、`api/providers.py:637/703`)∪ config.yaml `providers:` 段;
+- key 状态靠读 `~/.intellect/.env` / 进程 env / config.yaml;
+- 写路径 `set_provider_key()`(`api/providers.py:2068`)直接改写 `.env`(`_write_env_file`,providers.py:2108)。
+
+由此产生两个已知问题:
+
+1. **与 intellect-team 的 provider 注册表漂移**:team 的 29 个 `plugins/model-providers/` 插件中 13 个不在 WebUI `_PROVIDER_DISPLAY`;WebUI 表中 14 个无对应插件目录。按 `_PROVIDER_ALIASES`(config.py:970 起,`google→gemini`、`x-ai→xai`、`qwen→alibaba`)归一后,双向各缺约 11 个。注意 WebUI **内部自相矛盾**:alias 表把 `google` 归一到 `gemini`,但 DISPLAY/ENV_VAR 的 key 用 `google`/`x-ai`,且 `_PROVIDER_ENV_VAR` 同时存在 `google` 和 `gemini` 两个 key(providers.py:641-642)——三路合并时若不做 slug 归一会产生重复卡片。代码中已积累多个漂移补丁(#815、#1212、#1410、#1499/#1500、#1384)。
+2. **可选的 gateway 委托模式违背约束**:`_use_gateway()`(`api/providers.py:2399`)在 `agent_backend() == "llm-service"` 时经 `api/llm_bridge.py` → `intellect_llm.admin.AdminClient` → Gateway `/v1/admin/*` 管理密钥。本方案要求 WebUI **不依赖 Gateway**。
+
+**目标**:将 WebUI 的 LLM provider 管理切换为**基于共享 PostgreSQL 数据库**的方式,以数据库(schema)而非 HTTP API 作为集成契约。本版(v3)新增两项需求:
+
+- **需求 1(多类型 provider)**:RAG 等插件需要的 provider 类型除通用 LLM 外,还包括 Embedding、VLM、ASR、Rerank、TTS 等——评估现有 schema 是否覆盖,并设计完善方案(§7);
+- **需求 2(首跑导入)**:切换数据库后,WebUI 现有 provider 配置须作为初始数据在 first-run 时导入数据库,参考 OAuth 的实现机制(§8)。
+
+术语澄清:`intellect_llm` 包本身不持有数据库(纯 HTTP SDK);数据库的所有者是 intellect-team 的 **intellect-storage(Rust crate)+ 共享 PG**,Gateway Admin API 只是其前面的薄壳。
+
+## 2. 可行性事实(已逐条在代码中核实,含评审修正)
+
+1. **共享 PG 已是现实(有条件)**:WebUI 通过 `agent.storage.postgres_backend.resolve_postgresql_dsn(load_config())` 连接同一个 `intellect` 库(`api/storage_api.py:112`、`api/storage_bridge.py:75` "D1 PG-only")——前提是该部署 `storage.backend == "postgresql"`(storage_api.py:110)。
+2. **provider 域 schema 已存在**(intellect-storage migrations):
+   - `inference_providers` / `inference_models` / `inference_provider_aliases` / `inference_provider_env_bindings` / `inference_provider_routing_rules` / `inference_runtime_profile` / `inference_fallback_chain` / `inference_auxiliary_bindings` / `inference_migration_state`(`20260615000004_oauth_inference.sql`);
+   - `provider_api_keys`(`20260712000001_provider_api_keys.sql`)—— 加密密钥存储,含 verify 状态字段(last_status / last_verified_at / last_error),`provider_id` 有 FK 指向 `inference_providers(id)`;**无 `UNIQUE(provider_id, label)` 约束**。
+3. **team 有 DB-first 路线图,但 Phase 2 尚未开始**:`agent/inference_registry.py:1-5` docstring 写明 Phase 1(facade)/ Phase 2(migrate + runtime DB-first)。评审确认:facade 方法覆盖 `inference_providers/models/aliases`(`list_providers` :80、`upsert_provider` :108、`seed_builtin_providers` :297 等),但**完全不覆盖 `provider_api_keys`**;facade **无任何调用方**;`experimental_inference_registry` flag(`agent/feature_flags.py:39`)已定义但全仓库无检查点;`agent/model_registry.py` 绕过 facade 裸写 SQL,且仅由手动 CLI `intellect model-migrate`(intellect_cli/main.py:2217)触发。
+4. **Admin API 是纯写库,绕过它零行为丢失**:`intellect-gateway/src/platform/admin_api.rs:230` 的 `set_key` 仅 `store.set_key()`,无缓存失效/广播;verify 端点(:266)取首个 key → `GET {base_url}/models` → 回写 `last_status`(:312)。**全 Rust 仓库推理路径不消费 `get_decrypted_keys`**;gateway 推理 key 来自 `AGENT_API_KEY`/`OPENAI_API_KEY` env、config.yaml、`~/.intellect/.env`(intellect-config lib.rs:1729-1735、2290+),Python agent 同样从进程 env 读取。**推论:写入 `provider_api_keys` 的 key 在 team Phase 2 落地前对推理零效果。**
+5. **加密格式**(intellect-storage/src/secret_crypto.rs):`enc:v1:{base64url-nopad(nonce‖ciphertext)}`,AES-256-GCM,12 字节 nonce;master key 来自 `INTELLECT_SECRET_KEY`(URL_SAFE_NO_PAD → STANDARD_NO_PAD → STANDARD 顺序解码,须恰好 32 字节)。降级行为:**加密出错**时落 `plain:v1:{key}`(api_keys.rs:49);**master key 未配置**时落**裸明文无前缀**(secret_crypto.rs:95-100)。已知 team bug:`decrypt_secret` 只特判 `enc:v1:`,`plain:v1:` 解密结果为带前缀脏串(secret_crypto.rs:132-135)——已上报,见 §10。全仓库 Python 代码无 `enc:v1` 实现(已核实;`agent/secret_store.py:537` 用的是 Fernet,不同算法)。
+
+## 3. 目标架构:DB as the contract
+
+```
+                 ┌─────────────── PostgreSQL (intellect) ───────────────┐
+                 │ inference_providers / inference_models / aliases     │
+                 │ inference_provider_env_bindings / capabilities(新)   │
+                 │ provider_api_keys (enc:v1 AES-256-GCM)               │
+                 └──────────▲───────────────────────▲──────────────────┘
+                            │                        │
+        WebUI (psycopg2, 已有连接)            agent / gateway (各自进程)
+        get_providers() → SELECT             inference_registry facade (Py)
+        set_provider_key() → encrypt+upsert    ApiKeyStore (Rust)
+```
+
+- **读**:`get_providers()` 改为 DB ∪ 硬编码表 ∪ config.yaml 三路合并,合并键必须经 `_PROVIDER_ALIASES` 归一(否则 google/gemini 等出重复卡);
+- **写**:`set_provider_key()` → 加密后 upsert `provider_api_keys`;provider 增删 → `inference_providers`;
+- **访问层**:优先复用 team 的 `agent.inference_registry` facade——但 facade 当前**不覆盖 `provider_api_keys` / `env_bindings`**(见工件 4.2),覆盖前 WebUI 的相关 SQL 集中在单一模块(`api/provider_store.py`)内裸写并显式标注待迁移,其余表一律经 facade。
+
+## 4. 工件清单(按依赖排序)
+
+### 4.1 Python 版 `secret_crypto`(核心新增,约 50 行)
+
+- 复刻 §2.5 格式;`plain:v1:` **剥前缀**(与 Rust 当前行为分叉,属有意修复,需与 team 对齐后同步);裸明文原样接受;
+- 落点:intellect-team(如 `intellect_cli/secret_crypto.py`),WebUI import;
+- **契约测试**:Rust→Python、Python→Rust 双向 round-trip 固定测试向量,覆盖 nonce/编码/key 解码三态;同时覆盖写入约定(f64 epoch 秒、uuid4 id、priority=100、last_status='unknown'、`CHECK(length<4096)`)。
+
+### 4.2 facade 扩展(team 侧前置工件)
+
+`agent/inference_registry.py` 增加 `provider_api_keys` 与 `inference_provider_env_bindings` 的读写方法(list_keys / upsert_key / update_verify_status / env binding 查询)。**这是"不裸写 SQL"成立的前提**,应与 team Phase 2 一并排期。
+
+### 4.3 seeding 工件(Step 0 的前置,由 §8 首跑导入实现)
+
+`inference_providers` 在现有部署中通常**为空**(仅手动 `intellect model-migrate` 或无人调用的 `seed_builtin_providers` 填充)。没有 seeding,DB 合并读不到任何东西。本工件的具体设计见 §8(首跑导入)。
+
+### 4.4 `INTELLECT_SECRET_KEY` 分发与 DSN 一致性校验
+
+- WebUI 进程需持有相同 master key;onboarding(`api/onboarding.py`)生成/校验,并在未配置时于 UI 明示"密钥明文存储";
+- **DSN 互验**:Rust 侧读 `INTELLECT_PG_DSN`/`PG_DSN`/config.yaml dsn(intellect-config lib.rs:1770-1773);Python 侧读 `INTELLECT_PG_DSN`/config.yaml dsn/组件合成(postgres_backend.py:34-61,Python 不认 `PG_DSN` 但有组件兜底)。两端可能静默指向不同库——启动时对 `inference_providers` 做指纹互验(如行数/最大 updated_at 写入诊断日志)。
+- **禁止 WebUI 执行任何 DDL**:包括 facade 的 `ensure_inference_schema`——Python DDL 的时间戳列是 `REAL`(float4),Rust migration 是 `DOUBLE PRECISION`;WebUI 若对空库先跑 ensure 会建出精度错误的列(epoch 秒 ~1.75e9 在 float4 下损失百秒级)。WebUI 只做 schema 版本校验(SELECT),不 CREATE。
+
+### 4.5 凭证解析优先级
+
+DB-first 后必须定义 DB 与 `.env`/config.yaml 的优先级(建议 **DB 覆盖文件,文件仅作导入源**)。这由 team Phase 2 定义,WebUI 跟随,不自行发明。
+
+### 4.6 FK 与写者角色约定
+
+`provider_api_keys.provider_id` 有 FK——写 key 前必须确保 `inference_providers` 行存在。对 webui-only provider(lmstudio、mistralai 等),WebUI 将成为 `inference_providers` 的写者,需与 team Phase 2 的迁移定义 id 冲突语义(建议:同一 slug 字典序定义、INSERT ... ON CONFLICT DO UPDATE 元数据合并)。
+
+## 5. 风险清单(评审后修订)
+
+| # | 风险 | 程度 | 缓解 |
+|---|------|------|------|
+| R1 | 加密格式耦合(Rust/Python 双实现) | 中 | 契约测试向量 + 版本号 prefix;格式变更须双端同步 |
+| R2 | `provider_api_keys` upsert 为 delete+insert 非原子(api_keys.rs:55-70),无唯一约束,并发写产生重复/丢行 | 中 | **先加 `UNIQUE(provider_id,label)` migration**,再改 `ON CONFLICT` upsert(向 team 提);WebUI 写低频 |
+| R3 | WebUI 与表结构耦合 | 中 | facade 覆盖前裸写集中在单一模块;注意 team 自己的 `model_registry.py` 也在绕过 facade,"耦合收敛到 facade"在 team 内部尚未成立 |
+| R4 | OAuth token 表读写方在 team 侧 | 低 | WebUI 只读状态字段,写入仍走 `intellect_cli.auth` |
+| R5 | master key 未配置时明文落库 | 低 | onboarding 强制校验 + UI 展示加密状态 |
+| R6 | `get_decrypted_keys` 静默丢弃解密失败的行(api_keys.rs filter_map)——加密格式不匹配时 key 无声消失 | 中 | 契约测试覆盖;WebUI 端 decrypt 失败时记 warning 并计入面板状态 |
+| R7 | provider/key 表无 `tenant_id`,与 team 多租户演进(`tenant_model_config`)存在张力 | 低 | 与现状(.env 全局)一致;team 加 tenant 维度时 WebUI 跟随迁移 |
+| R8 | DB-only provider 可见但不可配置(`configurable` 依赖 `_PROVIDER_ENV_VAR` 映射,providers.py:1988/2091) | 中 | 读 `inference_provider_env_bindings`(依赖工件 4.2);覆盖前对 DB-only provider 置 configurable=false 并提示 |
+| R9 | DB 写入不保证运行中进程即时生效(现状 .env 同样如此,仅 `invalidate_models_cache()`) | 低 | 文档与 UI 显式声明;消费端刷新策略随 team Phase 2 定义 |
+| R10 | 多类型 schema 演进(§7)新增表/列需与 team 的 Phase 2 迁移协同,避免两边各自发明能力模型 | 中 | §7 方案作为提案先入 team 评审;migration 归 intellect-storage 单一所有 |
+
+## 6. 分阶段落地(评审后修订,全程无需 Gateway 参与)
+
+- **Step 0(DB 增强读,前置:§8 首跑导入完成)**:`get_providers()` 三路合并(DB ∪ 硬编码表 ∪ config.yaml),合并键经别名归一;DB-only provider 置 `configurable=false`(见 R8)。收益:完成首跑导入的部署上面板自动获得 team 新增 provider 可见性。**注意:未导入的现有部署此步无可见变化,不得宣称"根治漂移"。**
+- **Step 1(双写 + 预填,前置:工件 4.1、4.4)**:`set_provider_key()` 写 `.env` 的同时加密 upsert `provider_api_keys`。**明确定位:DB 副本是 write-only 预填数据,team Phase 2 落地前无任何推理消费者**;面板不得展示"已生效"误导性状态,verify 状态字段由 WebUI 探测后回写或显示 unknown(见 §10-S7)。
+- **Step 2(切换,前置:工件 4.2、4.5、4.6 及可探测信号)**:定义 team Phase 2 落地的**可探测标志**(候选:facade 新增运行时解析方法、feature flag 出现检查点、或 team 明确契约公告),满足后 WebUI 以 DB 为主写、文件降级为兼容导出;`_use_gateway()` 路径保留为可选。
+- **Step 3(多类型,前置:§7 migration 在 team 落地)**:WebUI 按能力(联接表)渲染徽标/过滤,RAG 面板的 embedding/rerank 字段改为能力过滤下拉(§7.4)。
+
+## 7. 多类型 Provider(Embedding / VLM / ASR / Rerank / TTS)支持
+
+### 7.1 现状评估:现有 schema 是否考虑了不同 provider 类型?
+
+**结论:只系统覆盖 chat 类;embedding/rerank 有端点但路由在注册表之外;VLM/ASR/TTS 完全未覆盖。**逐条核实:
+
+1. **`api_mode` 是协议维度,不是能力维度**:对 29 个 `plugins/model-providers/` 插件实测,`api_mode` 只有 5 种取值,全部是 chat 协议族——`chat_completions`(8)、`anthropic_messages`(8)、`codex_responses`(4)、`copilot_acp`(2)、`bedrock_converse`(2)。没有任何 embedding/rerank/asr/tts 的模式表达。
+2. **`inference_models` 只有 chat 向能力标志**:`supports_vision` / `supports_thinking` / `supports_fast_mode`;**无模型类型/模态字段**;计费只有 `pricing_input`/`pricing_output`(per-token),无法表达 ASR 按分钟、TTS 按字符、图像按张。
+3. **embedding/rerank 端点存在,但路由与注册表无关**:gateway `llm_api.rs:68-179` 提供 `/v1/embeddings`(OpenAI 兼容)与 `/v1/rerank`(Cohere 兼容),路由逻辑是 `resolve_task_settings(state, "embedding"|"rerank")` → 读 **`tenant_model_config` 表的 per-tenant JSON**(base_url/api_key/model_id)→ 兜底**全局 chat 配置**(同一个 chat provider 的 base_url+key)。即:今天 embedding 请求默认打到 chat provider 上,注册表(`inference_*`)完全不参与。
+4. **ASR/TTS 完全在注册表外**:gateway 无 `/v1/audio/*` 端点;TTS 在 `intellect-gateway/src/media.rs:29-62` 按 provider **硬编码**(ElevenLabs API 路径写死);STT 走 `tools/transcription_tools.py`。SDK 侧 `intellect_llm` 有 `embed()`/`rerank()` 客户端方法,无 asr/tts 方法。
+5. **任务绑定表存在但无运行时消费者**:`inference_auxiliary_bindings(task_key → provider_id/model_id, max_tokens, reasoning_effort)` 全仓库仅 `intellect_state.py`(DDL)与 `agent/model_registry.py`(迁移写入)触碰,无任何运行时读取方。
+6. **插件侧需求实证**:intellect-rag 消费 `llm.embedding_model` 与 `search.rerank_id`(plugins/rag/intellect-rag/__init__.py:483、240);lightrag 有 `enable_rerank`(:102)。这些字段今天是自由文本/插件私有配置,与 provider 注册表无关联。
+
+### 7.2 完善方案:schema 演进(新 migration,归 intellect-storage 所有)
+
+**设计原则:`api_mode` 保持协议语义;新增"能力"(capability)维度;能力特有属性进 metadata JSON,不为每种类型加专用列。**
+
+**(a) 模型能力改为联接表(多值,一个模型可具备一到多个能力):**
+
+```sql
+CREATE TABLE IF NOT EXISTS inference_model_capabilities (
+    model_id   TEXT NOT NULL REFERENCES inference_models(id) ON DELETE CASCADE,
+    capability TEXT NOT NULL,              -- chat | embedding | rerank | vlm | asr | tts | image_gen | video_gen(可扩展)
+    created_at DOUBLE PRECISION NOT NULL,
+    PRIMARY KEY (model_id, capability)
+);
+CREATE INDEX idx_inference_model_caps_cap ON inference_model_capabilities(capability);
+
+ALTER TABLE inference_models ADD COLUMN pricing_unit TEXT NOT NULL DEFAULT 'token';
+```
+
+- **为什么不用单值 `model_type` 列**:一个模型可同时具备多个能力——GPT-4o / Gemini 2.5 是 chat+vlm(视觉解析),Qwen-Omni 类模型是 chat+asr+tts,部分 embedding 模型兼具 rerank。单值列无法表达;且现有 schema 的能力哲学本就是多值的(`supports_vision`/`supports_thinking`/`supports_fast_mode` 为可叠加的正交布尔标志),联接表与之同构;
+- `capability` 受控词表同上;存量行 seed 一条 `(model_id, 'chat')`,自动正确;
+- **seed 规则**:`supports_vision=1` 的 chat 模型追加 `(model_id, 'vlm')` 能力(可承担文档/图像解析任务);独立 VLM 解析模型按其形态 seed `{vlm}` 或 `{vlm, chat}`;
+- `supports_vision` 等布尔列保留原义(UI 徽标/协议细节),能力集合以联接表为准;
+- 类型特有属性进 `metadata` JSON,建议约定键名:embedding → `{"dimensions": 1536, "max_batch": 96}`;rerank → `{"max_documents": 1000}`;asr → `{"languages": [...], "streaming": true}`;tts → `{"voices": [...], "formats": ["mp3","pcm"], "speed_range": [0.5, 2.0]}`;
+- `pricing_unit`:`token`(默认)| `minute`(ASR)| `char`(TTS)| `image` | `second`(视频);`pricing_input/output` 复用为单价。
+
+**(b) 新增 provider 能力表:**
+
+```sql
+CREATE TABLE IF NOT EXISTS inference_provider_capabilities (
+    provider_id  TEXT NOT NULL REFERENCES inference_providers(id) ON DELETE CASCADE,
+    capability   TEXT NOT NULL,              -- 同模型能力词表(chat | embedding | rerank | vlm | asr | tts | ...)
+    api_mode     TEXT NOT NULL DEFAULT '',   -- 该能力的协议,如 openai_embeddings / cohere_rerank / whisper_asr / elevenlabs_tts
+    endpoint_path TEXT NOT NULL DEFAULT '',  -- 相对 base_url 的路径,如 /v1/embeddings
+    enabled      INTEGER NOT NULL DEFAULT 1,
+    metadata     TEXT NOT NULL DEFAULT '{}',
+    created_at   DOUBLE PRECISION NOT NULL,
+    updated_at   DOUBLE PRECISION NOT NULL,
+    PRIMARY KEY (provider_id, capability)
+);
+```
+
+必要性:同一 provider 的不同能力可能走**不同协议与端点**(OpenAI 的 embeddings 是 `openai_embeddings`;Jina/Cohere 的 rerank 协议不同;Whisper 兼容 ASR 与 ElevenLabs TTS 完全不同),`inference_providers.api_mode` 单值无法表达。provider 是否支持某能力以此表为准,`inference_model_capabilities` 做双向派生校验:provider 有 `(p, x)` 能力行 ⇒ 应至少有 1 个模型具备能力 `x`(seeding 时校验/告警);模型具备能力 `x` ⇒ provider 应存在 `(p, x)` 能力行(seeding 时自动补建)。
+
+**(c) 启用任务绑定,定义 task_key 目录:**
+
+`inference_auxiliary_bindings` 增加受控 task_key 命名空间(文档级约定,无需 DDL):
+
+| task_key | 消费插件 | 说明 |
+|---|---|---|
+| `rag.embedding` | intellect-rag / lightrag | 向量嵌入(替代插件私有 `llm.embedding_model`) |
+| `rag.rerank` | intellect-rag / lightrag | 检索重排(替代 `search.rerank_id`) |
+| `rag.vlm_parse` | intellect-rag | 文档版面/图像解析 |
+| `agent.summary` | agent | 会话摘要(现 auxiliary) |
+| `meet.asr` | google_meet 等 | 会议转写 |
+| `tts.default` | media/tts 工具 | 语音合成 |
+
+**统一解析顺序**(任一有值即停):请求显式 model > `tenant_model_config`(per-tenant override,保留现状)> `inference_auxiliary_bindings[task_key]` > provider 能力默认(新表 metadata 或 `inference_providers.metadata.defaults.<capability>_model`)> 全局 chat 兜底(仅 chat 能力)。gateway `llm_api.rs` 的 embedding/rerank 路由按此顺序改造后,注册表即接入运行时——这也是 team Phase 2 的一部分,需与 team 对齐排期。
+
+### 7.3 兼容性
+
+- 新列带默认值、新表 `CREATE IF NOT EXISTS`,存量部署升级无损;联接表需随 migration 跑一次性数据 seed——存量模型行补 `(model_id, 'chat')`、`supports_vision=1` 追加 `'vlm'`(`INSERT ... SELECT ... ON CONFLICT DO NOTHING`,幂等);
+- 未 seed 能力表的部署行为与今天完全一致(兜底链末端仍是全局 chat 配置);
+- WebUI 只读这些表,不执行 DDL(§4.4 禁令同样适用)。
+
+### 7.4 WebUI 消费点
+
+- Providers 面板:按 `capabilities` 渲染徽标(chat / embedding / rerank…),DB-only provider 依能力分组;
+- **RAG 面板直接受益**:`llm.embedding_model`、`search.rerank_id` 等字段从自由文本改为按能力过滤的下拉(数据源:`SELECT m.* FROM inference_models m JOIN inference_model_capabilities c ON c.model_id = m.id WHERE c.capability = 'embedding'`),消除拼写错误类配置故障;多能力模型(如 chat+vlm)可同时出现在多个下拉中,符合实际;
+- 模型选择器可扩展能力过滤(chat 默认)。
+
+## 8. 首跑导入(First-Run Import)设计 —— 参考 OAuth 机制
+
+### 8.1 参考机制拆解(代码依据)
+
+**OAuth 内置 provider seeding**(`agent/oauth/builtin_catalog.py`):
+
+1. 代码内置 **catalog 文件** `builtin_providers.json`(含 `catalog_id` + `schema_version`);
+2. `seed_builtin_oauth_providers(cursor, force_metadata=False)` **幂等**:新行 `ON CONFLICT (id) DO NOTHING`;已有行**保留用户的 `enabled` / `client_id` / `client_secret_encrypted`**;`force_metadata=True` 时仅刷新内置行的端点/scope/logo 等描述性元数据(仍不碰密钥与 enabled);
+3. **catalog marker 文件**记录已 seed 的 catalog_id(`write_catalog_marker`),启动比对跳过;
+4. `is_builtin` 标记区分内置/用户行(内置行禁止删除,webui `api/oauth_providers.py:382`);
+5. 触发点:onboarding(`intellect_cli/setup.py:364`)、schema 初始化(`intellect_state.py:579`)、CLI 强制刷新(`intellect_cli/main.py:6578`)。
+
+**model-migrate(用户配置迁移)**(`agent/model_registry.py:340-440`):
+
+- **source_checksum 幂等**:计算 config.yaml 内容 checksum,与 `inference_migration_state.key='yaml_to_db_v1'` 记录比对,一致则跳过(`--force` 除外);
+- **导入前备份** config.yaml,路径记入 `rollback_snapshot_path`;
+- 事务内执行四类迁移(providers / model 配置 / fallback 链 / auxiliary 绑定),支持 dry-run。
+
+**两者合并 = 首跑导入的完整语义:catalog 幂等 seed(系统数据)+ checksum 幂等迁移(用户数据)+ 备份回滚。**
+
+### 8.2 首跑导入流程(WebUI 启动 / onboarding,四步有序)
+
+```
+启动 → schema 版本校验(§4.4,只读)
+     → Step1 目录 seed(系统数据)
+     → Step2 用户配置导入(文件→DB)
+     → Step3 密钥导入(.env→provider_api_keys)
+     → Step4 标记完成,写 onboarding 状态
+```
+
+**Step 1 — 目录 seed(系统数据,对应 OAuth 机制):**
+- catalog 来源:team `plugins/model-providers/*` 的 `ProviderProfile`(catalog_id = team 版本号/commit),由 team 侧生成 `builtin_model_providers.json` 随包发布;
+- 幂等 upsert `inference_providers` / `inference_provider_aliases` / `inference_provider_env_bindings` / `inference_models`(静态目录部分):新行 `ON CONFLICT DO NOTHING`;已有行保留用户改动(`enabled`、`base_url`、密钥);`force_metadata` 仅在 catalog 版本升级时刷新描述性字段(display_name、模型清单、能力表);
+- 若 §7 落地,同步 seed `inference_provider_capabilities`(由 profile 的 api_mode + 模型目录推导);
+- 写 catalog marker;`is_builtin` 语义复用(若 `inference_providers` 无此列,进 metadata 或随 §7 migration 补列——见 §10 遗留项)。
+
+**Step 2 — 用户配置导入(对应 model-migrate):**
+- 源:config.yaml 的 `model` / `providers` / `custom_providers` / `fallback_providers` / `auxiliary` 段 → `inference_runtime_profile` / `inference_providers`(custom)/ `inference_fallback_chain` / `inference_auxiliary_bindings`;
+- 幂等:`inference_migration_state.key='webui_first_run_v1'` + source_checksum;checksum 一致直接跳过;
+- 导入前备份 config.yaml(复用 `_backup_config_yaml` 语义),路径记入 `rollback_snapshot_path`;
+- **优先复用 team 的 `model_registry` 迁移函数**,WebUI 不重复实现(它也是 `intellect model-migrate` 的同一代码路径)。
+
+**Step 3 — 密钥导入(本方案新增):**
+- 源:`~/.intellect/.env` 的 `*_API_KEY`(含 `_PROVIDER_ENV_VAR_ALIASES` 别名)→ 按 `inference_provider_env_bindings`(或硬编码 `_PROVIDER_ENV_VAR` 兜底)映射到 provider → `secret_crypto` 加密 → `provider_api_keys`(`label='default'`,metadata 记 `source='env_import'`);
+- FK 依赖:provider 行须已由 Step 1/2 建好;无对应 provider 行的 key 记入 warning 不丢弃;
+- 幂等:`ON CONFLICT (provider_id, label)` 语义(依赖 R2 的唯一约束 migration;落地前用"存在即跳过");
+- **不删 `.env`**:兼容期内文件仍是运行时的真实来源(§2.4),DB 副本为预填(§6 Step 1);Step 2 切换后 `.env` 降级为导出。
+
+**Step 4 — 标记与重入安全:**
+- 每步独立幂等(ON CONFLICT / checksum),任意步骤失败可整体重入;
+- 全部完成才写 `inference_migration_state.key='webui_first_run_v1'` 终态与 onboarding 状态;部分失败在面板显示可重试的导入卡片。
+
+### 8.3 冲突语义
+
+- **DB 已有数据优先,文件仅补缺**(与 OAuth seed 的 DO NOTHING 一致)——已在 gateway/team 侧初始化的部署不会被 WebUI 首跑覆盖;
+- checksum 变化(用户后来又改了 config.yaml)触发的再导入需显式 force 或用户确认,避免静默覆盖 DB 中的后续编辑;
+- webui-only provider(lmstudio、mistralai 等)按 §4.6 的 id 冲突约定插入。
+
+### 8.4 与三阶段计划的关系
+
+- 首跑导入 = §6 Step 0 的真正前置(实现工件 4.3 的 seeding);
+- Step 1 双写生效后,后续启动走"checksum 差量导入"(用户改了文件才再迁移);
+- Step 2 切换后,首跑导入反向:以 DB 为源导出 `.env`(兼容旧 agent)。
+
+## 9. 关键文件索引
+
+| 侧 | 文件 | 说明 |
+|---|---|---|
+| webui | `api/providers.py:1819` | `get_providers()` 读路径 |
+| webui | `api/providers.py:2068,2108` | `set_provider_key()` → `_write_env_file` |
+| webui | `api/providers.py:2399` | `_use_gateway()` 现有 gateway 委托 |
+| webui | `api/config.py:925,970,1394` | 硬编码表与 `_PROVIDER_ALIASES` |
+| webui | `api/storage_api.py:110-112` | 现有共享 PG 连接(条件:backend=postgresql) |
+| webui | `api/oauth_providers.py:382` | 内置 OAuth provider 禁删(is_builtin) |
+| team | `agent/inference_registry.py` | `inference_*` facade(Phase 1,**不覆盖 provider_api_keys**) |
+| team | `agent/model_registry.py:340-440` | YAML→DB 迁移(checksum 幂等 + 备份),`intellect model-migrate` |
+| team | `agent/oauth/builtin_catalog.py:221,315` | OAuth 内置 provider 幂等 seed(首跑导入的参考实现) |
+| team | `agent/feature_flags.py:39` | `experimental_inference_registry`(无检查点) |
+| team | `providers/__init__.py` | model-provider 插件注册表(29 个插件) |
+| team | `intellect-storage/migrations/20260615000004_oauth_inference.sql` | `inference_*` 全表 DDL |
+| team | `intellect-storage/migrations/20260712000001_provider_api_keys.sql` | `provider_api_keys` 表 DDL(无唯一约束) |
+| team | `intellect-storage/src/secret_crypto.rs` | `enc:v1` AES-256-GCM(Rust) |
+| team | `intellect-storage/src/api_keys.rs:49,55-70` | `plain:v1:` 降级;delete+insert 非原子 upsert |
+| team | `intellect-gateway/src/platform/admin_api.rs:230,266` | Admin API set_key(纯写库)/ verify(回写状态) |
+| team | `intellect-gateway/src/platform/llm_api.rs:68-179` | /v1/embeddings、/v1/rerank 路由(tenant_model_config + 全局兜底) |
+| team | `intellect-gateway/src/media.rs:29-62` | TTS 硬编码(ElevenLabs),注册表外的现状 |
+
+## 10. 评审记录
+
+**2026-08-14 技术评审(独立评审员,对照双仓库代码逐条核查)— 结论:request-changes(已并入 v2)**
+
+事实核查:9 条声明中 7 条 confirmed,2 条修正——
+- 修正 1:`agent.inference_registry` facade **不覆盖 `provider_api_keys`**,"复用 facade 不裸写 SQL"当前不可行 → 新增工件 4.2,R3 升为"中";
+- 修正 2:`plain:v1:` 因果写反(加密出错→`plain:v1:`;未配置 key→裸明文无前缀),且 Rust `decrypt_secret` 不能解 `plain:v1:`(team 现存 bug,**建议单独上报**)。
+
+设计缺陷(严重度排序,S1-S3 为高):
+- S1:写入 DB 的 key 在 team Phase 2 前无推理消费者,Step 1"观察一致性"无可观察对象;Step 2 切换条件无可探测信号(flag 无检查点)→ Step 1 重定位为"预填",Step 2 增加可探测标志;
+- S2:`inference_providers` 在现有部署通常为空,Step 0 收益依赖缺失的 seeding 工件(→4.3,v3 由 §8 实现);合并缺 slug 归一(重复卡)与 DB-only provider 不可配置(→R8);
+- S3:见修正 1;
+- S4:Python DDL `REAL` vs Rust `DOUBLE PRECISION` 精度陷阱 → 4.4 显式禁止 WebUI 执行 DDL;
+- S5:Rust/Python DSN 解析不对称(`PG_DSN`、组件兜底)→ 4.4 启动互验;
+- S6:FK 前置、写入约定、唯一约束缺失 → 4.6、R2;
+- S7:WebUI 的 verify 探测不回写 DB,状态字段将陈旧 → Step 1 说明;
+- S8:运行时不感知 → R9。
+
+**2026-08-14 v3 深化(本次)**:
+
+- §7 多类型 provider:评估结论——现有 schema 只覆盖 chat 类(`api_mode` 实测 5 种值全为 chat 协议;`inference_models` 无类型字段;embedding/rerank 路由在 `tenant_model_config` 与全局兜底,注册表不参与;ASR/TTS 硬编码在注册表外);完善方案——新表 `inference_model_capabilities`(多值能力联接表)+ `pricing_unit` 列、新表 `inference_provider_capabilities`、启用 `inference_auxiliary_bindings` 受控 task_key 目录与统一解析顺序。
+- §8 首跑导入:融合 OAuth catalog 幂等 seed(`builtin_catalog.py`)与 model-migrate checksum 幂等迁移(`model_registry.py`)两套现成机制,定义四步流程(目录 seed → 用户配置导入 → 密钥导入 → 标记)与"DB 已有数据优先"冲突语义。
+
+**2026-08-14 v3.1 修正(多值能力)**:
+
+- 核查确认:v3 的 `model_type` 单值列**不满足**"一个模型可具备一到多个能力(chat+vlm、chat+asr+tts 等)"的要求;且现有 schema 的能力哲学本是多值(`supports_*` 正交布尔标志可叠加),单值列属设计退化。代码侧无 `model_type` 任何实现(纯提案),仅文档消费逻辑(§7.4 下拉、§7.2(b) 校验)按单值写,已全部改写;
+- 修正:§7.2(a) 改为联接表 `inference_model_capabilities(model_id, capability)`,与 provider 级 `inference_provider_capabilities` 同构;seed 规则——存量行补 `chat`,`supports_vision=1` 追加 `vlm`;§7.4 查询改 JOIN;§7.2(b) 校验改双向(有能行⇒有模型,有模型⇒补能行)。
+- **v3.1 遗留待评审项**:
+  1. §7.2(b) `inference_provider_capabilities` 与 `inference_model_capabilities` 的双写一致性(seeding 双向校验规则)需 team 评审确认;
+  2. `inference_providers` 无 `is_builtin` 列,首跑 seed 的"内置行保护"需补列或进 metadata(§8.2 Step 1);
+  3. §7 task_key 目录与 gateway `llm_api.rs` 路由改造属 team Phase 2 范畴,需与 team 对齐排期(R10)。
