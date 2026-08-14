@@ -1,0 +1,468 @@
+"""WebUI-side access to the shared inference registry DB.
+
+Design: ``docs/plans/webui-llm-provider-db-backend.md`` (DB as the contract).
+
+This module is the **single entry point** for all ``inference_*`` /
+``provider_api_keys`` table access from the WebUI.  Rules it enforces:
+
+- All reads/writes go through the team facade
+  ``agent.inference_registry.InferenceRegistry`` — no raw SQL elsewhere in
+  the WebUI (§3).
+- **No DDL, ever** (§4.4): the Python-side ``ensure_inference_schema``
+  creates ``REAL`` timestamp columns where the Rust migrations use
+  ``DOUBLE PRECISION``.  Availability is probed read-only via
+  ``information_schema``; when the tables are absent the registry is simply
+  unavailable and every caller degrades to today's file-based behavior.
+- The registry is cached per process with a config fingerprint (the
+  ``api/members.py`` lesson: every fresh ``MembershipStore()`` builds a new
+  connection pool and exhausts PostgreSQL under concurrent requests).
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import threading
+import time
+from typing import Any, Optional
+
+logger = logging.getLogger(__name__)
+
+# Retry an unavailable registry at most once per this interval, so a
+# deployment whose migrations are applied *after* the WebUI started picks
+# them up without a restart — without paying the MembershipStore
+# construction cost on every request.
+_RETRY_UNAVAILABLE_AFTER_S = 60.0
+
+_lock = threading.Lock()
+_cache: dict[str, Any] = {"registry": None, "fingerprint": None, "ts": 0.0}
+
+
+def _config_fingerprint() -> tuple[Any, Optional[str]]:
+    try:
+        from intellect_cli.config import load_config
+
+        config = load_config()
+        return config, json.dumps(config, sort_keys=True, default=str)
+    except Exception:
+        return None, None
+
+
+def _inference_tables_exist(conn: Any) -> bool:
+    """Read-only schema gate (§4.4 — never CREATE)."""
+    try:
+        row = conn.execute(
+            "SELECT 1 FROM information_schema.tables "
+            "WHERE table_schema = 'public' AND table_name = 'inference_providers'"
+        ).fetchone()
+        return row is not None
+    except Exception:
+        return False
+
+
+def _build_registry(config: Any):
+    """Construct a registry or return None (all failure paths degrade)."""
+    if not isinstance(config, dict):
+        return None
+    storage = config.get("storage") or {}
+    if not isinstance(storage, dict) or storage.get("backend") != "postgresql":
+        return None
+    try:
+        from agent.inference_registry import InferenceRegistry
+        from agent.membership import MembershipStore
+    except ImportError:
+        return None
+    store = None
+    try:
+        store = MembershipStore(config=config)
+        if not _inference_tables_exist(store._conn):
+            logger.info(
+                "inference_* tables absent (migrations not applied yet) — "
+                "provider DB backend disabled, using file-based config"
+            )
+            store.close()
+            return None
+        return InferenceRegistry(store)
+    except Exception as exc:  # includes RuntimeError for unapplied migrations
+        logger.info("provider registry unavailable: %s", exc)
+        if store is not None:
+            try:
+                store.close()
+            except Exception:
+                pass
+        return None
+
+
+def get_registry():
+    """Return the shared ``InferenceRegistry``, or None when unavailable.
+
+    None means: team package not importable, storage backend is not
+    PostgreSQL, migrations not applied yet, or the inference_* tables are
+    absent.  Callers MUST treat None as "fall back to file-based behavior".
+    """
+    with _lock:
+        config, fp = _config_fingerprint()
+        if fp is None:
+            return None
+        cached = _cache
+        if cached["fingerprint"] == fp:
+            if cached["registry"] is not None:
+                return cached["registry"]
+            if time.time() - cached["ts"] < _RETRY_UNAVAILABLE_AFTER_S:
+                return None
+        registry = _build_registry(config)
+        _cache.update(registry=registry, fingerprint=fp, ts=time.time())
+        return registry
+
+
+def reset_registry_cache() -> None:
+    """Drop the cached registry (tests, profile switches)."""
+    with _lock:
+        registry = _cache["registry"]
+        _cache.update(registry=None, fingerprint=None, ts=0.0)
+    if registry is not None:
+        try:
+            registry._db.close()
+        except Exception:
+            pass
+
+
+def _marker_path():
+    from api.config import STATE_DIR
+
+    return STATE_DIR / ".provider_catalog_marker"
+
+
+def _read_marker() -> str:
+    try:
+        return _marker_path().read_text(encoding="utf-8").splitlines()[0].strip()
+    except Exception:
+        return ""
+
+
+def seed_catalog(registry=None) -> Optional[dict]:
+    """§8 Step 1: seed the builtin provider catalog into the DB (idempotent).
+
+    Mirrors the OAuth builtin-catalog mechanism: a marker file records the
+    seeded ``catalog_id``; a matching marker short-circuits, a *changed*
+    catalog id re-seeds with ``force_metadata=True`` (descriptive fields
+    only — user-owned enabled/base_url/default_model are never touched).
+    Env var bindings from the catalog are seeded if-absent (F5).
+
+    Returns the seed stats, or None when the registry is unavailable.
+    """
+    if registry is None:
+        registry = get_registry()
+    if registry is None:
+        return None
+
+    from agent.inference_registry import load_builtin_model_catalog
+
+    catalog = load_builtin_model_catalog()
+    catalog_id = catalog["catalog_id"]
+    previous = _read_marker()
+    if previous == catalog_id:
+        return {"skipped": True, "catalog_id": catalog_id}
+
+    force_metadata = bool(previous)  # upgrade: refresh descriptive fields
+
+    providers = []
+    for p in catalog["providers"]:
+        entry = dict(p)
+        meta = dict(p.get("metadata") or {})
+        # is_builtin lives in metadata (no dedicated column — v3.1 decision).
+        meta.setdefault("is_builtin", True)
+        meta.setdefault("source", "catalog")
+        entry["metadata"] = meta
+        providers.append(entry)
+
+    stats = registry.seed_providers_if_absent(providers, force_metadata=force_metadata)
+
+    bindings_added = 0
+    for p in catalog["providers"]:
+        for env_var in p.get("env_vars") or []:
+            kind = (
+                "api_key" if env_var.endswith("_API_KEY")
+                else "base_url" if "BASE_URL" in env_var
+                else "config"
+            )
+            if registry.add_env_binding_if_absent(p["id"], env_var, kind):
+                bindings_added += 1
+
+    marker = _marker_path()
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text(f"{catalog_id}\n{time.time()}\n", encoding="utf-8")
+
+    logger.info(
+        "provider catalog seeded: catalog_id=%s force_metadata=%s stats=%s env_bindings_added=%d",
+        catalog_id, force_metadata, stats, bindings_added,
+    )
+    return {
+        "catalog_id": catalog_id,
+        "force_metadata": force_metadata,
+        "env_bindings_added": bindings_added,
+        **stats,
+    }
+
+
+def registry_status() -> dict:
+    """Status surface for the settings UI / diagnostics (§4.4, Step 1)."""
+    registry = get_registry()
+    status: dict[str, Any] = {
+        "available": registry is not None,
+        "encryption": "unavailable",
+        "catalog_id": _read_marker() or None,
+    }
+    try:
+        from intellect_cli.secret_crypto import master_key_status
+
+        status["encryption"] = {
+            "ok": "aes-256-gcm",
+            "unset": "plaintext",
+            "invalid": "plaintext",
+        }.get(master_key_status(), "plaintext")
+    except Exception:
+        pass
+    if registry is not None:
+        try:
+            row = registry._db._conn.execute(
+                "SELECT count(*) AS n, max(updated_at) AS m FROM inference_providers"
+            ).fetchone()
+            status["fingerprint"] = {
+                "providers": int(row["n"] if isinstance(row, dict) else row[0]),
+                "max_updated_at": float(
+                    (row["m"] if isinstance(row, dict) else row[1]) or 0.0
+                ),
+            }
+        except Exception as exc:
+            logger.debug("registry fingerprint failed: %s", exc)
+    return status
+
+
+# ── First-run import (§8): user config (Step 2) + keys (Step 3) + orchestration ──
+
+
+def import_user_config(registry=None) -> Optional[dict]:
+    """§8 Step 2: migrate config.yaml model/provider sections into the DB.
+
+    Uses the team's ``migrate_yaml_to_db`` in **non-destructive** mode
+    (A4): existing DB rows win, and config.yaml keeps its six migrated
+    sections because the runtime still reads them until team Phase 2.
+    Idempotent via the team's ``yaml_to_db_v1`` checksum state (F6).
+    """
+    if registry is None:
+        registry = get_registry()
+    if registry is None:
+        return None
+    try:
+        from agent.model_registry import migrate_yaml_to_db
+        from api.intellect_home import (
+            reset_intellect_home_override,
+            resolve_active_intellect_home,
+            set_intellect_home_override,
+        )
+    except ImportError:
+        return None
+
+    home = resolve_active_intellect_home()
+    if not (home / "config.yaml").exists():
+        return {"skipped": True, "reason": "no config.yaml"}
+
+    # Align the team-side home resolution with the WebUI's active home (P1).
+    token = set_intellect_home_override(home)
+    try:
+        result = migrate_yaml_to_db(home, destructive=False)
+    except Exception as exc:
+        logger.warning("user config import raised: %s", exc)
+        return {"ok": False, "errors": [str(exc)]}
+    finally:
+        reset_intellect_home_override(token)
+
+    if not result.ok:
+        logger.warning("user config import failed: %s", result.errors)
+    return {
+        "ok": result.ok,
+        "errors": list(result.errors),
+        "warnings": list(result.warnings),
+        "backup_path": result.backup_path,
+        "providers_migrated": result.providers_migrated,
+        "models_migrated": result.models_migrated,
+        "checksum": result.checksum,
+    }
+
+
+def import_env_keys(registry=None) -> Optional[dict]:
+    """§8 Step 3: import API keys from ~/.intellect/.env ∪ process env into
+    ``provider_api_keys`` (encrypted, label='default').
+
+    - env_var → provider mapping: DB env bindings first (catalog-seeded),
+      then the hardcoded ``_PROVIDER_ENV_VAR`` fallback (P4 — covers
+      webui-only providers); all slugs normalized via
+      ``_resolve_provider_alias``;
+    - missing provider rows are created if-absent (§4.6 FK prerequisite),
+      so webui-only providers (openai, lmstudio, …) actually land in the DB;
+    - DB wins: an existing key is never overwritten (§8.3);
+    - .env is never modified (Step 1 prefill only).
+    """
+    if registry is None:
+        registry = get_registry()
+    if registry is None:
+        return None
+
+    import os
+
+    from api.config import _PROVIDER_DISPLAY, _resolve_provider_alias
+    from api.intellect_home import resolve_active_intellect_home
+    from api.providers import (
+        _PROVIDER_ENV_VAR,
+        _PROVIDER_ENV_VAR_ALIASES,
+        _load_env_file,
+    )
+
+    env_to_provider: dict[str, str] = {}
+    for binding in registry.list_env_bindings():
+        env_var = binding.get("env_var")
+        if binding.get("kind") == "api_key" and env_var:
+            env_to_provider.setdefault(env_var, binding["provider_id"])
+    for pid, env_var in _PROVIDER_ENV_VAR.items():
+        canonical = _resolve_provider_alias(pid)
+        env_to_provider.setdefault(env_var, canonical)
+        for alias in _PROVIDER_ENV_VAR_ALIASES.get(pid, ()) or ():
+            env_to_provider.setdefault(alias, canonical)
+
+    dotenv = _load_env_file(resolve_active_intellect_home() / ".env")
+    stats: dict[str, Any] = {
+        "inserted": 0, "kept_existing": 0, "providers_created": 0, "warnings": [],
+    }
+    for env_var, pid in sorted(env_to_provider.items()):
+        value = os.environ.get(env_var) or dotenv.get(env_var)
+        if not value or not pid:
+            continue
+        try:
+            if registry.ensure_provider_if_absent(
+                pid,
+                display_name=_PROVIDER_DISPLAY.get(pid, pid),
+                source="webui_import",
+            ):
+                stats["providers_created"] += 1
+            if registry.insert_key_if_absent(pid, value):
+                stats["inserted"] += 1
+            else:
+                stats["kept_existing"] += 1
+        except Exception as exc:
+            logger.warning("key import failed for %s (%s): %s", pid, env_var, exc)
+            stats["warnings"].append(f"{pid}: {exc}")
+    return stats
+
+
+def run_first_run_import() -> dict:
+    """§8 first-run import orchestration (Steps 1→2→3 + marker, Step 4).
+
+    Invoked once at startup after the PG schema check.  Every step is
+    independently idempotent; any failure leaves a ``.provider_import_failed``
+    marker and a startup warning, and never changes file-based behavior.
+    """
+    outcome: dict[str, Any] = {"attempted": False}
+
+    registry = get_registry()
+    if registry is None:
+        outcome["reason"] = "registry unavailable"
+        return outcome
+    outcome["attempted"] = True
+
+    from api.config import STATE_DIR
+
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    lock_path = STATE_DIR / ".provider_import.lock"
+    failed_marker = STATE_DIR / ".provider_import_failed"
+
+    try:
+        import fcntl
+    except ImportError:  # Windows — best-effort without a lock
+        fcntl = None
+
+    lock_fd = open(str(lock_path), "w")
+    if fcntl is not None:
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        except Exception:
+            logger.warning("provider import: could not acquire lock, proceeding")
+
+    try:
+        seed = seed_catalog(registry)
+        user = import_user_config(registry)
+        keys = import_env_keys(registry)
+        outcome.update(seed=seed, user_config=user, keys=keys)
+
+        # Step 4: terminal orchestration marker in the DB.
+        import time as _time
+
+        catalog_id = (seed or {}).get("catalog_id", "")
+        backup_path = (user or {}).get("backup_path") or None
+        now = _time.time()
+
+        def _mark(conn):
+            conn.execute(
+                "INSERT INTO inference_migration_state "
+                "(key, source_checksum, migrated_at, rollback_snapshot_path) "
+                "VALUES ('webui_provider_import_v1', %s, %s, %s) "
+                "ON CONFLICT (key) DO UPDATE SET "
+                "source_checksum = EXCLUDED.source_checksum, "
+                "migrated_at = EXCLUDED.migrated_at, "
+                "rollback_snapshot_path = EXCLUDED.rollback_snapshot_path",
+                (f"catalog:{catalog_id}", now, backup_path),
+            )
+
+        registry._db._execute_write(_mark)
+        failed_marker.unlink(missing_ok=True)
+        outcome["ok"] = True
+    except Exception as exc:
+        logger.exception("provider first-run import failed")
+        try:
+            failed_marker.write_text(f"{exc}\n", encoding="utf-8")
+        except Exception:
+            pass
+        outcome["ok"] = False
+        outcome["error"] = str(exc)
+    finally:
+        if fcntl is not None:
+            try:
+                fcntl.flock(lock_fd, fcntl.LOCK_UN)
+            except Exception:
+                pass
+        lock_fd.close()
+    return outcome
+
+
+def startup_warnings() -> list[str]:
+    """§4.4 startup diagnostics: secret-key state + DSN fingerprint."""
+    warnings: list[str] = []
+    try:
+        from intellect_cli.secret_crypto import master_key_status
+
+        status = master_key_status()
+        if status == "unset":
+            warnings.append(
+                "INTELLECT_SECRET_KEY not configured — provider API keys "
+                "imported into the DB will be stored in PLAINTEXT. "
+                "Generate with: openssl rand -base64 32"
+            )
+        elif status == "invalid":
+            warnings.append(
+                "INTELLECT_SECRET_KEY is set but invalid (need 32-byte "
+                "base64) — DB key writes fall back to plain:v1: prefix."
+            )
+    except Exception:
+        pass
+
+    registry = get_registry()
+    if registry is not None:
+        status = registry_status()
+        fp = status.get("fingerprint")
+        if fp:
+            logger.info(
+                "inference registry fingerprint: providers=%d max_updated_at=%.0f "
+                "(cross-check against the Rust side's DSN view — §4.4)",
+                fp["providers"], fp["max_updated_at"],
+            )
+    return warnings

@@ -309,3 +309,151 @@ CREATE TABLE IF NOT EXISTS inference_provider_capabilities (
   1. §7.2(b) `inference_provider_capabilities` 与 `inference_model_capabilities` 的双写一致性(seeding 双向校验规则)需 team 评审确认;
   2. `inference_providers` 无 `is_builtin` 列,首跑 seed 的"内置行保护"需补列或进 metadata(§8.2 Step 1);
   3. §7 task_key 目录与 gateway `llm_api.rs` 路由改造属 team Phase 2 范畴,需与 team 对齐排期(R10)。
+
+---
+
+## 11. 任务分解与执行计划(2026-08-14 细化;经独立评审 request-changes 后修订为 v2)
+
+### 11.0 执行范围界定
+
+**本轮执行**:§6 Step 0(增强读)+ Step 1(双写预填)及其前置工件——§4.1(Python secret_crypto)、§4.2(facade 扩展)、§4.3/§8(首跑导入)、R2(唯一约束)、§4.6(FK 约定落地)。**§4.4 本轮收窄为**:INTELLECT_SECRET_KEY 检查 + 启动 WARNING + 状态 API 暴露加密状态 + DSN 指纹诊断日志;**onboarding 生成 master key 列为 follow-up**(评审 P8)。
+
+**本轮明确不执行**(阻塞或超出授权):
+- §7 多类型 schema migration(v3.1 遗留项 1/2 需 team 评审;属 Step 3);
+- Step 2 主写切换(无 team Phase 2 可探测信号,§6);
+- Rust `decrypt_secret` 不能解 `plain:v1:` 的 bug(§2.5,已单独上报 team);
+- gateway `llm_api.rs` embedding/rerank 路由改造(team Phase 2);
+- 存量 `plain:v1:`/裸明文行的重加密(team 数据治理)。
+
+**细化与评审阶段核实的代码事实(影响任务设计)**:
+
+- F1:facade `upsert_provider` 是 `ON CONFLICT (id) DO UPDATE` **全列覆盖(含 enabled/base_url**,inference_registry.py:135-145);`seed_builtin_providers`(:297)基于它。∴ seeding 必须用新的 if-absent 方法,不能复用现有 seed 函数(评审 confirmed)。
+- F2:team venv 有 `cryptography 46.0.7`,但 pyproject **未声明直接依赖**(仅传递依赖)——A1 须补显式声明(评审 P6)。
+- F3:`ensure_inference_schema`(REAL 列 DDL 陷阱,§4.4)全仓库无调用方;webui `_ensure_pg_schema_once` 调的 `init_postgresql_schema` docstring 明确不建表,ddl_postgresql.py 无 inference_* 表。禁令落地形式:WebUI 新代码不得调 ensure;导入前做 **schema 存在性只读校验**(表不存在 → 跳过 + 日志)。
+- F4:facade 的 `db` 参数可直接用 `agent.membership.MembershipStore`(具备 `._conn`/`._execute_write`,membership.py:742-768);**非单例,每次构造新建连接池**——webui `api/members.py:247-250` 已有连接池耗尽教训,`get_registry()` 必须进程级缓存(仿 api/members.py:241-279,评审 P9)。另:构造 SessionDB 在 migration 未应用时抛 RuntimeError(intellect_state.py:698-703),B2 catch 后返回 None 的降级与之兼容。
+- F5:`inference_provider_env_bindings` 无 UNIQUE(provider_id,env_var)——check-then-insert(B5 文件锁兜底竞态)。
+- F6:`migrate_yaml_to_db(home, *, dry_run=False, force=False)`(model_registry.py:323),state key `'yaml_to_db_v1'`,内部自建 MembershipStore,含备份。**但评审 P1/P2 发现其直接复用有破坏性,见 A4/B3 修订**。
+- F7(评审 P1):`migrate_yaml_to_db` 成功后 `_clear_migrated_yaml_sections`(:295-315,:442-446)**物理删除 config.yaml 的 model/providers/custom_providers/fallback_providers/fallback_model/auxiliary 六段**;`_migrate_providers` 对已有行 UPDATE 且 **api_mode 硬编码 'chat_completions'**(:102-109);`_migrate_fallback_chain` 先全表 DELETE(:232)。team Phase 2 未落地前运行时仍读 config.yaml——直接调用会改变 agent 运行行为并违反 §8.3。
+- F8(评审 P2):B3 必经路径两个 team 现存 bug:custom_providers INSERT 引用不存在的 `source` 列(:144-150);`_upsert_model` INSERT 漏 NOT NULL 的 `updated_at`(:183-189)。
+- F9(评审 P3):双内置源冲突——插件 Profile 实测 **36 个**(29 目录,minimax/volcengine 等多 Profile 插件)vs `intellect_cli.auth.PROVIDER_REGISTRY` 41 项(含 spotify 等非 LLM),同 id 取值不同。决议:**B1 catalog 是内置 provider 唯一 seed 源**;A4 非破坏模式只迁用户段、不 UPDATE 已有 provider 行。
+- F10(评审):B1 生成器必须钉死 INTELLECT_HOME 到干净目录(用户插件会覆盖内置 Profile,providers/__init__.py:163-171);ProviderProfile **无 `default_model`/`priority` 字段**——派生规则:default_model = fallback_models[0] or '',priority = 0;`inference_models.id` 命名空间沿用 model_registry 的 `f"{provider_id}:{model}"`(:156);`custom` 插件(用户自定义占位)**不入册**。
+
+### 11.1 WBS(依赖序,v2)
+
+| # | 任务 | 仓库 | 依赖 | 验收 |
+|---|------|------|------|------|
+| A1 | Python `secret_crypto` 移植 + pyproject 声明 cryptography | team | — | 双向固定向量 + 三态 key 解码测试通过 |
+| A2 | R2 migration:`UNIQUE(provider_id,label)`(预去重) | team(storage) | — | SQL 审查通过 |
+| A3 | facade 扩展(keys/env_bindings/seed-if-absent) | team | A1、A2 | minimal-fake 单测通过 |
+| A4 | model_registry 非破坏模式 + P2 两个 SQL bug 修复 | team | A3 | 非破坏模式 + bug 回归测试通过 |
+| B1 | model-provider catalog 生成器 + JSON | team | — | 29 目录全发现、36 Profile 断言;INTELLECT_HOME 钉死 |
+| B2 | webui `api/provider_store.py`(DB 唯一入口,进程级缓存)+ 目录 seed | webui | A3、B1 | seed 幂等/保留用户改动测试通过 |
+| B3 | 用户配置导入(A4 非破坏模式) | webui | A4、B2 | 不删 config.yaml 段 + checksum 幂等测试通过 |
+| B4 | 密钥导入(.env→provider_api_keys,含 webui-only 建行) | webui | A1、A3、B2 | 存在即跳过/无行则建/告警测试通过 |
+| B5 | 首跑编排 + §4.4 收窄项(key WARNING/DSN 指纹/状态 API) | webui | B2-B4 | 启动集成测试通过 |
+| C1 | Step 0:`get_providers()` 三路合并(slug 归一) | webui | B5 | 归一/DB-only/降级测试通过 |
+| C2 | Step 1:`set_provider_key()` 双写(slug 归一建行) | webui | A1、A3、B5 | 双写/失败降级测试通过 |
+| C3 | webui 测试套件 + 现有 providers 测试全量回归 | webui | B2-C2 | 全绿 |
+
+### 11.2 任务卡(v2)
+
+**A1 — Python 版 `secret_crypto`(team,`intellect_cli/secret_crypto.py`,新增 ~90 行)**
+- 复刻 Rust 语义(§2.5):`enc:v1:{base64url-nopad(nonce‖ct‖tag16)}`、12B nonce(`os.urandom`)、AES-256-GCM(`cryptography.hazmat.primitives.ciphers.aead.AESGCM`,tag 16B appended,AAD=None —— 评审实测与 Rust `aes-gcm` crate 二进制兼容)、key 三态解码(URL_SAFE_NO_PAD→STANDARD_NO_PAD→STANDARD,恰好 32B;**忠实复刻 NO_PAD 语义:含 `=` 的输入在前两态须判负**,Python base64 需自行处理)、已加密输入幂等、master key 未配置→裸明文返回;
+- **有意分叉**:`plain:v1:` 输入剥前缀返回(注释标注"与 Rust 当前行为分叉,待 team 修复 decrypt_secret 后对齐");
+- pyproject.toml 补 `cryptography` 显式依赖(P6);
+- 测试 `tests/intellect_cli/test_secret_crypto.py`:已知答案向量(Rust 测试常量 `TEST_KEY_B64`(secret_crypto.rs:197)+ 执行时用 Rust 侧生成/验证一组固定 (nonce, pt, ct);cargo 不可用则 Python 生成常量 + 格式论证,并在 Rust 侧补一个对应 decrypt 断言测试待跑)、key 三态(含 padded 拒绝)、坏 key 长度、`plain:v1:`、裸明文、未配置 key、round-trip。
+
+**A2 — R2 migration(team,`intellect-storage/migrations/20260814000001_provider_api_keys_unique.sql`)**
+- 预去重:同 (provider_id,label) 保留 `updated_at` 最大者,并列取 id 大者;再 `ADD CONSTRAINT provider_api_keys_provider_label_key UNIQUE (provider_id, label)`;
+- Rust `api_keys.rs::set_key` 改 `ON CONFLICT (provider_id,label) DO UPDATE`:跑 `cargo check -p intellect-storage` 验证;编译不可用则记 follow-up 不阻塞(facade ON CONFLICT 在约束落地后安全)。
+
+**A3 — facade 扩展(team,`agent/inference_registry.py`)**
+- 新增(写入约定对齐 api_keys.rs:f64 epoch 秒、uuid4 id、priority=100、last_status='unknown';与 Rust API 按 key id 不同,本组按 (provider_id,label),docstring 注明):
+  - `list_keys(provider_id=None)`(**不含密文**)、`has_key(provider_id, label='default')`;
+  - `upsert_key(provider_id, api_key, label='default')`——**内部调 A1 加密**,`ON CONFLICT (provider_id,label) DO UPDATE api_key_encrypted, updated_at`(依赖 A2);
+  - `insert_key_if_absent(provider_id, api_key, label='default', source='')`——`ON CONFLICT DO NOTHING`,返回是否插入(首跑导入专用,§8.3);metadata 无列,source 不入库(表无 metadata 列,以评审核实为准——若有列则写);
+  - `delete_key(provider_id, label)`、`update_verify_status(provider_id, label, status, error='')`;
+  - `list_env_bindings(provider_id=None)` / `add_env_binding_if_absent(provider_id, env_var, kind='api_key')`(F5 check-then-insert);
+  - `ensure_provider_if_absent(provider_id, **fields)`——单行 if-absent 建行(§4.6 FK 前置、C2/B4 复用);
+  - `seed_providers_if_absent(providers, force_metadata=False) -> stats` **(F1)**:`inference_providers`/`inference_models`(先 provider 后 model,FK)/`aliases` 全 DO NOTHING;`force_metadata=True` 时已有行仅刷 display_name/metadata/模型清单,**绝不碰 enabled/base_url/default_model**。
+- 测试 `tests/agent/test_inference_registry_keys.py`:**新建 minimal fake**(只有 `_conn`/`_execute_write` 两件套的内存实现,按 SQL 语义模拟;P5——仓库无现成 facade 测试,真实 PG fixture 模式过重,单测用 fake;PG 集成留给 team 既有 pg_backend fixture 模式后续补)。
+
+**A4 — model_registry 非破坏模式 + P2 bug 修复(team,`agent/model_registry.py`)**
+- bug 修复(回归测试必须复现后再修):
+  1. custom_providers INSERT 去掉不存在的 `source` 列(:144-150);
+  2. `_upsert_model` INSERT 补 `updated_at`(:183-189);
+- `migrate_yaml_to_db(..., destructive: bool = True)` 新增参数(webui 调 `destructive=False`):
+  - 跳过 `_clear_migrated_yaml_sections`(F7);
+  - `_migrate_providers`:已有行**不 UPDATE**(if-absent),且只处理用户段来源(custom_providers/providers),不经 PROVIDER_REGISTRY 覆盖 catalog 已 seed 的行(F9);
+  - `_migrate_fallback_chain`:表非空则整体跳过 + warning(不 DELETE);
+  - `_migrate_model_config`/`_migrate_auxiliary_bindings`:ON CONFLICT DO UPDATE 保留(这两表无 catalog 源,首次导入语义等价;checksum 幂等防重复)。
+- 测试 `tests/agent/test_model_registry_nondestructive.py`:六个段不被删除、已有 provider 行不被覆盖、两个 bug 修复、checksum 幂等。
+
+**B1 — catalog 生成(team,`scripts/generate_model_provider_catalog.py` + `agent/data/builtin_model_providers.json`)**
+- 钉死 `INTELLECT_HOME` 到临时空目录后 `providers.list_providers()`(F10);断言 29 个插件目录全部发现、Profile 数 ≥29(当前 36);
+- 导出:`id/display_name/api_mode/auth_type/base_url/aliases/env_vars/signup_url`,`default_model=fallback_models[0] or ''`,`priority=0`,`models[]` 由 fallback_models 展开为 `{id: f"{pid}:{model}", model, display_name: model}`(F10 命名空间);`custom` 插件跳过(F10);
+- 文件头:`catalog_id`(team 包版本)、`schema_version:1`;生成器可重复跑(diff 即审查)。
+
+**B2 — webui `api/provider_store.py`(新模块)+ 目录 seed(§8 Step 1)**
+- **WebUI 侧全部 inference_* DB 访问唯一入口**;`get_registry()`:**进程级缓存**(仿 api/members.py:241-279,config 指纹失效;P9),构造 MembershipStore → InferenceRegistry;backend≠postgresql / ImportError / RuntimeError(migration 未应用,F4)/ 表不存在(F3 `_inference_tables_exist` 只读校验)→ None;
+- `seed_catalog(registry)`:读 team 包 JSON → `seed_providers_if_absent(force_metadata=marker 不一致)`(P9)→ env_bindings(F5)→ 写 marker `STATE_DIR/.provider_catalog_marker`(catalog_id 一致且无 force 则跳过);
+- `is_builtin`:写进 provider metadata(`{"is_builtin": true, "source": "catalog"}`,v3.1 遗留 2 决议,不补列)。
+
+**B3 — 用户配置导入(webui,§8 Step 2,v2 修订)**
+- 调 A4 `migrate_yaml_to_db(home, destructive=False)`;**前置**:确保 `INTELLECT_HOME`/override 与传入 `home` 一致(参照 api/storage_bridge.py 的 override 机制);**结果判定**:检查 `result.ok`/`result.errors` 而非仅 catch 异常(P1);
+- 验收含"config.yaml 六段原样保留"断言。
+
+**B4 — 密钥导入(webui,§8 Step 3,v2 修订)**
+- 源:`~/.intellect/.env` ∪ 进程 env 的 `*_API_KEY`(含 `_PROVIDER_ENV_VAR_ALIASES`);
+- 映射:`facade.list_env_bindings()` → 兜底 `_PROVIDER_ENV_VAR`;slug 一律先 `_resolve_provider_alias` 归一(P4);
+- provider 行缺失:`ensure_provider_if_absent`(display_name 取 `_PROVIDER_DISPLAY`,metadata `{"source":"webui_import"}`)后导入(P4 修订——openai/mistralai 等 webui-only key 不再只 warning);建行失败才 warning 计数;
+- 写入:`insert_key_if_absent`(DB 优先);不删 .env。
+
+**B5 — 首跑编排 + §4.4 收窄项(webui,`server.py`)**
+- 触发:`_ensure_pg_schema_once` 之后(**不依赖其返回值**——失败也返 True,server.py:594;以 B2 表存在性校验为实际闸门,P8);文件锁 `.provider_import.lock`;串行 B2→B3→B4;
+- 失败写 `.provider_import_failed` marker + 启动 WARNING;成功写 `inference_migration_state['webui_provider_import_v1']`(catalog 版本摘要,编排态);
+- §4.4 收窄:`INTELLECT_SECRET_KEY` 未配置 → 启动 WARNING + 状态 API `encryption: "plaintext"|"aes-256-gcm"|"unavailable"`;DSN 指纹 `SELECT count(*), max(updated_at) FROM inference_providers` 写诊断日志;onboarding 生成 key 列 follow-up;
+- 降级路径:任何一步不可用 → 跳过且不改变现有行为。
+
+**C1 — Step 0 三路合并(webui,`api/providers.py::get_providers`)**
+- DB 源:`get_registry()` 非 None 时 `list_providers(enabled_only=False)` + `has_key()`;**所有来源 id 先经 `_resolve_provider_alias` 归一**再并入 known_ids(消除 google/gemini 重复卡;P4);
+- DB-only provider:`configurable=false`(R8),`key_source: "db"`;display_name 优先级:硬编码 `_PROVIDER_DISPLAY` > DB;
+- 无 DB → 与现状逐字节一致(快照测试)。
+
+**C2 — Step 1 双写(webui,`api/providers.py::set_provider_key`)**
+- .env 写成功后:registry 可用则 **`_resolve_provider_alias` 归一**(P4——:2079 仅 lower,不归一会把重复固化进 DB)→ `ensure_provider_if_absent` → `upsert_key(label='default')`;
+- DB 写失败不阻断,返回体加 `db_synced: false` + warning;删除 key(api_key=None)同步 `delete_key`;
+- 面板不展示任何"已生效"误导(仅状态字段)。
+
+**C3 — webui 测试(`tests/test_provider_store.py`、`tests/test_providers_db_merge.py`)+ 回归**
+- MagicMock/fake registry 注入;覆盖:seed 幂等与保留 enabled、marker 不一致触发 force_metadata、key 导入跳过已有/建行、合并归一(google/gemini 单卡)、DB-only configurable=false、双写失败降级、无 PG 降级逐字节一致、secret key 未配置告警;
+- `pytest tests/test_provider*.py tests/test_providers*.py` 全量 + 既有套件回归。
+
+### 11.3 评审记录(任务分解)
+
+**2026-08-14 独立评审(对照双仓库代码逐条核查)— 结论:request-changes → 已并入 v2**
+
+事实核查:F1-F6 全部 confirmed(含评审员实测:36 Profile、AESGCM 与 Rust 二进制兼容 round-trip 通过、MembershipStore 接口匹配、ensure 零调用方);A3 卡一处 refuted(仓库无 facade 测试可参照,P5)。
+
+问题清单(严重度排序)与处置:
+- P1(高)`migrate_yaml_to_db` 直接调用会删 config.yaml 六段 + 覆盖语义违反 §8.3(F7)→ **A4 非破坏模式**,B3 改调 `destructive=False` + result.ok 判定 + INTELLECT_HOME 对齐前置;
+- P2(高)B3 路径两个 team SQL bug(F8:`source` 列不存在、`updated_at` 漏列)→ **A4 显式修复 + 回归测试**;
+- P3(中)双内置源冲突(F9:36 Profile vs PROVIDER_REGISTRY 41 项)→ 决议 B1 catalog 为唯一内置 seed 源,A4 非破坏模式不 UPDATE 已有 provider 行;
+- P4(中)C2/B4 slug 未归一会把重复 provider 固化进 DB;B4 对 webui-only provider 只 warning 不入库 → 两卡统一先 `_resolve_provider_alias` 再 `ensure_provider_if_absent`;
+- P5(中)A3 测试卡引用不存在的 facade 测试 → 改 minimal fake;WBS 补 A3←A1 依赖边与 C3 行;
+- P6(中)cryptography 仅传递依赖 → A1 补 pyproject 显式声明;
+- P7(低)B1 验收口径(36 Profile)、INTELLECT_HOME 钉死、default_model/priority 派生、model id 命名空间、custom 不入册 → 已写入 B1/F10;
+- P8(低)B5 触发语义(`_ensure_pg_schema_once` 失败也返 True)→ 改以 B2 表存在性校验为闸门;§4.4 收窄,onboarding key 生成列 follow-up;
+- P9(低)`get_registry()` 进程级缓存(连接池耗尽教训)+ marker 不一致 → force_metadata 重 seed → 已写入 B2。
+
+**2026-08-15 执行记录(Step 0/1 已落地)**:
+
+- A1 `intellect_cli/secret_crypto.py`:Rust bit-compatible port;双向固定向量契约测试(Python 固定 nonce 向量嵌入 Rust `test_cross_language_python_generated_vector`,真实 Rust 随机 nonce 输出嵌入 Python 测试);`plain:v1:` 剥前缀分叉已注释标注;pyproject 补 `cryptography==46.0.7` 显式声明 + uv.lock 重生成。18 测试通过。
+- A2 `20260814000001_provider_api_keys_unique.sql`(预去重 + UNIQUE 索引);`api_keys.rs::set_key` 改原子 `ON CONFLICT ... RETURNING id`(保持新鲜行语义:id/created_at 稳定,verify 状态重置)。`cargo check`/`cargo test -p intellect-storage`(86 通过)/`cargo check -p intellect-gateway` 全绿。
+- A3 facade 扩展:`list_keys/has_key/upsert_key(内部加密)/insert_key_if_absent/delete_key/update_verify_status/list_env_bindings/add_env_binding_if_absent/ensure_provider_if_absent/seed_providers_if_absent`;测试用 SQLite shim(%s→? 翻译,真实 SQL 引擎验证 ON CONFLICT 语义,非字符串匹配)。12 测试通过。
+- A4 `migrate_yaml_to_db(..., destructive=?)`:非破坏模式跳过清段/PROVIDER_REGISTRY pass/provider+model UPDATE/fallback DELETE;顺带修复 P2 两个 SQL bug(不存在的 `source` 列、`_upsert_model` 漏 `updated_at`)。9 测试通过(含 e2e:六段保留、checksum 幂等、破坏性模式行为不变)。
+- B1 `scripts/generate_model_provider_catalog.py` → `agent/catalog/builtin_model_providers.json`(catalog_id=0.6.9,35 providers/36 models,custom 排除);`load_builtin_model_catalog()` 加载器入 facade;pyproject package-data 补 `catalog/**/*`。3 测试通过。
+- B2-B5 `api/provider_store.py`(webui 唯一 DB 入口):进程级缓存(60s 不可达重试)、只读表存在性闸门(零 DDL)、`seed_catalog`(marker/force_metadata/is_builtin 进 metadata)、`import_user_config`(destructive=False + INTELLECT_HOME 对齐 + result.ok 判定)、`import_env_keys`(绑定优先/硬编码兜底/别名归一/webui-only 建行/DB 优先)、`run_first_run_import`(文件锁/失败 marker/`webui_provider_import_v1` 编排态)、`startup_warnings`(§4.4 收窄:明文 WARNING + 加密状态 + DSN 指纹日志);server.py 启动挂载(不依赖 `_ensure_pg_schema_once` 返回值)。19 测试通过。
+- C1 `get_providers()`:三路合并 + **硬编码表自身 slug 去重**(google+gemini 双卡为预存在缺陷,执行中发现并一并归一——保留硬编码覆盖最富的 id);DB-only 只读卡(configurable=false、`db_only` 标记、team 禁用行隐藏);DB key 增强 has_key。C2 `set_provider_key()` 双写:别名归一建行 + upsert/delete 同步,DB 失败 `db_synced=false` 不阻断。9 测试通过。
+- 回归:webui providers 相关 13 个测试文件逐一 stash 对照——8 个失败全部预存在;team 侧被触模块无既有测试引用;全量套件失败集与基线逐项 diff 见会话记录。
+- 遗留 follow-up:onboarding 生成 INTELLECT_SECRET_KEY(§4.4 完整版);R2 的 Rust 侧已改但部署侧需跑 migration 才生效(B2 的表存在性闸门天然等待);Step 2 可探测信号未定。

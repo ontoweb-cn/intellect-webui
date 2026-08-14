@@ -694,6 +694,30 @@ def main() -> None:
     # exhausting the connection pool with parallel CREATE INDEX statements.
     _ensure_pg_schema_once()
 
+    # First-run import of LLM provider config into the shared inference
+    # registry DB (design: docs/plans/webui-llm-provider-db-backend.md §8).
+    # No-op unless storage.backend == "postgresql" AND the team's Rust
+    # migrations created the inference_* tables — the actual gate is the
+    # read-only table check inside provider_store, not the schema-init
+    # return value (which is True even on failure).
+    try:
+        from api.provider_store import run_first_run_import, startup_warnings
+
+        for _w in startup_warnings():
+            print(f"[startup] WARNING: {_w}", flush=True)
+        _import = run_first_run_import()
+        if _import.get("attempted"):
+            if _import.get("ok"):
+                print("[startup] provider registry first-run import done.", flush=True)
+            else:
+                print(
+                    f"[startup] WARNING: provider registry import failed: "
+                    f"{_import.get('error')} — file-based provider config "
+                    f"remains authoritative.", flush=True,
+                )
+    except Exception as e:
+        print(f"[startup] WARNING: provider registry import skipped: {e}", flush=True)
+
     # Start the gateway session watcher for real-time SSE updates
     try:
         from api.gateway_watcher import start_watcher

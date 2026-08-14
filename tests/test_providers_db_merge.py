@@ -1,0 +1,215 @@
+"""Tests for the get_providers() DB merge (Step 0) and set_provider_key()
+dual-write (Step 1) — docs/plans/webui-llm-provider-db-backend.md §6.
+
+The registry is faked at the api.provider_store boundary; no real DB.
+"""
+
+import sys
+import types
+from unittest import mock
+
+import pytest
+
+import api.config as config
+import api.provider_store as provider_store
+import api.providers as providers_mod
+
+
+class MergeFakeRegistry:
+    def __init__(self, providers=(), keys=(), models=None):
+        self._providers = list(providers)
+        self._keys = list(keys)
+        self._models = dict(models or {})
+
+    def list_providers(self, enabled_only=True):
+        return list(self._providers)
+
+    def list_keys(self, provider_id=None):
+        return list(self._keys)
+
+    def list_models(self, provider_id=None, enabled_only=True):
+        return list(self._models.get(provider_id, []))
+
+
+def _install_fake_intellect_cli(monkeypatch):
+    fake_pkg = types.ModuleType("intellect_cli")
+    fake_pkg.__path__ = []
+    fake_models = types.ModuleType("intellect_cli.models")
+    fake_models.list_available_providers = lambda: []
+    fake_models.provider_model_ids = lambda pid: []
+    fake_auth = types.ModuleType("intellect_cli.auth")
+    fake_auth.get_auth_status = lambda _pid: {}
+    monkeypatch.setitem(sys.modules, "intellect_cli", fake_pkg)
+    monkeypatch.setitem(sys.modules, "intellect_cli.models", fake_models)
+    monkeypatch.setitem(sys.modules, "intellect_cli.auth", fake_auth)
+    monkeypatch.delitem(sys.modules, "agent.credential_pool", raising=False)
+    monkeypatch.delitem(sys.modules, "agent", raising=False)
+    config.invalidate_models_cache()
+
+
+@pytest.fixture(autouse=True)
+def _isolate(tmp_path, monkeypatch):
+    _install_fake_intellect_cli(monkeypatch)
+    cfgfile = tmp_path / "config.yaml"
+    cfgfile.write_text("model:\n  provider: openai\n", encoding="utf-8")
+    monkeypatch.setattr(config, "_get_config_path", lambda: cfgfile)
+    monkeypatch.setattr(config, "_get_auth_store_path",
+                        lambda: tmp_path / "auth.json")
+    # Point .env lookups at the empty tmp home (dev machine .env isolation).
+    monkeypatch.setattr(providers_mod, "_get_intellect_home", lambda: tmp_path)
+    for var in ("GOOGLE_API_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY",
+                "NEWPROV_API_KEY"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr(provider_store, "get_registry", lambda: None)
+    config.reload_config()
+    yield
+    config.reload_config()
+
+
+def _with_registry(monkeypatch, registry):
+    monkeypatch.setattr(provider_store, "get_registry", lambda: registry)
+
+
+def _cards(result):
+    return {p["id"]: p for p in result["providers"]}
+
+
+# ── Step 0: DB merge into get_providers() ───────────────────────────────────
+
+
+def test_db_only_provider_readonly_card(tmp_path, monkeypatch):
+    _with_registry(monkeypatch, MergeFakeRegistry(
+        providers=[{"id": "newprov", "display_name": "New Prov",
+                    "auth_type": "api_key", "enabled": 1}],
+        keys=[{"provider_id": "newprov", "label": "default"}],
+        models={"newprov": [
+            {"id": "newprov:np-large", "display_name": "NP Large"},
+        ]},
+    ))
+
+    cards = _cards(providers_mod.get_providers())
+
+    assert "newprov" in cards
+    card = cards["newprov"]
+    assert card["display_name"] == "New Prov"
+    assert card["configurable"] is False       # R8: no env mapping known
+    assert card["has_key"] is True
+    assert card["key_source"] == "db"
+    assert card["db_only"] is True
+    assert card["models"] == [{"id": "np-large", "label": "NP Large"}]
+
+
+def test_alias_normalization_prevents_duplicate_cards(tmp_path, monkeypatch):
+    # DB holds canonical "gemini"; the hardcoded tables use the "google" id.
+    _with_registry(monkeypatch, MergeFakeRegistry(
+        providers=[{"id": "gemini", "display_name": "Google Gemini",
+                    "auth_type": "api_key", "enabled": 1}],
+    ))
+
+    cards = _cards(providers_mod.get_providers())
+
+    assert "google" in cards          # hardcoded card stays
+    assert "gemini" not in cards      # no duplicate canonical card
+
+
+def test_db_key_counts_as_configured(tmp_path, monkeypatch):
+    _with_registry(monkeypatch, MergeFakeRegistry(
+        providers=[{"id": "gemini", "display_name": "Google Gemini",
+                    "auth_type": "api_key", "enabled": 1}],
+        keys=[{"provider_id": "gemini", "label": "default"}],
+    ))
+
+    cards = _cards(providers_mod.get_providers())
+
+    # "google" has no env/file credential, but the DB key for the canonical
+    # id "gemini" counts (Step 0 enhanced read).
+    assert cards["google"]["has_key"] is True
+    assert cards["google"]["key_source"] == "db"
+
+
+def test_team_disabled_db_provider_hidden(tmp_path, monkeypatch):
+    _with_registry(monkeypatch, MergeFakeRegistry(
+        providers=[{"id": "newprov", "display_name": "New Prov",
+                    "auth_type": "api_key", "enabled": 0}],
+    ))
+
+    assert "newprov" not in _cards(providers_mod.get_providers())
+
+
+def test_no_registry_byte_identical_panel(tmp_path, monkeypatch):
+    baseline = providers_mod.get_providers()
+    _with_registry(monkeypatch, MergeFakeRegistry())  # empty DB
+    with_empty_db = providers_mod.get_providers()
+
+    assert [p["id"] for p in baseline["providers"]] == [
+        p["id"] for p in with_empty_db["providers"]
+    ]
+
+
+# ── Step 1: set_provider_key() dual-write ───────────────────────────────────
+
+
+class DualWriteRegistry(MergeFakeRegistry):
+    def __init__(self, **kw):
+        super().__init__()
+        self.ensured = []
+        self.upserted = []
+        self.deleted = []
+        self.fail = kw.get("fail", False)
+
+    def ensure_provider_if_absent(self, provider_id, **metadata):
+        self.ensured.append((provider_id, metadata))
+        return True
+
+    def upsert_key(self, provider_id, api_key, label="default"):
+        if self.fail:
+            raise RuntimeError("pg down")
+        self.upserted.append((provider_id, api_key, label))
+
+    def delete_key(self, provider_id, label="default"):
+        self.deleted.append((provider_id, label))
+
+
+def test_set_provider_key_dual_writes_canonical(tmp_path, monkeypatch):
+    registry = DualWriteRegistry()
+    _with_registry(monkeypatch, registry)
+
+    result = providers_mod.set_provider_key("google", "sk-test-google-key")
+
+    assert result["ok"] is True
+    assert result["db_synced"] is True
+    # .env write still happens under the hardcoded env var name…
+    assert "GOOGLE_API_KEY=sk-test-google-key" in (tmp_path / ".env").read_text()
+    # …while the DB row uses the canonical slug (P4).
+    assert registry.ensured[0][0] == "gemini"
+    assert registry.upserted == [("gemini", "sk-test-google-key", "default")]
+
+
+def test_set_provider_key_removal_deletes_db_key(tmp_path, monkeypatch):
+    registry = DualWriteRegistry()
+    _with_registry(monkeypatch, registry)
+
+    result = providers_mod.set_provider_key("openai", None)
+
+    assert result["ok"] is True
+    assert result["action"] == "removed"
+    assert registry.deleted == [("openai", "default")]
+
+
+def test_dual_write_failure_never_blocks_env_save(tmp_path, monkeypatch):
+    registry = DualWriteRegistry(fail=True)
+    _with_registry(monkeypatch, registry)
+
+    result = providers_mod.set_provider_key("openai", "sk-test-openai-key")
+
+    assert result["ok"] is True           # .env save succeeded
+    assert result["db_synced"] is False   # honest status, no misleading "active"
+    assert "OPENAI_API_KEY=sk-test-openai-key" in (tmp_path / ".env").read_text()
+
+
+def test_set_provider_key_without_registry_unchanged(tmp_path, monkeypatch):
+    result = providers_mod.set_provider_key("openai", "sk-test-openai-key")
+
+    assert result["ok"] is True
+    assert result["db_synced"] is None
+    assert "OPENAI_API_KEY=sk-test-openai-key" in (tmp_path / ".env").read_text()

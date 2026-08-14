@@ -1842,6 +1842,60 @@ def get_providers() -> dict[str, Any]:
     # Add OAuth providers even if not in _PROVIDER_DISPLAY
     known_ids.update(_OAUTH_PROVIDERS)
 
+    # ── DB merge (Step 0 — docs/plans/webui-llm-provider-db-backend.md §6) ──
+    # When the shared inference registry is available, DB providers join the
+    # panel.  Merge keys are normalized through _resolve_provider_alias
+    # BEFORE dedup so google/gemini-style pairs cannot produce duplicate
+    # cards.  Registry None → zero behavior change.
+    from api.config import _resolve_provider_alias
+
+    # Slug dedup: the hardcoded tables themselves contain alias duplicates
+    # (_PROVIDER_MODELS lists both "google" and "gemini", §1).  Group by
+    # canonical slug and keep the id with the richest hardcoded coverage
+    # (DISPLAY entry first, then the canonical id) so existing key-state and
+    # display-name lookups keep working verbatim for the surviving card.
+    by_canonical: dict[str, list[str]] = {}
+    for pid in known_ids:
+        by_canonical.setdefault(_resolve_provider_alias(pid), []).append(pid)
+    known_ids = set()
+    for canonical, members in by_canonical.items():
+        members = sorted(members)
+        if len(members) == 1:
+            known_ids.add(members[0])
+            continue
+        display_members = [m for m in members if m in _PROVIDER_DISPLAY]
+        keeper = (
+            display_members[0] if display_members
+            else canonical if canonical in members
+            else members[0]
+        )
+        known_ids.add(keeper)
+
+    db_providers: dict[str, dict] = {}
+    db_keyed: set[str] = set()
+    _registry = None
+    try:
+        from api.provider_store import get_registry
+
+        _registry = get_registry()
+        if _registry is not None:
+            for row in _registry.list_providers(enabled_only=False):
+                db_providers[row["id"]] = row
+            db_keyed = {
+                str(k.get("provider_id")) for k in _registry.list_keys()
+            }
+    except Exception:
+        logger.debug("provider DB merge skipped", exc_info=True)
+        db_providers, db_keyed, _registry = {}, set(), None
+
+    known_canonical = {_resolve_provider_alias(i) for i in known_ids}
+    db_only_ids = sorted(
+        pid for pid, row in db_providers.items()
+        if row.get("enabled", 1)  # team-disabled providers stay hidden
+        and pid not in known_ids
+        and _resolve_provider_alias(pid) not in known_canonical
+    )
+
     for pid in sorted(known_ids):
         display_name = _PROVIDER_DISPLAY.get(pid, pid.replace("-", " ").title())
         is_oauth = _provider_is_oauth(pid)
@@ -1930,6 +1984,14 @@ def get_providers() -> dict[str, Any]:
                 except Exception:
                     pass
 
+        # A key stored in the shared DB counts as configured when no
+        # file/env credential was found (Step 0 enhanced read).
+        if not has_key and (
+            pid in db_keyed or _resolve_provider_alias(pid) in db_keyed
+        ):
+            has_key = True
+            key_source = "db"
+
         if pid == "openai" and not has_key and _provider_has_shadowed_codex_oauth_value(pid):
             continue
 
@@ -1994,6 +2056,33 @@ def get_providers() -> dict[str, Any]:
         }
 
         providers.append(provider_data)
+
+    # DB-only providers (no hardcoded table entry, no config.yaml section):
+    # read-only cards — configurable=false because the WebUI has no env-var
+    # mapping for them (R8; lifted once env bindings are consumed).
+    for pid in db_only_ids:
+        row = db_providers[pid]
+        db_models: list[dict] = []
+        if _registry is not None:
+            try:
+                for m in _registry.list_models(pid, enabled_only=False):
+                    mid = str(m.get("id") or "")
+                    bare = mid[len(pid) + 1:] if mid.startswith(f"{pid}:") else mid
+                    db_models.append({"id": bare, "label": m.get("display_name") or bare})
+            except Exception:
+                logger.debug("failed to list DB models for %s", pid, exc_info=True)
+        providers.append({
+            "id": pid,
+            "display_name": _PROVIDER_DISPLAY.get(pid) or row.get("display_name") or pid,
+            "has_key": pid in db_keyed,
+            "configurable": False,
+            "is_oauth": str(row.get("auth_type") or "").startswith("oauth"),
+            "key_source": "db" if pid in db_keyed else "none",
+            "auth_error": None,
+            "models": db_models,
+            "models_total": len(db_models),
+            "db_only": True,
+        })
 
     # Scan custom_providers from config.yaml (e.g. glmcode, timicc)
     custom_providers_cfg = cfg.get("custom_providers", [])
@@ -2135,11 +2224,38 @@ def set_provider_key(provider_id: str, api_key: str | None, base_url: str | None
     # disrupting active streaming sessions that may be reading config.cfg.
     invalidate_models_cache()
 
+    # ── Step 1 dual-write (design §6): mirror the key into the shared DB ──
+    # The .env write above remains the runtime source of truth until team
+    # Phase 2; the DB copy is prefill.  A DB failure never blocks the save —
+    # the panel reports db_synced=false instead of a misleading "active".
+    db_synced = None
+    try:
+        from api.config import _resolve_provider_alias
+        from api.provider_store import get_registry
+
+        registry = get_registry()
+        if registry is not None:
+            canonical = _resolve_provider_alias(provider_id)
+            registry.ensure_provider_if_absent(
+                canonical,
+                display_name=_PROVIDER_DISPLAY.get(provider_id, provider_id),
+                source="webui",
+            )
+            if api_key:
+                registry.upsert_key(canonical, api_key)
+            else:
+                registry.delete_key(canonical)
+            db_synced = True
+    except Exception as exc:
+        logger.warning("provider key DB dual-write failed for %s: %s", provider_id, exc)
+        db_synced = False
+
     return {
         "ok": True,
         "provider": provider_id,
         "display_name": _PROVIDER_DISPLAY.get(provider_id, provider_id),
         "action": "updated" if api_key else "removed",
+        "db_synced": db_synced,
     }
 
 
