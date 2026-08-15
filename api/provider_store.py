@@ -49,13 +49,20 @@ def _config_fingerprint() -> tuple[Any, Optional[str]]:
 
 
 def _inference_tables_exist(conn: Any) -> bool:
-    """Read-only schema gate (§4.4 — never CREATE)."""
+    """Read-only schema gate (§4.4 — never CREATE).
+
+    Requires the full table set the facade writes to, including the §7.2
+    capability tables (migration 20260815000001) — deployments whose team
+    migrations predate it degrade to file-based config until applied
+    ("gate waits naturally", same as R2)."""
     try:
         row = conn.execute(
-            "SELECT 1 FROM information_schema.tables "
-            "WHERE table_schema = 'public' AND table_name = 'inference_providers'"
+            "SELECT count(*) FROM information_schema.tables "
+            "WHERE table_schema = 'public' AND table_name IN "
+            "('inference_providers', 'inference_model_capabilities', "
+            " 'inference_provider_capabilities')"
         ).fetchone()
-        return row is not None
+        return row is not None and int(row[0]) == 3
     except Exception:
         return False
 

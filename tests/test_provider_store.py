@@ -342,7 +342,8 @@ def test_get_registry_caches_per_config(monkeypatch):
 
     class HasTablesConn:
         def execute(self, sql, params=()):
-            return MagicMock(fetchone=lambda: (1,))
+            # count(*) over the 3 required inference_* tables (gate query).
+            return MagicMock(fetchone=lambda: (3,))
 
     sentinel_db = MagicMock(_conn=HasTablesConn(), close=lambda: None)
     mem_mod = types.ModuleType("agent.membership")

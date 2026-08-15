@@ -36,7 +36,7 @@ WebUI Settings → LLM Providers 面板当前采用**硬编码注册表 + 文件
    - `provider_api_keys`(`20260712000001_provider_api_keys.sql`)—— 加密密钥存储,含 verify 状态字段(last_status / last_verified_at / last_error),`provider_id` 有 FK 指向 `inference_providers(id)`;**无 `UNIQUE(provider_id, label)` 约束**。
 3. **team 有 DB-first 路线图,但 Phase 2 尚未开始**:`agent/inference_registry.py:1-5` docstring 写明 Phase 1(facade)/ Phase 2(migrate + runtime DB-first)。评审确认:facade 方法覆盖 `inference_providers/models/aliases`(`list_providers` :80、`upsert_provider` :108、`seed_builtin_providers` :297 等),但**完全不覆盖 `provider_api_keys`**;facade **无任何调用方**;`experimental_inference_registry` flag(`agent/feature_flags.py:39`)已定义但全仓库无检查点;`agent/model_registry.py` 绕过 facade 裸写 SQL,且仅由手动 CLI `intellect model-migrate`(intellect_cli/main.py:2217)触发。
 4. **Admin API 是纯写库,绕过它零行为丢失**:`intellect-gateway/src/platform/admin_api.rs:230` 的 `set_key` 仅 `store.set_key()`,无缓存失效/广播;verify 端点(:266)取首个 key → `GET {base_url}/models` → 回写 `last_status`(:312)。**全 Rust 仓库推理路径不消费 `get_decrypted_keys`**;gateway 推理 key 来自 `AGENT_API_KEY`/`OPENAI_API_KEY` env、config.yaml、`~/.intellect/.env`(intellect-config lib.rs:1729-1735、2290+),Python agent 同样从进程 env 读取。**推论:写入 `provider_api_keys` 的 key 在 team Phase 2 落地前对推理零效果。**
-5. **加密格式**(intellect-storage/src/secret_crypto.rs):`enc:v1:{base64url-nopad(nonce‖ciphertext)}`,AES-256-GCM,12 字节 nonce;master key 来自 `INTELLECT_SECRET_KEY`(URL_SAFE_NO_PAD → STANDARD_NO_PAD → STANDARD 顺序解码,须恰好 32 字节)。降级行为:**加密出错**时落 `plain:v1:{key}`(api_keys.rs:49);**master key 未配置**时落**裸明文无前缀**(secret_crypto.rs:95-100)。已知 team bug:`decrypt_secret` 只特判 `enc:v1:`,`plain:v1:` 解密结果为带前缀脏串(secret_crypto.rs:132-135)——已上报,见 §10。全仓库 Python 代码无 `enc:v1` 实现(已核实;`agent/secret_store.py:537` 用的是 Fernet,不同算法)。
+5. **加密格式**(intellect-storage/src/secret_crypto.rs):`enc:v1:{base64url-nopad(nonce‖ciphertext)}`,AES-256-GCM,12 字节 nonce;master key 来自 `INTELLECT_SECRET_KEY`(URL_SAFE_NO_PAD → STANDARD_NO_PAD → STANDARD 顺序解码,须恰好 32 字节)。降级行为:**加密出错**时落 `plain:v1:{key}`(api_keys.rs:49);**master key 未配置**时落**裸明文无前缀**(secret_crypto.rs:95-100)。已知 team bug:`decrypt_secret` 只特判 `enc:v1:`,`plain:v1:` 解密结果为带前缀脏串(secret_crypto.rs:132-135)——已上报,见 §10。**2026-08-15 已修复(team 202b60f):Rust 侧剥前缀,与 Python 移植版行为对齐。**全仓库 Python 代码无 `enc:v1` 实现(已核实;`agent/secret_store.py:537` 用的是 Fernet,不同算法)。
 
 ## 3. 目标架构:DB as the contract
 
@@ -284,7 +284,7 @@ CREATE TABLE IF NOT EXISTS inference_provider_capabilities (
 
 事实核查:9 条声明中 7 条 confirmed,2 条修正——
 - 修正 1:`agent.inference_registry` facade **不覆盖 `provider_api_keys`**,"复用 facade 不裸写 SQL"当前不可行 → 新增工件 4.2,R3 升为"中";
-- 修正 2:`plain:v1:` 因果写反(加密出错→`plain:v1:`;未配置 key→裸明文无前缀),且 Rust `decrypt_secret` 不能解 `plain:v1:`(team 现存 bug,**建议单独上报**)。
+- 修正 2:`plain:v1:` 因果写反(加密出错→`plain:v1:`;未配置 key→裸明文无前缀),且 Rust `decrypt_secret` 不能解 `plain:v1:`(team 现存 bug,**建议单独上报**——**2026-08-15 已修复**,team 202b60f,含回归测试 test_plain_prefix_stripped)。
 
 设计缺陷(严重度排序,S1-S3 为高):
 - S1:写入 DB 的 key 在 team Phase 2 前无推理消费者,Step 1"观察一致性"无可观察对象;Step 2 切换条件无可探测信号(flag 无检查点)→ Step 1 重定位为"预填",Step 2 增加可探测标志;
@@ -306,7 +306,7 @@ CREATE TABLE IF NOT EXISTS inference_provider_capabilities (
 - 核查确认:v3 的 `model_type` 单值列**不满足**"一个模型可具备一到多个能力(chat+vlm、chat+asr+tts 等)"的要求;且现有 schema 的能力哲学本是多值(`supports_*` 正交布尔标志可叠加),单值列属设计退化。代码侧无 `model_type` 任何实现(纯提案),仅文档消费逻辑(§7.4 下拉、§7.2(b) 校验)按单值写,已全部改写;
 - 修正:§7.2(a) 改为联接表 `inference_model_capabilities(model_id, capability)`,与 provider 级 `inference_provider_capabilities` 同构;seed 规则——存量行补 `chat`,`supports_vision=1` 追加 `vlm`;§7.4 查询改 JOIN;§7.2(b) 校验改双向(有能行⇒有模型,有模型⇒补能行)。
 - **v3.1 遗留待评审项**:
-  1. §7.2(b) `inference_provider_capabilities` 与 `inference_model_capabilities` 的双写一致性(seeding 双向校验规则)需 team 评审确认;
+  1. §7.2(b) `inference_provider_capabilities` 与 `inference_model_capabilities` 的双写一致性(seeding 双向校验规则)需 team 评审确认——**2026-08-15 已批准并落地**(team 2e30aef:migration 20260815000001 + Rust/Python 双写,if-absent 单调、撤销显式化);
   2. `inference_providers` 无 `is_builtin` 列,首跑 seed 的"内置行保护"需补列或进 metadata(§8.2 Step 1);
   3. §7 task_key 目录与 gateway `llm_api.rs` 路由改造属 team Phase 2 范畴,需与 team 对齐排期(R10)。
 
@@ -457,3 +457,12 @@ CREATE TABLE IF NOT EXISTS inference_provider_capabilities (
 - C1 `get_providers()`:三路合并 + **硬编码表自身 slug 去重**(google+gemini 双卡为预存在缺陷,执行中发现并一并归一——保留硬编码覆盖最富的 id);DB-only 只读卡(configurable=false、`db_only` 标记、team 禁用行隐藏);DB key 增强 has_key。C2 `set_provider_key()` 双写:别名归一建行 + upsert/delete 同步,DB 失败 `db_synced=false` 不阻断。9 测试通过。
 - 回归:webui providers 相关 13 个测试文件逐一 stash 对照——8 个失败全部预存在;team 侧被触模块无既有测试引用;全量套件失败集与基线逐项 diff 见会话记录。
 - 遗留 follow-up:onboarding 生成 INTELLECT_SECRET_KEY(§4.4 完整版);R2 的 Rust 侧已改但部署侧需跑 migration 才生效(B2 的表存在性闸门天然等待);Step 2 可探测信号未定。
+
+**2026-08-15 team 侧执行追加记录(上表"明确不执行"项的 team 部分落地)**:
+
+- Rust `decrypt_secret` plain:v1: bug 修复(team 202b60f):剥前缀 + PLAIN_PREFIX 导出常量,api_keys.rs 引用;Python 移植版分叉注释更新为已对齐;cargo test 87 通过(新增 test_plain_prefix_stripped)。
+- §7 多类型 schema 落地(team 2e30aef):migration 20260815000001(两表 + pricing_unit 列 + 幂等存量 seed);真实 PG 16 一次性库验证全链迁移与 seed 语义;Rust InferenceStore 能力 API + upsert_model 双写、InferenceModel 补 pricing_unit;facade 能力方法组 + seed 双写;model_registry._upsert_model 双写;webui 表存在性闸门扩展为三表(未迁移部署整体降级文件模式,"闸门天然等待");新增 8 条 shim 测试 + 4 条真实 PG 集成测试。
+- 存量明文重加密治理工具交付(team 41d96a0):scripts/reencrypt_secrets.py,dry-run 默认/--apply 写入/无 key abort(exit 2)/单行失败整体回滚/密钥永不打印;真实 PG e2e 验证(dry-run→apply→幂等→解密还原)。
+- facade PG 集成测试补齐(team 25fe74f):一次性库 + 全链迁移;conftest DSN 支持 INTELLECT_TEST_PG_DSN 覆盖,run_tests.sh env -i 白名单放行。
+- 仍未做(维持原决议):team Phase 2 本体(运行时 DB-first / gateway embedding/rerank 路由改造 / task_key 目录启用,需对齐排期 R10);Step 2 主写切换(等 Phase 2 可探测信号);Step 3 webui 能力徽标/过滤与 RAG 面板下拉(§7.4,schema 已就绪);部署侧跑迁移与重加密工具(运维项)。
+
