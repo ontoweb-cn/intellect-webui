@@ -20,7 +20,7 @@ import time
 import urllib.error
 import urllib.request
 from contextlib import contextmanager, nullcontext
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -34,7 +34,6 @@ from api.config import (
     _PROVIDER_DISPLAY,
     _PROVIDER_MODELS,
     _custom_provider_slug_from_name,
-    _get_label_for_model,
     _models_from_live_provider_ids,
     _read_live_provider_model_ids,
     _read_visible_codex_cache_model_ids,
@@ -983,7 +982,7 @@ def _save_provider_base_url(provider_id: str, base_url: str) -> None:
     # Write back to config.yaml
     try:
         config_path.write_text(yaml.dump(cfg, default_flow_style=False, allow_unicode=True), encoding="utf-8")
-    except Exception as exc:
+    except Exception:
         logger.exception("Failed to save base_url for provider %s", provider_id)
 
 
@@ -2223,7 +2222,7 @@ def set_provider_key(provider_id: str, api_key: str | None, base_url: str | None
         if base_url_env:
             try:
                 _write_env_file(env_path, {base_url_env: base_url})
-            except Exception as exc:
+            except Exception:
                 logger.exception("Failed to write base_url env var for provider %s", provider_id)
         _save_provider_base_url(provider_id, base_url)
         # Also update model.base_url when this is the active provider,
@@ -2240,6 +2239,7 @@ def set_provider_key(provider_id: str, api_key: str | None, base_url: str | None
     # Phase 2; the DB copy is prefill.  A DB failure never blocks the save —
     # the panel reports db_synced=false instead of a misleading "active".
     db_synced = None
+    verify_after = False
     try:
         from api.config import _resolve_provider_alias
         from api.provider_store import get_registry
@@ -2254,12 +2254,29 @@ def set_provider_key(provider_id: str, api_key: str | None, base_url: str | None
             )
             if api_key:
                 registry.upsert_key(canonical, api_key)
+                verify_after = True
             else:
                 registry.delete_key(canonical)
             db_synced = True
     except Exception as exc:
         logger.warning("provider key DB dual-write failed for %s: %s", provider_id, exc)
         db_synced = False
+
+    # §6-S7: best-effort background verification.  Probe the provider's
+    # /models endpoint with the new key and write ok/auth_error/unknown back
+    # to the DB row, so the prefill copy carries a fresh verify state instead
+    # of eternal "unknown".  The save never blocks on the probe; without a
+    # resolvable base_url the row keeps "unknown" by design.
+    if verify_after and db_synced:
+        try:
+            threading.Thread(
+                target=_verify_key_background,
+                args=(canonical, api_key, base_url),
+                daemon=True,
+                name=f"key-verify-{canonical}",
+            ).start()
+        except Exception:
+            logger.debug("provider key background verify not started for %s", provider_id, exc_info=True)
 
     return {
         "ok": True,
@@ -2268,6 +2285,19 @@ def set_provider_key(provider_id: str, api_key: str | None, base_url: str | None
         "action": "updated" if api_key else "removed",
         "db_synced": db_synced,
     }
+
+
+def _verify_key_background(provider_id: str, api_key: str, base_url: str | None) -> None:
+    """Fire-and-forget wrapper for the §6-S7 verify writeback — never raises."""
+    try:
+        from api.provider_store import get_registry, probe_and_update_verify_status
+
+        registry = get_registry()
+        if registry is None:
+            return
+        probe_and_update_verify_status(registry, provider_id, api_key, base_url)
+    except Exception:
+        logger.debug("provider key background verify skipped for %s", provider_id, exc_info=True)
 
 
 def remove_provider_key(provider_id: str) -> dict[str, Any]:
@@ -2394,7 +2424,7 @@ def save_custom_provider(name: str, base_url: str,
     if models is not None and not isinstance(models, list):
         return {"ok": False, "error": "models must be a list of strings"}
 
-    from api.config import _cfg_lock, _get_config_path, _save_yaml_config_file, reload_config
+    from api.config import _cfg_lock, _save_yaml_config_file, reload_config
 
     try:
         import api.config as _config

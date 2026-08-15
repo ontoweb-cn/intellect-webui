@@ -105,7 +105,7 @@ DB-first 后必须定义 DB 与 `.env`/config.yaml 的优先级(建议 **DB 覆�
 
 - **Step 0(DB 增强读,前置:§8 首跑导入完成)**:`get_providers()` 三路合并(DB ∪ 硬编码表 ∪ config.yaml),合并键经别名归一;DB-only provider 置 `configurable=false`(见 R8)。收益:完成首跑导入的部署上面板自动获得 team 新增 provider 可见性。**注意:未导入的现有部署此步无可见变化,不得宣称"根治漂移"。**
 - **Step 1(双写 + 预填,前置:工件 4.1、4.4)**:`set_provider_key()` 写 `.env` 的同时加密 upsert `provider_api_keys`。**明确定位:DB 副本是 write-only 预填数据,team Phase 2 落地前无任何推理消费者**;面板不得展示"已生效"误导性状态,verify 状态字段由 WebUI 探测后回写或显示 unknown(见 §10-S7)。
-- **Step 2(切换,前置:工件 4.2、4.5、4.6 及可探测信号)**:定义 team Phase 2 落地的**可探测标志**(候选:facade 新增运行时解析方法、feature flag 出现检查点、或 team 明确契约公告),满足后 WebUI 以 DB 为主写、文件降级为兼容导出;`_use_gateway()` 路径保留为可选。
+- **Step 2(切换,前置:工件 4.2、4.5、4.6 及可探测信号)**:定义 team Phase 2 落地的**可探测标志**(候选:facade 新增运行时解析方法、feature flag 出现检查点、或 team 明确契约公告),满足后 WebUI 以 DB 为主写、文件降级为兼容导出;`_use_gateway()` 路径保留为可选。**2026-08-15 契约已定**:team Phase 2 落地时 `agent.inference_registry.InferenceRegistry` 新增 **`runtime_resolution_ready() -> bool`**——方法存在且返回 True 即可探测信号(不用 feature flag:flag 是配置开关,不证明运行时真的消费 DB;方法本身才是检查点)。WebUI 侧探测:`api/provider_store.py::phase2_signal()` → `"detected"|"not_detected"|"unavailable"`,挂入 `registry_status()` 诊断面;今日恒为 not_detected/unavailable,不改变任何行为(与表存在性闸门同一等待模式,信号翻转即自动可切换)。
 - **Step 3(多类型,前置:§7 migration 在 team 落地)**:WebUI 按能力(联接表)渲染徽标/过滤,RAG 面板的 embedding/rerank 字段改为能力过滤下拉(§7.4)。
 
 ## 7. 多类型 Provider(Embedding / VLM / ASR / Rerank / TTS)支持
@@ -456,7 +456,8 @@ CREATE TABLE IF NOT EXISTS inference_provider_capabilities (
 - B2-B5 `api/provider_store.py`(webui 唯一 DB 入口):进程级缓存(60s 不可达重试)、只读表存在性闸门(零 DDL)、`seed_catalog`(marker/force_metadata/is_builtin 进 metadata)、`import_user_config`(destructive=False + INTELLECT_HOME 对齐 + result.ok 判定)、`import_env_keys`(绑定优先/硬编码兜底/别名归一/webui-only 建行/DB 优先)、`run_first_run_import`(文件锁/失败 marker/`webui_provider_import_v1` 编排态)、`startup_warnings`(§4.4 收窄:明文 WARNING + 加密状态 + DSN 指纹日志);server.py 启动挂载(不依赖 `_ensure_pg_schema_once` 返回值)。19 测试通过。
 - C1 `get_providers()`:三路合并 + **硬编码表自身 slug 去重**(google+gemini 双卡为预存在缺陷,执行中发现并一并归一——保留硬编码覆盖最富的 id);DB-only 只读卡(configurable=false、`db_only` 标记、team 禁用行隐藏);DB key 增强 has_key。C2 `set_provider_key()` 双写:别名归一建行 + upsert/delete 同步,DB 失败 `db_synced=false` 不阻断。9 测试通过。
 - 回归:webui providers 相关 13 个测试文件逐一 stash 对照——8 个失败全部预存在;team 侧被触模块无既有测试引用;全量套件失败集与基线逐项 diff 见会话记录。
-- 遗留 follow-up:onboarding 生成 INTELLECT_SECRET_KEY(§4.4 完整版);R2 的 Rust 侧已改但部署侧需跑 migration 才生效(B2 的表存在性闸门天然等待);Step 2 可探测信号未定。
+- 遗留 follow-up:onboarding 生成 INTELLECT_SECRET_KEY(§4.4 完整版);R2 的 Rust 侧已改但部署侧需跑 migration 才生效(B2 的表存在性闸门天然等待);~~Step 2 可探测信号未定~~(2026-08-15 契约已定,见 §6 Step 2:`runtime_resolution_ready()` + webui `phase2_signal()`)。
+- 2026-08-15 追加(S7 verify 回写 + Step 2 闸门):① `api/provider_store.py::probe_and_update_verify_status()`——`set_provider_key` 双写成功后后台 daemon 线程复用 `probe_provider_endpoint`(onboarding)探测 `<base_url>/models`,按 gateway verify 词表回写 `ok|auth_error|unknown`(base_url 解析:param → `_PROVIDER_BASE_URL_ENV_VAR` env → config.yaml `providers.<id>.base_url`;无 base_url 则跳过、状态保持 unknown——§6 明确允许);保存绝不阻塞、探测异常降级 unknown、写回失败仅告警。② `api/provider_store.py::phase2_signal()` + `registry_status()["phase2"]`(见 §6 Step 2 契约)。测试:store 套件 31(新增 8 条 verify + 6 条 phase2)、merge 套件 11 全绿。
 
 **2026-08-15 team 侧执行追加记录(上表"明确不执行"项的 team 部分落地)**:
 
@@ -477,4 +478,5 @@ CREATE TABLE IF NOT EXISTS inference_provider_capabilities (
 - `api/onboarding.py` 新增 `ensure_master_key()`:解析序 env → .env → 生成(`secrets.token_bytes(32)` + URL_SAFE_NO_PAD,即 Rust/Python 解码序第一顺位);**已有 key 永不覆盖**(轮换会使全部 enc:v1: 行失读),operator 设置的无效 key 只报告不替换;生成后写 .env 并同步 `os.environ`(本进程立即生效,同 provider key 的 belt-and-braces 模式);key 材料绝不入日志/返回值。挂载点:`init_onboarding_pg_database` 成功路径(响应带 `secret_key` 段,best-effort 不拖垮 DB 步骤)+ `apply_onboarding_setup`(覆盖 dbUseExisting 跳过 init 的路径,仅 PG 配置时)。
 - `_get_database_status` 增 `secret_key_status`(env-only 读取,与进程内写者实际所见一致);前端 database 步骤 notice:invalid → 警告(可行动态),unset + 连接可用 → 提示 init 将自动生成;i18n 中英键各 2 条。
 - 测试:tests/test_onboarding_master_key.py 11 条——生成格式、三类已存在语义、写盘失败不抛、team 模块缺失降级,及与**真实** intellect_cli.secret_crypto 的契约测试(生成的 key 过真实 get_master_key 32 字节校验)。回归:8 个 onboarding/provider 套件 150 通过,3 个失败经 stash 基线对照为预存在 e2e 项。
+- 2026-08-15 追加(code review 硬化 3 项):① `ensure_master_key` 写失败时 `os.environ.pop` 清理幽灵 key——`_write_env_file` 在原子落盘**前**激活 env,失败后若残留,本进程会用重启即失的 key 加密 DB 行(重启后不可读,劣于无 key 的明文回退),新增回归测试(真实 `_write_env_file` 于 `os.replace` 处失败);② `apply_onboarding_setup` 生成 key 后失效 DB status 缓存(避免接口立即返回陈旧 `secret_key_status: "unset"`);③ zh i18n 标点半角 `;` → `；`。另:`tests/conftest.py` `_free_test_port` 由 `fuser -k` 改纯 Python /proc 端口回收(WSL2 上 fuser /proc 扫描可进入不可中断 D 态,`subprocess.run(timeout=5)` 无法回收该子进程,整个测试会话永久挂起——本环境实际复现并以此修复)。
 

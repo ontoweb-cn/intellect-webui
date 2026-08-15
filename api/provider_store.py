@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import threading
 import time
 from typing import Any, Optional
@@ -212,6 +213,33 @@ def seed_catalog(registry=None) -> Optional[dict]:
     }
 
 
+def phase2_signal() -> str:
+    """Step 2 gate probe (design §6): is team Phase 2 runtime DB-first live?
+
+    Contract (2026-08-15, recorded in the design doc §6/§11.3): when Phase 2
+    lands, ``agent.inference_registry.InferenceRegistry`` gains
+    ``runtime_resolution_ready() -> bool``.  The method's presence — and a
+    True result — is the detectable signal that the runtime now consumes the
+    DB, so the WebUI may switch to DB-primary writes.
+
+    Returns ``"detected"`` | ``"not_detected"`` | ``"unavailable"``.  Never
+    raises.  Today this always reports not_detected/unavailable; the gate is
+    instrumentation that flips automatically the moment the team ships the
+    contract method (same waiting-gate pattern as the table-existence check).
+    """
+    registry = get_registry()
+    if registry is None:
+        return "unavailable"
+    try:
+        checker = getattr(registry, "runtime_resolution_ready", None)
+        if callable(checker):
+            return "detected" if checker() else "not_detected"
+    except Exception as exc:
+        logger.warning("phase2 signal probe raised: %s", exc)
+        return "not_detected"
+    return "not_detected"
+
+
 def registry_status() -> dict:
     """Status surface for the settings UI / diagnostics (§4.4, Step 1)."""
     registry = get_registry()
@@ -219,6 +247,7 @@ def registry_status() -> dict:
         "available": registry is not None,
         "encryption": "unavailable",
         "catalog_id": _read_marker() or None,
+        "phase2": phase2_signal(),
     }
     try:
         from intellect_cli.secret_crypto import master_key_status
@@ -314,6 +343,93 @@ def capability_field_suggestions() -> dict[str, list[dict[str, str]]]:
         if suggestions:
             out[field_key] = suggestions
     return out
+
+
+# ── Key verification (Step 1, design §6-S7) ─────────────────────────────────
+
+
+def _provider_base_url(provider_id: str) -> str | None:
+    """Resolve a probe-able base_url: env var → config.yaml (never raises).
+
+    Env var names come from ``_PROVIDER_BASE_URL_ENV_VAR`` (the same table
+    ``set_provider_key`` writes); config.yaml ``providers.<id>.base_url`` is
+    where ``_save_provider_base_url`` persists explicit URLs.
+    """
+    try:
+        from api.providers import _PROVIDER_BASE_URL_ENV_VAR
+
+        env_var = _PROVIDER_BASE_URL_ENV_VAR.get(provider_id)
+        if env_var:
+            val = os.environ.get(env_var, "").strip()
+            if val:
+                return val
+    except Exception:
+        pass
+    try:
+        from api.config import get_config
+
+        cfg = get_config()
+        providers = cfg.get("providers") if isinstance(cfg.get("providers"), dict) else {}
+        entry = providers.get(provider_id)
+        if isinstance(entry, dict):
+            val = str(entry.get("base_url") or "").strip()
+            if val:
+                return val
+    except Exception:
+        pass
+    return None
+
+
+def probe_and_update_verify_status(
+    registry: Any,
+    provider_id: str,
+    api_key: str,
+    base_url: str | None = None,
+    label: str = "default",
+) -> str | None:
+    """Best-effort key verification after a dual-write (§6 Step 1 / S7).
+
+    Probes ``<base_url>/models`` with the freshly saved key and writes the
+    result back via ``facade.update_verify_status`` — mirroring the gateway
+    verify endpoint's status vocabulary: ``ok`` | ``auth_error`` |
+    ``unknown`` (admin_api.rs).
+
+    *base_url* resolution: explicit argument → ``_PROVIDER_BASE_URL_ENV_VAR``
+    env var → ``config.yaml providers.<id>.base_url``.  When none exists the
+    probe is skipped and the row keeps its ``unknown`` status — the design
+    explicitly allows "显示 unknown" (§6 Step 1).
+
+    Never raises: probe/network failures degrade to a ``unknown`` writeback,
+    and writeback failures are logged and dropped.
+    """
+    probe_url = base_url or _provider_base_url(provider_id)
+    if not probe_url:
+        return None
+    try:
+        # Lazy import — api.onboarding imports api.providers at module level,
+        # and providers.py imports this module, so a top-level import here
+        # would form a cycle.
+        from api.onboarding import probe_provider_endpoint
+
+        result = probe_provider_endpoint(provider_id, probe_url, api_key=api_key)
+    except Exception as exc:
+        logger.warning("provider key verify probe failed for %s: %s", provider_id, exc)
+        status, error = "unknown", str(exc)[:300]
+    else:
+        if result.get("ok"):
+            status, error = "ok", ""
+        elif result.get("error") in ("http_4xx", "http_5xx"):
+            # Non-success HTTP — the gateway maps every non-2xx to auth_error.
+            status, error = "auth_error", str(result.get("detail") or "")
+        else:
+            # dns / connect_refused / timeout / unreachable / parse / invalid_url
+            status, error = "unknown", str(result.get("detail") or "")
+    try:
+        registry.update_verify_status(provider_id, label, status, error)
+    except Exception as exc:
+        logger.warning("verify status writeback failed for %s: %s", provider_id, exc)
+        return None
+    return status
 
 
 # ── First-run import (§8): user config (Step 2) + keys (Step 3) + orchestration ──
