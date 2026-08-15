@@ -11893,6 +11893,22 @@ def _handle_rag_provider_get(handler, provider_name):
             # The overlay is best-effort; it must never break the panel GET.
             logger.exception("Failed to overlay live intellect-rag storage config")
 
+    # §7.4 Step 3: capability-filtered model suggestions for known free-text
+    # model fields (llm.embedding_model / search.rerank_id).  The panel
+    # renders a combobox (datalist) when suggestions exist; free text stays
+    # legal.  Best-effort — registry unavailable or empty capability lists
+    # leave the schema untouched.
+    try:
+        from api.provider_store import capability_field_suggestions
+
+        _suggestions = capability_field_suggestions()
+        if _suggestions:
+            for field in schema:
+                if isinstance(field, dict) and field.get("key") in _suggestions:
+                    field["suggestions"] = _suggestions[field["key"]]
+    except Exception:
+        logger.debug("capability field suggestions skipped", exc_info=True)
+
     resp = {
         "name": provider_name,
         "schema": schema,

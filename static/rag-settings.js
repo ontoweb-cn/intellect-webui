@@ -681,9 +681,25 @@ function _buildRagField(field, value, isSecret) {
       }
     }, 0);
   } else {
-    inputHtml = '<input type="text" id="ragcf_' + safeKey + '" data-rag-key="' + esc(field.key) + '"'
+    // §7.4: capability-filtered suggestions from the provider registry —
+    // render a combobox (native datalist) so known models are one click
+    // away while free text stays legal (custom/unregistered models).
+    var sugg = Array.isArray(field.suggestions) ? field.suggestions : [];
+    var listAttr = '';
+    var datalistHtml = '';
+    if (sugg.length) {
+      var dlId = 'ragdl_' + safeKey;
+      listAttr = ' list="' + dlId + '"';
+      datalistHtml = '<datalist id="' + dlId + '">'
+        + sugg.map(function (s) {
+            return '<option value="' + esc(s.value) + '">' + esc(s.label || s.value) + '</option>';
+          }).join('')
+        + '</datalist>';
+    }
+    inputHtml = '<input type="text" id="ragcf_' + safeKey + '" data-rag-key="' + esc(field.key) + '"' + listAttr
       + ' value="' + esc(String(value != null ? value : '')) + '"'
-      + ' style="padding:6px 8px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--input-bg);color:var(--text);width:100%">';
+      + ' style="padding:6px 8px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--input-bg);color:var(--text);width:100%">'
+      + datalistHtml;
   }
 
   div.innerHTML =

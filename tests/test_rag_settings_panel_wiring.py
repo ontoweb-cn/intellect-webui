@@ -958,3 +958,53 @@ def test_s3_secret_env_detection_namespaced_and_legacy(tmp_path, monkeypatch):
     # Legacy names previously written by the panel into .env still count.
     (tmp_path / ".env").write_text("S3_SECRET_KEY=legacy\n")
     assert routes._rag_env_is_set("intellect-rag", "storage.s3.secret_key") is True
+
+
+# ── §7.4 Step 3: capability suggestions injection ───────────────────────────
+
+_CAP_SCHEMA = [
+    {"key": "llm.model", "type": "string", "default": ""},
+    {"key": "llm.embedding_model", "type": "string", "default": ""},
+    {"key": "search.rerank_id", "type": "string", "default": ""},
+]
+
+
+def test_capability_suggestions_attached_to_matching_fields(tmp_path, monkeypatch):
+    routes = _install_get_harness(monkeypatch, tmp_path, [dict(f) for f in _CAP_SCHEMA])
+    import api.provider_store as provider_store
+
+    monkeypatch.setattr(
+        provider_store, "capability_field_suggestions",
+        lambda: {
+            "llm.embedding_model": [
+                {"value": "text-embedding-3-large", "label": "text-embedding-3-large — openai"},
+            ],
+            "search.rerank_id": [
+                {"value": "bge-reranker-v2-m3", "label": "bge-reranker-v2-m3 — jina"},
+            ],
+        },
+    )
+
+    captured = _call_provider_get("intellect-rag")
+
+    assert captured["status"] == 200
+    schema = {f["key"]: f for f in captured["payload"]["schema"]}
+    assert schema["llm.embedding_model"]["suggestions"][0]["value"] == "text-embedding-3-large"
+    assert schema["search.rerank_id"]["suggestions"][0]["value"] == "bge-reranker-v2-m3"
+    # Unrelated fields stay untouched.
+    assert "suggestions" not in schema["llm.model"]
+
+
+def test_capability_suggestions_failure_leaves_schema_untouched(tmp_path, monkeypatch):
+    routes = _install_get_harness(monkeypatch, tmp_path, [dict(f) for f in _CAP_SCHEMA])
+    import api.provider_store as provider_store
+
+    def boom():
+        raise RuntimeError("pg down")
+
+    monkeypatch.setattr(provider_store, "capability_field_suggestions", boom)
+
+    captured = _call_provider_get("intellect-rag")
+
+    assert captured["status"] == 200
+    assert all("suggestions" not in f for f in captured["payload"]["schema"])

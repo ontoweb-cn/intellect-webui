@@ -7048,6 +7048,11 @@ function _buildProviderCard(p){
   if(modelCount>0) metaParts.push(modelCount+(modelCount===1?' model':' models'));
   metaParts.push(sourceLabel);
   const metaText=metaParts.join(' · ');
+  // §7.4 Step 3: capability chips from the provider registry DB
+  // (chat / vlm / embedding / rerank / …).  Absent/empty when the DB
+  // backend is unavailable — the card then looks exactly as before.
+  const capChips=(Array.isArray(p.capabilities)?p.capabilities:[])
+    .map(c=>`<span class="provider-card-cap">${esc(c)}</span>`).join('');
 
   // Clickable header (toggles body)
   const header=document.createElement('button');
@@ -7059,6 +7064,7 @@ function _buildProviderCard(p){
       <div class="provider-card-meta">${esc(metaText)}</div>
     </div>
     ${p.has_key?`<span class="provider-card-badge">${esc(t('providers_status_configured'))}</span>`:''}
+    ${capChips}
     <svg class="provider-card-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" width="16" height="16"><path d="M6 9l6 6 6-6"/></svg>
   `;
   card.appendChild(header);

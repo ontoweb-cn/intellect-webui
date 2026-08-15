@@ -464,5 +464,11 @@ CREATE TABLE IF NOT EXISTS inference_provider_capabilities (
 - §7 多类型 schema 落地(team 2e30aef):migration 20260815000001(两表 + pricing_unit 列 + 幂等存量 seed);真实 PG 16 一次性库验证全链迁移与 seed 语义;Rust InferenceStore 能力 API + upsert_model 双写、InferenceModel 补 pricing_unit;facade 能力方法组 + seed 双写;model_registry._upsert_model 双写;webui 表存在性闸门扩展为三表(未迁移部署整体降级文件模式,"闸门天然等待");新增 8 条 shim 测试 + 4 条真实 PG 集成测试。
 - 存量明文重加密治理工具交付(team 41d96a0):scripts/reencrypt_secrets.py,dry-run 默认/--apply 写入/无 key abort(exit 2)/单行失败整体回滚/密钥永不打印;真实 PG e2e 验证(dry-run→apply→幂等→解密还原)。
 - facade PG 集成测试补齐(team 25fe74f):一次性库 + 全链迁移;conftest DSN 支持 INTELLECT_TEST_PG_DSN 覆盖,run_tests.sh env -i 白名单放行。
-- 仍未做(维持原决议):team Phase 2 本体(运行时 DB-first / gateway embedding/rerank 路由改造 / task_key 目录启用,需对齐排期 R10);Step 2 主写切换(等 Phase 2 可探测信号);Step 3 webui 能力徽标/过滤与 RAG 面板下拉(§7.4,schema 已就绪);部署侧跑迁移与重加密工具(运维项)。
+- 仍未做(维持原决议):team Phase 2 本体(运行时 DB-first / gateway embedding/rerank 路由改造 / task_key 目录启用,需对齐排期 R10);Step 2 主写切换(等 Phase 2 可探测信号);~~Step 3 webui 能力徽标/过滤与 RAG 面板下拉(§7.4,schema 已就绪)~~(2026-08-15 已落地,见下);部署侧跑迁移与重加密工具(运维项)。
+
+**2026-08-15 执行追加记录(Step 3 落地 + team 侧两项)**:
+
+- Step 3 webui 能力消费(§7.4):`api/provider_store.py` 新增 `provider_capabilities()`(单查询、enabled-only 分组排序)与 `capability_field_suggestions()`(embedding/rerank 两字段、**裸模型名为 value**——当前 RAG 运行时按裸名解析,registry id 为 provider:model 命名空间、按 provider 去重);`api/providers.py` provider 卡片增 `capabilities` 键(硬编码卡走别名归一查 canonical id,db_only 卡直查;**无 registry 时键整体缺省**,降级路径字节级不变);`api/routes.py::_handle_rag_provider_get` 对命中 schema key 注入 `suggestions`,best-effort。前端:`rag-settings.js` datalist 组合框(自由输入保持合法)、`panels.js` 卡片能力徽标、`style.css` `.provider-card-cap`(含 dark)。测试:store 侧 4 条、merge 侧 2 条、routes 注入 2 条(含失败不动 schema);providers/RAG 套件 34+35 全绿。
+- team 侧:catalog 视觉能力富化(team a1ade5a,`_VISION_MODEL_RE` 保守启发式,6/36 模型标 supports_vision,seed 时落 vlm 能力行);migration 嵌入陈旧绊线(team 7950b1c,build.rs 逐文件 rerun-if-changed + cargo:warning + `test_migration_embedding_guard.py` 一次性库运行时校验 max(_sqlx_migrations.version)==磁盘 max——已负向验证陈旧时大声失败)。
+- 遗留 follow-up 更新:onboarding 生成 INTELLECT_SECRET_KEY(§4.4 完整版)仍未做;其余维持上表。
 

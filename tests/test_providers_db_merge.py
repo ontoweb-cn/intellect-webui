@@ -16,10 +16,11 @@ import api.providers as providers_mod
 
 
 class MergeFakeRegistry:
-    def __init__(self, providers=(), keys=(), models=None):
+    def __init__(self, providers=(), keys=(), models=None, capabilities=()):
         self._providers = list(providers)
         self._keys = list(keys)
         self._models = dict(models or {})
+        self._capabilities = list(capabilities)
 
     def list_providers(self, enabled_only=True):
         return list(self._providers)
@@ -29,6 +30,12 @@ class MergeFakeRegistry:
 
     def list_models(self, provider_id=None, enabled_only=True):
         return list(self._models.get(provider_id, []))
+
+    def list_provider_capabilities(self, provider_id=None):
+        if provider_id:
+            return [r for r in self._capabilities
+                    if r.get("provider_id") == provider_id]
+        return list(self._capabilities)
 
 
 def _install_fake_intellect_cli(monkeypatch):
@@ -134,6 +141,42 @@ def test_team_disabled_db_provider_hidden(tmp_path, monkeypatch):
     ))
 
     assert "newprov" not in _cards(providers_mod.get_providers())
+
+
+# ── Step 3: capability badges (design §7.4) ─────────────────────────────
+
+
+def test_capability_badges_on_cards(tmp_path, monkeypatch):
+    _with_registry(monkeypatch, MergeFakeRegistry(
+        providers=[
+            {"id": "gemini", "display_name": "Google Gemini", "enabled": 1},
+            {"id": "newprov", "display_name": "New Prov", "enabled": 1},
+        ],
+        capabilities=[
+            {"provider_id": "gemini", "capability": "chat", "enabled": 1},
+            {"provider_id": "gemini", "capability": "vlm", "enabled": 1},
+            {"provider_id": "newprov", "capability": "embedding", "enabled": 1},
+            # Disabled capability rows are hidden.
+            {"provider_id": "newprov", "capability": "asr", "enabled": 0},
+        ],
+    ))
+
+    cards = _cards(providers_mod.get_providers())
+
+    # Hardcoded "google" card resolves capabilities via the canonical alias.
+    assert cards["google"]["capabilities"] == ["chat", "vlm"]
+    # DB-only card reads its own rows.
+    assert cards["newprov"]["capabilities"] == ["embedding"]
+    # Providers without capability rows get an empty list (key present —
+    # the DB backend IS available here).
+    assert cards["openai"]["capabilities"] == []
+
+
+def test_no_registry_omits_capabilities_key(tmp_path, monkeypatch):
+    """Degraded path byte-parity: no registry → no capabilities key at all."""
+    cards = _cards(providers_mod.get_providers())
+    assert cards  # sanity
+    assert all("capabilities" not in c for c in cards.values())
 
 
 def test_no_registry_byte_identical_panel(tmp_path, monkeypatch):

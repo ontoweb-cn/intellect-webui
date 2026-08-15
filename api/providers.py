@@ -1873,6 +1873,7 @@ def get_providers() -> dict[str, Any]:
 
     db_providers: dict[str, dict] = {}
     db_keyed: set[str] = set()
+    db_caps: dict[str, list[str]] = {}
     _registry = None
     try:
         from api.provider_store import get_registry
@@ -1884,9 +1885,12 @@ def get_providers() -> dict[str, Any]:
             db_keyed = {
                 str(k.get("provider_id")) for k in _registry.list_keys()
             }
+            from api.provider_store import provider_capabilities
+
+            db_caps = provider_capabilities()
     except Exception:
         logger.debug("provider DB merge skipped", exc_info=True)
-        db_providers, db_keyed, _registry = {}, set(), None
+        db_providers, db_keyed, db_caps, _registry = {}, set(), {}, None
 
     known_canonical = {_resolve_provider_alias(i) for i in known_ids}
     db_only_ids = sorted(
@@ -2054,6 +2058,12 @@ def get_providers() -> dict[str, Any]:
             "models": models,
             "models_total": models_total,
         }
+        # §7.4 Step 3: capability badges from the DB (key omitted entirely
+        # when the registry is unavailable — degraded path stays identical).
+        if _registry is not None:
+            provider_data["capabilities"] = (
+                db_caps.get(pid) or db_caps.get(_resolve_provider_alias(pid)) or []
+            )
 
         providers.append(provider_data)
 
@@ -2082,6 +2092,7 @@ def get_providers() -> dict[str, Any]:
             "models": db_models,
             "models_total": len(db_models),
             "db_only": True,
+            "capabilities": db_caps.get(pid, []),
         })
 
     # Scan custom_providers from config.yaml (e.g. glmcode, timicc)

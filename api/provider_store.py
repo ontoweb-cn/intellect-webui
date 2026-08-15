@@ -246,6 +246,76 @@ def registry_status() -> dict:
     return status
 
 
+# ── Capability surfaces (Step 3, design §7.4) ────────────────────────────
+
+# Free-text model fields in plugin config schemas that map to a registry
+# capability.  The RAG panel renders these as comboboxes (native datalist —
+# free text stays legal) when the DB has models carrying the capability.
+_FIELD_CAPABILITY = {
+    "llm.embedding_model": "embedding",
+    "search.rerank_id": "rerank",
+}
+
+
+def provider_capabilities() -> dict[str, list[str]]:
+    """{provider_id: [capability, ...]} from the registry, one query.
+
+    Empty dict when the registry is unavailable — callers omit the
+    ``capabilities`` key entirely on the degraded path (C1 byte-parity)."""
+    registry = get_registry()
+    if registry is None:
+        return {}
+    caps: dict[str, list[str]] = {}
+    try:
+        for row in registry.list_provider_capabilities():
+            if row.get("enabled", 1):
+                pid = str(row.get("provider_id") or "")
+                cap = str(row.get("capability") or "")
+                if pid and cap:
+                    caps.setdefault(pid, []).append(cap)
+    except Exception:
+        logger.debug("provider capability listing failed", exc_info=True)
+        return {}
+    return {pid: sorted(set(c)) for pid, c in caps.items()}
+
+
+def capability_field_suggestions() -> dict[str, list[dict[str, str]]]:
+    """{field_key: [{value, label}, ...]} for §7.4 combobox rendering.
+
+    Values are the BARE model name (registry ids are ``provider:model``
+    namespaced; today's embedding/rerank runtime resolves bare names — the
+    provider goes in the label).  Fields whose capability has no registered
+    models are omitted, so the panel falls back to plain free text."""
+    registry = get_registry()
+    if registry is None:
+        return {}
+    out: dict[str, list[dict[str, str]]] = {}
+    for field_key, capability in _FIELD_CAPABILITY.items():
+        try:
+            models = registry.list_models_by_capability(
+                capability, enabled_only=True
+            )
+        except Exception:
+            logger.debug("capability listing failed for %s", capability,
+                         exc_info=True)
+            continue
+        seen: set[str] = set()
+        suggestions: list[dict[str, str]] = []
+        for m in models:
+            mid = str(m.get("id") or "")
+            bare = mid.split(":", 1)[1] if ":" in mid else mid
+            if not bare or bare in seen:
+                continue
+            seen.add(bare)
+            suggestions.append({
+                "value": bare,
+                "label": f"{bare} — {m.get('provider_id') or ''}".rstrip(" —"),
+            })
+        if suggestions:
+            out[field_key] = suggestions
+    return out
+
+
 # ── First-run import (§8): user config (Step 2) + keys (Step 3) + orchestration ──
 
 

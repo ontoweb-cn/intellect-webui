@@ -419,3 +419,55 @@ def test_startup_warnings_key_ok(monkeypatch):
     _fake_team_modules(monkeypatch, master_key="ok")
     monkeypatch.setattr(store, "get_registry", lambda: None)
     assert store.startup_warnings() == []
+
+
+# ── capability surfaces (Step 3, design §7.4) ────────────────────────────
+
+
+class _CapFakeRegistry:
+    def __init__(self, caps=(), models=None):
+        self._caps = list(caps)
+        self._models = dict(models or {})
+
+    def list_provider_capabilities(self, provider_id=None):
+        return list(self._caps)
+
+    def list_models_by_capability(self, capability, enabled_only=True):
+        return list(self._models.get(capability, []))
+
+
+def test_provider_capabilities_groups_sorts_and_hides_disabled(monkeypatch):
+    monkeypatch.setattr(store, "get_registry", lambda: _CapFakeRegistry(caps=[
+        {"provider_id": "gemini", "capability": "vlm", "enabled": 1},
+        {"provider_id": "gemini", "capability": "chat", "enabled": 1},
+        {"provider_id": "newprov", "capability": "asr", "enabled": 0},
+    ]))
+    assert store.provider_capabilities() == {"gemini": ["chat", "vlm"]}
+
+
+def test_provider_capabilities_empty_without_registry(monkeypatch):
+    monkeypatch.setattr(store, "get_registry", lambda: None)
+    assert store.provider_capabilities() == {}
+
+
+def test_capability_field_suggestions_bare_values(monkeypatch):
+    monkeypatch.setattr(store, "get_registry", lambda: _CapFakeRegistry(models={
+        "embedding": [
+            {"id": "openai:text-embedding-3-large", "provider_id": "openai"},
+            {"id": "jina:jina-embeddings-v3", "provider_id": "jina"},
+            # Same bare name from a second provider — deduped by value.
+            {"id": "other:text-embedding-3-large", "provider_id": "other"},
+        ],
+        # No rerank models registered — the field key must be omitted.
+        "rerank": [],
+    }))
+    out = store.capability_field_suggestions()
+    assert list(out) == ["llm.embedding_model"]
+    values = [s["value"] for s in out["llm.embedding_model"]]
+    assert values == ["text-embedding-3-large", "jina-embeddings-v3"]
+    assert out["llm.embedding_model"][0]["label"].endswith("openai")
+
+
+def test_capability_field_suggestions_empty_without_registry(monkeypatch):
+    monkeypatch.setattr(store, "get_registry", lambda: None)
+    assert store.capability_field_suggestions() == {}
