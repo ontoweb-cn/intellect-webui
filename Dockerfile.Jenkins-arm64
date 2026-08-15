@@ -1,45 +1,64 @@
-FROM swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/python:3.12-slim-linuxarm64
-LABEL maintainer="ontoweb"
-LABEL description="Intellect Web UI - intranet variant"
-ENV DEBIAN_FRONTEND=noninteractive
-RUN rm -f /etc/apt/apt.conf.d/docker-clean 2>/dev/null || true; \
-    sed -i 's|deb.debian.org|mirrors.ustc.edu.cn|g' /etc/apt/sources.list.d/debian.sources 2>/dev/null || \
-    sed -i 's|deb.debian.org|mirrors.ustc.edu.cn|g' /etc/apt/sources.list 2>/dev/null || true
-RUN apt-get update -o APT::Update::Post-Invoke-Success='' || apt-get update || true; \
-    apt-get install -y --no-install-recommends \
-      ca-certificates wget gnupg apt-utils curl rsync openssh-client git xz-utils || \
-    apt-get install -y --no-install-recommends \
-      ca-certificates wget gnupg apt-utils curl rsync openssh-client git xz-utils; \
-    rm -rf /var/lib/apt/lists/*
-ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PYTHONIOENCODING=utf-8
+# ============================================================================
+# Intellect WebUI — 无源码运行镜像 (ARM64 / python 模式 / 双容器)
+# ============================================================================
+# 在基础镜像 Dockerfile.runtime-arm64（已预置 Quartz 离线 + 国内 apt/npm）之上，
+# 只 COPY 预编译的 SLIM server.bin（webui 核心，不含 agent）+ team 的
+# plugins/tools（运行时资源配置，用户可扩展），不含任何 team/agent 源码。
+#
+# 架构：无源码双容器。
+#   - webui 容器：本镜像（server.bin），通过 stdio 调用共享目录
+#     /opt/data/intellect-agent/bin/intellect-agent（team 编译产物）实现 agent。
+#   - team 容器：intellect-python（team 编译的 Nuitka 二进制），seed 到共享目录。
+#
+# 依赖：构建前需先用 Dockerfile.nuitka-builder-arm64 编译出 SLIM server.bin，
+#   且用 team 仓库 plugins/、tools/ 作为 BuildKit 命名上下文 intellect_plugins /
+#   intellect_tools（见 scripts/build-image.sh）。
+# ============================================================================
+
+ARG RUNTIME_BASE_IMAGE=harbor.test.wust.edu.cn/intellect/intellect-webui-runtime-arm64:latest
+FROM ${RUNTIME_BASE_IMAGE}
+
+# ── 预编译二进制 + 静态资源 ────────────────────────────────────────────────
+# server.bin 是 build_nuitka_arm64.sh 产出的 Nuitka slim onefile 二进制。
 WORKDIR /apptoo
-RUN groupadd -g 1000 intellect \
-    && useradd -u 1000 -d /home/intellect -g intellect -G users -s /bin/bash -m intellect \
-    && mkdir -p /app /uv_cache /workspace \
-    && chown -R intellect:intellect /home/intellect /app /uv_cache /workspace \
-    && chmod 0755 /home/intellect \
-    && chmod 1777 /app /uv_cache /workspace
-COPY docker_init.bash /intellect_init.bash
+COPY server.bin /apptoo/server.bin
+RUN chmod +x /apptoo/server.bin
+COPY static/ /apptoo/static/
+RUN chmod -R a+rX /apptoo
+
+# 运行时资源配置（用户可扩展，非核心源码）—— 由 scripts/build-image.sh 提供
+# BuildKit 命名上下文，从匹配的 intellect-team 检出同步 plugins/ 与 tools/。
+COPY --from=intellect_plugins / /opt/intellect/plugins/
+RUN chmod -R a+rX /opt/intellect/plugins
+COPY --from=intellect_tools / /opt/intellect/tools/
+RUN chmod -R a+rX /opt/intellect/tools
+
+# ── 二进制入口（无 Python/pip 依赖，仅 UID/GID 对齐后 exec server.bin）────
+COPY deploy/docker_init_binary.bash /intellect_init.bash
 RUN chmod 555 /intellect_init.bash && touch /.within_container
-ENV PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/ \
-    PIP_NO_PROGRESS_BAR=1 PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_PROGRESS_BAR=off
-COPY . /apptoo
-COPY .build-agent-src /tmp/intellect-team-src
-RUN set -eux; \
-    python3 -m venv /apptoo/venv; \
-    /apptoo/venv/bin/pip install --progress-bar off --no-cache-dir --requirement /apptoo/requirements.txt "hindsight-client>=0.4.22"; \
-    /apptoo/venv/bin/pip install --progress-bar off --no-cache-dir "/tmp/intellect-team-src[all]"; \
-    rm -rf /tmp/intellect-team-src; \
-    touch /apptoo/venv/.deps_installed; \
-    chown -R intellect:intellect /apptoo/venv; \
-    echo "== Pre-install complete"
-ENV INTELLECT_WEBUI_STATE_DIR=/home/intellect/.intellect/webui
+
+# ── 版本标记 ──────────────────────────────────────────────────────────────
 ARG INTELLECT_VERSION=unknown
-RUN echo "__version__ = '${INTELLECT_VERSION}'" > /apptoo/api/_version.py
-ENV INTELLECT_WEBER_PORT=9119
+RUN mkdir -p /apptoo/api \
+    && echo "__version__ = '${INTELLECT_VERSION}'" > /apptoo/api/_version.py
+
+# ── 运行时配置（与无源码双容器一致）───────────────────────────────────────
+ENV INTELLECT_WEBUI_STATE_DIR=/home/intellect/.intellect/webui
+ENV INTELLECT_WEBUI_HOST=0.0.0.0
 ENV INTELLECT_WEBUI_PORT=9119
+ENV INTELLECT_WEBUI_DEFAULT_WORKSPACE=/workspace
+ENV INTELLECT_WEBUI_AGENT_BACKEND=python
+ENV INTELLECT_WEBUI_AGENT_DIR=/opt/data/intellect-agent
+ENV INTELLECT_BUNDLED_PLUGINS=/opt/intellect/plugins
+ENV INTELLECT_INSTALL_PREFIX=/opt/intellect
+ENV QUARTZ_HOME=/opt/intellect/quartz
+ENV QUARTZ_OFFLINE=1
+
 EXPOSE 9119
+
 HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=2 \
   CMD sh -c 'base="${INTELLECT_BASE_PATH:-}"; [ "$base" = "/" ] && base=""; [ -z "$base" ] || { base="/${base#/}"; base="${base%/}"; }; curl -fsS "http://localhost:${INTELLECT_WEBUI_PORT:-9119}${base}/health" || exit 1'
+
+# 入口以 root 运行做 UID/GID 对齐，随后降权到 intellect。
 USER root
 CMD ["/intellect_init.bash"]

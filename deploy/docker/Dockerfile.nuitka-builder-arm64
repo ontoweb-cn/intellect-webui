@@ -1,0 +1,66 @@
+# ============================================================================
+# Intellect WebUI Nuitka Builder — ARM64 (aarch64) / GLIBC 2.36
+# ============================================================================
+# Jenkins agent-docker（仅 docker.sock、无本地工具链）上编译 webui server.bin
+# 用的 ARM64 编译镜像。基于 python:3.12-slim-bookworm（arm64, GLIBC 2.36），
+# 编译产物与运行镜像 node:22-bookworm-slim（GLIBC 2.36）完全匹配。
+#
+# 重要差异（vs amd64 的 Dockerfile.nuitka-builder）：
+#   * ARM64 上 Nuitka --bundle-agent 不支持（aarch64 BL 指令 ±128MB 跳转限制，
+#     agent 栈编译后 ~230MB .text 会报 R_AARCH64_CALL26），因此这里只编译
+#     SLIM server.bin（webui 核心，不含 agent）。agent 由独立的 team 容器提供。
+#   * 全流程在 Jenkins agent（华为 ARM 集群）上跑，所有下载走国内源。
+#   * 参考 intellect-team deploy/docker/Dockerfile.ci-build-arm64 处理了
+#     ARM64 集群 dpkg 1.22.6 的 liblzma 解压坑（apt-mark hold dpkg）。
+# ============================================================================
+
+ARG NUITKA_BASE_IMAGE=swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/library/python:3.12-slim-bookworm
+
+FROM ${NUITKA_BASE_IMAGE}
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+# ── 国内 apt 源（USTC）—— bookworm 用 deb822 格式 debian.sources ────────
+RUN (sed -i 's|http://deb.debian.org/debian|http://mirrors.ustc.edu.cn/debian|g; \
+             s|http://security.debian.org/debian-security|http://mirrors.ustc.edu.cn/debian-security|g; \
+             s|http://deb.debian.org/debian-security|http://mirrors.ustc.edu.cn/debian-security|g' \
+        /etc/apt/sources.list.d/debian.sources /etc/apt/sources.list 2>/dev/null) || true \
+    && mkdir -p /var/cache/apt/archives/partial \
+    && rm -f /etc/apt/apt.conf.d/docker-clean 2>/dev/null || true
+
+# ARM64 集群 dpkg 1.22.6 内置 liblzma 解压自身包报错；apt-mark hold 阻止升级。
+# 安装 C 编译工具链（Nuitka 需要 gcc/g++/binutils 编译 C 代码并链接）。
+RUN apt-get update && apt-mark hold dpkg && apt-get install -y --no-install-recommends \
+        build-essential \
+        gcc \
+        g++ \
+        make \
+        patchelf \
+        binutils \
+        python3-dev \
+        python3-venv \
+        ca-certificates \
+        curl \
+        git \
+        file \
+    && rm -rf /var/lib/apt/lists/* \
+    && apt-get clean \
+    && python3 --version \
+    && gcc --version | head -1 \
+    && ldd --version | head -1
+
+ENV PATH="/usr/local/bin:/usr/bin:/bin"
+ENV PYTHONUNBUFFERED=1
+ENV PIP_BREAK_SYSTEM_PACKAGES=1
+ENV PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/
+ENV PIP_TRUSTED_HOST=mirrors.aliyun.com
+
+# ── mold 并行链接器 + Nuitka onefile wrapper（aarch64 自适应）────────────
+# install_mold.sh 自动适配 aarch64（mold-aarch64 + elf64-littleaarch64），
+# 经 gh-proxy 国内 GitHub 代理下载 mold 2.4.1。
+COPY deploy/docker/install_mold.sh /usr/local/bin/install_mold.sh
+RUN chmod +x /usr/local/bin/install_mold.sh && /usr/local/bin/install_mold.sh
+
+WORKDIR /src
+
+LABEL description="Intellect WebUI Nuitka builder — ARM64, GLIBC 2.36 for node:22-bookworm (slim)"
