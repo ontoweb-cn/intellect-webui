@@ -36,6 +36,12 @@ class FakeRegistry:
         self.bindings_added = []
         self.writes = []  # _execute_write SQL
         self.verify_updates = []  # (provider_id, label, status, error)
+        self.signal_row = False  # provider_runtime_db_first_v1 present
+        self._conn = types.SimpleNamespace(
+            execute=lambda sql, *a, **k: types.SimpleNamespace(
+                fetchone=lambda: (1,) if self.signal_row else None
+            )
+        )
 
     # facade surface used by provider_store ------------------------------
     def seed_providers_if_absent(self, providers, *, force_metadata=False):
@@ -67,6 +73,7 @@ class FakeRegistry:
     class _Db:
         def __init__(self, outer):
             self._outer = outer
+            self._conn = outer._conn
 
         def _execute_write(self, fn):
             conn = MagicMock()
@@ -483,37 +490,50 @@ def test_capability_field_suggestions_empty_without_registry(monkeypatch):
 def test_verify_probe_ok_writes_ok(monkeypatch):
     reg = FakeRegistry()
     monkeypatch.setattr(
-        store, "_provider_base_url",
-        lambda pid: "http://localhost:11434/v1",
+        "api.onboarding.probe_provider_endpoint",
+        lambda provider, base_url, api_key=None, timeout=5.0: {
+            "ok": True, "models": [{"id": "qwen3:32b"}],
+        },
     )
 
-    def _probe(provider, base_url, api_key=None, timeout=5.0):
-        assert api_key == "sk-test-123"
-        return {"ok": True, "models": [{"id": "qwen3:32b"}]}
-
-    monkeypatch.setattr("api.onboarding.probe_provider_endpoint", _probe)
-
-    status = store.probe_and_update_verify_status(reg, "ollama", "sk-test-123")
+    status = store.probe_and_update_verify_status(
+        reg, "ollama", "sk-test-123", base_url="http://localhost:11434/v1"
+    )
 
     assert status == "ok"
     assert reg.verify_updates == [("ollama", "default", "ok", "")]
 
 
-def test_verify_probe_http_error_writes_auth_error(monkeypatch):
+def test_verify_probe_ok_without_models_is_unknown(monkeypatch):
+    # 2xx alone proves nothing (auth-ignoring servers) — no parsed catalog
+    # means the endpoint never authenticated anything.
     reg = FakeRegistry()
     monkeypatch.setattr(
-        store, "_provider_base_url",
-        lambda pid: "https://api.openai.com/v1",
+        "api.onboarding.probe_provider_endpoint",
+        lambda *a, **k: {"ok": True},
     )
+
+    status = store.probe_and_update_verify_status(
+        reg, "ollama", "sk-any", base_url="http://localhost:11434/v1"
+    )
+
+    assert status == "unknown"
+    assert reg.verify_updates[0][2] == "unknown"
+
+
+def test_verify_probe_401_writes_auth_error(monkeypatch):
+    reg = FakeRegistry()
     monkeypatch.setattr(
         "api.onboarding.probe_provider_endpoint",
         lambda *a, **k: {
-            "ok": False, "error": "http_4xx",
+            "ok": False, "error": "http_4xx", "status": 401,
             "detail": "HTTP 401: invalid api key",
         },
     )
 
-    status = store.probe_and_update_verify_status(reg, "openai", "sk-bad")
+    status = store.probe_and_update_verify_status(
+        reg, "openai", "sk-bad", base_url="https://api.openai.com/v1"
+    )
 
     assert status == "auth_error"
     assert reg.verify_updates == [
@@ -521,18 +541,54 @@ def test_verify_probe_http_error_writes_auth_error(monkeypatch):
     ]
 
 
-def test_verify_probe_network_error_writes_unknown(monkeypatch):
+def test_verify_probe_404_not_auth_error(monkeypatch):
+    # 404/405/429 are endpoint problems — NOT bad keys; auth_error must not
+    # be claimed (an operator would rotate a perfectly good key on it).
     reg = FakeRegistry()
     monkeypatch.setattr(
-        store, "_provider_base_url",
-        lambda pid: "http://localhost:9999/v1",
+        "api.onboarding.probe_provider_endpoint",
+        lambda *a, **k: {
+            "ok": False, "error": "http_4xx", "status": 404,
+            "detail": "HTTP 404: not found",
+        },
     )
+
+    status = store.probe_and_update_verify_status(
+        reg, "openai", "sk-good", base_url="http://localhost:8000"
+    )
+
+    assert status == "unknown"
+    assert reg.verify_updates[0][2] == "unknown"
+
+
+def test_verify_probe_5xx_is_unknown(monkeypatch):
+    reg = FakeRegistry()
+    monkeypatch.setattr(
+        "api.onboarding.probe_provider_endpoint",
+        lambda *a, **k: {
+            "ok": False, "error": "http_5xx", "status": 503,
+            "detail": "HTTP 503: overloaded",
+        },
+    )
+
+    status = store.probe_and_update_verify_status(
+        reg, "openai", "sk-good", base_url="https://api.openai.com/v1"
+    )
+
+    assert status == "unknown"
+    assert reg.verify_updates[0][2] == "unknown"
+
+
+def test_verify_probe_network_error_writes_unknown(monkeypatch):
+    reg = FakeRegistry()
     monkeypatch.setattr(
         "api.onboarding.probe_provider_endpoint",
         lambda *a, **k: {"ok": False, "error": "timeout", "detail": "timed out"},
     )
 
-    status = store.probe_and_update_verify_status(reg, "lmstudio", "sk-test-123")
+    status = store.probe_and_update_verify_status(
+        reg, "lmstudio", "sk-test-123", base_url="http://localhost:9999/v1"
+    )
 
     assert status == "unknown"
     assert reg.verify_updates[0][2] == "unknown"
@@ -540,8 +596,14 @@ def test_verify_probe_network_error_writes_unknown(monkeypatch):
 
 
 def test_verify_probe_skipped_without_base_url(monkeypatch):
+    # The probe runs ONLY against an explicit same-request base_url — never
+    # against config/env-resolved URLs (any authenticated user can plant a
+    # URL in config.yaml; resolving it later would exfiltrate a real key).
     reg = FakeRegistry()
-    monkeypatch.setattr(store, "_provider_base_url", lambda pid: None)
+    monkeypatch.setattr(
+        "api.onboarding.probe_provider_endpoint",
+        lambda *a, **k: pytest.fail("no base_url — probe must not run"),
+    )
 
     status = store.probe_and_update_verify_status(reg, "openrouter", "sk-test-123")
 
@@ -549,33 +611,16 @@ def test_verify_probe_skipped_without_base_url(monkeypatch):
     assert reg.verify_updates == []
 
 
-def test_verify_probe_explicit_base_url_wins(monkeypatch):
-    reg = FakeRegistry()
-    monkeypatch.setattr(
-        store, "_provider_base_url",
-        lambda pid: pytest.fail("explicit base_url must bypass the resolver"),
-    )
-    monkeypatch.setattr(
-        "api.onboarding.probe_provider_endpoint",
-        lambda *a, **k: {"ok": True},
-    )
-
-    status = store.probe_and_update_verify_status(
-        reg, "custom", "sk-test-123", base_url="http://localhost:8000/v1"
-    )
-
-    assert status == "ok"
-
-
 def test_verify_probe_exception_no_crash(monkeypatch):
     reg = FakeRegistry()
-    monkeypatch.setattr(store, "_provider_base_url", lambda pid: "http://x/v1")
     monkeypatch.setattr(
         "api.onboarding.probe_provider_endpoint",
         lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")),
     )
 
-    status = store.probe_and_update_verify_status(reg, "openai", "sk-test-123")
+    status = store.probe_and_update_verify_status(
+        reg, "openai", "sk-test-123", base_url="http://x/v1"
+    )
 
     assert status == "unknown"
     assert reg.verify_updates[0][2] == "unknown"
@@ -583,10 +628,9 @@ def test_verify_probe_exception_no_crash(monkeypatch):
 
 def test_verify_probe_writeback_failure_no_raise(monkeypatch):
     reg = FakeRegistry()
-    monkeypatch.setattr(store, "_provider_base_url", lambda pid: "http://x/v1")
     monkeypatch.setattr(
         "api.onboarding.probe_provider_endpoint",
-        lambda *a, **k: {"ok": True},
+        lambda *a, **k: {"ok": True, "models": [{"id": "m"}]},
     )
 
     def boom(provider_id, label, status, error=""):
@@ -594,43 +638,89 @@ def test_verify_probe_writeback_failure_no_raise(monkeypatch):
 
     reg.update_verify_status = boom
 
-    status = store.probe_and_update_verify_status(reg, "openai", "sk-test-123")
+    status = store.probe_and_update_verify_status(
+        reg, "openai", "sk-test-123", base_url="http://x/v1"
+    )
 
     assert status is None
 
 
-def test_provider_base_url_from_env(monkeypatch):
-    monkeypatch.setenv("XIAOMI_BASE_URL", "http://env-host/v1")
-    assert store._provider_base_url("xiaomi") == "http://env-host/v1"
-    monkeypatch.delenv("XIAOMI_BASE_URL", raising=False)
-    assert store._provider_base_url("xiaomi") is None
+def test_verify_stale_generation_skips_writeback(monkeypatch):
+    reg = FakeRegistry()
+    monkeypatch.setattr(
+        "api.onboarding.probe_provider_endpoint",
+        lambda *a, **k: {"ok": True, "models": [{"id": "m"}]},
+    )
+
+    gen = store._bump_verify_generation("openai")
+    store._bump_verify_generation("openai")  # a newer save happened
+
+    status = store.probe_and_update_verify_status(
+        reg, "openai", "sk-test-123", base_url="http://x/v1", generation=gen
+    )
+
+    assert status is None
+    assert reg.verify_updates == []
+
+
+def test_verify_current_generation_writes(monkeypatch):
+    reg = FakeRegistry()
+    monkeypatch.setattr(
+        "api.onboarding.probe_provider_endpoint",
+        lambda *a, **k: {"ok": True, "models": [{"id": "m"}]},
+    )
+
+    gen = store._bump_verify_generation("openai")
+
+    status = store.probe_and_update_verify_status(
+        reg, "openai", "sk-test-123", base_url="http://x/v1", generation=gen
+    )
+
+    assert status == "ok"
+    assert reg.verify_updates == [("openai", "default", "ok", "")]
+
+
+def test_start_key_verify_skips_without_base_url(monkeypatch):
+    reg = FakeRegistry()
+    monkeypatch.setattr(
+        "api.onboarding.probe_provider_endpoint",
+        lambda *a, **k: pytest.fail("must not probe without explicit base_url"),
+    )
+
+    assert store.start_key_verify(reg, "openai", "sk-test-123") is False
+
+
+def test_start_key_verify_bounded_by_semaphore(monkeypatch):
+    reg = FakeRegistry()
+    monkeypatch.setattr(
+        "api.onboarding.probe_provider_endpoint",
+        lambda *a, **k: {"ok": True, "models": [{"id": "m"}]},
+    )
+
+    # Exhaust the probe budget — a new save must decline (state stays unknown).
+    acquired = []
+    while store._VERIFY_SEM.acquire(blocking=False):
+        acquired.append(True)
+    try:
+        assert store.start_key_verify(reg, "openai", "sk-test-123", "http://x/v1") is False
+    finally:
+        for _ in acquired:
+            store._VERIFY_SEM.release()
 
 
 # ── Step 2 gate probe (design §6) ───────────────────────────────────────────
 
 
-def test_phase2_signal_detected_when_contract_method_true(monkeypatch):
+def test_phase2_signal_detected_when_signal_row_present(monkeypatch):
     reg = FakeRegistry()
-
-    def runtime_resolution_ready():
-        return True
-
-    reg.runtime_resolution_ready = runtime_resolution_ready
+    reg.signal_row = True
     monkeypatch.setattr(store, "get_registry", lambda: reg)
 
     assert store.phase2_signal() == "detected"
 
 
-def test_phase2_signal_not_detected_when_method_false(monkeypatch):
+def test_phase2_signal_not_detected_without_signal_row(monkeypatch):
     reg = FakeRegistry()
-    reg.runtime_resolution_ready = lambda: False
-    monkeypatch.setattr(store, "get_registry", lambda: reg)
-
-    assert store.phase2_signal() == "not_detected"
-
-
-def test_phase2_signal_not_detected_without_contract_method(monkeypatch):
-    reg = FakeRegistry()  # no runtime_resolution_ready attribute
     monkeypatch.setattr(store, "get_registry", lambda: reg)
 
     assert store.phase2_signal() == "not_detected"
@@ -645,10 +735,10 @@ def test_phase2_signal_unavailable_without_registry(monkeypatch):
 def test_phase2_signal_probe_exception_degrades(monkeypatch):
     reg = FakeRegistry()
 
-    def boom():
-        raise RuntimeError("nope")
+    def boom(sql, *a, **k):
+        raise RuntimeError("db down")
 
-    reg.runtime_resolution_ready = boom
+    reg._conn.execute = boom
     monkeypatch.setattr(store, "get_registry", lambda: reg)
 
     assert store.phase2_signal() == "not_detected"
@@ -661,3 +751,4 @@ def test_registry_status_includes_phase2(monkeypatch):
     status = store.registry_status()
 
     assert status["phase2"] == "not_detected"
+    assert "provider_registry_mode" in status

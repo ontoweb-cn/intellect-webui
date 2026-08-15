@@ -622,8 +622,17 @@ def _free_test_port(port: int) -> None:
     if not listeners:
         return
 
-    for pid_dir in pathlib.Path("/proc").iterdir():
+    try:
+        proc_entries = list(pathlib.Path("/proc").iterdir())
+    except OSError:
+        return  # /proc unreadable — never fail the session over this
+    for pid_dir in proc_entries:
         if not pid_dir.name.isdigit():
+            continue
+        try:
+            if int(pid_dir.name) == os.getpid():
+                continue  # never kill ourselves
+        except ValueError:
             continue
         try:
             for fd in (pid_dir / "fd").iterdir():

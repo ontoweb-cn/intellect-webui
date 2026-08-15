@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import threading
 import time
 from typing import Any, Optional
@@ -213,30 +212,33 @@ def seed_catalog(registry=None) -> Optional[dict]:
     }
 
 
-def phase2_signal() -> str:
+def phase2_signal(registry=None) -> str:
     """Step 2 gate probe (design §6): is team Phase 2 runtime DB-first live?
 
-    Contract (2026-08-15, recorded in the design doc §6/§11.3): when Phase 2
-    lands, ``agent.inference_registry.InferenceRegistry`` gains
-    ``runtime_resolution_ready() -> bool``.  The method's presence — and a
-    True result — is the detectable signal that the runtime now consumes the
-    DB, so the WebUI may switch to DB-primary writes.
+    Signal (2026-08-15, revised after team Phase 2 landed as team 760dce8):
+    the team ships the signal row ``provider_runtime_db_first_v1`` in
+    ``inference_migration_state``, written by
+    ``seed_builtin_catalog_if_absent`` when the CLI/gateway seeds the
+    catalog.  Per the team docstring, WebUI Step 2 gates its DB-primary
+    write switch on this row existing — its presence proves the Phase 2
+    runtime package is deployed and the schema gate passed.
 
     Returns ``"detected"`` | ``"not_detected"`` | ``"unavailable"``.  Never
-    raises.  Today this always reports not_detected/unavailable; the gate is
-    instrumentation that flips automatically the moment the team ships the
-    contract method (same waiting-gate pattern as the table-existence check).
+    raises.  ``registry`` may be passed in to avoid a second registry probe.
     """
-    registry = get_registry()
+    if registry is None:
+        registry = get_registry()
     if registry is None:
         return "unavailable"
     try:
-        checker = getattr(registry, "runtime_resolution_ready", None)
-        if callable(checker):
-            return "detected" if checker() else "not_detected"
+        row = registry._db._conn.execute(
+            "SELECT 1 FROM inference_migration_state "
+            "WHERE key = 'provider_runtime_db_first_v1' LIMIT 1"
+        ).fetchone()
+        if row is not None:
+            return "detected"
     except Exception as exc:
-        logger.warning("phase2 signal probe raised: %s", exc)
-        return "not_detected"
+        logger.debug("phase2 signal probe failed: %s", exc)
     return "not_detected"
 
 
@@ -247,8 +249,14 @@ def registry_status() -> dict:
         "available": registry is not None,
         "encryption": "unavailable",
         "catalog_id": _read_marker() or None,
-        "phase2": phase2_signal(),
+        "phase2": phase2_signal(registry),
     }
+    try:
+        from agent.inference_registry import provider_registry_mode
+
+        status["provider_registry_mode"] = provider_registry_mode()
+    except Exception:
+        status["provider_registry_mode"] = None
     try:
         from intellect_cli.secret_crypto import master_key_status
 
@@ -347,37 +355,77 @@ def capability_field_suggestions() -> dict[str, list[dict[str, str]]]:
 
 # ── Key verification (Step 1, design §6-S7) ─────────────────────────────────
 
+# Per-provider monotonic generation counters: each key save bumps the
+# generation; a probe writes back only if its generation is still current,
+# so a slow probe can never overwrite the verify state of a NEWER save
+# (the row is keyed by (provider_id, label) and the writeback is an
+# unversioned UPDATE).
+_VERIFY_LOCKS: dict[str, int] = {}
+_VERIFY_STATE_LOCK = threading.Lock()
 
-def _provider_base_url(provider_id: str) -> str | None:
-    """Resolve a probe-able base_url: env var → config.yaml (never raises).
+# Bound the number of concurrent probe threads — a retrying/scripted client
+# must not pile up one daemon thread per save.
+_VERIFY_MAX_PROBES = 8
+_VERIFY_SEM = threading.BoundedSemaphore(_VERIFY_MAX_PROBES)
 
-    Env var names come from ``_PROVIDER_BASE_URL_ENV_VAR`` (the same table
-    ``set_provider_key`` writes); config.yaml ``providers.<id>.base_url`` is
-    where ``_save_provider_base_url`` persists explicit URLs.
+
+def _bump_verify_generation(provider_id: str) -> int:
+    with _VERIFY_STATE_LOCK:
+        gen = _VERIFY_LOCKS.get(provider_id, 0) + 1
+        _VERIFY_LOCKS[provider_id] = gen
+        return gen
+
+
+def _verify_generation_is_current(provider_id: str, generation: int) -> bool:
+    with _VERIFY_STATE_LOCK:
+        return _VERIFY_LOCKS.get(provider_id, 0) == generation
+
+
+def start_key_verify(
+    registry: Any,
+    provider_id: str,
+    api_key: str,
+    base_url: str | None = None,
+) -> bool:
+    """Spawn a bounded background probe for a freshly saved key (§6-S7).
+
+    The probe runs ONLY against *base_url* supplied in the same request —
+    never against a URL resolved from config.yaml/env.  Any authenticated
+    user can persist an arbitrary ``providers.<id>.base_url`` (or a
+    ``*_BASE_URL`` env var) via ``set_provider_key``, so resolving the probe
+    URL from those stores would transmit a later-saved REAL key to the
+    planted host (review finding).  Saving without an explicit base_url
+    simply leaves the row's verify state at ``unknown``.
+
+    Returns False when the probe slot budget is exhausted (state stays
+    ``unknown`` — honest), True when a probe thread was started.
     """
-    try:
-        from api.providers import _PROVIDER_BASE_URL_ENV_VAR
+    if not base_url:
+        return False
+    generation = _bump_verify_generation(provider_id)
+    if not _VERIFY_SEM.acquire(blocking=False):
+        return False
 
-        env_var = _PROVIDER_BASE_URL_ENV_VAR.get(provider_id)
-        if env_var:
-            val = os.environ.get(env_var, "").strip()
-            if val:
-                return val
-    except Exception:
-        pass
-    try:
-        from api.config import get_config
+    def _run() -> None:
+        try:
+            probe_and_update_verify_status(
+                registry, provider_id, api_key, base_url, generation=generation
+            )
+        except Exception:
+            logger.debug("provider key background verify failed for %s", provider_id, exc_info=True)
+        finally:
+            _VERIFY_SEM.release()
 
-        cfg = get_config()
-        providers = cfg.get("providers") if isinstance(cfg.get("providers"), dict) else {}
-        entry = providers.get(provider_id)
-        if isinstance(entry, dict):
-            val = str(entry.get("base_url") or "").strip()
-            if val:
-                return val
+    try:
+        threading.Thread(
+            target=_run,
+            daemon=True,
+            name=f"key-verify-{provider_id}",
+        ).start()
     except Exception:
-        pass
-    return None
+        _VERIFY_SEM.release()
+        return False
+    return True
 
 
 def probe_and_update_verify_status(
@@ -386,6 +434,7 @@ def probe_and_update_verify_status(
     api_key: str,
     base_url: str | None = None,
     label: str = "default",
+    generation: int | None = None,
 ) -> str | None:
     """Best-effort key verification after a dual-write (§6 Step 1 / S7).
 
@@ -394,16 +443,22 @@ def probe_and_update_verify_status(
     verify endpoint's status vocabulary: ``ok`` | ``auth_error`` |
     ``unknown`` (admin_api.rs).
 
-    *base_url* resolution: explicit argument → ``_PROVIDER_BASE_URL_ENV_VAR``
-    env var → ``config.yaml providers.<id>.base_url``.  When none exists the
-    probe is skipped and the row keeps its ``unknown`` status — the design
-    explicitly allows "显示 unknown" (§6 Step 1).
+    Only an EXPLICIT *base_url* (same request) is ever probed — see
+    ``start_key_verify`` for the security rationale.  ``None`` skips the
+    probe and the row keeps its ``unknown`` status (design §6 explicitly
+    allows "显示 unknown").
 
-    Never raises: probe/network failures degrade to a ``unknown`` writeback,
-    and writeback failures are logged and dropped.
+    Status mapping (tighter than the gateway's blanket "non-2xx →
+    auth_error"): ``ok`` requires a parsed model catalog (2xx alone proves
+    nothing on auth-ignoring servers like Ollama/LM Studio); ``auth_error``
+    only for 401/403 — 404/405/429/5xx/network are ``unknown`` (endpoint or
+    server problem, NOT a bad key).
+
+    Never raises: probe/network failures degrade to a ``unknown``
+    writeback, and writeback failures are logged and dropped.  A stale
+    *generation* (a newer save happened meanwhile) skips the writeback.
     """
-    probe_url = base_url or _provider_base_url(provider_id)
-    if not probe_url:
+    if not base_url:
         return None
     try:
         # Lazy import — api.onboarding imports api.providers at module level,
@@ -411,19 +466,25 @@ def probe_and_update_verify_status(
         # would form a cycle.
         from api.onboarding import probe_provider_endpoint
 
-        result = probe_provider_endpoint(provider_id, probe_url, api_key=api_key)
+        result = probe_provider_endpoint(provider_id, base_url, api_key=api_key)
     except Exception as exc:
         logger.warning("provider key verify probe failed for %s: %s", provider_id, exc)
         status, error = "unknown", str(exc)[:300]
     else:
-        if result.get("ok"):
+        if result.get("ok") and result.get("models"):
+            # 2xx + parsed catalog — the endpoint accepted the credentials
+            # AND serves a model list.  (Auth-ignoring local servers still
+            # pass; the status verifies reachability on such endpoints.)
             status, error = "ok", ""
-        elif result.get("error") in ("http_4xx", "http_5xx"):
-            # Non-success HTTP — the gateway maps every non-2xx to auth_error.
+        elif result.get("error") == "http_4xx" and int(result.get("status") or 0) in (401, 403):
             status, error = "auth_error", str(result.get("detail") or "")
         else:
-            # dns / connect_refused / timeout / unreachable / parse / invalid_url
+            # 2xx without catalog, other 4xx (404/405/429), 5xx, dns /
+            # connect_refused / timeout / unreachable / parse / invalid_url
             status, error = "unknown", str(result.get("detail") or "")
+    if generation is not None and not _verify_generation_is_current(provider_id, generation):
+        logger.debug("verify writeback skipped for %s — stale generation", provider_id)
+        return None
     try:
         registry.update_verify_status(provider_id, label, status, error)
     except Exception as exc:
@@ -657,5 +718,21 @@ def startup_warnings() -> list[str]:
                 "inference registry fingerprint: providers=%d max_updated_at=%.0f "
                 "(cross-check against the Rust side's DSN view — §4.4)",
                 fp["providers"], fp["max_updated_at"],
+            )
+        # Step 2 gate state — surfaced at boot so a broken probe or a
+        # never-flipping signal is noticed before the switch is built on it.
+        if status.get("phase2") == "detected":
+            logger.info(
+                "Step 2 gate: Phase 2 runtime DB-first signal present — "
+                "DB-primary write switch is available (mode=%s)",
+                status.get("provider_registry_mode"),
+            )
+        elif status.get("phase2") == "unavailable":
+            logger.info("Step 2 gate: inference registry unavailable")
+        else:
+            logger.info(
+                "Step 2 gate: Phase 2 signal not detected yet — "
+                "DB-primary write switch stays off (mode=%s)",
+                status.get("provider_registry_mode"),
             )
     return warnings

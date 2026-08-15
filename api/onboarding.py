@@ -1308,12 +1308,11 @@ def ensure_master_key(env_path: Path | None = None) -> dict:
     try:
         _write_env_file(env_path, {_MASTER_KEY_ENV_VAR: key})
     except Exception as exc:
-        # _write_env_file activates the key in os.environ BEFORE the atomic
-        # file write; on failure the file is untouched, so drop the ephemeral
-        # key.  Leaving it would make this process encrypt DB secrets with a
-        # key that vanishes on restart — those rows become undecryptable,
-        # worse than the plaintext fallback that applies without a key.
-        os.environ.pop(_MASTER_KEY_ENV_VAR, None)
+        # _write_env_file rolls back the env vars it activated when the
+        # atomic write fails (providers.py), so no ghost key survives here —
+        # and no pop is done in this scope, which would race concurrent
+        # writers outside _ENV_LOCK (a failed request must not erase the key
+        # a concurrent successful request just persisted).
         logger.warning("onboarding: failed to persist %s: %s", _MASTER_KEY_ENV_VAR, exc)
         return {"status": "error", "generated": False}
     # Belt-and-braces: make the key effective for THIS process immediately

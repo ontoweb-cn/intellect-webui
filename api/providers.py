@@ -855,6 +855,10 @@ def _write_env_file(env_path: Path, updates: dict[str, str | None]) -> None:
 
         output_lines = list(existing_lines)
         new_keys: list[str] = []
+        # env vars activated by THIS call — rolled back if the atomic write
+        # fails, so a failed save never leaves a ghost key in os.environ
+        # (the runtime would consume a value that vanishes on restart).
+        env_activated: list[tuple[str, str]] = []
 
         for key, value in updates.items():
             if value is None:
@@ -870,6 +874,7 @@ def _write_env_file(env_path: Path, updates: dict[str, str | None]) -> None:
             if "\n" in clean or "\r" in clean:
                 raise ValueError("API key must not contain newline characters.")
             os.environ[key] = clean
+            env_activated.append((key, clean))
 
             if key in existing_key_indices:
                 output_lines[existing_key_indices[key]] = f"{key}={clean}"
@@ -911,6 +916,13 @@ def _write_env_file(env_path: Path, updates: dict[str, str | None]) -> None:
                 os.unlink(_tmp_path)
             except OSError:
                 pass
+            # Roll back the env vars this call activated: the file was NOT
+            # updated, so os.environ must not claim the new values.  Guarded
+            # by value-equality so a concurrent writer's newer value (set
+            # outside _ENV_LOCK) is never clobbered.
+            for _key, _value in env_activated:
+                if os.environ.get(_key) == _value:
+                    os.environ.pop(_key, None)
             raise
         try:
             env_path.chmod(_mode)
@@ -2265,16 +2277,15 @@ def set_provider_key(provider_id: str, api_key: str | None, base_url: str | None
     # §6-S7: best-effort background verification.  Probe the provider's
     # /models endpoint with the new key and write ok/auth_error/unknown back
     # to the DB row, so the prefill copy carries a fresh verify state instead
-    # of eternal "unknown".  The save never blocks on the probe; without a
-    # resolvable base_url the row keeps "unknown" by design.
+    # of eternal "unknown".  The save never blocks on the probe; the probe
+    # runs ONLY against the explicit base_url of THIS request (never against
+    # config/env-resolved URLs — see start_key_verify), and without an
+    # explicit base_url the row keeps "unknown" by design.
     if verify_after and db_synced:
         try:
-            threading.Thread(
-                target=_verify_key_background,
-                args=(canonical, api_key, base_url),
-                daemon=True,
-                name=f"key-verify-{canonical}",
-            ).start()
+            from api.provider_store import start_key_verify
+
+            start_key_verify(registry, canonical, api_key, base_url)
         except Exception:
             logger.debug("provider key background verify not started for %s", provider_id, exc_info=True)
 
@@ -2285,19 +2296,6 @@ def set_provider_key(provider_id: str, api_key: str | None, base_url: str | None
         "action": "updated" if api_key else "removed",
         "db_synced": db_synced,
     }
-
-
-def _verify_key_background(provider_id: str, api_key: str, base_url: str | None) -> None:
-    """Fire-and-forget wrapper for the §6-S7 verify writeback — never raises."""
-    try:
-        from api.provider_store import get_registry, probe_and_update_verify_status
-
-        registry = get_registry()
-        if registry is None:
-            return
-        probe_and_update_verify_status(registry, provider_id, api_key, base_url)
-    except Exception:
-        logger.debug("provider key background verify skipped for %s", provider_id, exc_info=True)
 
 
 def remove_provider_key(provider_id: str) -> dict[str, Any]:

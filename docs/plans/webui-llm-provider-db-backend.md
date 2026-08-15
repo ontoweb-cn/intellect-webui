@@ -105,7 +105,7 @@ DB-first 后必须定义 DB 与 `.env`/config.yaml 的优先级(建议 **DB 覆�
 
 - **Step 0(DB 增强读,前置:§8 首跑导入完成)**:`get_providers()` 三路合并(DB ∪ 硬编码表 ∪ config.yaml),合并键经别名归一;DB-only provider 置 `configurable=false`(见 R8)。收益:完成首跑导入的部署上面板自动获得 team 新增 provider 可见性。**注意:未导入的现有部署此步无可见变化,不得宣称"根治漂移"。**
 - **Step 1(双写 + 预填,前置:工件 4.1、4.4)**:`set_provider_key()` 写 `.env` 的同时加密 upsert `provider_api_keys`。**明确定位:DB 副本是 write-only 预填数据,team Phase 2 落地前无任何推理消费者**;面板不得展示"已生效"误导性状态,verify 状态字段由 WebUI 探测后回写或显示 unknown(见 §10-S7)。
-- **Step 2(切换,前置:工件 4.2、4.5、4.6 及可探测信号)**:定义 team Phase 2 落地的**可探测标志**(候选:facade 新增运行时解析方法、feature flag 出现检查点、或 team 明确契约公告),满足后 WebUI 以 DB 为主写、文件降级为兼容导出;`_use_gateway()` 路径保留为可选。**2026-08-15 契约已定**:team Phase 2 落地时 `agent.inference_registry.InferenceRegistry` 新增 **`runtime_resolution_ready() -> bool`**——方法存在且返回 True 即可探测信号(不用 feature flag:flag 是配置开关,不证明运行时真的消费 DB;方法本身才是检查点)。WebUI 侧探测:`api/provider_store.py::phase2_signal()` → `"detected"|"not_detected"|"unavailable"`,挂入 `registry_status()` 诊断面;今日恒为 not_detected/unavailable,不改变任何行为(与表存在性闸门同一等待模式,信号翻转即自动可切换)。
+- **Step 2(切换,前置:工件 4.2、4.5、4.6 及可探测信号)**:定义 team Phase 2 落地的**可探测标志**(候选:facade 新增运行时解析方法、feature flag 出现检查点、或 team 明确契约公告),满足后 WebUI 以 DB 为主写、文件降级为兼容导出;`_use_gateway()` 路径保留为可选。**2026-08-15 契约已定并随 Phase 2 落地(team 760dce8)**:team 以**信号行 `provider_runtime_db_first_v1`**(写入 `inference_migration_state`,由 CLI/gateway 启动的 `seed_builtin_catalog_if_absent` 幂等写入)+ **模式开关 `INTELLECT_PROVIDER_REGISTRY_MODE`(legacy|hybrid|db,默认 hybrid,env 优先、config `agent.provider_registry_mode` 兜底)**实现(非早前设想的 `runtime_resolution_ready()` 方法——契约已修订)。team docstring 明示:"WebUI Step 2 gates its DB-primary write switch on this row existing"。WebUI 侧探测:`api/provider_store.py::phase2_signal()` 检测信号行 → `"detected"|"not_detected"|"unavailable"`,`registry_status()` 增 `phase2` + `provider_registry_mode`,启动日志消费(与表存在性闸门同一等待模式,部署侧 seed 后自动翻转)。
 - **Step 3(多类型,前置:§7 migration 在 team 落地)**:WebUI 按能力(联接表)渲染徽标/过滤,RAG 面板的 embedding/rerank 字段改为能力过滤下拉(§7.4)。
 
 ## 7. 多类型 Provider(Embedding / VLM / ASR / Rerank / TTS)支持
@@ -480,3 +480,14 @@ CREATE TABLE IF NOT EXISTS inference_provider_capabilities (
 - 测试:tests/test_onboarding_master_key.py 11 条——生成格式、三类已存在语义、写盘失败不抛、team 模块缺失降级,及与**真实** intellect_cli.secret_crypto 的契约测试(生成的 key 过真实 get_master_key 32 字节校验)。回归:8 个 onboarding/provider 套件 150 通过,3 个失败经 stash 基线对照为预存在 e2e 项。
 - 2026-08-15 追加(code review 硬化 3 项):① `ensure_master_key` 写失败时 `os.environ.pop` 清理幽灵 key——`_write_env_file` 在原子落盘**前**激活 env,失败后若残留,本进程会用重启即失的 key 加密 DB 行(重启后不可读,劣于无 key 的明文回退),新增回归测试(真实 `_write_env_file` 于 `os.replace` 处失败);② `apply_onboarding_setup` 生成 key 后失效 DB status 缓存(避免接口立即返回陈旧 `secret_key_status: "unset"`);③ zh i18n 标点半角 `;` → `；`。另:`tests/conftest.py` `_free_test_port` 由 `fuser -k` 改纯 Python /proc 端口回收(WSL2 上 fuser /proc 扫描可进入不可中断 D 态,`subprocess.run(timeout=5)` 无法回收该子进程,整个测试会话永久挂起——本环境实际复现并以此修复)。
 
+
+**2026-08-15 执行追加记录(S7/Step 2 二次评审硬化,11 条发现全修)**:
+
+- ① **探测外泄向量(高危)**:`_provider_base_url`(env/config.yaml 解析)整体删除——任意已认证用户可经 `set_provider_key {base_url}` 无校验持久化 URL,后续真实 key 保存会被解析到该 URL 并外泄。**探测仅限同请求显式 base_url**(`start_key_verify`),无显式 URL 则跳过、状态保持 unknown;`_provider_base_url` 相关解析缺口/类型强转问题(发现 4/8)随之消失。
+- ② **verify 写回守卫**:per-provider 单调代数计数(保存时 bump,写回前校验,陈旧代数跳过)——慢探测不再覆盖新 key 的状态;`BoundedSemaphore(8)` 限制并发探测线程(满则跳过、状态 honest unknown)。
+- ③ **状态映射收紧**:`ok` 需 2xx **且** 解析出模型目录(2xx 本身在 Ollama/LM Studio 等不鉴权端点无意义);`auth_error` 仅 401/403;404/405/429/5xx/网络错误一律 `unknown`(端点问题≠坏 key,避免误轮换)。
+- ④ **env 幽灵回滚归位**:`_write_env_file` 失败路径回滚本次激活的 env 变量(值相等守卫,`_ENV_LOCK` 内);`ensure_master_key` 的锁外无条件 pop 移除(并发失败写者不再可能擦掉并发成功写者刚持久化的 key → 消除静默明文降级竞争)。
+- ⑤ **conftest 端口回收加固**:外层 `/proc` 扫描加 OSError 防护(不可读不再拖垮整个会话)、`os.getpid()` 排除。
+- ⑥ **registry_status 单次注册表 + 消费端**:`phase2_signal(registry)` 接受已取 registry;`startup_warnings` 启动日志消费 gate 状态(detected/unavailable/not_detected + mode)——探测损坏不再无声。
+- ⑦ **phase2_signal 契约修订**:检测 team 实际信号行 `provider_runtime_db_first_v1`(见 §6 Step 2),`registry_status` 增 `provider_registry_mode`。
+- 测试:store 41(新增 404/5xx/无 models/代数/信号灯/semaphore 边界 6 类)、merge 11 全绿;文档 §6 契约同步修订。
