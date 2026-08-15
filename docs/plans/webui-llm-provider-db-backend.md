@@ -470,5 +470,11 @@ CREATE TABLE IF NOT EXISTS inference_provider_capabilities (
 
 - Step 3 webui 能力消费(§7.4):`api/provider_store.py` 新增 `provider_capabilities()`(单查询、enabled-only 分组排序)与 `capability_field_suggestions()`(embedding/rerank 两字段、**裸模型名为 value**——当前 RAG 运行时按裸名解析,registry id 为 provider:model 命名空间、按 provider 去重);`api/providers.py` provider 卡片增 `capabilities` 键(硬编码卡走别名归一查 canonical id,db_only 卡直查;**无 registry 时键整体缺省**,降级路径字节级不变);`api/routes.py::_handle_rag_provider_get` 对命中 schema key 注入 `suggestions`,best-effort。前端:`rag-settings.js` datalist 组合框(自由输入保持合法)、`panels.js` 卡片能力徽标、`style.css` `.provider-card-cap`(含 dark)。测试:store 侧 4 条、merge 侧 2 条、routes 注入 2 条(含失败不动 schema);providers/RAG 套件 34+35 全绿。
 - team 侧:catalog 视觉能力富化(team a1ade5a,`_VISION_MODEL_RE` 保守启发式,6/36 模型标 supports_vision,seed 时落 vlm 能力行);migration 嵌入陈旧绊线(team 7950b1c,build.rs 逐文件 rerun-if-changed + cargo:warning + `test_migration_embedding_guard.py` 一次性库运行时校验 max(_sqlx_migrations.version)==磁盘 max——已负向验证陈旧时大声失败)。
-- 遗留 follow-up 更新:onboarding 生成 INTELLECT_SECRET_KEY(§4.4 完整版)仍未做;其余维持上表。
+- 遗留 follow-up 更新:~~onboarding 生成 INTELLECT_SECRET_KEY(§4.4 完整版)~~(2026-08-15 已落地,见下);其余维持上表。
+
+**2026-08-15 执行追加记录(§4.4 完整版:onboarding master key 生成)**:
+
+- `api/onboarding.py` 新增 `ensure_master_key()`:解析序 env → .env → 生成(`secrets.token_bytes(32)` + URL_SAFE_NO_PAD,即 Rust/Python 解码序第一顺位);**已有 key 永不覆盖**(轮换会使全部 enc:v1: 行失读),operator 设置的无效 key 只报告不替换;生成后写 .env 并同步 `os.environ`(本进程立即生效,同 provider key 的 belt-and-braces 模式);key 材料绝不入日志/返回值。挂载点:`init_onboarding_pg_database` 成功路径(响应带 `secret_key` 段,best-effort 不拖垮 DB 步骤)+ `apply_onboarding_setup`(覆盖 dbUseExisting 跳过 init 的路径,仅 PG 配置时)。
+- `_get_database_status` 增 `secret_key_status`(env-only 读取,与进程内写者实际所见一致);前端 database 步骤 notice:invalid → 警告(可行动态),unset + 连接可用 → 提示 init 将自动生成;i18n 中英键各 2 条。
+- 测试:tests/test_onboarding_master_key.py 11 条——生成格式、三类已存在语义、写盘失败不抛、team 模块缺失降级,及与**真实** intellect_cli.secret_crypto 的契约测试(生成的 key 过真实 get_master_key 32 字节校验)。回归:8 个 onboarding/provider 套件 150 通过,3 个失败经 stash 基线对照为预存在 e2e 项。
 

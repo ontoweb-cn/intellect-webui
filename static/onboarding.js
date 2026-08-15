@@ -431,6 +431,17 @@ function _renderOnboardingBody(){
       notice=_t('onboarding_db_already_connected')||'Already connected to PostgreSQL.';
       noticeType='success';
     }
+    // §4.4 — surface the master-key state on the database step.  'invalid'
+    // is operator-actionable (we never overwrite a set key); 'unset' on a
+    // working connection announces that init will generate one.
+    const skStatus=dbStatus.secret_key_status||'';
+    if(skStatus==='invalid'){
+      notice=(notice?notice+' ':'')+(_t('onboarding_db_secret_key_invalid')||'INTELLECT_SECRET_KEY is set but invalid (needs 32-byte base64) — database secrets would be stored in PLAINTEXT. Fix it manually; onboarding never overwrites an existing key.');
+      noticeType='warn';
+    }else if(skStatus==='unset'&&(dbConnected||probe.status==='ok')){
+      notice=(notice?notice+' ':'')+(_t('onboarding_db_secret_key_generate')||'A master encryption key (INTELLECT_SECRET_KEY) will be generated into .env during initialization.');
+      if(noticeType==='success') noticeType='info';
+    }
     _setOnboardingNotice(notice,noticeType);
 
     const defaults=dbStatus.defaults||{};
