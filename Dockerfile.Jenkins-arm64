@@ -11,8 +11,8 @@
 #   - team 容器：intellect-python（team 编译的 Nuitka 二进制），seed 到共享目录。
 #
 # 依赖：构建前需先用 Dockerfile.nuitka-builder-arm64 编译出 SLIM server.bin，
-#   且用 team 仓库 plugins/、tools/ 作为 BuildKit 命名上下文 intellect_plugins /
-#   intellect_tools（见 scripts/build-image.sh）。
+#   且 Jenkins job 需将 team 仓库的 plugins/、tools/ 分别预置到构建上下文
+#   intellect_plugins/、intellect_tools/（经典 builder 兼容，docker 18.09 无 BuildKit）。
 # ============================================================================
 
 ARG RUNTIME_BASE_IMAGE=harbor.test.wust.edu.cn/intellect/intellect-webui-runtime-arm64:latest
@@ -26,11 +26,11 @@ RUN chmod +x /apptoo/server.bin
 COPY static/ /apptoo/static/
 RUN chmod -R a+rX /apptoo
 
-# 运行时资源配置（用户可扩展，非核心源码）—— 由 scripts/build-image.sh 提供
-# BuildKit 命名上下文，从匹配的 intellect-team 检出同步 plugins/ 与 tools/。
-COPY --from=intellect_plugins / /opt/intellect/plugins/
+# 运行时资源配置（用户可扩展，非核心源码）—— 由 Jenkins job 预置到构建上下文。
+# team 仓库的 plugins/、tools/ 分别放在构建上下文的 intellect_plugins/、intellect_tools/。
+COPY intellect_plugins/ /opt/intellect/plugins/
 RUN chmod -R a+rX /opt/intellect/plugins
-COPY --from=intellect_tools / /opt/intellect/tools/
+COPY intellect_tools/ /opt/intellect/tools/
 RUN chmod -R a+rX /opt/intellect/tools
 
 # ── 二进制入口（无 Python/pip 依赖，仅 UID/GID 对齐后 exec server.bin）────
