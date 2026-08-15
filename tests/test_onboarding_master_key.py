@@ -158,6 +158,33 @@ def test_persist_failure_reported_not_raised(tmp_path, monkeypatch):
     assert result["generated"] is False
 
 
+def test_write_failure_leaves_no_ephemeral_key_in_env(tmp_path, monkeypatch):
+    """A mid-write failure of the REAL _write_env_file must not leave the
+    generated key in os.environ: _write_env_file activates env vars before
+    the atomic file write, so without cleanup this process would encrypt DB
+    secrets with a key that vanishes on restart (rows become undecryptable).
+    """
+    import os
+
+    _fake_secret_crypto(monkeypatch, status="unset")
+    monkeypatch.setattr(onboarding, "_get_active_intellect_home", lambda: tmp_path)
+
+    def boom_replace(src, dst):
+        raise OSError("simulated atomic-replace failure")
+
+    monkeypatch.setattr(os, "replace", boom_replace)
+
+    result = onboarding.ensure_master_key()
+
+    assert result["status"] == "error"
+    assert result["generated"] is False
+    assert "INTELLECT_SECRET_KEY" not in os.environ
+    # Nothing persisted — and _write_env_file's own cleanup removed the
+    # temp file it created before the failed replace.
+    assert not (tmp_path / ".env").exists()
+    assert not list(tmp_path.glob(".env_*.tmp"))
+
+
 # ── _master_key_status_safe ──────────────────────────────────────────────────
 
 

@@ -752,7 +752,7 @@ def _pg_error_is_missing_database(exc: Exception) -> bool:
     ``database "X" does not exist`` as a fallback.
     """
     try:
-        if hasattr(exc, "pgcode") and getattr(exc, "pgcode") == "3D000":
+        if hasattr(exc, "pgcode") and exc.pgcode == "3D000":
             return True
     except Exception:
         pass
@@ -1046,7 +1046,7 @@ def create_onboarding_pg_database(body: dict) -> dict:
         }
     try:
         import psycopg2 as _psycopg2
-        from psycopg2 import extensions, sql as _sql
+        from psycopg2 import sql as _sql
     except ImportError:
         return {
             "ok": False,
@@ -1308,6 +1308,12 @@ def ensure_master_key(env_path: Path | None = None) -> dict:
     try:
         _write_env_file(env_path, {_MASTER_KEY_ENV_VAR: key})
     except Exception as exc:
+        # _write_env_file activates the key in os.environ BEFORE the atomic
+        # file write; on failure the file is untouched, so drop the ephemeral
+        # key.  Leaving it would make this process encrypt DB secrets with a
+        # key that vanishes on restart — those rows become undecryptable,
+        # worse than the plaintext fallback that applies without a key.
+        os.environ.pop(_MASTER_KEY_ENV_VAR, None)
         logger.warning("onboarding: failed to persist %s: %s", _MASTER_KEY_ENV_VAR, exc)
         return {"status": "error", "generated": False}
     # Belt-and-braces: make the key effective for THIS process immediately
@@ -2449,6 +2455,12 @@ def apply_onboarding_setup(body: dict) -> dict:
                 )
         except Exception:
             logger.exception("onboarding: master key provisioning failed")
+
+    # The master key may have just been generated — drop the DB-status cache
+    # so the status returned below (and the next poll) reports the fresh
+    # secret_key_status instead of a stale "unset" (same pattern as
+    # init_onboarding_pg_database).
+    _invalidate_db_status_cache()
 
     # Invalidate the in-memory /api/models cache so the next poll picks up
     # the provider + model just written to config.yaml / .env.  Without this
