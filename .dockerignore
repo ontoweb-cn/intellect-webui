@@ -31,6 +31,7 @@ dist/
 # Binary image builds require this entrypoint from deploy/Dockerfile.binary.
 deploy/*
 !deploy/docker_init_binary.bash
+!deploy/docker/install_mold.sh
 
 # ── Dev/test files ──────────────────────────────────────────────────
 test_ontology_standalone.py

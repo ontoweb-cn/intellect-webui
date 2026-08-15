@@ -6,11 +6,11 @@
 #   ./build.sh --onefile               # single-file build → server.bin
 #   ./build.sh --onefile --bundle-agent  # release build with intellect-team[all] (x86_64 only; arm64 is always slim)
 #   ./build.sh --clean                 # remove all build artifacts
-#   ./build.sh --host                  # force host build (skip the GLIBC-2.31 docker container)
+#   ./build.sh --host                  # force host build (skip the GLIBC-2.36 docker container)
 #
 # GLIBC compatibility: on Linux amd64 with docker available, --onefile --bundle-agent
-# compiles server.bin inside the intellect-webui-nuitka-builder:glibc31 container
-# (python:3.12-slim-bullseye, GLIBC 2.31) so the binary runs on any GLIBC >= 2.31
+# compiles server.bin inside the intellect-webui-nuitka-builder:glibc36 container
+# (python:3.12-slim-bookworm, GLIBC 2.36) so the binary matches the
 # runtime. Set INTELLECT_BUILD_DOCKER=0 (or pass --host) to build on the host instead.
 #
 # Environment:
@@ -30,6 +30,8 @@ BUNDLE_AGENT=0
 FORCE_HOST=0
 HINDSIGHT_CLIENT_VERSION="${HINDSIGHT_CLIENT_VERSION:-0.6.1}"
 NUITKA_VERSION="${NUITKA_VERSION:-2.8.10}"
+NUITKA_JOBS="${NUITKA_JOBS:-$(nproc 2>/dev/null || echo 2)}"
+NUITKA_LTO="${NUITKA_LTO:-no}"
 
 for arg in "$@"; do
   case "$arg" in
@@ -132,15 +134,15 @@ fi
 
 # ── GLIBC-compat container build (Linux amd64 + docker, --onefile --bundle-agent) ──
 # Mirrors intellect-team's build_binary.sh: when docker is available we compile
-# server.bin inside the GLIBC-2.31 builder container (python:3.12-slim-bullseye,
-# system Python 3.12 + gcc 10), so the produced binary runs on any GLIBC >= 2.31
+# server.bin inside the GLIBC-2.36 builder container (python:3.12-slim-bookworm,
+# system Python 3.12 + gcc 12), so the produced binary matches the runtime (GLIBC 2.36)
 # runtime. Otherwise we fall back to the host build.
 #
 # Overrides:
 #   --host                  force host build even when docker is available
 #   INTELLECT_BUILD_DOCKER=0  force host build
 #   INTELLECT_BUILD_DOCKER=1  force container build (requires docker)
-BUILDER_IMAGE="intellect-webui-nuitka-builder:glibc31"
+BUILDER_IMAGE="intellect-webui-nuitka-builder:glibc36"
 BUILDER_DOCKERFILE="${SCRIPT_DIR}/deploy/docker/Dockerfile.nuitka-builder"
 BUILDER_COMPILE="${SCRIPT_DIR}/deploy/docker/build_nuitka_glibc31.sh"
 
@@ -161,7 +163,7 @@ fi
 
 if $USE_CONTAINER; then
     echo "=============================================="
-    echo " GLIBC-2.31 container build"
+    echo " GLIBC-2.36 container build"
     echo "  image:  ${BUILDER_IMAGE}"
     echo "  host GLIBC: $(_detect_host_glibc || echo unknown)"
     echo "=============================================="
@@ -188,6 +190,8 @@ if $USE_CONTAINER; then
         -v "${OUTPUT_DIR}:/out:rw" \
         -e NUITKA_VERSION="${NUITKA_VERSION}" \
         -e HINDSIGHT_CLIENT_VERSION="${HINDSIGHT_CLIENT_VERSION}" \
+        -e NUITKA_JOBS="${NUITKA_JOBS}" \
+        -e NUITKA_LTO="${NUITKA_LTO}" \
         -e PIP_INDEX="${PIP_INDEX:-https://mirrors.aliyun.com/pypi/simple/}" \
         -e SRC=/src \
         -e TEAM=/team \
@@ -204,7 +208,7 @@ if $USE_CONTAINER; then
     echo ""
     echo "=== Build complete ==="
     echo "  version : $VERSION"
-    echo "  binary  : ${OUTPUT_DIR}/server.bin (GLIBC-2.31 compatible)"
+    echo "  binary  : ${OUTPUT_DIR}/server.bin (GLIBC-2.36 compatible)"
     echo "  target  : $TARGET"
     exit 0
 fi
@@ -249,10 +253,20 @@ if [ "$BUNDLE_AGENT" -eq 1 ]; then
   NUITKA_EXTRA+=(--include-package=tools)
 fi
 
+# Use mold as the linker when it is installed on the host (LTO/bfd link 10x+).
+if command -v mold >/dev/null 2>&1 && [ -d /usr/local/libexec/mold ]; then
+  export LDFLAGS="${LDFLAGS:-} -B/usr/local/libexec/mold"
+fi
+
 "$PYTHON" -m nuitka \
   $MODE_FLAG \
   --include-data-dir=static="${STATIC_DIR}" \
   --include-data-dir=quartz="${QUARTZ_DIR}" \
+  "--jobs=${NUITKA_JOBS}" \
+  "--lto=${NUITKA_LTO}" \
+  --python-flag=-OO \
+  --noinclude-setuptools-mode=nofollow \
+  --enable-plugin=anti-bloat \
   --assume-yes-for-downloads \
   "${NUITKA_EXTRA[@]}" \
   server.py
