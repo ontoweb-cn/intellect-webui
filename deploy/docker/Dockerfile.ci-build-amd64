@@ -1,0 +1,72 @@
+# ============================================================================
+# Intellect WebUI CI 构建镜像 — amd64 / GLIBC 2.36
+# ============================================================================
+# Jenkins agent-docker（仅 docker.sock、无本地工具链）上编译 webui server.bin
+# 用的 amd64 CI 编译镜像（对应镜像 intellect-webui-ci-build-amd64）。
+# 工具链与 deploy/docker/Dockerfile.nuitka-builder（build.sh 使用）完全一致：
+# 提供 GLIBC-2.36 编译环境，使 Nuitka 编译出的 server.bin 链接到 GLIBC 2.36，
+# 与 node:22-bookworm-slim 运行镜像（GLIBC 2.36）完全匹配，无向上兼容富余。
+#
+# 2026-08-15: 从 python:3.12-slim-bullseye (GCC 10 / GLIBC 2.31) 升级到
+# python:3.12-slim-bookworm (GCC 12.2 / GLIBC 2.36)。原因：
+#   1. mold 2.4.1 与 GCC 10 的 LTO plugin 不兼容（mold: fatal: failed to load
+#      plugin: -plugin: undefined symbol: onload），而 GCC 12+ 的 LTO plugin
+#     与 mold 兼容（已验证：GCC 12.2 / 13 LTO + mold 通过）。
+#   2. WebUI 运行镜像（deploy/Dockerfile.binary / Dockerfile.binary.glibc31
+#      的 runtime stage）为 node:22-bookworm-slim (GLIBC 2.36)，编译产物
+#      链接到 GLIBC 2.36 与运行环境完全一致，无需再向下兼容旧 GLIBC。
+#
+# IMPORTANT: 编译必须使用本容器的系统 Python 3.12 + gcc 12（均 GLIBC 2.36）。
+# 不要使用宿主 bind-mount 的 .venv（uv standalone Python 会拖入不同工具链）。
+# 注意：python:3.12-slim 裸标签已漂移到 Debian 13 (GLIBC 2.41)，与运行镜像
+# (2.36) 不兼容，因此必须固定使用 python:3.12-slim-bookworm。
+#
+# 注意：build.sh 在 GLIBC>2.31 的宿主上检测到 docker 时，使用的是
+# deploy/docker/Dockerfile.nuitka-builder（本文件为 Jenkins CI 专用副本，
+# 两者工具链一致）。Jenkins 构建时使用本文件：
+#   docker build -f deploy/docker/Dockerfile.ci-build-amd64 \
+#     -t harbor.test.wust.edu.cn/intellect/intellect-webui-ci-build-amd64:latest .
+# ============================================================================
+
+ARG NUITKA_BASE_IMAGE=docker.1ms.run/library/python:3.12-slim-bookworm
+
+FROM ${NUITKA_BASE_IMAGE}
+
+# apt mirror for China + full C build toolchain (system python stays GLIBC 2.36)
+ENV DEBIAN_FRONTEND=noninteractive
+# Debian 12 (bookworm) 默认使用 deb822 格式 /etc/apt/sources.list.d/debian.sources，
+# 旧格式 /etc/apt/sources.list 仅存在于 bullseye。两种都替换为国内 USTC 镜像加速。
+RUN (sed -i 's|http://deb.debian.org/debian|http://mirrors.ustc.edu.cn/debian|g; \
+             s|http://security.debian.org/debian-security|http://mirrors.ustc.edu.cn/debian-security|g; \
+             s|http://deb.debian.org/debian-security|http://mirrors.ustc.edu.cn/debian-security|g' \
+        /etc/apt/sources.list.d/debian.sources /etc/apt/sources.list 2>/dev/null) || true \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends \
+        build-essential gcc g++ make patchelf python3-dev python3-venv ca-certificates curl git binutils \
+        docker.io \
+    && rm -rf /var/lib/apt/lists/* \
+    && apt-get clean \
+    && python3 --version \
+    && gcc --version | head -1 \
+    && ldd --version | head -1 \
+    && docker --version
+
+# Keep PATH minimal so the container's system python3/gcc win over any
+# bind-mounted host .venv toolchain.
+ENV PATH="/usr/local/bin:/usr/bin:/bin"
+ENV PYTHONUNBUFFERED=1
+
+# ---- Install mold linker (fast parallel linker) + onefile wrapper ----
+# 复用 install_mold.sh（与 intellect-team 单一来源一致）：下载 mold 2.4.1
+# （架构自适应 x86_64/aarch64，经 gh-proxy 国内镜像），并编译 Nuitka onefile
+# `-b binary` 兼容 wrapper（mold 不支持 `-b binary`，用 objcopy 预转 blob 为
+# .o，再交给真实 mold ld）。mold 并行链接能把最终 LTO/bfd 链接提速 10x+。
+COPY deploy/docker/install_mold.sh /usr/local/bin/install_mold.sh
+RUN chmod +x /usr/local/bin/install_mold.sh && /usr/local/bin/install_mold.sh
+
+# The webui repo is bind-mounted at /src (rw) and the team repo at /team (rw)
+# at runtime; compilation itself is driven by
+# deploy/docker/build_nuitka_glibc31.sh.
+WORKDIR /src
+
+LABEL description="Intellect WebUI CI build image — amd64, GLIBC 2.36 for node:22-bookworm"

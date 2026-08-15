@@ -7,7 +7,7 @@
 # （运行时资源配置），不含任何 team/agent 源码 —— 无源码双容器架构。
 #
 # 基于 node:22-bookworm-slim（arm64, GLIBC 2.36），与编译镜像
-# Dockerfile.nuitka-builder-arm64 产物完全匹配。
+# Dockerfile.ci-build-arm64 产物完全匹配。
 # ============================================================================
 
 ARG NODE_BASE_IMAGE=docker.m.daocloud.io/library/node:22-bookworm-slim

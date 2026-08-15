@@ -10,7 +10,7 @@
 #     /opt/data/intellect-agent/bin/intellect-agent（team 编译产物）实现 agent。
 #   - team 容器：intellect-python（team 编译的 Nuitka 二进制），seed 到共享目录。
 #
-# 依赖：构建前需先用 Dockerfile.nuitka-builder-arm64 编译出 SLIM server.bin，
+# 依赖：构建前需先用 Dockerfile.ci-build-arm64 编译出 SLIM server.bin，
 #   且 Jenkins job 需将 team 仓库的 plugins/、tools/ 分别预置到构建上下文
 #   intellect_plugins/、intellect_tools/（经典 builder 兼容，docker 18.09 无 BuildKit）。
 # ============================================================================

@@ -1,11 +1,13 @@
 # ============================================================================
-# Intellect WebUI Nuitka Builder — ARM64 (aarch64) / GLIBC 2.36
+# Intellect WebUI CI 构建镜像 — ARM64 (aarch64) / GLIBC 2.36
 # ============================================================================
 # Jenkins agent-docker（仅 docker.sock、无本地工具链）上编译 webui server.bin
-# 用的 ARM64 编译镜像。基于 python:3.12-slim-bookworm（arm64, GLIBC 2.36），
-# 编译产物与运行镜像 node:22-bookworm-slim（GLIBC 2.36）完全匹配。
+# 用的 ARM64 CI 编译镜像（对应镜像 intellect-webui-ci-build-arm64）。基于
+# python:3.12-slim-bookworm（arm64, GLIBC 2.36），编译产物与运行镜像
+# node:22-bookworm-slim（GLIBC 2.36）完全匹配。
 #
-# 重要差异（vs amd64 的 Dockerfile.nuitka-builder）：
+# 与 amd64 的 Dockerfile.ci-build-amd64 对应，均为 Jenkins CI 编译镜像。
+# 重要差异（vs amd64）：
 #   * ARM64 上 Nuitka --bundle-agent 不支持（aarch64 BL 指令 ±128MB 跳转限制，
 #     agent 栈编译后 ~230MB .text 会报 R_AARCH64_CALL26），因此这里只编译
 #     SLIM server.bin（webui 核心，不含 agent）。agent 由独立的 team 容器提供。
@@ -43,11 +45,13 @@ RUN apt-get update && apt-mark hold dpkg && apt-get install -y --no-install-reco
         curl \
         git \
         file \
+        docker.io \
     && rm -rf /var/lib/apt/lists/* \
     && apt-get clean \
     && python3 --version \
     && gcc --version | head -1 \
-    && ldd --version | head -1
+    && ldd --version | head -1 \
+    && docker --version
 
 ENV PATH="/usr/local/bin:/usr/bin:/bin"
 ENV PYTHONUNBUFFERED=1

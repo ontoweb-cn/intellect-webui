@@ -2,7 +2,7 @@
 # ============================================================================
 # build_nuitka_arm64.sh — 在 Jenkins ARM64 agent 的编译镜像内编译 webui server.bin
 # ============================================================================
-# 运行于 Dockerfile.nuitka-builder-arm64 容器内（GLIBC 2.36，arm64）。
+# 运行于 Dockerfile.ci-build-arm64 容器内（GLIBC 2.36，arm64）。
 #
 # 与 amd64 的 build_nuitka_glibc31.sh 的关键差异：
 #   * ARM64 上 Nuitka --bundle-agent 不支持（aarch64 BL ±128MB 限制，agent 栈
