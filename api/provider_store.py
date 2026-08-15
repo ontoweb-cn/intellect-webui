@@ -54,15 +54,23 @@ def _inference_tables_exist(conn: Any) -> bool:
     Requires the full table set the facade writes to, including the §7.2
     capability tables (migration 20260815000001) — deployments whose team
     migrations predate it degrade to file-based config until applied
-    ("gate waits naturally", same as R2)."""
+    ("gate waits naturally", same as R2).
+
+    Row shape: the SessionDB ``PGConnectionAdapter`` returns plain ``dict``
+    rows (``row[0]`` raises KeyError — the gate silently read False on real
+    PG and kept the DB backend off despite applied migrations); the SQLite
+    test shim returns sequences.  Both are tolerated."""
     try:
         row = conn.execute(
-            "SELECT count(*) FROM information_schema.tables "
+            "SELECT count(*) AS n FROM information_schema.tables "
             "WHERE table_schema = 'public' AND table_name IN "
             "('inference_providers', 'inference_model_capabilities', "
             " 'inference_provider_capabilities')"
         ).fetchone()
-        return row is not None and int(row[0]) == 3
+        if row is None:
+            return False
+        n = row.get("n") if isinstance(row, dict) else row[0]
+        return int(n) == 3
     except Exception:
         return False
 
@@ -200,6 +208,33 @@ def seed_catalog(registry=None) -> Optional[dict]:
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.write_text(f"{catalog_id}\n{time.time()}\n", encoding="utf-8")
 
+    # Phase 2 signal row (review F2): the team writes
+    # ``provider_runtime_db_first_v1`` from ITS seed
+    # (seed_builtin_catalog_if_absent); a webui-only deployment never runs
+    # that path, so without this the Step 2 gate could never open.  Same
+    # idempotent INSERT (ON CONFLICT DO NOTHING) — whichever side seeds
+    # first wins.
+    try:
+        import time as _time
+
+        _now = _time.time()
+
+        def _signal(conn):
+            conn.execute(
+                "INSERT INTO inference_migration_state "
+                "(key, source_checksum, migrated_at, rollback_snapshot_path) "
+                "VALUES ('provider_runtime_db_first_v1', %s, %s, NULL) "
+                "ON CONFLICT (key) DO NOTHING",
+                (f"catalog:{catalog_id}", _now),
+            )
+
+        registry._db._execute_write(_signal)
+    except Exception as exc:
+        logger.warning(
+            "provider catalog seeded but Phase 2 signal row write failed: %s",
+            exc,
+        )
+
     logger.info(
         "provider catalog seeded: catalog_id=%s force_metadata=%s stats=%s env_bindings_added=%d",
         catalog_id, force_metadata, stats, bindings_added,
@@ -242,15 +277,46 @@ def phase2_signal(registry=None) -> str:
     return "not_detected"
 
 
+def db_primary_active(registry=None, phase2: str | None = None) -> bool:
+    """Step 2 gate (design §6): is the DB-primary write switch live?
+
+    Requires BOTH the Phase 2 signal row (``provider_runtime_db_first_v1``
+    — proves the team runtime package that consumes the DB is deployed) AND
+    a runtime registry mode that consumes the DB (``hybrid`` or ``db``).
+    In ``legacy`` mode the Phase 2 runtime never reads the DB, so the WebUI
+    must stay env-primary — a DB-only key would be silently inert.  Never
+    raises: any failure returns False (env-primary behavior stays).
+
+    *phase2* may be passed in when already probed (registry_status) so the
+    signal SELECT runs once per status call, not twice.
+    """
+    if registry is None:
+        registry = get_registry()
+    if registry is None:
+        return False
+    if phase2 is None:
+        phase2 = phase2_signal(registry)
+    if phase2 != "detected":
+        return False
+    try:
+        from agent.inference_registry import provider_registry_mode
+
+        return provider_registry_mode() in ("hybrid", "db")
+    except Exception:
+        return False
+
+
 def registry_status() -> dict:
     """Status surface for the settings UI / diagnostics (§4.4, Step 1)."""
     registry = get_registry()
+    phase2 = phase2_signal(registry)
     status: dict[str, Any] = {
         "available": registry is not None,
         "encryption": "unavailable",
         "catalog_id": _read_marker() or None,
-        "phase2": phase2_signal(registry),
+        "phase2": phase2,
     }
+    status["db_primary"] = db_primary_active(registry, phase2=phase2)
     try:
         from agent.inference_registry import provider_registry_mode
 
@@ -293,6 +359,16 @@ _FIELD_CAPABILITY = {
     "search.rerank_id": "rerank",
 }
 
+# Capability fields whose selection is mirrored into
+# ``inference_auxiliary_bindings`` (design §7.2(c)): the gateway resolves
+# these task keys at runtime when a request carries no explicit model.  The
+# plugin config stays authoritative for the RAG service itself; the binding
+# connects the panel selection to the registry resolution chain.
+_FIELD_TASK_KEY = {
+    "llm.embedding_model": "rag.embedding",
+    "search.rerank_id": "rag.rerank",
+}
+
 
 def provider_capabilities() -> dict[str, list[str]]:
     """{provider_id: [capability, ...]} from the registry, one query.
@@ -316,6 +392,108 @@ def provider_capabilities() -> dict[str, list[str]]:
     return {pid: sorted(set(c)) for pid, c in caps.items()}
 
 
+def sync_auxiliary_bindings(fields: dict, registry=None, only_fields=None) -> dict:
+    """Mirror RAG capability field selections into the registry (§7.2(c)).
+
+    For every known capability field present in *fields* (restricted to
+    *only_fields* when given — the routes layer passes the fields that
+    actually CHANGED, review F12): a bare model name resolving to exactly
+    ONE registry model upserts the task-key binding (``rag.embedding`` /
+    ``rag.rerank``); an empty value DELETES it (explicit clearing intent,
+    review F8 — performed even when the capability domain is empty); an
+    unknown or ambiguous value (several providers share the bare name)
+    DELETES it too — a stale binding must never override the plugin's
+    explicit config.  A non-empty value in a capability domain that has NO
+    registered models leaves the binding untouched (the mirror can never
+    manage it — destructive deletion of model_migrate-created bindings).
+
+    Best-effort and non-blocking — never raises, never fails the save.
+    Returns per-field outcomes; ``{"skipped": ...}`` when the registry is
+    unavailable.
+    """
+    if registry is None:
+        registry = get_registry()
+    if registry is None:
+        return {"skipped": True, "reason": "registry unavailable"}
+
+    only = set(only_fields) if only_fields is not None else None
+    out: dict[str, dict] = {}
+    for field_key, task_key in _FIELD_TASK_KEY.items():
+        if field_key not in fields:
+            continue
+        if only is not None and field_key not in only:
+            continue
+        value = str(fields[field_key] or "").strip()
+        capability = _FIELD_CAPABILITY[field_key]
+
+        def _drop(reason: str) -> None:
+            try:
+                registry.delete_auxiliary_binding(task_key)
+            except Exception as exc:
+                logger.warning(
+                    "auxiliary binding delete failed for %s: %s", task_key, exc
+                )
+                out[field_key] = {"task_key": task_key, "action": "error",
+                                  "error": str(exc)}
+                return
+            out[field_key] = {"task_key": task_key, "action": "deleted",
+                              "reason": reason}
+
+        # Clearing a capability field is explicit intent to remove the
+        # binding — runs before the domain gate (review F8).  Callers pass
+        # only_fields=changed, so autosave no-ops never reach this branch.
+        if not value:
+            _drop("empty")
+            continue
+
+        try:
+            models = registry.list_models_by_capability(
+                capability, enabled_only=True
+            )
+        except Exception as exc:
+            logger.debug("capability listing failed for %s: %s", capability, exc)
+            out[field_key] = {"task_key": task_key, "action": "error",
+                              "error": str(exc)}
+            continue
+
+        # The mirror is meaningful only inside the registry's capability
+        # domain.  Production currently seeds NO embedding/rerank capability
+        # rows, so without this gate every intellect-rag save would DELETE
+        # the rag.embedding/rag.rerank bindings model_migrate created from
+        # config.yaml — destructive where the mirror can never upsert.
+        if not models:
+            out[field_key] = {"task_key": task_key, "action": "skipped",
+                              "reason": "no_registered_models"}
+            continue
+
+        matches: list[tuple[str, str]] = []
+        for m in models:
+            mid = str(m.get("id") or "")
+            bare = mid.split(":", 1)[1] if ":" in mid else mid
+            if bare == value or mid == value:
+                pid = str(m.get("provider_id") or "")
+                if pid and mid:
+                    matches.append((pid, mid))
+
+        if len(matches) == 1:
+            pid, mid = matches[0]
+            try:
+                registry.upsert_auxiliary_binding(task_key, pid, mid)
+            except Exception as exc:
+                logger.warning(
+                    "auxiliary binding upsert failed for %s: %s", task_key, exc
+                )
+                out[field_key] = {"task_key": task_key, "action": "error",
+                                  "error": str(exc)}
+                continue
+            out[field_key] = {"task_key": task_key, "provider_id": pid,
+                              "model_id": mid, "action": "upserted"}
+            continue
+
+        _drop("unknown_or_ambiguous")
+    return out
+
+
 def capability_field_suggestions() -> dict[str, list[dict[str, str]]]:
     """{field_key: [{value, label}, ...]} for §7.4 combobox rendering.
 
@@ -336,17 +514,26 @@ def capability_field_suggestions() -> dict[str, list[dict[str, str]]]:
             logger.debug("capability listing failed for %s", capability,
                          exc_info=True)
             continue
-        seen: set[str] = set()
-        suggestions: list[dict[str, str]] = []
+        # Group by bare name; a bare name shared by several providers is
+        # ambiguous and is NOT offered — sync_auxiliary_bindings DELETES
+        # the binding for exactly those values, so offering them would
+        # self-destruct the mirror the combobox exists to create.
+        by_bare: dict[str, list[tuple[str, str]]] = {}
         for m in models:
             mid = str(m.get("id") or "")
             bare = mid.split(":", 1)[1] if ":" in mid else mid
-            if not bare or bare in seen:
+            pid = str(m.get("provider_id") or "")
+            if not bare or not pid:
                 continue
-            seen.add(bare)
+            by_bare.setdefault(bare, []).append((pid, mid))
+        suggestions: list[dict[str, str]] = []
+        for bare, pairs in sorted(by_bare.items()):
+            if len(pairs) != 1:
+                continue
+            pid, _mid = pairs[0]
             suggestions.append({
                 "value": bare,
-                "label": f"{bare} — {m.get('provider_id') or ''}".rstrip(" —"),
+                "label": f"{bare} — {pid}".rstrip(" —"),
             })
         if suggestions:
             out[field_key] = suggestions
@@ -565,30 +752,34 @@ def import_env_keys(registry=None) -> Optional[dict]:
 
     import os
 
-    from api.config import _PROVIDER_DISPLAY, _resolve_provider_alias
+    from api.config import _PROVIDER_DISPLAY
     from api.intellect_home import resolve_active_intellect_home
-    from api.providers import (
-        _PROVIDER_ENV_VAR,
-        _PROVIDER_ENV_VAR_ALIASES,
-        _load_env_file,
-    )
+    from api.providers import _load_env_file
 
-    env_to_provider: dict[str, str] = {}
-    for binding in registry.list_env_bindings():
-        env_var = binding.get("env_var")
-        if binding.get("kind") == "api_key" and env_var:
-            env_to_provider.setdefault(env_var, binding["provider_id"])
-    for pid, env_var in _PROVIDER_ENV_VAR.items():
-        canonical = _resolve_provider_alias(pid)
-        env_to_provider.setdefault(env_var, canonical)
-        for alias in _PROVIDER_ENV_VAR_ALIASES.get(pid, ()) or ():
-            env_to_provider.setdefault(alias, canonical)
+    env_to_provider = _env_to_provider_map(registry)
 
     dotenv = _load_env_file(resolve_active_intellect_home() / ".env")
     stats: dict[str, Any] = {
         "inserted": 0, "kept_existing": 0, "providers_created": 0, "warnings": [],
     }
-    for env_var, pid in sorted(env_to_provider.items()):
+    # Preferred-first iteration (review F4): for providers with multiple
+    # env vars (gemini → GOOGLE_API_KEY + GEMINI_API_KEY), the preferred
+    # var is read FIRST so the canonical value wins the DB insert — plain
+    # sorted() lets a stale sibling (GEMINI_API_KEY sorts before
+    # GOOGLE_API_KEY) win, and export would then write that stale value
+    # over the user's fresher key.
+    provider_to_env = _provider_to_env(env_to_provider)
+    by_pid: dict[str, list[str]] = {}
+    for env_var, pid in env_to_provider.items():
+        by_pid.setdefault(pid, []).append(env_var)
+    ordered: list[tuple[str, str]] = []
+    for pid in sorted(by_pid):
+        vars_ = by_pid[pid]
+        preferred = provider_to_env.get(pid)
+        if preferred in vars_:
+            vars_ = [preferred] + [v for v in vars_ if v != preferred]
+        ordered.extend((v, pid) for v in vars_)
+    for env_var, pid in ordered:
         value = os.environ.get(env_var) or dotenv.get(env_var)
         if not value or not pid:
             continue
@@ -607,6 +798,215 @@ def import_env_keys(registry=None) -> Optional[dict]:
             logger.warning("key import failed for %s (%s): %s", pid, env_var, exc)
             stats["warnings"].append(f"{pid}: {exc}")
     return stats
+
+
+def _env_to_provider_map(registry) -> dict[str, str]:
+    """env_var → canonical provider id (DB bindings first, hardcoded
+    ``_PROVIDER_ENV_VAR`` + aliases fallback).
+
+    Shared by import_env_keys (file → DB) and export_env_from_db (DB →
+    file) so the two directions always agree on the mapping — hand-synced
+    copies drift silently (the LMSTUDIO_API_KEY → LM_API_KEY rename shows
+    how easily).  Deterministic: bindings are iterated in list order and
+    hardcoded entries use ``setdefault``, so the first writer wins in both
+    directions.  Binding provider ids are canonicalized (a raw alias slug
+    like ``google`` would otherwise create a phantom provider key in the
+    export map).
+
+    Does NOT swallow binding-listing failures (review F14): import_env_keys
+    relies on them reaching run_first_run_import's outer guard (import
+    failure marker + startup warning); export wraps its own call.
+    """
+    from api.config import _resolve_provider_alias
+    from api.providers import _PROVIDER_ENV_VAR, _PROVIDER_ENV_VAR_ALIASES
+
+    env_to_provider: dict[str, str] = {}
+    for binding in registry.list_env_bindings():
+        env_var = binding.get("env_var")
+        if binding.get("kind") == "api_key" and env_var:
+            env_to_provider.setdefault(
+                env_var, _resolve_provider_alias(str(binding["provider_id"]))
+            )
+    for pid, env_var in _PROVIDER_ENV_VAR.items():
+        canonical = _resolve_provider_alias(pid)
+        env_to_provider.setdefault(env_var, canonical)
+        for alias in _PROVIDER_ENV_VAR_ALIASES.get(pid, ()) or ():
+            env_to_provider.setdefault(alias, canonical)
+    return env_to_provider
+
+
+def _provider_to_env(env_to_provider: dict[str, str]) -> dict[str, str]:
+    """Deterministic provider → export env var (export direction only).
+
+    For each provider, prefer the hardcoded env var of the FIRST hardcoded
+    id that normalizes to it (dict insertion order — the same order the
+    runtime reads, e.g. GOOGLE_API_KEY before GEMINI_API_KEY for gemini);
+    otherwise the first binding var in stable sorted order.  A stable pick
+    keeps export aligned with the panel's write target and the runtime's
+    read order (a nondeterministic pick shadowed fresh keys with stale
+    values).  The override only applies when the preferred var actually
+    maps back to the same provider (review F11)."""
+    from api.config import _resolve_provider_alias
+    from api.providers import _PROVIDER_ENV_VAR
+
+    preferred: dict[str, str] = {}
+    for pid, env_var in _PROVIDER_ENV_VAR.items():
+        preferred.setdefault(_resolve_provider_alias(pid), env_var)
+
+    provider_to_env: dict[str, str] = {}
+    for env_var, pid in sorted(env_to_provider.items()):
+        provider_to_env.setdefault(pid, env_var)
+    for pid in list(provider_to_env):
+        wanted = preferred.get(pid)
+        if wanted and env_to_provider.get(wanted) == pid:
+            provider_to_env[pid] = wanted
+    return provider_to_env
+
+
+def _import_completed(registry) -> bool:
+    """True when the webui first-run import has completed at least once
+    (``webui_provider_import_v1`` row in ``inference_migration_state``).
+
+    Gates tombstone removal in ``export_env_from_db``: before the file has
+    been copied into the DB once, ``.env`` keys are SOURCE data for a fresh
+    DB and must never be deleted; afterwards, an ``.env`` key whose DB row
+    is absent is a stale export of a deleted row (review F3/F7)."""
+    try:
+        row = registry._db._conn.execute(
+            "SELECT 1 FROM inference_migration_state "
+            "WHERE key = 'webui_provider_import_v1' LIMIT 1"
+        ).fetchone()
+        return row is not None
+    except Exception:
+        return False
+
+
+def export_env_from_db(registry=None) -> dict:
+    """Step 2 (§8.4 reverse): sync DB keys into ~/.intellect/.env.
+
+    Runs ONLY when the DB-primary switch is active (signal row + mode) —
+    the DB is the runtime source of truth and the file is a compatibility
+    export for legacy consumers that still read ``.env`` directly.  For
+    every key row with a known env-var mapping, if the file's value differs
+    from the DB's, the DB value is written (DB wins — it is the truth).
+
+    Revocation propagation (F2/F3): once the first-run import has completed
+    (``webui_provider_import_v1`` marker), an ``.env`` key whose provider
+    has NO DB row is REMOVED (all of the provider's mapped vars) — a key
+    deleted outside the panel must not keep living in .env where hybrid
+    mode would fall back to it.  Before the marker exists the file is
+    treated as source data and nothing is removed.  Row EXISTENCE, not
+    decryption, is the source of truth: a rotated INTELLECT_SECRET_KEY
+    (every decrypt fails) can never mass-delete .env entries.
+
+    Keys whose provider has no env-var mapping can't be exported — warned
+    and the export is reported NOT up to date.  Never raises; returns
+    stats.  A registry param may be passed to avoid a second probe.
+    """
+    if registry is None:
+        registry = get_registry()
+    if registry is None or not db_primary_active(registry):
+        return {"skipped": True, "reason": "db_primary inactive"}
+
+    from api.intellect_home import resolve_active_intellect_home
+    from api.providers import _load_env_file, _write_env_file
+
+    try:
+        env_to_provider = _env_to_provider_map(registry)
+    except Exception as exc:
+        logger.warning("provider env export: binding map unavailable: %s", exc)
+        return {"skipped": True, "reason": f"binding map unavailable: {exc}"}
+    provider_to_env = _provider_to_env(env_to_provider)
+
+    # ONE list_keys() call serves row existence for both the tombstone loop
+    # and the no-mapping warning (review F15 — no per-provider has_key
+    # SELECTs on the startup path).
+    try:
+        key_rows = {str(k.get("provider_id")) for k in registry.list_keys()}
+    except Exception as exc:
+        logger.warning("provider env export: key listing failed: %s", exc)
+        return {"skipped": True, "reason": f"key listing failed: {exc}"}
+
+    by_pid: dict[str, list[str]] = {}
+    for env_var, pid in env_to_provider.items():
+        by_pid.setdefault(pid, []).append(env_var)
+
+    home = resolve_active_intellect_home()
+    env_path = home / ".env"
+    dotenv = _load_env_file(env_path)
+
+    updates: dict[str, str | None] = {}
+    warnings: list[str] = []
+    exported = 0
+    undecryptable = 0
+    for pid, env_var in sorted(provider_to_env.items()):
+        try:
+            key = registry.get_decrypted_key(pid)
+        except Exception as exc:
+            warnings.append(f"{pid}: {exc}")
+            continue
+        if not key:
+            if pid in key_rows:
+                # Row exists but cannot be decrypted (rotated master key).
+                # NOT "no key": leave .env alone and say so (review F10).
+                warnings.append(
+                    f"{pid}: key row exists but cannot be decrypted "
+                    f"(master key rotated or invalid?)"
+                )
+                undecryptable += 1
+            continue
+        if dotenv.get(env_var) == key:
+            continue  # already in sync
+        updates[env_var] = key
+        exported += 1
+
+    # Revocation propagation — ONLY after the first-run import completed
+    # (see _import_completed): removes EVERY mapped var of a provider whose
+    # DB rows are gone, so a sibling alias var cannot keep the revoked
+    # value live (review F3).
+    removed = 0
+    if _import_completed(registry):
+        for pid in sorted(by_pid):
+            if pid in key_rows:
+                continue
+            for env_var in by_pid[pid]:
+                if env_var in dotenv:
+                    updates[env_var] = None  # _write_env_file: None removes
+                    removed += 1
+
+    write_failed = False
+    if updates:
+        try:
+            _write_env_file(env_path, updates)
+        except Exception as exc:
+            warnings.append(f".env write failed: {exc}")
+            write_failed = True
+            exported = 0
+            removed = 0
+
+    # Keys whose provider has no env-var mapping can't be exported — surface
+    # them so an operator knows the export is incomplete (and the file does
+    # NOT fully match the DB — review F13).
+    no_map = False
+    known = set(provider_to_env)
+    unmapped = sorted(p for p in key_rows if p and p not in known)
+    if unmapped:
+        no_map = True
+        for pid in unmapped:
+            warnings.append(f"no env-var mapping for DB key: {pid}")
+
+    for w in warnings:
+        logger.warning("provider env export: %s", w)
+    return {
+        "skipped": False,
+        "exported": exported,
+        "removed": removed,
+        "undecryptable": undecryptable,
+        # The file matches the DB when every pending diff was applied and
+        # nothing is known-incomplete or undecryptable.
+        "up_to_date": not (write_failed or undecryptable or no_map),
+        "warnings": warnings,
+    }
 
 
 def run_first_run_import() -> dict:
@@ -724,7 +1124,8 @@ def startup_warnings() -> list[str]:
         if status.get("phase2") == "detected":
             logger.info(
                 "Step 2 gate: Phase 2 runtime DB-first signal present — "
-                "DB-primary write switch is available (mode=%s)",
+                "DB-primary write switch %s (mode=%s)",
+                "ON" if status.get("db_primary") else "OFF (legacy mode)",
                 status.get("provider_registry_mode"),
             )
         elif status.get("phase2") == "unavailable":

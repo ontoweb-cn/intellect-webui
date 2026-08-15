@@ -1008,3 +1008,116 @@ def test_capability_suggestions_failure_leaves_schema_untouched(tmp_path, monkey
 
     assert captured["status"] == 200
     assert all("suggestions" not in f for f in captured["payload"]["schema"])
+
+
+def test_save_intellect_rag_syncs_auxiliary_bindings(tmp_path, monkeypatch):
+    """§7.2(c): saving intellect-rag config mirrors model selections into the
+    registry bindings — best-effort: no registry → skipped, save succeeds."""
+    import api.routes as routes
+    import api.provider_store as provider_store
+
+    _install_fake_plugins_pkg(monkeypatch, known_provider="intellect-rag")
+
+    saved = {}
+    cfg_mod = types.ModuleType("plugins.rag.intellect-rag.config")
+    cfg_mod.load_config = lambda intellect_home: {}
+    cfg_mod.save_config = lambda cfg, intellect_home: saved.update(cfg)
+    rag_pkg = types.ModuleType("plugins.rag.intellect-rag")
+    rag_pkg.config = cfg_mod
+    monkeypatch.setitem(sys.modules, "plugins.rag.intellect-rag", rag_pkg)
+    monkeypatch.setitem(sys.modules, "plugins.rag.intellect-rag.config", cfg_mod)
+
+    cli_mod = types.ModuleType("intellect_cli")
+    cli_mod.__path__ = []
+    cli_cfg = types.ModuleType("intellect_cli.config")
+    cli_cfg.save_env_value = lambda name, value: None
+    monkeypatch.setitem(sys.modules, "intellect_cli", cli_mod)
+    monkeypatch.setitem(sys.modules, "intellect_cli.config", cli_cfg)
+
+    import api.intellect_home
+    monkeypatch.setattr(api.intellect_home, "resolve_active_intellect_home",
+                        lambda: tmp_path)
+    # No registry in this environment → the sync degrades to "skipped" and
+    # the save must still succeed.
+    monkeypatch.setattr(provider_store, "get_registry", lambda: None)
+
+    captured = {}
+
+    def fake_j(handler, payload, status=200, extra_headers=None):
+        captured["payload"] = payload
+        captured["status"] = status
+        return True
+
+    handler = MagicMock()
+    # Real payload shape: the frontend submits NESTED fields
+    # (fields.llm.embedding_model via _setNestedValue) — review F1.
+    with patch.object(routes, "j", side_effect=fake_j):
+        routes._handle_rag_provider_save(
+            handler,
+            {"fields": {"llm": {"embedding_model": "text-embedding-3-small"},
+                        "search": {"rerank_id": "rerank-v3"}},
+             "secrets": {}},
+            "intellect-rag",
+        )
+
+    assert captured["status"] == 200
+    assert saved["llm"]["embedding_model"] == "text-embedding-3-small"
+    assert captured["payload"]["binding_sync"]["skipped"] is True
+
+
+def test_save_intellect_rag_skips_binding_sync_when_fields_unchanged(tmp_path, monkeypatch):
+    """The frontend autosaves ALL rendered fields on a 500ms debounce —
+    unchanged capability fields must not pay DB round-trips (code-review
+    F5)."""
+    import api.routes as routes
+    import api.provider_store as provider_store
+
+    _install_fake_plugins_pkg(monkeypatch, known_provider="intellect-rag")
+
+    saved = {}
+    cfg_mod = types.ModuleType("plugins.rag.intellect-rag.config")
+    cfg_mod.load_config = lambda intellect_home: {
+        "llm": {"embedding_model": "text-embedding-3-small"},
+        "search": {"rerank_id": "rerank-v3"},
+    }
+    cfg_mod.save_config = lambda cfg, intellect_home: saved.update(cfg)
+    rag_pkg = types.ModuleType("plugins.rag.intellect-rag")
+    rag_pkg.config = cfg_mod
+    monkeypatch.setitem(sys.modules, "plugins.rag.intellect-rag", rag_pkg)
+    monkeypatch.setitem(sys.modules, "plugins.rag.intellect-rag.config", cfg_mod)
+
+    cli_mod = types.ModuleType("intellect_cli")
+    cli_mod.__path__ = []
+    cli_cfg = types.ModuleType("intellect_cli.config")
+    cli_cfg.save_env_value = lambda name, value: None
+    monkeypatch.setitem(sys.modules, "intellect_cli", cli_mod)
+    monkeypatch.setitem(sys.modules, "intellect_cli.config", cli_cfg)
+
+    import api.intellect_home
+    monkeypatch.setattr(api.intellect_home, "resolve_active_intellect_home",
+                        lambda: tmp_path)
+
+    calls = []
+    monkeypatch.setattr(provider_store, "sync_auxiliary_bindings",
+                        lambda fields, **kw: calls.append(fields) or {})
+
+    captured = {}
+
+    def fake_j(handler, payload, status=200, extra_headers=None):
+        captured["payload"] = payload
+        captured["status"] = status
+        return True
+
+    handler = MagicMock()
+    with patch.object(routes, "j", side_effect=fake_j):
+        routes._handle_rag_provider_save(
+            handler,
+            {"fields": {"llm": {"embedding_model": "text-embedding-3-small"},
+                        "search": {"rerank_id": "rerank-v3"}},
+             "secrets": {}},
+            "intellect-rag",
+        )
+
+    assert captured["status"] == 200
+    assert captured["payload"]["binding_sync"]["reason"] == "unchanged"
+    assert calls == []  # sync_auxiliary_bindings never ran

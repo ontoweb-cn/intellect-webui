@@ -50,6 +50,15 @@ def _install_fake_intellect_cli(monkeypatch):
     monkeypatch.setitem(sys.modules, "intellect_cli.models", fake_models)
     monkeypatch.setitem(sys.modules, "intellect_cli.auth", fake_auth)
     monkeypatch.delitem(sys.modules, "agent.credential_pool", raising=False)
+    # Block a real team install leaking back in via lazy
+    # `from agent.inference_registry import ...` (db_primary_active).  The
+    # real team package sits on sys.path (the venv), so an absent parent or
+    # empty __path__ is NOT enough — Python still finds the submodule from
+    # disk.  Deterministic: explicitly shadow the submodule with a stub that
+    # lacks provider_registry_mode (AttributeError → gate off).  Tests that
+    # want a specific mode replace it via _set_registry_mode.
+    fake_ir = types.ModuleType("agent.inference_registry")
+    monkeypatch.setitem(sys.modules, "agent.inference_registry", fake_ir)
     monkeypatch.delitem(sys.modules, "agent", raising=False)
     config.invalidate_models_cache()
 
@@ -198,10 +207,25 @@ class DualWriteRegistry(MergeFakeRegistry):
         self.ensured = []
         self.upserted = []
         self.deleted = []
+        self.base_url_updates = []
         self.fail = kw.get("fail", False)
+        self.signal_row = kw.get("signal_row", True)
+        self._conn = types.SimpleNamespace(
+            execute=lambda sql, *a, **k: types.SimpleNamespace(
+                fetchone=lambda: (1,) if self.signal_row else None
+            )
+        )
+
+    @property
+    def _db(self):
+        return types.SimpleNamespace(_conn=self._conn)
 
     def ensure_provider_if_absent(self, provider_id, **metadata):
         self.ensured.append((provider_id, metadata))
+        return True
+
+    def update_provider_base_url(self, provider_id, base_url):
+        self.base_url_updates.append((provider_id, base_url))
         return True
 
     def upsert_key(self, provider_id, api_key, label="default"):
@@ -210,7 +234,16 @@ class DualWriteRegistry(MergeFakeRegistry):
         self.upserted.append((provider_id, api_key, label))
 
     def delete_key(self, provider_id, label="default"):
+        if self.fail:
+            raise RuntimeError("pg down")
         self.deleted.append((provider_id, label))
+
+
+def _set_registry_mode(monkeypatch, mode="db"):
+    """Expose a fake agent.inference_registry.provider_registry_mode."""
+    ir_mod = types.ModuleType("agent.inference_registry")
+    ir_mod.provider_registry_mode = lambda: mode
+    monkeypatch.setitem(sys.modules, "agent.inference_registry", ir_mod)
 
 
 def test_set_provider_key_dual_writes_canonical(tmp_path, monkeypatch):
@@ -255,4 +288,138 @@ def test_set_provider_key_without_registry_unchanged(tmp_path, monkeypatch):
 
     assert result["ok"] is True
     assert result["db_synced"] is None
+    assert "OPENAI_API_KEY=sk-test-openai-key" in (tmp_path / ".env").read_text()
+
+
+# ── Step 2: DB-primary write switch (design §6) ─────────────────────────────
+
+
+def test_set_provider_key_db_primary_writes_db_first(tmp_path, monkeypatch):
+    registry = DualWriteRegistry()
+    _with_registry(monkeypatch, registry)
+    _set_registry_mode(monkeypatch, "db")
+
+    result = providers_mod.set_provider_key("google", "sk-test-google-key")
+
+    assert result["ok"] is True
+    assert result["db_primary"] is True
+    assert result["db_synced"] is True
+    assert result["env_synced"] is True
+    # Alias-normalized DB row (P4), then the .env compat export.
+    assert registry.ensured[0][0] == "gemini"
+    assert registry.upserted == [("gemini", "sk-test-google-key", "default")]
+    assert "GOOGLE_API_KEY=sk-test-google-key" in (tmp_path / ".env").read_text()
+
+
+def test_set_provider_key_db_primary_env_export_failure_tolerated(tmp_path, monkeypatch):
+    registry = DualWriteRegistry()
+    _with_registry(monkeypatch, registry)
+    _set_registry_mode(monkeypatch, "db")
+
+    def boom(env_path, updates):
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(providers_mod, "_write_env_file", boom)
+
+    result = providers_mod.set_provider_key("openai", "sk-test-openai-key")
+
+    assert result["ok"] is True
+    assert result["db_synced"] is True
+    assert result["env_synced"] is False
+    assert registry.upserted == [("openai", "sk-test-openai-key", "default")]
+
+
+def test_set_provider_key_db_primary_db_failure_degrades_to_env(tmp_path, monkeypatch):
+    """A transient DB failure must NOT fail the save (availability contract
+    kept from Step 1): the key degrades to the file store with an honest
+    db_synced=false + db_error — hybrid-mode runtime honors the env
+    fallback (code-review F4)."""
+    registry = DualWriteRegistry(fail=True)
+    _with_registry(monkeypatch, registry)
+    _set_registry_mode(monkeypatch, "db")
+
+    result = providers_mod.set_provider_key("openai", "sk-test-openai-key")
+
+    assert result["ok"] is True
+    assert result["db_primary"] is True
+    assert result["db_synced"] is False
+    assert "pg down" in result["db_error"]
+    # .env still written — the degraded store the hybrid runtime honors.
+    assert "OPENAI_API_KEY=sk-test-openai-key" in (tmp_path / ".env").read_text()
+
+
+def test_set_provider_key_db_primary_removal_db_failure_reports_failure(tmp_path, monkeypatch):
+    """Removal with a DB failure: the .env line is still cleared (the file
+    must not keep a key the DB rejected deleting) BUT ok must not claim
+    'removed' — the key is still live for the Phase 2 runtime (review F6)."""
+    registry = DualWriteRegistry(fail=True)
+    _with_registry(monkeypatch, registry)
+    _set_registry_mode(monkeypatch, "db")
+    (tmp_path / ".env").write_text("OPENAI_API_KEY=sk-old\n", encoding="utf-8")
+
+    result = providers_mod.set_provider_key("openai", None)
+
+    assert result["ok"] is False
+    assert result["db_synced"] is False
+    assert "pg down" in result["db_error"]
+    assert "OPENAI_API_KEY" not in (tmp_path / ".env").read_text()
+
+
+def test_set_provider_key_db_primary_clears_base_url(tmp_path, monkeypatch):
+    """Clearing the base_url field (empty string) must clear the DB row too
+    — the Phase 2 runtime resolves base_url from the DB (review F5)."""
+    registry = DualWriteRegistry()
+    _with_registry(monkeypatch, registry)
+    _set_registry_mode(monkeypatch, "db")
+
+    result = providers_mod.set_provider_key(
+        "openai", "sk-test-openai-key", base_url=""
+    )
+
+    assert result["ok"] is True
+    assert registry.base_url_updates == [("openai", "")]
+
+
+def test_set_provider_key_db_primary_removal(tmp_path, monkeypatch):
+    registry = DualWriteRegistry()
+    _with_registry(monkeypatch, registry)
+    _set_registry_mode(monkeypatch, "db")
+    (tmp_path / ".env").write_text("OPENAI_API_KEY=sk-old\n", encoding="utf-8")
+
+    result = providers_mod.set_provider_key("openai", None)
+
+    assert result["ok"] is True
+    assert result["action"] == "removed"
+    assert result["db_primary"] is True
+    assert registry.deleted == [("openai", "default")]
+    env_text = (tmp_path / ".env").read_text()
+    assert "OPENAI_API_KEY" not in env_text
+
+
+def test_set_provider_key_legacy_mode_keeps_env_primary(tmp_path, monkeypatch):
+    registry = DualWriteRegistry()
+    _with_registry(monkeypatch, registry)
+    _set_registry_mode(monkeypatch, "legacy")
+
+    result = providers_mod.set_provider_key("openai", "sk-test-openai-key")
+
+    assert result["ok"] is True
+    assert result["db_primary"] is False
+    # Step 1 semantics: env write succeeded, DB mirror follows.
+    assert registry.upserted == [("openai", "sk-test-openai-key", "default")]
+    assert "OPENAI_API_KEY=sk-test-openai-key" in (tmp_path / ".env").read_text()
+
+
+def test_set_provider_key_db_primary_without_signal_keeps_env_primary(tmp_path, monkeypatch):
+    # Signal row absent → gate stays off even in db mode (contract: the
+    # switch gates on the row existing).
+    registry = DualWriteRegistry(signal_row=False)
+    _with_registry(monkeypatch, registry)
+    _set_registry_mode(monkeypatch, "db")
+
+    result = providers_mod.set_provider_key("openai", "sk-test-openai-key")
+
+    assert result["ok"] is True
+    assert result["db_primary"] is False
+    assert registry.upserted == [("openai", "sk-test-openai-key", "default")]
     assert "OPENAI_API_KEY=sk-test-openai-key" in (tmp_path / ".env").read_text()

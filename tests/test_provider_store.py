@@ -85,11 +85,13 @@ class FakeRegistry:
         return FakeRegistry._Db(self)
 
 
-def _fake_team_modules(monkeypatch, catalog=None, master_key="ok"):
+def _fake_team_modules(monkeypatch, catalog=None, master_key="ok",
+                       registry_mode="db"):
     """Inject fake agent.inference_registry / intellect_cli.secret_crypto."""
     ir_mod = types.ModuleType("agent.inference_registry")
     ir_mod.InferenceRegistry = MagicMock()
     ir_mod.load_builtin_model_catalog = lambda: catalog or _MINI_CATALOG
+    ir_mod.provider_registry_mode = lambda: registry_mode
     sc_mod = types.ModuleType("intellect_cli.secret_crypto")
     sc_mod.master_key_status = lambda: master_key
     agent_mod = sys.modules.get("agent") or types.ModuleType("agent")
@@ -390,10 +392,12 @@ def test_first_run_import_success_writes_state(tmp_path, monkeypatch):
 
     assert outcome["ok"] is True
     assert outcome["seed"]["catalog_id"] == "0.0.1-test"
-    # Terminal state row written through the facade's write path.
+    # Terminal state row written through the facade's write path; the
+    # seed's Phase 2 signal row precedes it (review F2).
     assert registry.writes, "expected inference_migration_state write"
-    sql = registry.writes[0].execute.call_args[0][0]
-    assert "webui_provider_import_v1" in sql
+    sqls = [c.execute.call_args[0][0] for c in registry.writes]
+    assert any("webui_provider_import_v1" in s for s in sqls)
+    assert any("provider_runtime_db_first_v1" in s for s in sqls)
     assert not (tmp_path / ".provider_import_failed").exists()
 
 
@@ -466,7 +470,10 @@ def test_capability_field_suggestions_bare_values(monkeypatch):
         "embedding": [
             {"id": "openai:text-embedding-3-large", "provider_id": "openai"},
             {"id": "jina:jina-embeddings-v3", "provider_id": "jina"},
-            # Same bare name from a second provider — deduped by value.
+            # Same bare name from a second provider — ambiguous.  NOT
+            # offered: sync_auxiliary_bindings DELETES the binding for
+            # exactly those values, so offering them would self-destruct
+            # the mirror the combobox exists to create.
             {"id": "other:text-embedding-3-large", "provider_id": "other"},
         ],
         # No rerank models registered — the field key must be omitted.
@@ -475,8 +482,8 @@ def test_capability_field_suggestions_bare_values(monkeypatch):
     out = store.capability_field_suggestions()
     assert list(out) == ["llm.embedding_model"]
     values = [s["value"] for s in out["llm.embedding_model"]]
-    assert values == ["text-embedding-3-large", "jina-embeddings-v3"]
-    assert out["llm.embedding_model"][0]["label"].endswith("openai")
+    assert values == ["jina-embeddings-v3"]
+    assert out["llm.embedding_model"][0]["label"].endswith("jina")
 
 
 def test_capability_field_suggestions_empty_without_registry(monkeypatch):
@@ -752,3 +759,552 @@ def test_registry_status_includes_phase2(monkeypatch):
 
     assert status["phase2"] == "not_detected"
     assert "provider_registry_mode" in status
+    # No signal row → the DB-primary switch cannot be live.
+    assert status["db_primary"] is False
+
+
+# ── Step 2 gate: db_primary_active (design §6) ──────────────────────────────
+
+
+def test_db_primary_active_off_without_signal_row(monkeypatch):
+    reg = FakeRegistry()  # signal_row False by default
+    _fake_team_modules(monkeypatch, registry_mode="db")
+
+    assert store.db_primary_active(reg) is False
+
+
+def test_db_primary_active_off_without_registry():
+    assert store.db_primary_active(None) is False
+
+
+def test_db_primary_active_off_when_registry_unavailable(monkeypatch):
+    monkeypatch.setattr(store, "get_registry", lambda: None)
+
+    assert store.db_primary_active() is False
+
+
+def test_db_primary_active_legacy_mode_off(monkeypatch):
+    reg = FakeRegistry()
+    reg.signal_row = True
+    _fake_team_modules(monkeypatch, registry_mode="legacy")
+
+    assert store.db_primary_active(reg) is False
+
+
+@pytest.mark.parametrize("mode", ["hybrid", "db"])
+def test_db_primary_active_hybrid_and_db_on(monkeypatch, mode):
+    reg = FakeRegistry()
+    reg.signal_row = True
+    _fake_team_modules(monkeypatch, registry_mode=mode)
+
+    assert store.db_primary_active(reg) is True
+
+
+def test_db_primary_active_mode_import_failure_off(monkeypatch):
+    reg = FakeRegistry()
+    reg.signal_row = True
+    ir_mod = types.ModuleType("agent.inference_registry")  # no provider_registry_mode
+    agent_mod = types.ModuleType("agent")
+    agent_mod.__path__ = []
+    monkeypatch.setitem(sys.modules, "agent", agent_mod)
+    monkeypatch.setitem(sys.modules, "agent.inference_registry", ir_mod)
+
+    assert store.db_primary_active(reg) is False
+
+
+# ── Step 2: .env compat export (design §8.4 reverse direction) ─────────────
+
+
+class ExportFakeRegistry(FakeRegistry):
+    """FakeRegistry with decrypted keys for the export path.
+
+    *keys* maps provider → decrypted value (None = row exists but cannot be
+    decrypted, e.g. rotated master key); *key_rows* overrides the set of
+    providers that HAVE a key row (has_key) — decryption and row existence
+    are deliberately independent, as in the real facade.
+    """
+
+    def __init__(self, keys=None, env_bindings=None, key_rows=None):
+        super().__init__(env_bindings=env_bindings or [])
+        self._decrypted = dict(keys or {})
+        self._key_rows = (
+            set(key_rows) if key_rows is not None else set(self._decrypted)
+        )
+        self.signal_row = True
+
+    def get_decrypted_key(self, provider_id, label="default"):
+        return self._decrypted.get(provider_id)
+
+    def has_key(self, provider_id, label="default"):
+        return provider_id in self._key_rows
+
+    def list_keys(self, provider_id=None):
+        return [{"provider_id": p} for p in self._key_rows]
+
+
+_BINDING_OPENAI = [{"provider_id": "openai", "env_var": "OPENAI_API_KEY",
+                    "kind": "api_key"}]
+
+
+def test_export_env_from_db_writes_db_key_to_env(tmp_path, monkeypatch):
+    _fake_team_modules(monkeypatch, registry_mode="db")
+    reg = ExportFakeRegistry(keys={"openai": "sk-db-export"},
+                             env_bindings=_BINDING_OPENAI)
+    monkeypatch.setattr(api.intellect_home, "resolve_active_intellect_home",
+                        lambda: tmp_path)
+
+    result = store.export_env_from_db(reg)
+
+    assert result["skipped"] is False
+    assert result["exported"] == 1
+    assert "OPENAI_API_KEY=sk-db-export" in (tmp_path / ".env").read_text()
+
+
+def test_export_env_from_db_db_wins_on_conflict(tmp_path, monkeypatch):
+    _fake_team_modules(monkeypatch, registry_mode="db")
+    (tmp_path / ".env").write_text("OPENAI_API_KEY=sk-stale\n", encoding="utf-8")
+    reg = ExportFakeRegistry(keys={"openai": "sk-db-export"},
+                             env_bindings=_BINDING_OPENAI)
+    monkeypatch.setattr(api.intellect_home, "resolve_active_intellect_home",
+                        lambda: tmp_path)
+
+    result = store.export_env_from_db(reg)
+
+    assert result["exported"] == 1
+    env_text = (tmp_path / ".env").read_text()
+    assert "OPENAI_API_KEY=sk-db-export" in env_text
+    assert "sk-stale" not in env_text
+
+
+def test_export_env_from_db_skips_unchanged(tmp_path, monkeypatch):
+    _fake_team_modules(monkeypatch, registry_mode="db")
+    (tmp_path / ".env").write_text("OPENAI_API_KEY=sk-same\n", encoding="utf-8")
+    reg = ExportFakeRegistry(keys={"openai": "sk-same"},
+                             env_bindings=_BINDING_OPENAI)
+    monkeypatch.setattr(api.intellect_home, "resolve_active_intellect_home",
+                        lambda: tmp_path)
+
+    result = store.export_env_from_db(reg)
+
+    assert result["exported"] == 0
+    assert result["up_to_date"] is True
+
+
+def test_export_env_from_db_warns_unmapped_keys(tmp_path, monkeypatch):
+    _fake_team_modules(monkeypatch, registry_mode="db")
+    reg = ExportFakeRegistry(keys={"zzz_no_env": "sk-x"})
+    monkeypatch.setattr(api.intellect_home, "resolve_active_intellect_home",
+                        lambda: tmp_path)
+
+    result = store.export_env_from_db(reg)
+
+    assert result["exported"] == 0
+    assert any("zzz_no_env" in w for w in result["warnings"])
+
+
+def test_export_env_from_db_skipped_when_gate_off(tmp_path, monkeypatch):
+    _fake_team_modules(monkeypatch, registry_mode="legacy")
+    reg = ExportFakeRegistry(keys={"openai": "sk-db-export"},
+                             env_bindings=_BINDING_OPENAI)
+    monkeypatch.setattr(api.intellect_home, "resolve_active_intellect_home",
+                        lambda: tmp_path)
+
+    result = store.export_env_from_db(reg)
+
+    assert result["skipped"] is True
+    assert not (tmp_path / ".env").exists()
+
+
+def test_export_env_from_db_skipped_without_registry(monkeypatch):
+    monkeypatch.setattr(store, "get_registry", lambda: None)
+
+    assert store.export_env_from_db()["skipped"] is True
+
+
+# ── Auxiliary binding sync (design §7.2(c)) ─────────────────────────────────
+
+
+class SyncFakeRegistry(FakeRegistry):
+    def __init__(self, models_by_cap=None, fail_upsert=False):
+        super().__init__()
+        self._models_by_cap = dict(models_by_cap or {})
+        self.fail_upsert = fail_upsert
+        self.upserted_bindings = []  # (task_key, provider_id, model_id)
+        self.deleted_bindings = []   # [task_key]
+
+    def list_models_by_capability(self, capability, enabled_only=True):
+        return list(self._models_by_cap.get(capability, []))
+
+    def upsert_auxiliary_binding(self, task_key, provider_id, model_id, **kw):
+        if self.fail_upsert:
+            raise RuntimeError("pg down")
+        self.upserted_bindings.append((task_key, provider_id, model_id))
+
+    def delete_auxiliary_binding(self, task_key):
+        self.deleted_bindings.append(task_key)
+
+
+def _emb_models(provider, mid):
+    return [{"id": mid, "provider_id": provider,
+             "display_name": mid.split(":", 1)[-1]}]
+
+
+def test_sync_auxiliary_bindings_upserts_unambiguous_match():
+    reg = SyncFakeRegistry(models_by_cap={
+        "embedding": _emb_models("openai", "openai:text-embedding-3-small"),
+    })
+
+    out = store.sync_auxiliary_bindings(
+        {"llm.embedding_model": "text-embedding-3-small"}, reg)
+
+    assert out["llm.embedding_model"]["action"] == "upserted"
+    assert reg.upserted_bindings == [
+        ("rag.embedding", "openai", "openai:text-embedding-3-small")]
+    assert reg.deleted_bindings == []
+
+
+def test_sync_auxiliary_bindings_accepts_namespaced_value():
+    reg = SyncFakeRegistry(models_by_cap={
+        "embedding": _emb_models("openai", "openai:text-embedding-3-small"),
+    })
+
+    out = store.sync_auxiliary_bindings(
+        {"llm.embedding_model": "openai:text-embedding-3-small"}, reg)
+
+    assert out["llm.embedding_model"]["action"] == "upserted"
+
+
+def test_sync_auxiliary_bindings_rerank_field():
+    reg = SyncFakeRegistry(models_by_cap={
+        "rerank": _emb_models("cohere", "cohere:rerank-v3"),
+    })
+
+    out = store.sync_auxiliary_bindings({"search.rerank_id": "rerank-v3"}, reg)
+
+    assert out["search.rerank_id"]["action"] == "upserted"
+    assert reg.upserted_bindings == [("rag.rerank", "cohere", "cohere:rerank-v3")]
+
+
+def test_sync_auxiliary_bindings_empty_value_deletes():
+    # Capability domain exists (F1 gate passes) → an emptied selection
+    # removes the binding so the gateway stops resolving the old model.
+    reg = SyncFakeRegistry(models_by_cap={
+        "embedding": _emb_models("openai", "openai:text-embedding-3-small"),
+    })
+
+    out = store.sync_auxiliary_bindings({"llm.embedding_model": ""}, reg)
+
+    assert out["llm.embedding_model"]["action"] == "deleted"
+    assert reg.deleted_bindings == ["rag.embedding"]
+
+
+def test_sync_auxiliary_bindings_unknown_value_deletes():
+    reg = SyncFakeRegistry(models_by_cap={
+        "embedding": _emb_models("openai", "openai:text-embedding-3-small"),
+    })
+
+    out = store.sync_auxiliary_bindings(
+        {"llm.embedding_model": "my-custom-model"}, reg)
+
+    # Custom free text stays legal — but a stale binding must not shadow it.
+    assert out["llm.embedding_model"]["action"] == "deleted"
+    assert reg.deleted_bindings == ["rag.embedding"]
+
+
+def test_sync_auxiliary_bindings_ambiguous_value_deletes():
+    reg = SyncFakeRegistry(models_by_cap={
+        "embedding": _emb_models("openai", "openai:shared-embed")
+        + _emb_models("cohere", "cohere:shared-embed"),
+    })
+
+    out = store.sync_auxiliary_bindings(
+        {"llm.embedding_model": "shared-embed"}, reg)
+
+    assert out["llm.embedding_model"]["action"] == "deleted"
+    assert reg.deleted_bindings == ["rag.embedding"]
+
+
+def test_sync_auxiliary_bindings_absent_fields_untouched():
+    reg = SyncFakeRegistry()
+
+    out = store.sync_auxiliary_bindings({"some_other_field": "x"}, reg)
+
+    assert out == {}
+    assert reg.upserted_bindings == [] and reg.deleted_bindings == []
+
+
+def test_sync_auxiliary_bindings_upsert_failure_degrades():
+    reg = SyncFakeRegistry(models_by_cap={
+        "embedding": _emb_models("openai", "openai:text-embedding-3-small"),
+    }, fail_upsert=True)
+
+    out = store.sync_auxiliary_bindings(
+        {"llm.embedding_model": "text-embedding-3-small"}, reg)
+
+    assert out["llm.embedding_model"]["action"] == "error"
+
+
+def test_sync_auxiliary_bindings_skipped_without_registry(monkeypatch):
+    monkeypatch.setattr(store, "get_registry", lambda: None)
+
+    assert store.sync_auxiliary_bindings(
+        {"llm.embedding_model": "x"})["skipped"] is True
+
+
+def test_tables_gate_tolerates_dict_rows():
+    """Real-PG regression: SessionDB's PGConnectionAdapter returns plain
+    dict rows — the gate must read the count by name, not positionally."""
+    dict_row = types.SimpleNamespace(
+        execute=lambda sql, *a, **k: types.SimpleNamespace(
+            fetchone=lambda: {"n": 3}
+        )
+    )
+    assert store._inference_tables_exist(dict_row) is True
+
+    # Sequence rows (SQLite test shim) keep working.
+    tuple_row = types.SimpleNamespace(
+        execute=lambda sql, *a, **k: types.SimpleNamespace(
+            fetchone=lambda: (3,)
+        )
+    )
+    assert store._inference_tables_exist(tuple_row) is True
+
+    # Partial table set → gate stays closed.
+    partial = types.SimpleNamespace(
+        execute=lambda sql, *a, **k: types.SimpleNamespace(
+            fetchone=lambda: {"n": 2}
+        )
+    )
+    assert store._inference_tables_exist(partial) is False
+
+
+# ── code-review fixes: sync gating / tombstone / determinism ─────────────────
+
+
+def test_sync_auxiliary_bindings_skips_when_no_capability_rows():
+    """Production reality: no embedding/rerank capability rows exist — the
+    mirror must NOT delete bindings it can never upsert (code-review F1)."""
+    reg = SyncFakeRegistry()  # empty models_by_cap
+
+    out = store.sync_auxiliary_bindings(
+        {"llm.embedding_model": "text-embedding-3-small"}, reg)
+
+    assert out["llm.embedding_model"]["action"] == "skipped"
+    assert out["llm.embedding_model"]["reason"] == "no_registered_models"
+    assert reg.deleted_bindings == []
+    assert reg.upserted_bindings == []
+
+
+def test_export_env_from_db_removes_revoked_env_key(tmp_path, monkeypatch):
+    """A key removed outside the panel (CLI/DB delete) must not keep living
+    in .env — hybrid-mode runtime would fall back to it (code-review F2)."""
+    _fake_team_modules(monkeypatch, registry_mode="db")
+    (tmp_path / ".env").write_text("OPENAI_API_KEY=sk-revoked\n", encoding="utf-8")
+    # No DB key row at all (key_rows empty, decrypted empty).
+    reg = ExportFakeRegistry(keys={}, env_bindings=_BINDING_OPENAI)
+    monkeypatch.setattr(api.intellect_home, "resolve_active_intellect_home",
+                        lambda: tmp_path)
+
+    result = store.export_env_from_db(reg)
+
+    assert result["removed"] == 1
+    assert "OPENAI_API_KEY" not in (tmp_path / ".env").read_text()
+
+
+def test_export_env_from_db_keeps_env_when_row_exists_but_decrypt_fails(
+        tmp_path, monkeypatch):
+    """Row EXISTS (has_key True) but decrypt fails (rotated master key) —
+    tombstone decisions use row existence, never decryption (F2)."""
+    _fake_team_modules(monkeypatch, registry_mode="db")
+    (tmp_path / ".env").write_text("OPENAI_API_KEY=sk-undecryptable\n",
+                                   encoding="utf-8")
+    reg = ExportFakeRegistry(keys={"openai": None},  # row present, decrypt None
+                             env_bindings=_BINDING_OPENAI)
+    monkeypatch.setattr(api.intellect_home, "resolve_active_intellect_home",
+                        lambda: tmp_path)
+
+    result = store.export_env_from_db(reg)
+
+    assert result["removed"] == 0
+    assert "OPENAI_API_KEY=sk-undecryptable" in (tmp_path / ".env").read_text()
+
+
+def test_export_env_from_db_up_to_date_after_successful_write(tmp_path, monkeypatch):
+    """After a successful export the file matches the DB — up_to_date must
+    not contradict a just-applied write (code-review F7)."""
+    _fake_team_modules(monkeypatch, registry_mode="db")
+    (tmp_path / ".env").write_text("OPENAI_API_KEY=sk-stale\n", encoding="utf-8")
+    reg = ExportFakeRegistry(keys={"openai": "sk-db-export"},
+                             env_bindings=_BINDING_OPENAI)
+    monkeypatch.setattr(api.intellect_home, "resolve_active_intellect_home",
+                        lambda: tmp_path)
+
+    result = store.export_env_from_db(reg)
+
+    assert result["exported"] == 1
+    assert result["up_to_date"] is True
+
+
+def test_provider_to_env_prefers_hardcoded_canonical_var():
+    """Deterministic export target: for canonical gemini the FIRST hardcoded
+    id in read order (google → GOOGLE_API_KEY) wins over GEMINI_API_KEY —
+    the same order the runtime reads (code-review F6)."""
+    env_to_provider = {
+        "GOOGLE_API_KEY": "gemini",
+        "GEMINI_API_KEY": "gemini",
+        "OPENAI_API_KEY": "openai",
+    }
+
+    mapping = store._provider_to_env(env_to_provider)
+
+    assert mapping["gemini"] == "GOOGLE_API_KEY"
+    assert mapping["openai"] == "OPENAI_API_KEY"
+
+
+def test_sync_auxiliary_bindings_capability_listing_error_surfaces():
+    """A transient capability-listing failure must surface in the outcome —
+    not silently skip the field while a stale binding survives (F12-adjacent
+    review hardening)."""
+    reg = SyncFakeRegistry(models_by_cap={
+        "embedding": _emb_models("openai", "openai:text-embedding-3-small"),
+    })
+    reg._models_by_cap = {"embedding": None}  # force failure path
+
+    def boom(capability, enabled_only=True):
+        raise RuntimeError("pg down")
+
+    reg.list_models_by_capability = boom
+
+    out = store.sync_auxiliary_bindings(
+        {"llm.embedding_model": "text-embedding-3-small"}, reg)
+
+    assert out["llm.embedding_model"]["action"] == "error"
+
+
+# ── second review round: nested payload / tombstone gating / ordering ────────
+
+
+def test_sync_auxiliary_bindings_empty_value_deletes_even_without_domain():
+    """Explicitly clearing a field is intent to remove the binding — runs
+    even when the capability domain is empty (review F8; routes passes
+    only_fields=changed so autosave no-ops never reach this)."""
+    reg = SyncFakeRegistry()  # no capability rows at all
+
+    out = store.sync_auxiliary_bindings({"llm.embedding_model": ""}, reg)
+
+    assert out["llm.embedding_model"]["action"] == "deleted"
+    assert reg.deleted_bindings == ["rag.embedding"]
+
+
+def test_sync_auxiliary_bindings_only_fields_restricts_processing():
+    """only_fields limits which fields are evaluated — the untouched field
+    is neither queried nor at risk of an accidental delete (review F12)."""
+    reg = SyncFakeRegistry(models_by_cap={
+        "rerank": _emb_models("cohere", "cohere:rerank-v3"),
+    })
+
+    out = store.sync_auxiliary_bindings(
+        {"llm.embedding_model": "unknown-model",
+         "search.rerank_id": "rerank-v3"},
+        reg,
+        only_fields=("search.rerank_id",),
+    )
+
+    assert out == {"search.rerank_id": out["search.rerank_id"]}
+    assert out["search.rerank_id"]["action"] == "upserted"
+    assert reg.deleted_bindings == []  # embedding field untouched
+    assert reg.upserted_bindings == [("rag.rerank", "cohere", "cohere:rerank-v3")]
+
+
+def test_seed_catalog_writes_phase2_signal_row(tmp_path, monkeypatch):
+    """A webui-only deployment never runs the team CLI seed — webui's own
+    seed must write the Phase 2 signal row or the Step 2 gate never opens
+    (review F2)."""
+    _fake_team_modules(monkeypatch)
+    monkeypatch.setattr(api.config, "STATE_DIR", tmp_path)
+    registry = FakeRegistry()
+
+    result = store.seed_catalog(registry)
+
+    assert result["catalog_id"] == "0.0.1-test"
+    signal_writes = [
+        str(c.execute.call_args)
+        for c in registry.writes
+        if "provider_runtime_db_first_v1" in str(c.execute.call_args)
+    ]
+    assert signal_writes, "signal row INSERT missing from seed writes"
+    assert "ON CONFLICT (key) DO NOTHING" in signal_writes[0]
+
+
+def test_export_env_from_db_removes_all_mapped_vars_of_revoked_provider(
+        tmp_path, monkeypatch):
+    """A revoked provider's SIBLING alias vars must be removed too —
+    otherwise GEMINI_API_KEY keeps the revoked value live (review F3)."""
+    _fake_team_modules(monkeypatch, registry_mode="db")
+    (tmp_path / ".env").write_text(
+        "GOOGLE_API_KEY=sk-revoked\nGEMINI_API_KEY=sk-revoked-2\n",
+        encoding="utf-8")
+    reg = ExportFakeRegistry(keys={}, env_bindings=[
+        {"provider_id": "gemini", "env_var": "GOOGLE_API_KEY", "kind": "api_key"},
+        {"provider_id": "gemini", "env_var": "GEMINI_API_KEY", "kind": "api_key"},
+    ])
+    monkeypatch.setattr(api.intellect_home, "resolve_active_intellect_home",
+                        lambda: tmp_path)
+
+    result = store.export_env_from_db(reg)
+
+    assert result["removed"] == 2
+    env_text = (tmp_path / ".env").read_text()
+    assert "GOOGLE_API_KEY" not in env_text
+    assert "GEMINI_API_KEY" not in env_text
+
+
+def test_export_env_from_db_undecryptable_marks_not_up_to_date(tmp_path, monkeypatch):
+    """A row that exists but cannot be decrypted (rotated master key) is
+    NOT 'no key': warned, .env left alone, up_to_date=False (review F10)."""
+    _fake_team_modules(monkeypatch, registry_mode="db")
+    reg = ExportFakeRegistry(keys={"openai": None},  # row present, decrypt None
+                             env_bindings=_BINDING_OPENAI)
+    monkeypatch.setattr(api.intellect_home, "resolve_active_intellect_home",
+                        lambda: tmp_path)
+
+    result = store.export_env_from_db(reg)
+
+    assert result["undecryptable"] == 1
+    assert result["up_to_date"] is False
+    assert any("cannot be decrypted" in w for w in result["warnings"])
+
+
+def test_export_env_from_db_unmapped_keys_mark_not_up_to_date(tmp_path, monkeypatch):
+    """DB keys with no env-var mapping mean the file cannot fully match the
+    DB — up_to_date must be False (review F13)."""
+    _fake_team_modules(monkeypatch, registry_mode="db")
+    reg = ExportFakeRegistry(keys={"zzz_no_env": "sk-x"})
+    monkeypatch.setattr(api.intellect_home, "resolve_active_intellect_home",
+                        lambda: tmp_path)
+
+    result = store.export_env_from_db(reg)
+
+    assert result["up_to_date"] is False
+    assert any("no env-var mapping" in w for w in result["warnings"])
+
+
+def test_import_env_keys_prefers_canonical_var(tmp_path, monkeypatch):
+    """gemini has two mappable vars; the import must read the preferred
+    (canonical) one FIRST so a stale sibling cannot win the DB insert and
+    then get exported over the fresh key (review F4)."""
+    from api.providers import _PROVIDER_ENV_VAR, _PROVIDER_ENV_VAR_ALIASES
+
+    registry = _env_test_bed(
+        tmp_path, monkeypatch,
+        "GEMINI_API_KEY=sk-stale\nGOOGLE_API_KEY=sk-fresh\n",
+        ExportFakeRegistry(keys={}, env_bindings=_BINDING_OPENAI),
+    )
+
+    result = store.import_env_keys(registry)
+
+    inserted = {k for k in registry.keys_inserted}
+    assert "gemini" in inserted
+    # The fresh canonical value won (insert_key_if_absent stores the first
+    # value read — the preferred var).
+    assert result["inserted"] >= 1

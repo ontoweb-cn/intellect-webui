@@ -12242,9 +12242,13 @@ def _handle_rag_provider_save(handler, body, provider_name):
         "INTELLECT_RAG_S3_SESSION_TOKEN", "STORAGE_S3_SESSION_TOKEN", "S3_SESSION_TOKEN",
     )
     s3_update: dict = {}
+    current_cfg: dict = {}
     if provider_name == "intellect-rag":
         current_s3: dict = {}
-        current_cfg = _load_rag_provider_config(provider_name, intellect_home)
+        # Pre-save config — also used below to skip the registry binding
+        # sync when the capability fields did not change (the frontend
+        # autosaves ALL rendered fields on a 500ms debounce).
+        current_cfg = _load_rag_provider_config(provider_name, intellect_home) or {}
         if isinstance(current_cfg, dict):
             cur_storage = current_cfg.get("storage")
             if isinstance(cur_storage, dict) and isinstance(cur_storage.get("s3"), dict):
@@ -12317,10 +12321,71 @@ def _handle_rag_provider_save(handler, body, provider_name):
         logger.exception("Failed to save env values for RAG provider")
         return j(handler, {"error": f"Failed to save secrets: {e}"}, status=500)
 
+    # ── Mirror RAG model selections into the shared registry (§7.2(c)) ───
+    # The gateway resolves rag.embedding / rag.rerank from
+    # inference_auxiliary_bindings when a request carries no explicit model.
+    # Runs LAST — after config, S3 push and secrets all succeeded — so a
+    # "failed" save never leaves a half-applied binding; skipped when the
+    # S3 push failed (the save is reported degraded) or when the capability
+    # fields did not change (the frontend autosaves ALL rendered fields on
+    # a 500ms debounce — no point paying DB round-trips per keystroke).
+    binding_sync = None
+    if provider_name == "intellect-rag" and fields and not s3_push_failed:
+        try:
+            from api.provider_store import sync_auxiliary_bindings
+
+            def _dotted(cfg, key):
+                cur = cfg if isinstance(cfg, dict) else {}
+                for p in key.split("."):
+                    if isinstance(cur, dict) and p in cur:
+                        cur = cur[p]
+                    else:
+                        return None
+                return cur
+
+            # The frontend submits NESTED fields (fields.llm.embedding_model
+            # — _setNestedValue in rag-settings.js); the sync contract is
+            # dotted keys, so flatten before the change gate (review F1 —
+            # a flat-key check would never match and the mirror never ran).
+            def _flatten(obj, prefix=""):
+                flat = {}
+                if isinstance(obj, dict):
+                    for k, v in obj.items():
+                        p = f"{prefix}.{k}" if prefix else str(k)
+                        if isinstance(v, dict):
+                            flat.update(_flatten(v, p))
+                        else:
+                            flat[p] = v
+                return flat
+
+            flat_fields = _flatten(fields)
+            changed = [
+                k for k in ("llm.embedding_model", "search.rerank_id")
+                if k in flat_fields
+                and str(flat_fields[k] or "") != str(_dotted(current_cfg, k) or "")
+            ]
+            if not changed:
+                binding_sync = {"skipped": True, "reason": "unchanged"}
+            else:
+                # Only the changed fields are synced (review F12): the
+                # untouched one is neither re-queried nor at risk of an
+                # accidental delete by a stale autosave value.
+                binding_sync = sync_auxiliary_bindings(
+                    flat_fields, only_fields=changed
+                )
+        except Exception as exc:
+            # Surface the failure (review F9): the save succeeds but the
+            # panel must see the mirror did not run — a swallowed debug log
+            # would show "Saved" with zero signal.
+            logger.warning("auxiliary binding sync failed for %s: %s",
+                           provider_name, exc)
+            binding_sync = {"error": str(exc)}
+
     return j(handler, {
         "ok": True,
         "provider": provider_name,
         "storage_push": storage_push,
+        "binding_sync": binding_sync,
     })
 
 

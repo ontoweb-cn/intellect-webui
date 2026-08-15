@@ -37,6 +37,7 @@ from api.config import (
     _models_from_live_provider_ids,
     _read_live_provider_model_ids,
     _read_visible_codex_cache_model_ids,
+    _resolve_provider_alias,
     _save_yaml_config_file,
     get_config,
     invalidate_models_cache,
@@ -2216,63 +2217,175 @@ def set_provider_key(provider_id: str, api_key: str | None, base_url: str | None
             return {"ok": False, "error": "API key appears too short."}
 
     env_path = _get_intellect_home() / ".env"
+
+    # ── Step 2 mode detection (design §6) ───────────────────────────────
+    # The DB-primary write switch is live only when the team Phase 2
+    # runtime is deployed (signal row present) AND the registry mode
+    # consumes the DB (hybrid or db).  Otherwise the file stays the runtime
+    # source of truth and the DB write remains a best-effort prefill.
+    registry = None
+    db_primary = False
     try:
-        _write_env_file(env_path, {env_var: api_key})
-    except ValueError as exc:
-        return {"ok": False, "error": str(exc)}
-    except Exception as exc:
-        logger.exception("Failed to write env file for provider %s", provider_id)
-        return {"ok": False, "error": f"Failed to save API key: {exc}"}
-
-    # Save base_url to the provider-specific env var so the agent's
-    # resolve_api_key_provider_credentials() picks it up at runtime.
-    # Also write to providers.<id>.base_url in config.yaml, AND update
-    # model.base_url if this is the active provider (runtime_provider.py
-    # gives model.base_url priority over the env var).
-    if base_url:
-        base_url_env = _PROVIDER_BASE_URL_ENV_VAR.get(provider_id)
-        if base_url_env:
-            try:
-                _write_env_file(env_path, {base_url_env: base_url})
-            except Exception:
-                logger.exception("Failed to write base_url env var for provider %s", provider_id)
-        _save_provider_base_url(provider_id, base_url)
-        # Also update model.base_url when this is the active provider,
-        # since runtime_provider.py:1617 gives cfg_base_url priority.
-        _maybe_update_active_model_base_url(provider_id, base_url)
-
-    # Invalidate the model cache so the dropdown refreshes on next request.
-    # Using invalidate_models_cache() instead of reload_config() to avoid
-    # disrupting active streaming sessions that may be reading config.cfg.
-    invalidate_models_cache()
-
-    # ── Step 1 dual-write (design §6): mirror the key into the shared DB ──
-    # The .env write above remains the runtime source of truth until team
-    # Phase 2; the DB copy is prefill.  A DB failure never blocks the save —
-    # the panel reports db_synced=false instead of a misleading "active".
-    db_synced = None
-    verify_after = False
-    try:
-        from api.config import _resolve_provider_alias
-        from api.provider_store import get_registry
+        from api.provider_store import db_primary_active, get_registry
 
         registry = get_registry()
-        if registry is not None:
-            canonical = _resolve_provider_alias(provider_id)
+        db_primary = db_primary_active(registry)
+    except Exception:
+        registry = None
+        db_primary = False
+
+    db_synced = None
+    verify_after = False
+    env_synced = True
+    db_error = None
+    canonical = None
+
+    if db_primary:
+        # ── Step 2: DB-primary write ────────────────────────────────────
+        # The DB is the runtime source of truth, so the DB write comes
+        # FIRST; the .env write is a best-effort compatibility export for
+        # legacy consumers (§8.4 reverse direction).  A DB failure does NOT
+        # fail the save (availability contract kept from Step 1): the key
+        # degrades to the file store with db_synced=false + db_error — in
+        # hybrid mode the runtime honors the env fallback; in db mode the
+        # panel's warning states the key is not runtime-active.  For
+        # removals the .env line is still cleared so the file never keeps
+        # a key the DB rejected deleting (DB wins while it stands).
+        canonical = _resolve_provider_alias(provider_id)
+        db_error = None
+        try:
             registry.ensure_provider_if_absent(
                 canonical,
                 display_name=_PROVIDER_DISPLAY.get(provider_id, provider_id),
                 source="webui",
+                base_url=base_url or "",
             )
             if api_key:
                 registry.upsert_key(canonical, api_key)
                 verify_after = True
             else:
                 registry.delete_key(canonical)
-            db_synced = True
-    except Exception as exc:
-        logger.warning("provider key DB dual-write failed for %s: %s", provider_id, exc)
-        db_synced = False
+            # base_url must land in the DB provider row: the Phase 2
+            # runtime resolves it from there (auth.py
+            # resolve_db_provider_credentials), so the file-side writes
+            # below are exports, not the source.  ensure_provider_if_absent
+            # is if-absent (catalog rows already exist), hence the explicit
+            # targeted update.  Failure is non-fatal — the file stores keep
+            # working for legacy consumers.  "is not None" so clearing the
+            # field (empty string) also clears the DB row (review F5).
+            if base_url is not None:
+                try:
+                    registry.update_provider_base_url(canonical, base_url or "")
+                except Exception as exc:
+                    logger.warning(
+                        "provider base_url DB write failed for %s: %s",
+                        provider_id, exc,
+                    )
+        except Exception as exc:
+            logger.exception("provider key DB write failed for %s", provider_id)
+            db_error = str(exc)
+        db_synced = db_error is None
+        try:
+            _write_env_file(env_path, {env_var: api_key})
+        except Exception as exc:
+            logger.warning(
+                "Step 2: .env compat export failed for %s: %s", provider_id, exc
+            )
+            env_synced = False
+        if base_url is not None:
+            try:
+                base_url_env = _PROVIDER_BASE_URL_ENV_VAR.get(provider_id)
+                if base_url_env:
+                    # Empty base_url clears the env line (None sentinel).
+                    _write_env_file(env_path, {base_url_env: base_url or None})
+                if base_url:
+                    _save_provider_base_url(provider_id, base_url)
+                    _maybe_update_active_model_base_url(provider_id, base_url)
+            except Exception as exc:
+                logger.warning(
+                    "Step 2: base_url export failed for %s: %s", provider_id, exc
+                )
+                env_synced = False
+        # Invalidate the model cache so the dropdown refreshes on next
+        # request — same rationale as the legacy branch below.
+        invalidate_models_cache()
+
+        # Removal honesty (review F6): when the DB delete failed, the key
+        # is STILL LIVE for the Phase 2 runtime — ok must not claim
+        # "removed" even though the .env line was cleared (the file must
+        # not keep a key the DB rejected deleting).
+        if api_key is None and db_error:
+            return {
+                "ok": False,
+                "provider": provider_id,
+                "display_name": _PROVIDER_DISPLAY.get(provider_id, provider_id),
+                "action": "removed",
+                "error": (
+                    f"Failed to delete the API key from the shared database: "
+                    f"{db_error}"
+                ),
+                "db_synced": False,
+                "db_primary": True,
+                "env_synced": env_synced,
+                "db_error": db_error,
+            }
+    else:
+        # ── Step 1: env-primary dual-write (unchanged semantics) ────────
+        try:
+            _write_env_file(env_path, {env_var: api_key})
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        except Exception as exc:
+            logger.exception("Failed to write env file for provider %s", provider_id)
+            return {"ok": False, "error": f"Failed to save API key: {exc}"}
+
+        # Save base_url to the provider-specific env var so the agent's
+        # resolve_api_key_provider_credentials() picks it up at runtime.
+        # Also write to providers.<id>.base_url in config.yaml, AND update
+        # model.base_url if this is the active provider (runtime_provider.py
+        # gives model.base_url priority over the env var).
+        if base_url:
+            base_url_env = _PROVIDER_BASE_URL_ENV_VAR.get(provider_id)
+            if base_url_env:
+                try:
+                    _write_env_file(env_path, {base_url_env: base_url})
+                except Exception:
+                    logger.exception("Failed to write base_url env var for provider %s", provider_id)
+            _save_provider_base_url(provider_id, base_url)
+            # Also update model.base_url when this is the active provider,
+            # since runtime_provider.py:1617 gives cfg_base_url priority.
+            _maybe_update_active_model_base_url(provider_id, base_url)
+
+        # Invalidate the model cache so the dropdown refreshes on next request.
+        # Using invalidate_models_cache() instead of reload_config() to avoid
+        # disrupting active streaming sessions that may be reading config.cfg.
+        invalidate_models_cache()
+
+        # ── Step 1 dual-write (design §6): mirror the key into the shared
+        # DB.  The .env write above remains the runtime source of truth
+        # until the Step 2 gate flips; the DB copy is prefill.  A DB failure
+        # never blocks the save — the panel reports db_synced=false instead
+        # of a misleading "active".
+        try:
+            from api.provider_store import get_registry
+
+            registry = get_registry()
+            if registry is not None:
+                canonical = _resolve_provider_alias(provider_id)
+                registry.ensure_provider_if_absent(
+                    canonical,
+                    display_name=_PROVIDER_DISPLAY.get(provider_id, provider_id),
+                    source="webui",
+                )
+                if api_key:
+                    registry.upsert_key(canonical, api_key)
+                    verify_after = True
+                else:
+                    registry.delete_key(canonical)
+                db_synced = True
+        except Exception as exc:
+            logger.warning("provider key DB dual-write failed for %s: %s", provider_id, exc)
+            db_synced = False
 
     # §6-S7: best-effort background verification.  Probe the provider's
     # /models endpoint with the new key and write ok/auth_error/unknown back
@@ -2295,6 +2408,9 @@ def set_provider_key(provider_id: str, api_key: str | None, base_url: str | None
         "display_name": _PROVIDER_DISPLAY.get(provider_id, provider_id),
         "action": "updated" if api_key else "removed",
         "db_synced": db_synced,
+        "db_primary": db_primary,
+        "env_synced": env_synced,
+        "db_error": db_error if db_primary else None,
     }
 
 
