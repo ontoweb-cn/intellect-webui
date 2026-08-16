@@ -123,7 +123,8 @@ _MINI_CATALOG = {
 
 def test_seed_catalog_fresh_writes_marker_and_metadata(tmp_path, monkeypatch):
     _fake_team_modules(monkeypatch)
-    monkeypatch.setattr(api.config, "STATE_DIR", tmp_path)
+    monkeypatch.setattr(store, "_marker_path",
+                        lambda: tmp_path / ".provider_catalog_marker")
     registry = FakeRegistry()
 
     result = store.seed_catalog(registry)
@@ -143,7 +144,8 @@ def test_seed_catalog_fresh_writes_marker_and_metadata(tmp_path, monkeypatch):
 
 def test_seed_catalog_matching_marker_skips(tmp_path, monkeypatch):
     _fake_team_modules(monkeypatch)
-    monkeypatch.setattr(api.config, "STATE_DIR", tmp_path)
+    monkeypatch.setattr(store, "_marker_path",
+                        lambda: tmp_path / ".provider_catalog_marker")
     (tmp_path / ".provider_catalog_marker").write_text("0.0.1-test\n123\n")
     registry = FakeRegistry()
 
@@ -155,7 +157,8 @@ def test_seed_catalog_matching_marker_skips(tmp_path, monkeypatch):
 
 def test_seed_catalog_version_change_forces_metadata_only(tmp_path, monkeypatch):
     _fake_team_modules(monkeypatch)
-    monkeypatch.setattr(api.config, "STATE_DIR", tmp_path)
+    monkeypatch.setattr(store, "_marker_path",
+                        lambda: tmp_path / ".provider_catalog_marker")
     (tmp_path / ".provider_catalog_marker").write_text("0.0.0-old\n123\n")
     registry = FakeRegistry()
 
@@ -163,6 +166,29 @@ def test_seed_catalog_version_change_forces_metadata_only(tmp_path, monkeypatch)
 
     assert result["force_metadata"] is True
     assert registry.seed_calls[0]["force_metadata"] is True
+
+
+def test_marker_path_uses_base_intellect_home(tmp_path, monkeypatch):
+    """Canonical marker lives under the BASE intellect home (review G2)."""
+    import api.intellect_home as ih
+
+    monkeypatch.setattr(ih, "get_intellect_home", lambda: tmp_path)
+    assert store._marker_path() == tmp_path / ".provider_catalog_marker"
+
+
+def test_read_marker_falls_back_to_legacy_state_dir(tmp_path, monkeypatch):
+    """Pre-T2 STATE_DIR markers are honored until the new path is written."""
+    monkeypatch.setattr(api.config, "STATE_DIR", tmp_path)
+    monkeypatch.setattr(store, "_marker_path",
+                        lambda: tmp_path / "home" / ".provider_catalog_marker")
+    (tmp_path / ".provider_catalog_marker").write_text("0.0.0-old\n123\n")
+
+    assert store._read_marker() == "0.0.0-old"
+
+    new = tmp_path / "home" / ".provider_catalog_marker"
+    new.parent.mkdir(parents=True)
+    new.write_text("0.0.1-new\n")
+    assert store._read_marker() == "0.0.1-new"
 
 
 def test_seed_catalog_unavailable_registry_returns_none(tmp_path, monkeypatch):
@@ -414,10 +440,91 @@ def test_first_run_import_failure_marks_and_degrades(tmp_path, monkeypatch):
     assert (tmp_path / ".provider_import_failed").exists()
 
 
+def test_first_run_import_partial_failure_not_marked_done(tmp_path, monkeypatch):
+    """§8.2 Step 4: an incomplete user-config import (ok=False, no exception)
+    must NOT write the webui_provider_import_v1 terminal marker (review G1)."""
+    _fake_team_modules(monkeypatch)
+    monkeypatch.setattr(api.config, "STATE_DIR", tmp_path)
+    registry = FakeRegistry()
+    monkeypatch.setattr(store, "get_registry", lambda: registry)
+    monkeypatch.setattr(store, "seed_catalog",
+                        lambda registry=None: {"catalog_id": "0.0.1-test"})
+    monkeypatch.setattr(store, "import_user_config",
+                        lambda registry=None: {"ok": False, "errors": ["yaml boom"]})
+    monkeypatch.setattr(store, "import_env_keys",
+                        lambda registry=None: {"inserted": 0})
+
+    outcome = store.run_first_run_import()
+
+    assert outcome["ok"] is False
+    assert "yaml boom" in outcome["error"]
+    assert (tmp_path / ".provider_import_failed").exists()
+    sqls = [c.execute.call_args[0][0] for c in registry.writes]
+    assert not any("webui_provider_import_v1" in s for s in sqls)
+
+
+def test_first_run_import_partial_failure_nonlist_errors(tmp_path, monkeypatch):
+    """A non-list errors value must not turn the partial-failure path into
+    an unhandled TypeError (review hardening)."""
+    _fake_team_modules(monkeypatch)
+    monkeypatch.setattr(api.config, "STATE_DIR", tmp_path)
+    registry = FakeRegistry()
+    monkeypatch.setattr(store, "get_registry", lambda: registry)
+    monkeypatch.setattr(store, "seed_catalog",
+                        lambda registry=None: {"catalog_id": "0.0.1-test"})
+    monkeypatch.setattr(store, "import_user_config",
+                        lambda registry=None: {"ok": False, "errors": None})
+    monkeypatch.setattr(store, "import_env_keys",
+                        lambda registry=None: {"inserted": 0})
+
+    outcome = store.run_first_run_import()
+
+    assert outcome["ok"] is False
+    assert "user config import failed" in outcome["error"]
+    assert (tmp_path / ".provider_import_failed").exists()
+
+
 def test_first_run_import_noop_without_registry(monkeypatch):
     monkeypatch.setattr(store, "get_registry", lambda: None)
     outcome = store.run_first_run_import()
     assert outcome == {"attempted": False, "reason": "registry unavailable"}
+
+
+def test_registry_status_import_section(tmp_path, monkeypatch):
+    """T4 (review G4): registry_status exposes first-run import state."""
+    _fake_team_modules(monkeypatch)
+    monkeypatch.setattr(api.config, "STATE_DIR", tmp_path)
+    registry = FakeRegistry()
+    monkeypatch.setattr(store, "get_registry", lambda: registry)
+
+    status = store.registry_status()
+
+    assert status["import"] == {"failed": False, "completed": False, "error": ""}
+
+
+def test_registry_status_import_failed_marker(tmp_path, monkeypatch):
+    _fake_team_modules(monkeypatch)
+    monkeypatch.setattr(api.config, "STATE_DIR", tmp_path)
+    (tmp_path / ".provider_import_failed").write_text("boom\n", encoding="utf-8")
+    registry = FakeRegistry()
+    monkeypatch.setattr(store, "get_registry", lambda: registry)
+
+    status = store.registry_status()
+
+    assert status["import"]["failed"] is True
+    assert "boom" in status["import"]["error"]
+
+
+def test_registry_status_import_completed(tmp_path, monkeypatch):
+    _fake_team_modules(monkeypatch)
+    monkeypatch.setattr(api.config, "STATE_DIR", tmp_path)
+    registry = FakeRegistry()
+    registry.signal_row = True  # webui_provider_import_v1 present
+    monkeypatch.setattr(store, "get_registry", lambda: registry)
+
+    status = store.registry_status()
+
+    assert status["import"]["completed"] is True
 
 
 # ── startup warnings (§4.4) ─────────────────────────────────────────────────
@@ -1222,6 +1329,8 @@ def test_seed_catalog_writes_phase2_signal_row(tmp_path, monkeypatch):
     (review F2)."""
     _fake_team_modules(monkeypatch)
     monkeypatch.setattr(api.config, "STATE_DIR", tmp_path)
+    monkeypatch.setattr(store, "_marker_path",
+                        lambda: tmp_path / ".provider_catalog_marker")
     registry = FakeRegistry()
 
     result = store.seed_catalog(registry)

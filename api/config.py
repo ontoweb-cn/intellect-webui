@@ -4335,6 +4335,55 @@ def get_available_models() -> dict:
                 _canonicalised_detected.add(_c)
             detected_providers = _canonicalised_detected
 
+        # T8 (review G8): surface DB-only providers that carry a live key so
+        # the chat picker can switch to them, even though they have no
+        # config.yaml presence.  Registry unavailable → zero change;
+        # providers.only_configured is respected (DB-only providers are not
+        # "configured" in config.yaml).  Model ids use the @provider:model
+        # dropdown convention so routing and per-session model_provider
+        # resolution work without touching config.yaml.
+        db_only_groups: dict[str, dict] = {}
+        if not only_show_configured:
+            try:
+                from api.provider_store import get_registry as _get_provider_registry
+
+                _reg = _get_provider_registry()
+                if _reg is not None:
+                    _known = {
+                        _canonicalise_provider_id(p) or p
+                        for p in detected_providers
+                    }
+                    for _row in _reg.list_providers(enabled_only=True):
+                        _pid = str(_row.get("id") or "")
+                        _canon = _canonicalise_provider_id(_pid) or _pid
+                        if _canon in _known:
+                            continue
+                        if not _reg.has_key(_pid):
+                            continue
+                        _models = []
+                        for _m in _reg.list_models(
+                            provider_id=_pid, enabled_only=True
+                        ):
+                            _mid = str(_m.get("id") or "")
+                            if not _mid:
+                                continue
+                            _bare = (
+                                _mid[len(_pid) + 1:]
+                                if _mid.startswith(_pid + ":") else _mid
+                            )
+                            _models.append({
+                                "id": f"@{_pid}:{_bare}",
+                                "label": str(_m.get("display_name") or _bare),
+                            })
+                        if _models:
+                            db_only_groups[_canon] = {
+                                "display": str(_row.get("display_name") or _pid),
+                                "models": _models,
+                            }
+                            detected_providers.add(_canon)
+            except Exception:
+                logger.debug("DB-only provider picker merge skipped", exc_info=True)
+
         # 5. Build model groups
         if detected_providers:
             for pid in sorted(detected_providers):
@@ -4366,6 +4415,14 @@ def get_available_models() -> dict:
                             if pid in _named_custom_errors:
                                 group["models_endpoint_error"] = _named_custom_errors[pid]
                             groups.append(group)
+                    continue
+                if pid in db_only_groups:
+                    _db_entry = db_only_groups[pid]
+                    groups.append({
+                        "provider": _db_entry["display"],
+                        "provider_id": pid,
+                        "models": _db_entry["models"],
+                    })
                     continue
                 provider_name = _PROVIDER_DISPLAY.get(pid, pid.title())
                 if pid == "openrouter":

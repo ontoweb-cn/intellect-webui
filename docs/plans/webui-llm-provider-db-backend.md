@@ -1,7 +1,7 @@
 # WebUI LLM Provider 管理切换为共享数据库方案
 
 > 创建日期: 2026-08-14
-> 状态: v3.1 —— 已评审(request-changes 已并入);多类型 provider schema 评估(§7,**多值能力联接表**)与首跑导入设计(§8)
+> 状态: v3.3(2026-08-16 复核+实施同步)—— 在 v3.2 基础上追加 §12.3(完善计划 T1-T9 落地)与 §12.4(跨仓库文档一致性说明);Step 2 主写切换、team Phase 2、迁移收尾、完善计划全部已在代码落地
 > 约束: **WebUI 在设计上不依赖 Gateway**(不走 `/v1/admin` HTTP API)
 > 相关分析: Settings → LLM Providers 与 intellect-llm 执行策略对比(2026-08-14 会话)
 > 评审记录: 见 §10
@@ -259,24 +259,29 @@ CREATE TABLE IF NOT EXISTS inference_provider_capabilities (
 
 | 侧 | 文件 | 说明 |
 |---|---|---|
-| webui | `api/providers.py:1819` | `get_providers()` 读路径 |
-| webui | `api/providers.py:2068,2108` | `set_provider_key()` → `_write_env_file` |
-| webui | `api/providers.py:2399` | `_use_gateway()` 现有 gateway 委托 |
-| webui | `api/config.py:925,970,1394` | 硬编码表与 `_PROVIDER_ALIASES` |
-| webui | `api/storage_api.py:110-112` | 现有共享 PG 连接(条件:backend=postgresql) |
+| webui | `api/providers.py:1831` | `get_providers()` 读路径(三路合并 + slug 归一) |
+| webui | `api/providers.py:2180` | `set_provider_key()`(Step 1 双写 / Step 2 DB-primary) |
+| webui | `api/providers.py:2670` | `_use_gateway()` 现有 gateway 委托 |
+| webui | `api/config.py:925,971,1394` | 硬编码表与 `_PROVIDER_ALIASES` |
+| webui | `api/storage_api.py:103-115` | 现有共享 PG 连接(条件:backend=postgresql) |
 | webui | `api/oauth_providers.py:382` | 内置 OAuth provider 禁删(is_builtin) |
-| team | `agent/inference_registry.py` | `inference_*` facade(Phase 1,**不覆盖 provider_api_keys**) |
-| team | `agent/model_registry.py:340-440` | YAML→DB 迁移(checksum 幂等 + 备份),`intellect model-migrate` |
-| team | `agent/oauth/builtin_catalog.py:221,315` | OAuth 内置 provider 幂等 seed(首跑导入的参考实现) |
+| webui | `api/provider_store.py` | inference_* DB 访问唯一入口(`get_registry:111`、`seed_catalog:158`、`registry_status:309`、`run_first_run_import:1012`) |
+| webui | `api/routes.py:6046,7498` | `GET /api/providers/status`、`POST /api/providers/import`(T4) |
+| team | `agent/inference_registry.py` | `inference_*` facade(**已覆盖 keys/env_bindings/能力表**;`list_providers:128`、`seed_providers_if_absent:865`、`provider_registry_mode:1108`、`seed_builtin_catalog_if_absent:1218`) |
+| team | `agent/model_registry.py:395` | YAML→DB 迁移(非破坏模式 + checksum 幂等 + 备份),`intellect model-migrate` |
+| team | `agent/oauth/builtin_catalog.py:221,306,315` | OAuth 内置 provider 幂等 seed(首跑导入的参考实现) |
 | team | `agent/feature_flags.py:39` | `experimental_inference_registry`(无检查点) |
 | team | `providers/__init__.py` | model-provider 插件注册表(29 个插件) |
 | team | `intellect-storage/migrations/20260615000004_oauth_inference.sql` | `inference_*` 全表 DDL |
-| team | `intellect-storage/migrations/20260712000001_provider_api_keys.sql` | `provider_api_keys` 表 DDL(无唯一约束) |
+| team | `intellect-storage/migrations/20260712000001_provider_api_keys.sql` | `provider_api_keys` 表 DDL(加密密钥存储) |
+| team | `intellect-storage/migrations/20260814000002_provider_api_keys_unique.sql` | UNIQUE(provider_id,label) 预去重 + 原子 upsert 前置 |
+| team | `intellect-storage/migrations/20260815000001_model_provider_capabilities.sql` | 能力联接表 + pricing_unit(§7.2) |
 | team | `intellect-storage/src/secret_crypto.rs` | `enc:v1` AES-256-GCM(Rust) |
-| team | `intellect-storage/src/api_keys.rs:49,55-70` | `plain:v1:` 降级;delete+insert 非原子 upsert |
+| team | `intellect-storage/src/api_keys.rs:40` | `ON CONFLICT (provider_id,label) DO UPDATE` 原子 upsert;`plain:v1:` 降级 |
 | team | `intellect-gateway/src/platform/admin_api.rs:230,266` | Admin API set_key(纯写库)/ verify(回写状态) |
-| team | `intellect-gateway/src/platform/llm_api.rs:68-179` | /v1/embeddings、/v1/rerank 路由(tenant_model_config + 全局兜底) |
-| team | `intellect-gateway/src/media.rs:29-62` | TTS 硬编码(ElevenLabs),注册表外的现状 |
+| team | `intellect-gateway/src/platform/llm_api.rs:146-293` | /v1/embeddings、/v1/rerank 路由(auxiliary bindings → provider + key) |
+| team | `intellect-gateway/src/platform/audio_api.rs` | /v1/audio(meet.asr / tts.default 任务绑定) |
+| team | `intellect-gateway/src/media.rs:29-62` | TTS 硬编码(ElevenLabs),注册表外的现状(旧路径保留) |
 
 ## 10. 评审记录
 
@@ -465,6 +470,7 @@ CREATE TABLE IF NOT EXISTS inference_provider_capabilities (
 - §7 多类型 schema 落地(team 2e30aef):migration 20260815000001(两表 + pricing_unit 列 + 幂等存量 seed);真实 PG 16 一次性库验证全链迁移与 seed 语义;Rust InferenceStore 能力 API + upsert_model 双写、InferenceModel 补 pricing_unit;facade 能力方法组 + seed 双写;model_registry._upsert_model 双写;webui 表存在性闸门扩展为三表(未迁移部署整体降级文件模式,"闸门天然等待");新增 8 条 shim 测试 + 4 条真实 PG 集成测试。
 - 存量明文重加密治理工具交付(team 41d96a0):scripts/reencrypt_secrets.py,dry-run 默认/--apply 写入/无 key abort(exit 2)/单行失败整体回滚/密钥永不打印;真实 PG e2e 验证(dry-run→apply→幂等→解密还原)。
 - facade PG 集成测试补齐(team 25fe74f):一次性库 + 全链迁移;conftest DSN 支持 INTELLECT_TEST_PG_DSN 覆盖,run_tests.sh env -i 白名单放行。
+> ⚠️ **历史状态提示**:以下"仍未做"条目属于 2026-08-15 时点判断,已于 2026-08-16 全部落地(team Phase 2、Step 2 主写切换、webui 能力消费、部署工具),现状以 §12 为准。
 - 仍未做(维持原决议):team Phase 2 本体(运行时 DB-first / gateway embedding/rerank 路由改造 / task_key 目录启用,需对齐排期 R10);Step 2 主写切换(等 Phase 2 可探测信号);~~Step 3 webui 能力徽标/过滤与 RAG 面板下拉(§7.4,schema 已就绪)~~(2026-08-15 已落地,见下);部署侧跑迁移与重加密工具(运维项)。
 
 **2026-08-15 执行追加记录(Step 3 落地 + team 侧两项)**:
@@ -491,3 +497,42 @@ CREATE TABLE IF NOT EXISTS inference_provider_capabilities (
 - ⑥ **registry_status 单次注册表 + 消费端**:`phase2_signal(registry)` 接受已取 registry;`startup_warnings` 启动日志消费 gate 状态(detected/unavailable/not_detected + mode)——探测损坏不再无声。
 - ⑦ **phase2_signal 契约修订**:检测 team 实际信号行 `provider_runtime_db_first_v1`(见 §6 Step 2),`registry_status` 增 `provider_registry_mode`。
 - 测试:store 41(新增 404/5xx/无 models/代数/信号灯/semaphore 边界 6 类)、merge 11 全绿;文档 §6 契约同步修订。
+
+---
+
+## 12. 执行记录补充(2026-08-16 双仓库复核)
+
+### 12.1 代码状态:Step 2 主写切换与 team Phase 2 已落地
+
+- webui `a6272f4`:`set_provider_key` 在 `db_primary_active()` 为真时改为 **DB 先写、`.env` 兼容导出**;新增 `export_env_from_db()`(DB→.env 反向导出 + 吊销传播)与 `sync_auxiliary_bindings()`(RAG embedding/rerank 字段镜像到 `rag.embedding`/`rag.rerank` 任务绑定)。
+- team `760dce8`(Phase 2 运行时 DB-first)+ `da465e1`(迁移收尾 B/C/D/E/F + 评审修复):`INTELLECT_PROVIDER_REGISTRY_MODE=legacy|hybrid|db`、`seed_builtin_catalog_if_absent()`、`provider_runtime_db_first_v1` 信号行、Python/Rust 双端运行时从 `provider_api_keys` 解析凭据;gateway `llm_api.rs` 与新增 `audio_api.rs` 消费 `inference_auxiliary_bindings`。
+- 由此,**§6 Step 2 的"主写切换"与 §11.3 中"team Phase 2 未做"的表述均已过时**,以本节为准。
+
+### 12.2 第二轮复核发现(对应验证报告与完善计划)
+
+- **catalog marker 路径不一致**:webui 原写 `STATE_DIR/.provider_catalog_marker`(默认 `<intellect_home>/webui/`),team 写 `<intellect_home>/.provider_catalog_marker`。已统一为 team 路径(webui `provider_store._marker_path` 改用 base `get_intellect_home()`),旧路径保留回退读取。
+- **首跑编排部分失败仍写完成态**:`run_first_run_import` 现要求 `seed/user/keys` 全部成功才写 `webui_provider_import_v1`(§8.2 Step 4 语义收紧)。
+- **onboarding 写库闭环**:`apply_onboarding_setup` 成功后调用 `_import_onboarding_provider_to_db()`,PG 模式下当前进程即导入 Provider/Key,消除 `db` 模式"完成即不可聊"窗口。
+- **状态可观测**:新增 `GET /api/providers/status`(registry_status 含 `import` 段)与 `POST /api/providers/import`(幂等重试);Providers 面板失败导入显示告警 + 重试按钮。
+- 验证报告:`intellect-team/docs/2026-08-16-webui-llm-provider-db-backend-verification.md`;完善计划:`intellect-team/docs/2026-08-16-webui-llm-provider-db-backend-完善计划.md`。
+
+### 12.3 完善计划 T1-T9 实施与代码评审(2026-08-16)
+
+- T1 首跑编排终态收紧:`run_first_run_import` 要求 seed/user/keys 全部成功才写 `webui_provider_import_v1`;部分失败写 `.provider_import_failed`。评审加固:非列表 errors 防护。
+- T2 marker 统一:`provider_store._marker_path` 改用 base `get_intellect_home()/.provider_catalog_marker`,旧 `STATE_DIR` marker 仅回退读取;team docstring 同步修正。
+- T3 onboarding 写库:`apply_onboarding_setup` 成功后调用 `_import_onboarding_provider_to_db()`(PG 模式才执行,失败仅告警)。
+- T4 状态路由:`GET /api/providers/status`(registry_status 增 `import` 段)与 `POST /api/providers/import`(幂等重试)。
+- T5 重试 UI:Providers 面板失败告警 + 重试按钮;评审加固:401 重定向导致的 `undefined` 不再误判成功,成功后刷新状态条。
+- T6 计划文档同步:本文件升级至 v3.3(§12 系列)。
+- T7 部署 runbook:`intellect-team/docs/provider-db-deployment-runbook.md`(模式矩阵、迁移、重加密、db 模式检查清单、回滚)。
+- T8 聊天下拉 DB-only:`/api/models` 合并 enabled + `has_key` 的 DB-only Provider,选项 `@provider:model`,尊重 `providers.only_configured`;评审附带修复面板过滤条件(`p.db_only` 可见)。
+- T9 状态徽标:面板渲染加密/Phase 2/DB 主写/导入状态条(与 T5 共用端点)。
+- 代码评审(第三轮)发现并修复:非列表 errors、401 误判、状态条陈旧、DB-only 卡不可见;观察项:import 端点任意已认证成员可触发(幂等)、status 错误文本截断 500 字符。
+
+### 12.4 跨仓库文档一致性说明(2026-08-16 技术评审)
+
+- **本文件**为 webui 侧计划基线,历史执行记录(§10/§11)保留原貌,过时条目均加"历史状态提示";现状以 §12 为准。
+- **intellect-team 侧配套文档**(验证报告、完善计划、执行记录、部署 runbook)与本节同步:验证报告 §2.3/§7 已标注 T1-T7 实施状态,§4.2/§5.2/§6.2 已按 T3/T8 更新;完善计划验收清单已全部勾选;执行记录含各轮评审。
+- **既有 team 文档**(`docs/plans/2026-06-02-provider-registry-db-unification-design.md`、`docs/plans/2026-06-02-model-registry-agent-implementation.md`)为 2026-06 历史规划,其未勾选条目不代表现状;已在文档头部加状态指引,指向本节与 team 侧配套文档。
+- **`docs/db-management-mode-migration.md`** 的 migration 清单补充 20260814-20260815 条目,总数仍为 27。
+- 一致性命中项:marker 路径(§12.2/§12.3 与 provider_store 实现一致)、首跑终态语义(§8.2 Step 4 与 run_first_run_import 一致)、onboarding 写库(§8/§12.3 与 onboarding.py 一致)、状态端点(§12.3 与 routes.py 一致)。

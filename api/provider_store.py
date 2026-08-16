@@ -143,16 +143,31 @@ def reset_registry_cache() -> None:
 
 
 def _marker_path():
+    # Canonical marker shared with the team CLI/gateway seed path
+    # (agent.inference_registry.seed_builtin_catalog_if_absent) — always the
+    # BASE intellect home, not the profile-aware home, so both sides agree
+    # even under profile switching (review G2).
+    from api.intellect_home import get_intellect_home
+
+    return get_intellect_home() / ".provider_catalog_marker"
+
+
+def _legacy_marker_path():
+    """Pre-T2 marker location (<STATE_DIR>/.provider_catalog_marker)."""
     from api.config import STATE_DIR
 
     return STATE_DIR / ".provider_catalog_marker"
 
 
 def _read_marker() -> str:
-    try:
-        return _marker_path().read_text(encoding="utf-8").splitlines()[0].strip()
-    except Exception:
-        return ""
+    for path in (_marker_path(), _legacy_marker_path()):
+        try:
+            value = path.read_text(encoding="utf-8").splitlines()[0].strip()
+            if value:
+                return value
+        except Exception:
+            continue
+    return ""
 
 
 def seed_catalog(registry=None) -> Optional[dict]:
@@ -346,6 +361,26 @@ def registry_status() -> dict:
             }
         except Exception as exc:
             logger.debug("registry fingerprint failed: %s", exc)
+    # First-run import state (review G4): a failed run leaves a marker file;
+    # completion is the webui_provider_import_v1 row.  Both feed the
+    # Settings retry card (T5) without requiring log access.
+    status["import"] = {"failed": False, "completed": False, "error": ""}
+    try:
+        from api.config import STATE_DIR
+
+        failed_path = STATE_DIR / ".provider_import_failed"
+        if failed_path.exists():
+            status["import"]["failed"] = True
+            status["import"]["error"] = failed_path.read_text(
+                encoding="utf-8", errors="replace"
+            )[:500]
+    except Exception:
+        pass
+    if registry is not None:
+        try:
+            status["import"]["completed"] = bool(_import_completed(registry))
+        except Exception:
+            pass
     return status
 
 
@@ -1047,6 +1082,24 @@ def run_first_run_import() -> dict:
         user = import_user_config(registry)
         keys = import_env_keys(registry)
         outcome.update(seed=seed, user_config=user, keys=keys)
+
+        # §8.2 Step 4: only a fully successful import writes the terminal
+        # state.  import_user_config returns {"ok": False, "errors": [...]}
+        # without raising, so an explicit result check is required — an
+        # incomplete import must not be marked done (review G1).
+        errors: list[str] = []
+        if not seed:
+            errors.append("catalog seed unavailable")
+        if not (user and user.get("ok")):
+            detail = " ".join(((user or {}).get("errors") or []))
+            errors.append(f"user config import failed: {detail}".rstrip())
+        if keys is None:
+            errors.append("env key import unavailable")
+        if errors:
+            failed_marker.write_text("\n".join(errors) + "\n", encoding="utf-8")
+            outcome["ok"] = False
+            outcome["error"] = "; ".join(errors)
+            return outcome
 
         # Step 4: terminal orchestration marker in the DB.
         import time as _time

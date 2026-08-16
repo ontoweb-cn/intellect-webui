@@ -6042,6 +6042,18 @@ def handle_get(handler, parsed) -> bool:
     if parsed.path == "/api/providers":
         return j(handler, get_providers())
 
+    # ── Provider registry status (T4, review G4): read-only diagnostics for
+    # the Settings Providers panel — registry availability, encryption mode,
+    # Step 2 gate state and first-run import state.
+    if parsed.path == "/api/providers/status":
+        try:
+            from api.provider_store import registry_status
+
+            j(handler, registry_status())
+            return True
+        except Exception as exc:
+            return bad(handler, f"registry status unavailable: {exc}", 500)
+
     # ── Plugins/hooks visibility (read-only, no callback/source internals) ──
     if parsed.path == "/api/plugins":
         return _handle_plugins(handler, parsed)
@@ -7483,6 +7495,19 @@ def handle_post(handler, parsed) -> bool:
         return bad(handler, f"unknown scope: {scope}", status=400)
 
     # ── Providers (POST) ──
+    if parsed.path == "/api/providers/import":
+        # T4 (review G4): explicit, idempotent retry of the first-run import
+        # — same auth surface as the /api/providers POST write path.
+        try:
+            from api.provider_store import registry_status, run_first_run_import
+
+            result = run_first_run_import()
+            result["status"] = registry_status()
+            j(handler, result)
+            return True
+        except Exception as exc:
+            return bad(handler, f"provider import failed: {exc}", 500)
+
     if parsed.path == "/api/providers":
         provider_id = (body.get("provider") or "").strip().lower()
         api_key = body.get("api_key")

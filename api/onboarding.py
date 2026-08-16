@@ -807,6 +807,31 @@ def _invalidate_db_status_cache() -> None:
     _db_status_cache_fp = None
 
 
+def _import_onboarding_provider_to_db() -> None:
+    """Best-effort first-run import after the wizard writes provider files.
+
+    The wizard itself only writes config.yaml/.env; under
+    ``provider_registry_mode=db`` the chosen provider/key would otherwise be
+    invisible to the runtime until the next process start (design §8 gap,
+    review G3).  ``run_first_run_import`` is idempotent and no-ops when the
+    registry is unavailable; any failure degrades to file-based behavior and
+    never fails the wizard.
+    """
+    if not _configured_onboarding_pg_dsn():
+        return
+    try:
+        from api.provider_store import run_first_run_import
+
+        result = run_first_run_import()
+        if result.get("attempted") and not result.get("ok"):
+            logger.warning(
+                "onboarding: provider DB import incomplete: %s",
+                result.get("error"),
+            )
+    except Exception:
+        logger.exception("onboarding: provider DB import failed")
+
+
 def _cfg_fingerprint(cfg: dict) -> str:
     """Stable string fingerprint for a config dict (best-effort)."""
     try:
@@ -2460,6 +2485,11 @@ def apply_onboarding_setup(body: dict) -> dict:
     # secret_key_status instead of a stale "unset" (same pattern as
     # init_onboarding_pg_database).
     _invalidate_db_status_cache()
+
+    # §8 first-run import: mirror the just-written config.yaml/.env into the
+    # shared inference DB within this process, so db-mode runtime resolution
+    # sees the wizard's provider immediately (review G3).
+    _import_onboarding_provider_to_db()
 
     # Invalidate the in-memory /api/models cache so the next poll picks up
     # the provider + model just written to config.yaml / .env.  Without this
