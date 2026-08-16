@@ -37,7 +37,7 @@
 # 受限网络构建可用 --build-arg NODE_TARBALL_URL=<国内镜像> 覆盖 node 下载入口。
 ARG NODE_BASE_IMAGE=docker.1ms.run/library/ubuntu:24.04
 ARG NODE_VERSION=22.23.2
-ARG NODE_TARBALL_URL=https://npmmirror.com/mirrors/node/v22.23.2/node-v22.23.2-linux-x64.tar.xz
+ARG NODE_TARBALL_URL=https://cdn.npmmirror.com/binaries/node/v22.23.2/node-v22.23.2-linux-x64.tar.xz
 FROM ${NODE_BASE_IMAGE}
 
 LABEL maintainer="ontoweb"
@@ -52,6 +52,7 @@ ARG QUARTZ_GIT_REF=d25a6eabf96751ffca56f8a8139272def7a65041
 # 可选的固定提交归档地址。受限网络可绕过 Git 智能协议，amd64/arm64 共用。
 ARG QUARTZ_ARCHIVE_URL
 ARG NPM_CONFIG_REGISTRY
+ARG NODE_TARBALL_URL=https://cdn.npmmirror.com/binaries/node/v22.23.2/node-v22.23.2-linux-x64.tar.xz
 
 # ── System dependencies ──────────────────────────────────────────────────────
 # Minimal runtime deps — Node/npm are provided by the base image for Quartz
@@ -94,10 +95,12 @@ ENV PYTHONUTF8=1
 # ── Application layout ───────────────────────────────────────────────────────
 WORKDIR /apptoo
 
-# Ubuntu 24.04 基础镜像无预置 uid 1000 用户，直接创建 uid/gid 1000 的
-# intellect 用户，与 team 共享目录所有权对齐（docker_init_binary.bash 运行时会
-# 将 intellect 对齐到宿主机挂载 UID/GID，默认 1000）。
-RUN groupadd -g 1000 intellect \
+# Ubuntu 24.04 基础镜像自带 uid/gid 1000 的 ubuntu 用户/组，先移除再创建
+# uid/gid 1000 的 intellect 用户，与 team 共享目录所有权对齐（docker_init_binary.bash
+# 运行时会将对齐到宿主机挂载 UID/GID，默认 1000）。
+RUN userdel -r ubuntu 2>/dev/null || true \
+    && groupdel ubuntu 2>/dev/null || true \
+    && groupadd -g 1000 intellect \
     && useradd -m -u 1000 -g 1000 -d /home/intellect -s /bin/bash intellect \
     && usermod -aG users intellect \
     && mkdir -p /app /workspace \
