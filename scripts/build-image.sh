@@ -100,10 +100,10 @@ esac
 echo "[platform] $PLATFORM"
 
 if [ "$PLATFORM" = "linux-arm64" ]; then
-  echo "[notice] arm64: the Nuitka binary is SLIM (webui core only, no agent)."
-  echo "         --bundle-agent degrades on aarch64 (aarch64 BL ±128MB branch range)."
-  echo "         Full agent features on arm64: use the pure-pip Docker images"
-  echo "         (Dockerfile.intranet / Dockerfile) instead."
+  echo "[notice] arm64: --bundle-agent is supported via the mold linker (2026-08-16+)."
+  echo "         mold auto-inserts long-branch veneers to work around the aarch64"
+  echo "         BL ±128MB branch range, so agent can be compiled into server.bin."
+  echo "         Requires a build image with mold installed (Dockerfile.ci-build-arm64)."
 fi
 
 if [ "$DO_IMAGE" -eq 1 ]; then
@@ -138,7 +138,7 @@ fi
 if [ "$DO_BUILD" -eq 1 ]; then
   echo ""
   if [ "$PLATFORM" = "linux-arm64" ]; then
-    echo "[build] Compiling slim server.bin (arm64: no agent embedded) via Nuitka..."
+    echo "[build] Compiling server.bin (arm64, agent bundled via mold) via Nuitka..."
   else
     echo "[build] Compiling full-function server.bin via Nuitka..."
   fi

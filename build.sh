@@ -4,7 +4,7 @@
 # Usage:
 #   ./build.sh                         # standalone build → server.dist/
 #   ./build.sh --onefile               # single-file build → server.bin
-#   ./build.sh --onefile --bundle-agent  # release build with intellect-team[all] (x86_64 only; arm64 is always slim)
+#   ./build.sh --onefile --bundle-agent  # release build with intellect-team[all] (amd64 + arm64; arm64 uses mold linker)
 #   ./build.sh --clean                 # remove all build artifacts
 #   ./build.sh --host                  # force host build (skip the GLIBC-2.36 docker container)
 #
@@ -59,24 +59,31 @@ case "$ARCH" in
   *)             echo "ERROR: unsupported arch: $ARCH"; exit 1 ;;
 esac
 
-# ── arm64/aarch64 guard: --bundle-agent is unsupported ─────────────────────
-# Nuitka compiles the bundled agent stack (sqlalchemy/openai/intellect_cli/agent)
-# to ~230MB of .text. On aarch64 the BL instruction can only reach ±128MB and
-# GNU ld inserts no long-branch veneers for internal calls, so the final link
-# fails with "relocation truncated to fit: R_AARCH64_CALL26". The compiled
-# binary on arm64 is therefore ALWAYS slim (webui core only). Full agent
-# features on arm64 come from the pure-pip Docker images
-# (Dockerfile.intranet / Dockerfile), NOT from the compiled binary.
-if [ "$BUNDLE_AGENT" -eq 1 ] && [ "$NORM_ARCH" = "arm64" ]; then
-  echo "WARNING: --bundle-agent is NOT supported on arm64/aarch64." >&2
-  echo "         The agent stack compiles to ~230MB of .text, beyond the aarch64" >&2
-  echo "         BL instruction's ±128MB branch range; GNU ld adds no long-branch" >&2
-  echo "         veneers for internal calls, so the link fails with" >&2
+# ── arm64/aarch64 --bundle-agent: REQUIRES mold ───────────────────────────
+# Bundling the agent stack (sqlalchemy/openai/intellect_cli/agent) yields
+# ~230MB of .text. On aarch64 the BL instruction can only reach ±128MB and
+# GNU bfd ld inserts NO long-branch veneers for internal calls, so with the
+# default linker the final link fails with
+# "relocation truncated to fit: R_AARCH64_CALL26".
+#
+# 2026-08-16: verified that the mold linker (2.4.1) DOES automatically insert
+# long-branch veneers (adrp+add+br) for out-of-range internal BL calls on
+# aarch64 (see deploy/docker/install_mold.sh), so --bundle-agent now works on
+# arm64 PROVIDED mold is used for the final link.
+#
+# In the CI container builds (Dockerfile.ci-build-arm64 / Dockerfile.nuitka-builder)
+# mold is installed and LDFLAGS="-B/usr/local/libexec/mold" is set, so the arm64
+# bundle link succeeds. On a bare host build the user must have mold installed;
+# we warn (but do NOT silently downgrade to slim) so the user can install mold.
+if [ "$BUNDLE_AGENT" -eq 1 ] && [ "$NORM_ARCH" = "arm64" ] \
+     && ! command -v mold >/dev/null 2>&1 \
+     && [ ! -x /usr/local/libexec/mold/ld ]; then
+  echo "WARNING: --bundle-agent on arm64 requires the mold linker." >&2
+  echo "         Without mold, GNU bfd ld will fail with" >&2
   echo "         'relocation truncated to fit: R_AARCH64_CALL26'." >&2
-  echo "         Building a SLIM binary (webui core only, NO agent bundled)." >&2
-  echo "         For full agent features on arm64, use the pure-pip Docker" >&2
-  echo "         images (Dockerfile.intranet / Dockerfile)." >&2
-  BUNDLE_AGENT=0
+  echo "         Install mold (see deploy/docker/install_mold.sh) or the CI" >&2
+  echo "         container will provide it automatically." >&2
+  echo "         Continuing with the bundle anyway (link may fail)." >&2
 fi
 
 STATIC_DIR="${INTELLECT_WEBUI_STATIC_DIR:-static}"
@@ -156,8 +163,11 @@ if [ "${INTELLECT_BUILD_DOCKER:-}" = "1" ]; then
     USE_CONTAINER=true
 elif [ "$FORCE_HOST" -eq 1 ] || [ "${INTELLECT_BUILD_DOCKER:-1}" = "0" ]; then
     USE_CONTAINER=false
-elif [ "$PLATFORM" = "linux" ] && [ "$NORM_ARCH" = "amd64" ] \
+elif [ "$PLATFORM" = "linux" ] \
      && [ "$MODE" = "onefile" ] && [ "$BUNDLE_AGENT" -eq 1 ] && _have_docker; then
+    # Both amd64 and arm64 can now use the GLIBC-2.36 builder container.
+    # On arm64 the container provides the mold linker (see Dockerfile.ci-build-arm64 /
+    # install_mold.sh) which resolves the aarch64 ±128MB BL range for --bundle-agent.
     USE_CONTAINER=true
 fi
 
@@ -280,8 +290,10 @@ if [ "$MODE" = "standalone" ]; then
     echo "  binary  : server.dist/server.bin"
     echo "  dist    : server.dist/"
     echo "  target  : $TARGET"
-    if [ "$NORM_ARCH" = "arm64" ]; then
-      echo "  note    : slim build (arm64) — no agent bundled; full agent via Dockerfile.intranet/Dockerfile"
+    if [ "$NORM_ARCH" = "arm64" ] && [ "$BUNDLE_AGENT" -eq 0 ]; then
+      echo "  note    : slim build (arm64) — no agent bundled; full agent via stdio bridge to team container"
+    elif [ "$NORM_ARCH" = "arm64" ] && [ "$BUNDLE_AGENT" -eq 1 ]; then
+      echo "  note    : bundle build (arm64) — agent compiled in via mold linker"
     fi
   else
     echo "ERROR: build failed — server.dist/server.bin not found"
@@ -296,8 +308,10 @@ else
     echo "  version : $VERSION"
     echo "  binary  : $OUTPUT_DIR/$OUTPUT_NAME ($(du -h "$OUTPUT_DIR/$OUTPUT_NAME" | cut -f1))"
     echo "  target  : $TARGET"
-    if [ "$NORM_ARCH" = "arm64" ]; then
-      echo "  note    : slim build (arm64) — no agent bundled; full agent via Dockerfile.intranet/Dockerfile"
+    if [ "$NORM_ARCH" = "arm64" ] && [ "$BUNDLE_AGENT" -eq 0 ]; then
+      echo "  note    : slim build (arm64) — no agent bundled; full agent via stdio bridge to team container"
+    elif [ "$NORM_ARCH" = "arm64" ] && [ "$BUNDLE_AGENT" -eq 1 ]; then
+      echo "  note    : bundle build (arm64) — agent compiled in via mold linker"
     fi
   else
     echo "ERROR: build failed — server.bin not found"

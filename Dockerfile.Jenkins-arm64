@@ -2,24 +2,26 @@
 # Intellect WebUI — 无源码运行镜像 (ARM64 / python 模式 / 双容器)
 # ============================================================================
 # 在基础镜像 Dockerfile.runtime-arm64（已预置 Quartz 离线 + 国内 apt/npm）之上，
-# 只 COPY 预编译的 SLIM server.bin（webui 核心，不含 agent）+ team 的
-# plugins/tools（运行时资源配置，用户可扩展），不含任何 team/agent 源码。
+# 只 COPY 预编译的 server.bin + team 的 plugins/tools（运行时资源配置，用户可
+# 扩展），不含任何 team/agent 源码。
 #
 # 架构：无源码双容器。
-#   - webui 容器：本镜像（server.bin），通过 stdio 调用共享目录
+#   - webui 容器：本镜像（server.bin，2026-08-16 起 ARM64 经 mold 链接器把
+#     agent 一并编译进二进制，进程内 import 可用），通过 stdio 调用共享目录
 #     /opt/data/intellect-agent/bin/intellect-agent（team 编译产物）实现 agent。
 #   - team 容器：intellect-python（team 编译的 Nuitka 二进制），seed 到共享目录。
 #
-# 依赖：构建前需先用 Dockerfile.ci-build-arm64 编译出 SLIM server.bin，
-#   且 Jenkins job 需将 team 仓库的 plugins/、tools/ 分别预置到构建上下文
-#   intellect_plugins/、intellect_tools/（经典 builder 兼容，docker 18.09 无 BuildKit）。
+# 依赖：构建前需先用 Dockerfile.ci-build-arm64 编译出 bundle 版 server.bin
+#   （build_nuitka_arm64.sh，挂载 intellect-team 到 /team），且 Jenkins job 需
+#   将 team 仓库的 plugins/、tools/ 分别预置到构建上下文 intellect_plugins/、
+#   intellect_tools/（经典 builder 兼容，docker 18.09 无 BuildKit）。
 # ============================================================================
 
 ARG RUNTIME_BASE_IMAGE=harbor.test.wust.edu.cn/intellect/intellect-webui-runtime-arm64-24:latest
 FROM ${RUNTIME_BASE_IMAGE}
 
 # ── 预编译二进制 + 静态资源 ────────────────────────────────────────────────
-# server.bin 是 build_nuitka_arm64.sh 产出的 Nuitka slim onefile 二进制。
+# server.bin 是 build_nuitka_arm64.sh 产出的 Nuitka onefile 二进制（bundle 版）。
 WORKDIR /apptoo
 COPY server.bin /apptoo/server.bin
 RUN chmod +x /apptoo/server.bin

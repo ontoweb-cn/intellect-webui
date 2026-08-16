@@ -8,12 +8,16 @@
 #
 # 与 amd64 的 Dockerfile.ci-build-amd64 对应，均为 Jenkins CI 编译镜像。
 # 重要差异（vs amd64）：
-#   * ARM64 上 Nuitka --bundle-agent 不支持（aarch64 BL 指令 ±128MB 跳转限制，
-#     agent 栈编译后 ~230MB .text 会报 R_AARCH64_CALL26），因此这里只编译
-#     SLIM server.bin（webui 核心，不含 agent）。agent 由独立的 team 容器提供。
 #   * 全流程在 Jenkins agent（华为 ARM 集群）上跑，所有下载走国内源。
 #   * 参考 intellect-team deploy/docker/Dockerfile.ci-build-arm64 处理了
 #     ARM64 集群 dpkg 1.22.6 的 liblzma 解压坑（apt-mark hold dpkg）。
+#
+# 2026-08-16: ARM64 支持 --bundle-agent。aarch64 上 agent 栈编译后 ~230MB
+# .text 超出 BL 指令 ±128MB 跳转范围，GNU bfd ld 报 R_AARCH64_CALL26；但
+# 本镜像安装的 mold 2.4.1 会自动插入 long-branch veneer（adrp+add+br）解决
+# 该超范围调用（已实测验证），故 ARM64 也能把 agent 编译进 server.bin。
+# 编译脚本见 build_nuitka_arm64.sh（与 amd64 的 build_nuitka_glibc31.sh 对齐，
+# 需要 intellect-team 源码挂载到 /team）。
 # ============================================================================
 
 ARG NUITKA_BASE_IMAGE=docker.m.daocloud.io/library/python:3.12-slim-bookworm
