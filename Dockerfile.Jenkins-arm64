@@ -15,7 +15,7 @@
 #   intellect_plugins/、intellect_tools/（经典 builder 兼容，docker 18.09 无 BuildKit）。
 # ============================================================================
 
-ARG RUNTIME_BASE_IMAGE=harbor.test.wust.edu.cn/intellect/intellect-webui-runtime-arm64:latest
+ARG RUNTIME_BASE_IMAGE=harbor.test.wust.edu.cn/intellect/intellect-webui-runtime-arm64-24:latest
 FROM ${RUNTIME_BASE_IMAGE}
 
 # ── 预编译二进制 + 静态资源 ────────────────────────────────────────────────
