@@ -260,6 +260,8 @@ class RustAgentBridge:
                 stderr=subprocess.PIPE,
                 env=proc_env,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 bufsize=1,  # line-buffered
             )
         except FileNotFoundError:

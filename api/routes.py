@@ -9221,7 +9221,14 @@ def handle_post(handler, parsed) -> bool:
             load_members_config,
             member_session_cookie_lines,
         )
-        from agent.membership import is_members_enabled
+        # agent 模块在"无源码 python 模式"下未随 webui 打包，需容错降级
+        # （成员/多用户登录仅在 agent 可用时才启用）。
+        try:
+            from agent.membership import is_members_enabled
+        except Exception:
+
+            def is_members_enabled(_config=None) -> bool:
+                return False
 
         member_id_raw = str(body.get("member_id") or "").strip()
         password = body.get("password", "")
