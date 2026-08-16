@@ -6,11 +6,11 @@
 #   ./build.sh --onefile               # single-file build → server.bin
 #   ./build.sh --onefile --bundle-agent  # release build with intellect-team[all] (amd64 + arm64; arm64 uses mold linker)
 #   ./build.sh --clean                 # remove all build artifacts
-#   ./build.sh --host                  # force host build (skip the GLIBC-2.36 docker container)
+#   ./build.sh --host                  # force host build (skip the GLIBC-2.39 docker container)
 #
 # GLIBC compatibility: on Linux amd64 with docker available, --onefile --bundle-agent
-# compiles server.bin inside the intellect-webui-nuitka-builder:glibc36 container
-# (python:3.12-slim-bookworm, GLIBC 2.36) so the binary matches the
+# compiles server.bin inside the intellect-webui-nuitka-builder:glibc39 container
+# (Ubuntu 24.04, GLIBC 2.39) so the binary matches the
 # runtime. Set INTELLECT_BUILD_DOCKER=0 (or pass --host) to build on the host instead.
 #
 # Environment:
@@ -141,15 +141,15 @@ fi
 
 # ── GLIBC-compat container build (Linux amd64 + docker, --onefile --bundle-agent) ──
 # Mirrors intellect-team's build_binary.sh: when docker is available we compile
-# server.bin inside the GLIBC-2.36 builder container (python:3.12-slim-bookworm,
-# system Python 3.12 + gcc 12), so the produced binary matches the runtime (GLIBC 2.36)
+# server.bin inside the GLIBC-2.39 builder container (Ubuntu 24.04,
+# system Python 3.12 + gcc 13), so the produced binary matches the runtime (GLIBC 2.39)
 # runtime. Otherwise we fall back to the host build.
 #
 # Overrides:
 #   --host                  force host build even when docker is available
 #   INTELLECT_BUILD_DOCKER=0  force host build
 #   INTELLECT_BUILD_DOCKER=1  force container build (requires docker)
-BUILDER_IMAGE="intellect-webui-nuitka-builder:glibc36"
+BUILDER_IMAGE="intellect-webui-nuitka-builder:glibc39"
 BUILDER_DOCKERFILE="${SCRIPT_DIR}/deploy/docker/Dockerfile.nuitka-builder"
 BUILDER_COMPILE="${SCRIPT_DIR}/deploy/docker/build_nuitka_glibc31.sh"
 
@@ -165,7 +165,7 @@ elif [ "$FORCE_HOST" -eq 1 ] || [ "${INTELLECT_BUILD_DOCKER:-1}" = "0" ]; then
     USE_CONTAINER=false
 elif [ "$PLATFORM" = "linux" ] \
      && [ "$MODE" = "onefile" ] && [ "$BUNDLE_AGENT" -eq 1 ] && _have_docker; then
-    # Both amd64 and arm64 can now use the GLIBC-2.36 builder container.
+    # Both amd64 and arm64 can now use the GLIBC-2.39 builder container.
     # On arm64 the container provides the mold linker (see Dockerfile.ci-build-arm64 /
     # install_mold.sh) which resolves the aarch64 ±128MB BL range for --bundle-agent.
     USE_CONTAINER=true
@@ -173,7 +173,7 @@ fi
 
 if $USE_CONTAINER; then
     echo "=============================================="
-    echo " GLIBC-2.36 container build"
+    echo " GLIBC-2.39 container build"
     echo "  image:  ${BUILDER_IMAGE}"
     echo "  host GLIBC: $(_detect_host_glibc || echo unknown)"
     echo "=============================================="
@@ -218,7 +218,7 @@ if $USE_CONTAINER; then
     echo ""
     echo "=== Build complete ==="
     echo "  version : $VERSION"
-    echo "  binary  : ${OUTPUT_DIR}/server.bin (GLIBC-2.36 compatible)"
+    echo "  binary  : ${OUTPUT_DIR}/server.bin (GLIBC-2.39 compatible)"
     echo "  target  : $TARGET"
     exit 0
 fi

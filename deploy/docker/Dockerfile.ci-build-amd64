@@ -1,25 +1,23 @@
 # ============================================================================
-# Intellect WebUI CI 构建镜像 — amd64 / GLIBC 2.36
+# Intellect WebUI CI 构建镜像 — amd64 / Ubuntu 24.04 (GLIBC 2.39)
 # ============================================================================
 # Jenkins agent-docker（仅 docker.sock、无本地工具链）上编译 webui server.bin
 # 用的 amd64 CI 编译镜像（对应镜像 intellect-webui-ci-build-amd64）。
 # 工具链与 deploy/docker/Dockerfile.nuitka-builder（build.sh 使用）完全一致：
-# 提供 GLIBC-2.36 编译环境，使 Nuitka 编译出的 server.bin 链接到 GLIBC 2.36，
-# 与 node:22-bookworm-slim 运行镜像（GLIBC 2.36）完全匹配，无向上兼容富余。
+# 提供 GLIBC-2.39 编译环境，使 Nuitka 编译出的 server.bin 链接到 GLIBC 2.39，
+# 与 Ubuntu 24.04 运行镜像（GLIBC 2.39）完全匹配，无向上兼容富余。
 #
-# 2026-08-15: 从 python:3.12-slim-bullseye (GCC 10 / GLIBC 2.31) 升级到
-# python:3.12-slim-bookworm (GCC 12.2 / GLIBC 2.36)。原因：
-#   1. mold 2.4.1 与 GCC 10 的 LTO plugin 不兼容（mold: fatal: failed to load
-#      plugin: -plugin: undefined symbol: onload），而 GCC 12+ 的 LTO plugin
-#     与 mold 兼容（已验证：GCC 12.2 / 13 LTO + mold 通过）。
-#   2. WebUI 运行镜像（deploy/Dockerfile.binary / Dockerfile.binary.glibc31
-#      的 runtime stage）为 node:22-bookworm-slim (GLIBC 2.36)，编译产物
-#      链接到 GLIBC 2.36 与运行环境完全一致，无需再向下兼容旧 GLIBC。
+# 2026-08-16: 从 python:3.12-slim-bookworm (GCC 12.2 / GLIBC 2.36) 升级到
+# Ubuntu 24.04 (GCC 13.3 / GLIBC 2.39)。原因：
+#   1. 运行镜像（deploy/Dockerfile.binary）统一为 Ubuntu 24.04 (GLIBC 2.39)，
+#      编译产物链接到 GLIBC 2.39 与运行环境完全一致。
+#   2. team 的 intellect-agent 需 GLIBC>=2.38，webui 容器（2.39）才能通过
+#      stdio 调用共享目录中的 intellect-agent，统一避免 amd64 GLIBC 混用。
+#   3. 与 intellect-team deploy/docker/Dockerfile.ci-build-arm64 同为基础
+#      （Ubuntu 24.04 / GLIBC 2.39），保持 webui/team 编译环境一致。
 #
-# IMPORTANT: 编译必须使用本容器的系统 Python 3.12 + gcc 12（均 GLIBC 2.36）。
+# IMPORTANT: 编译必须使用本容器的系统 Python 3.12 + gcc 13（均 GLIBC 2.39）。
 # 不要使用宿主 bind-mount 的 .venv（uv standalone Python 会拖入不同工具链）。
-# 注意：python:3.12-slim 裸标签已漂移到 Debian 13 (GLIBC 2.41)，与运行镜像
-# (2.36) 不兼容，因此必须固定使用 python:3.12-slim-bookworm。
 #
 # 注意：build.sh 在 GLIBC>2.31 的宿主上检测到 docker 时，使用的是
 # deploy/docker/Dockerfile.nuitka-builder（本文件为 Jenkins CI 专用副本，
@@ -28,21 +26,21 @@
 #     -t harbor.test.wust.edu.cn/intellect/intellect-webui-ci-build-amd64:latest .
 # ============================================================================
 
-ARG NUITKA_BASE_IMAGE=docker.1ms.run/library/python:3.12-slim-bookworm
+ARG NUITKA_BASE_IMAGE=docker.1ms.run/library/ubuntu:24.04
 
 FROM ${NUITKA_BASE_IMAGE}
 
-# apt mirror for China + full C build toolchain (system python stays GLIBC 2.36)
+# apt mirror for China + full C build toolchain (system python3.12 + gcc 13)
 ENV DEBIAN_FRONTEND=noninteractive
-# Debian 12 (bookworm) 默认使用 deb822 格式 /etc/apt/sources.list.d/debian.sources，
-# 旧格式 /etc/apt/sources.list 仅存在于 bullseye。两种都替换为国内 USTC 镜像加速。
-RUN (sed -i 's|http://deb.debian.org/debian|http://mirrors.ustc.edu.cn/debian|g; \
-             s|http://security.debian.org/debian-security|http://mirrors.ustc.edu.cn/debian-security|g; \
-             s|http://deb.debian.org/debian-security|http://mirrors.ustc.edu.cn/debian-security|g' \
-        /etc/apt/sources.list.d/debian.sources /etc/apt/sources.list 2>/dev/null) || true \
+RUN sed -i 's|archive.ubuntu.com|mirrors.ustc.edu.cn|g; s|security.ubuntu.com|mirrors.ustc.edu.cn|g' \
+        /etc/apt/sources.list.d/ubuntu.sources 2>/dev/null || \
+    sed -i 's|archive.ubuntu.com|mirrors.ustc.edu.cn|g; s|security.ubuntu.com|mirrors.ustc.edu.cn|g' \
+        /etc/apt/sources.list 2>/dev/null || true \
     && apt-get update \
     && apt-get install -y --no-install-recommends \
-        build-essential gcc g++ make patchelf python3-dev python3-venv ca-certificates curl git binutils \
+        build-essential gcc g++ make patchelf \
+        python3 python3-dev python3-pip python3-venv \
+        ca-certificates curl git binutils \
         docker.io \
     && rm -rf /var/lib/apt/lists/* \
     && apt-get clean \
@@ -55,6 +53,7 @@ RUN (sed -i 's|http://deb.debian.org/debian|http://mirrors.ustc.edu.cn/debian|g;
 # bind-mounted host .venv toolchain.
 ENV PATH="/usr/local/bin:/usr/bin:/bin"
 ENV PYTHONUNBUFFERED=1
+ENV PIP_BREAK_SYSTEM_PACKAGES=1
 
 # ---- Install mold linker (fast parallel linker) + onefile wrapper ----
 # 复用 install_mold.sh（与 intellect-team 单一来源一致）：下载 mold 2.4.1
@@ -69,4 +68,4 @@ RUN chmod +x /usr/local/bin/install_mold.sh && /usr/local/bin/install_mold.sh
 # deploy/docker/build_nuitka_glibc31.sh.
 WORKDIR /src
 
-LABEL description="Intellect WebUI CI build image — amd64, GLIBC 2.36 for node:22-bookworm"
+LABEL description="Intellect WebUI CI build image — amd64, Ubuntu 24.04 / GLIBC 2.39"
