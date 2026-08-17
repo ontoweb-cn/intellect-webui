@@ -204,6 +204,7 @@ async function renderRagKbDetail(kb) {
     createBtn.hidden = false;
     createBtn.style.display = '';
   }
+  if (typeof _setKbHeaderMode === 'function') _setKbHeaderMode('rag');
   const title = document.getElementById('ragViewerTitle');
   const meta = document.getElementById('ragViewerMeta');
   if (title) title.textContent = kb.name || kb.id || '';

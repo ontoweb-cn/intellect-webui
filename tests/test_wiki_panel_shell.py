@@ -38,6 +38,9 @@ def test_wiki_panel_js_wired():
     assert "function loadWikiPanel" in wiki
     assert "function switchKbSidebarTab" in wiki
     assert "selectFirstRagKb" in wiki
+    assert "function _setKbHeaderMode" in wiki
+    assert "_setKbHeaderMode('rag')" in wiki
+    assert "_setKbHeaderMode('wiki')" in wiki
     assert "panelKb" in panels
     assert "_wikiStopBuildPoll" in wiki
     assert "switchPanel('wiki'" in index or "switchPanel('wiki'" in panels

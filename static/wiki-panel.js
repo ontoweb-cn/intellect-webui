@@ -165,6 +165,7 @@ function _wikiRenderViewer(entry) {
     initBtn.hidden = !show;
     initBtn.style.display = show ? '' : 'none';
   }
+  if (typeof _setKbHeaderMode === 'function') _setKbHeaderMode('wiki');
 
   if (!entry) {
     _wikiSetViewerVisible('empty');
@@ -322,22 +323,41 @@ function switchKbSidebarTab(tab) {
     if (_ragKbCatalog && _ragKbCatalog.available !== false
         && typeof selectFirstRagKb === 'function') {
       selectFirstRagKb();
+      _setKbHeaderMode('rag');
       didSelect = true;
     }
     const loadPromise = loadRagKbCatalog(!!needsRefresh);
     if (loadPromise && loadPromise.then) {
       loadPromise.then(function () {
-        if (!didSelect && typeof selectFirstRagKb === 'function') selectFirstRagKb();
+        if (!didSelect && typeof selectFirstRagKb === 'function') {
+          selectFirstRagKb();
+          _setKbHeaderMode('rag');
+        }
       });
     } else if (!didSelect && typeof selectFirstRagKb === 'function') {
       selectFirstRagKb();
+      _setKbHeaderMode('rag');
     }
   } else if (!showRag && typeof _wikiStopBuildPoll === 'function') {
     _wikiStopBuildPoll();
     if (typeof _wikiRenderViewer === 'function') {
       _wikiRenderViewer(_wikiSelected);
     }
+    _setKbHeaderMode('wiki');
   }
+}
+
+function _setKbHeaderMode(mode) {
+  const showRag = mode === 'rag';
+  ['wikiInitBtn', 'wikiRebuildBtn', 'wikiOpenTabBtn', 'ragCreateBtn'].forEach(function (id) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    const show = showRag
+      ? (id === 'ragCreateBtn' && !!_ragKbSelected)
+      : id !== 'ragCreateBtn';
+    el.hidden = !show;
+    el.style.display = show ? '' : 'none';
+  });
 }
 
 function _restoreKbSidebarTab() {
