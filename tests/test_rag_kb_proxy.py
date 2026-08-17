@@ -13,12 +13,19 @@ import api.routes as routes
 class _FakeHandler:
     """Minimal BaseHTTPRequestHandler stand-in (same shape as existing tests)."""
 
-    def __init__(self, body_bytes: bytes = b"", headers: dict | None = None):
+    def __init__(
+        self,
+        body_bytes: bytes = b"",
+        headers: dict | None = None,
+        path: str = "/api/rag/kb",
+    ):
         self.status = None
         self.sent_headers = []
         self.body = bytearray()
         self.wfile = self
         self.rfile = io.BytesIO(body_bytes)
+        self.path = path
+        self.client_address = ("127.0.0.1", 0)
         self.headers = {"Content-Length": str(len(body_bytes))}
         if headers:
             self.headers.update(headers)
@@ -42,25 +49,31 @@ class _FakeHandler:
 class _FakeGateway:
     def __init__(self):
         self.calls = []
+        self.header_calls = []
 
-    def raw_get(self, path):
+    def raw_get(self, path, extra_headers=None):
         self.calls.append(("GET", path, None, None))
+        self.header_calls.append(dict(extra_headers or {}))
         return {"ok": True, "path": path}
 
-    def raw_post(self, path, body=None):
+    def raw_post(self, path, body=None, extra_headers=None):
         self.calls.append(("POST", path, body, None))
+        self.header_calls.append(dict(extra_headers or {}))
         return {"ok": True}
 
-    def raw_put(self, path, body=None):
+    def raw_put(self, path, body=None, extra_headers=None):
         self.calls.append(("PUT", path, body, None))
+        self.header_calls.append(dict(extra_headers or {}))
         return {"ok": True}
 
-    def raw_delete(self, path):
+    def raw_delete(self, path, extra_headers=None):
         self.calls.append(("DELETE", path, None, None))
+        self.header_calls.append(dict(extra_headers or {}))
         return {"ok": True}
 
-    def raw_post_bytes(self, path, data, content_type):
+    def raw_post_bytes(self, path, data, content_type, extra_headers=None):
         self.calls.append(("POST_BYTES", path, data, content_type))
+        self.header_calls.append(dict(extra_headers or {}))
         return {"ok": True}
 
 
@@ -115,6 +128,146 @@ def test_kb_create_proxies_post(fake_gateway):
     assert fake_gateway.calls[0][0] == "POST"
     assert fake_gateway.calls[0][1] == "/v1/rag/knowledge-bases"
     assert fake_gateway.calls[0][2]["name"] == "KB"
+
+
+def test_kb_create_passes_canonical_body(fake_gateway):
+    # WebUI is a dumb proxy now: the gateway owns visibility -> permission/ext
+    # translation, so the canonical body must pass through untouched.
+    handler = _FakeHandler()
+    routes._handle_rag_kb_create(handler, {"name": "KB", "visibility": "project"})
+    body = fake_gateway.calls[0][2]
+    assert body == {"name": "KB", "visibility": "project"}
+
+
+def test_kb_gateway_http_error_preserves_status(monkeypatch):
+    from api.remote_agent_client import RemoteAgentError
+
+    class _RejectingGateway:
+        def raw_post(self, path, body=None, extra_headers=None):
+            raise RemoteAgentError(400, "Tenant not found")
+
+    monkeypatch.setattr(routes, "_rag_kb_gateway_client", lambda: _RejectingGateway())
+    handler = _FakeHandler()
+    routes._handle_rag_kb_create(handler, {"name": "KB"})
+    assert handler.status == 400
+    assert handler.json_body()["error"] == "Tenant not found"
+
+
+def test_kb_create_error_code_translated_to_http_error(fake_gateway):
+    fake_gateway.raw_post = lambda *a, **kw: {
+        "code": 101, "message": "Tenant not found",
+    }
+    handler = _FakeHandler()
+    routes._handle_rag_kb_create(handler, {"name": "KB"})
+    assert handler.status == 400
+    assert handler.json_body()["error"] == "Tenant not found"
+
+
+def test_kb_list_error_code_translated_to_http_error(fake_gateway):
+    fake_gateway.raw_get = lambda *a, **kw: {
+        "code": 102, "message": "Database operation failed",
+    }
+    handler = _FakeHandler()
+    routes._handle_rag_kb_list(handler)
+    assert handler.status == 400
+    assert handler.json_body()["error"] == "Database operation failed"
+
+
+def test_kb_list_success_code_zero_passthrough(fake_gateway):
+    fake_gateway.raw_get = lambda *a, **kw: {
+        "code": 0,
+        "data": [{"id": "kb-1", "name": "My KB"}],
+        "total_datasets": 1,
+    }
+    handler = _FakeHandler()
+    routes._handle_rag_kb_list(handler)
+    assert handler.status == 200
+    body = handler.json_body()
+    assert body["code"] == 0
+    assert body["data"][0]["name"] == "My KB"
+
+
+def test_kb_identity_headers_forward_member_team_project(monkeypatch):
+    monkeypatch.setattr(
+        "api.members.resolve_member_id",
+        lambda handler, parsed: "mem_123",
+    )
+    monkeypatch.setattr(
+        "api.members.resolve_team_id",
+        lambda handler, parsed, *, member_id=None: "team-alpha",
+    )
+    monkeypatch.setattr(
+        "api.members.resolve_project_id",
+        lambda handler, parsed, *, member_id=None: "proj-beta",
+    )
+    handler = _FakeHandler(headers={
+        "X-Intellect-Team": "team-alpha",
+        "X-Intellect-Project": "proj-beta",
+    })
+    headers = routes._rag_kb_identity_headers(handler)
+    assert headers == {
+        "X-Intellect-User": "mem_123",
+        "X-Intellect-Team": "team-alpha",
+        "X-Intellect-Project": "proj-beta",
+    }
+
+
+def test_kb_identity_headers_drops_unvalidated_team_project(monkeypatch):
+    captured = {}
+
+    def fake_resolve_member(handler, parsed):
+        return "mem_123"
+
+    def fake_resolve_team(handler, parsed, *, member_id=None):
+        captured["team_member_id"] = member_id
+        return None  # member not in this team -> rejected
+
+    def fake_resolve_project(handler, parsed, *, member_id=None):
+        captured["project_member_id"] = member_id
+        return "proj-beta"
+
+    monkeypatch.setattr("api.members.resolve_member_id", fake_resolve_member)
+    monkeypatch.setattr("api.members.resolve_team_id", fake_resolve_team)
+    monkeypatch.setattr("api.members.resolve_project_id", fake_resolve_project)
+    handler = _FakeHandler(headers={
+        "X-Intellect-Team": "team-alpha",
+        "X-Intellect-Project": "proj-beta",
+    })
+    headers = routes._rag_kb_identity_headers(handler)
+    assert headers == {
+        "X-Intellect-User": "mem_123",
+        "X-Intellect-Project": "proj-beta",
+    }
+    # Both scopes must be validated against the resolved member identity.
+    assert captured == {
+        "team_member_id": "mem_123",
+        "project_member_id": "mem_123",
+    }
+
+
+def test_kb_proxy_forwards_identity_headers(monkeypatch, fake_gateway):
+    monkeypatch.setattr(
+        "api.members.resolve_member_id",
+        lambda handler, parsed: "mem_123",
+    )
+    monkeypatch.setattr(
+        "api.members.resolve_team_id",
+        lambda handler, parsed, *, member_id=None: "team-alpha",
+    )
+    monkeypatch.setattr(
+        "api.members.resolve_project_id",
+        lambda handler, parsed, *, member_id=None: "proj-beta",
+    )
+    handler = _FakeHandler(headers={
+        "X-Intellect-Team": "team-alpha",
+        "X-Intellect-Project": "proj-beta",
+    })
+    routes._handle_rag_kb_list(handler)
+    assert fake_gateway.header_calls[-1] == {
+        "X-Intellect-User": "mem_123",
+        "X-Intellect-Team": "team-alpha",
+        "X-Intellect-Project": "proj-beta",
+    }
 
 
 def test_kb_update_proxies_put(fake_gateway):
@@ -176,7 +329,7 @@ def test_upload_requires_file(fake_gateway):
 
 def test_gateway_error_maps_to_502(monkeypatch):
     class _BoomGateway:
-        def raw_get(self, path):
+        def raw_get(self, path, extra_headers=None):
             raise RuntimeError("gateway down")
 
     monkeypatch.setattr(routes, "_rag_kb_gateway_client", lambda: _BoomGateway())
@@ -213,7 +366,7 @@ def test_remote_client_raw_put_and_post_bytes():
             captured["req"] = req
             return _FakeResp()
 
-    client = RemoteAgentClient("http://gw:9091", api_token="tok", timeout=5)
+    client = RemoteAgentClient("http://gw:8642", api_token="tok", timeout=5)
     client._opener = _FakeOpener()
 
     assert client.raw_put("/v1/rag/knowledge-bases/kb-1", {"name": "x"}) == {"ok": True}

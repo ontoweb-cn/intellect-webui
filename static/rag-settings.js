@@ -77,6 +77,20 @@ function switchRagKbTab(tab) {
   if (tab === 'kb' && !_ragKbLoaded) loadRagKbPanel();
 }
 
+function _ragKbApiError(data) {
+  // The RAG app reports business errors as HTTP 200 with a non-zero `code`
+  // (e.g. {"code": 101, "message": "Tenant not found"}).  Treat those as
+  // real failures instead of silently rendering an empty list / success toast.
+  if (!data || typeof data !== 'object') return null;
+  if (data.code != null && Number(data.code) !== 0) {
+    return new Error(data.message || data.error || 'RAG request failed');
+  }
+  if (data.success === false) {
+    return new Error(data.error || data.message || 'RAG request failed');
+  }
+  return null;
+}
+
 async function loadRagKbPanel() {
   const list = $('ragKbList');
   if (!list) return;
@@ -85,6 +99,8 @@ async function loadRagKbPanel() {
     + esc(t('loading') || 'Loading…') + '</div>';
   try {
     const data = await api('/api/rag/kb');
+    const apiErr = _ragKbApiError(data);
+    if (apiErr) throw apiErr;
     let kbs = Array.isArray(data) ? data : (data && (data.kbs || data.data || []));
     if (!Array.isArray(kbs)) kbs = [];
     renderRagKbList(kbs);
@@ -177,6 +193,8 @@ async function refreshRagKbDocuments(kbId) {
     + esc(t('loading') || 'Loading…') + '</div>';
   try {
     const data = await api('/api/rag/kb/' + encodeURIComponent(kbId) + '/documents');
+    const apiErr = _ragKbApiError(data);
+    if (apiErr) throw apiErr;
     let docs = Array.isArray(data) ? data : (data && (data.docs || data.data || []));
     if (!Array.isArray(docs)) docs = [];
     renderRagKbDocuments(box, kbId, docs);
@@ -248,7 +266,9 @@ async function uploadRagKbDocument(kbId, file) {
       try { msg = JSON.parse(msg).error || msg; } catch (_e) { /* keep text */ }
       throw new Error(msg);
     }
-    await res.json();
+    const result = await res.json();
+    const apiErr = _ragKbApiError(result);
+    if (apiErr) throw apiErr;
     if (typeof showToast === 'function') showToast(t('settings_rag_kb_uploaded') || 'Uploaded');
     await refreshRagKbDocuments(kbId);
   } catch (e) {
@@ -260,10 +280,12 @@ async function deleteRagKbDocument(kbId, docId) {
   if (!docId) return;
   if (!window.confirm((t('settings_rag_kb_confirm_delete') || 'Delete') + '?')) return;
   try {
-    await api(
+    const data = await api(
       '/api/rag/kb/' + encodeURIComponent(kbId) + '/documents/' + encodeURIComponent(docId),
       { method: 'DELETE' },
     );
+    const apiErr = _ragKbApiError(data);
+    if (apiErr) throw apiErr;
     if (typeof showToast === 'function') showToast(t('settings_rag_kb_deleted') || 'Deleted');
     await refreshRagKbDocuments(kbId);
   } catch (e) {
@@ -280,10 +302,12 @@ async function createRagKb() {
     return;
   }
   try {
-    await api('/api/rag/kb', {
+    const data = await api('/api/rag/kb', {
       method: 'POST',
       body: JSON.stringify({ name: name, visibility: visSel ? visSel.value : 'tenant' }),
     });
+    const apiErr = _ragKbApiError(data);
+    if (apiErr) throw apiErr;
     if (nameInput) nameInput.value = '';
     if (typeof showToast === 'function') showToast(t('settings_rag_kb_created') || 'Created');
     await loadRagKbPanel();
@@ -296,7 +320,9 @@ async function deleteRagKb(kbId, name) {
   if (!kbId) return;
   if (!window.confirm((t('settings_rag_kb_confirm_delete') || 'Delete') + ' ' + (name || kbId) + '?')) return;
   try {
-    await api('/api/rag/kb/' + encodeURIComponent(kbId), { method: 'DELETE' });
+    const data = await api('/api/rag/kb/' + encodeURIComponent(kbId), { method: 'DELETE' });
+    const apiErr = _ragKbApiError(data);
+    if (apiErr) throw apiErr;
     if (typeof showToast === 'function') showToast(t('settings_rag_kb_deleted') || 'Deleted');
     await loadRagKbPanel();
   } catch (e) {
@@ -307,6 +333,8 @@ async function deleteRagKb(kbId, name) {
 async function showRagKbStats(kbId) {
   try {
     const data = await api('/api/rag/kb/' + encodeURIComponent(kbId) + '/stats');
+    const apiErr = _ragKbApiError(data);
+    if (apiErr) throw apiErr;
     const text = typeof data === 'string' ? data : JSON.stringify(data);
     if (typeof showToast === 'function') showToast(text);
     else window.alert(text);

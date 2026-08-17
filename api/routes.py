@@ -12501,11 +12501,37 @@ def _deep_merge_dict(base: dict, overlay: dict) -> None:
 
 
 def _rag_kb_gateway_client():
-    """Return the remote agent gateway client when remote mode is active."""
-    from api.config import is_remote_mode_safe, get_remote_client
-    if not is_remote_mode_safe():
+    """Return the remote agent gateway client when a gateway URL is configured."""
+    from api.config import get_remote_client
+    if not remote_agent_url():
         return None
     return get_remote_client()
+
+
+def _rag_kb_error_status(data) -> tuple[int, str] | None:
+    """Translate RAG service ``code``-style errors into HTTP errors.
+
+    The RAG app returns business errors as HTTP 200 with a non-zero ``code``
+    (e.g. ``{"code": 101, "message": "Tenant not found"}``).  Without this
+    translation the WebUI would report success while the KB was never created.
+    Returns ``(http_status, message)`` for errors, or ``None`` for success.
+    """
+    if not isinstance(data, dict):
+        return None
+    code = data.get("code")
+    if code is None:
+        return None
+    try:
+        code_int = int(code)
+    except (TypeError, ValueError):
+        return None
+    if code_int == 0:
+        return None
+    message = data.get("message") or data.get("error") or "RAG request failed"
+    if isinstance(message, dict):
+        message = message.get("message") or str(message)
+    status = code_int if 400 <= code_int < 600 else 400
+    return status, str(message)
 
 
 def _build_kb_multipart(files: dict, fields: dict) -> tuple[str, bytes]:
@@ -12544,24 +12570,66 @@ def _rag_kb_gateway_call(handler, method: str, path: str, body=None, files=None)
             {"error": "Knowledge base management requires remote agent gateway mode"},
             status=503,
         )
+    identity_headers = _rag_kb_identity_headers(handler)
     try:
         if method == "GET":
-            data = rc.raw_get(path)
+            data = rc.raw_get(path, extra_headers=identity_headers)
         elif method == "POST" and files:
             content_type, payload = _build_kb_multipart(files, body or {})
-            data = rc.raw_post_bytes(path, payload, content_type)
+            data = rc.raw_post_bytes(
+                path, payload, content_type, extra_headers=identity_headers
+            )
         elif method == "POST":
-            data = rc.raw_post(path, body or {})
+            data = rc.raw_post(path, body or {}, extra_headers=identity_headers)
         elif method == "PUT":
-            data = rc.raw_put(path, body or {})
+            data = rc.raw_put(path, body or {}, extra_headers=identity_headers)
         elif method == "DELETE":
-            data = rc.raw_delete(path)
+            data = rc.raw_delete(path, extra_headers=identity_headers)
         else:
             return bad(handler, "unsupported method")
+        err = _rag_kb_error_status(data)
+        if err is not None:
+            status, message = err
+            return j(handler, {"error": message}, status=status)
         return j(handler, data)
+    except RemoteAgentError as e:
+        logger.warning("RAG gateway %s %s rejected: %s", method, path, e)
+        status = e.code if isinstance(e.code, int) and 400 <= e.code < 600 else 502
+        return j(handler, {"error": e.message}, status=status)
     except Exception as e:
         logger.warning("RAG gateway %s %s failed: %s", method, path, e)
         return j(handler, {"error": f"RAG gateway request failed: {e}"}, status=502)
+
+
+def _rag_kb_identity_headers(handler) -> dict[str, str]:
+    """Build identity headers for the logged-in WebUI member (KB proxy).
+
+    Forwards the member identity plus the active team/project scope so the
+    gateway/RAG app can create and filter KBs in the same context the user
+    is browsing in.  Team/project values are resolved through the same
+    membership-validated helpers used by every other tenant-scoped path —
+    the WebUI owns the membership store, so forged headers must not reach
+    the gateway.
+    """
+    try:
+        from api.members import resolve_member_id, resolve_project_id, resolve_team_id
+        parsed = urlsplit(handler.path)
+        member_id = resolve_member_id(handler, parsed)
+        headers: dict[str, str] = {}
+        if member_id:
+            user = member_id if member_id.startswith("mem_") else f"mem_{member_id}"
+            headers["X-Intellect-User"] = user
+        # Format + membership validation; only validated scopes are forwarded.
+        team_id = resolve_team_id(handler, parsed, member_id=member_id)
+        if team_id:
+            headers["X-Intellect-Team"] = team_id
+        project_id = resolve_project_id(handler, parsed, member_id=member_id)
+        if project_id:
+            headers["X-Intellect-Project"] = project_id
+        return headers
+    except Exception:
+        logger.exception("Failed to resolve member identity for RAG KB proxy")
+        return {}
 
 
 def _handle_rag_kb_list(handler, kb_id: str | None = None):
