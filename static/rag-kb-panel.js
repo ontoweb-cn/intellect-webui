@@ -57,6 +57,7 @@ function selectFirstRagKb() {
     selectRagKb(kb.id);
     return true;
   }
+  _hideWikiViewerStates();
   _ragKbSelected = null;
   renderRagKbCatalog();
   const detail = document.getElementById('ragViewerDetail');
@@ -165,6 +166,8 @@ async function loadRagKbCatalog(force) {
 }
 
 function _hideWikiViewerStates() {
+  const wikiBody = document.getElementById('wikiViewerBody');
+  if (wikiBody) wikiBody.style.display = 'none';
   [
     'wikiViewerLoading', 'wikiViewerEmpty', 'wikiViewerMissingWiki',
     'wikiViewerNoVault', 'wikiViewerBuilding', 'wikiViewerFailed', 'wikiViewerReady'

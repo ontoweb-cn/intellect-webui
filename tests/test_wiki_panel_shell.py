@@ -17,6 +17,7 @@ def test_wiki_panel_html_shell():
     assert 'id="mainKb"' in html
     assert 'id="kbSidebarTabs"' in html
     assert 'data-i18n="kb_sidebar_tab_wiki"' in html
+    assert 'id="wikiViewerBody"' in html
     assert 'id="ragCatalog"' in html
     assert 'id="ragCreateBtn"' in html
     assert 'id="ragViewerDetail"' in html
@@ -38,6 +39,7 @@ def test_wiki_panel_js_wired():
     assert "function loadWikiPanel" in wiki
     assert "function switchKbSidebarTab" in wiki
     assert "selectFirstRagKb" in wiki
+    assert "wikiViewerBody" in wiki
     assert "function _setKbHeaderMode" in wiki
     assert "_setKbHeaderMode('rag')" in wiki
     assert "_setKbHeaderMode('wiki')" in wiki
@@ -66,6 +68,7 @@ def test_rag_kb_panel_first_selection_and_i18n():
     assert "showPromptDialog" in rag
     assert "selectOptions" in rag
     assert "appDialogSelect" in ui
+    assert "wikiViewerBody" in rag
     assert "onclick=\"createRagKbForScope(" not in rag
     assert "kb_sidebar_tab_wiki: 'WIKI'" in i18n
     assert "rag_kb_create_scope_hint" in i18n

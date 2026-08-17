@@ -133,6 +133,8 @@ function _wikiSetViewerVisible(state) {
 }
 
 function _wikiRenderViewer(entry) {
+  const wikiBody = document.getElementById('wikiViewerBody');
+  if (wikiBody) wikiBody.style.display = '';
   ['ragViewerEmpty', 'ragViewerError', 'ragViewerDetail'].forEach(function (id) {
     const node = document.getElementById(id);
     if (node) node.hidden = true;
