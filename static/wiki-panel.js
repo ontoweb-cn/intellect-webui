@@ -138,7 +138,10 @@ function _wikiRenderViewer(entry) {
     if (node) node.hidden = true;
   });
   const ragCreateBtn = document.getElementById('ragCreateBtn');
-  if (ragCreateBtn) ragCreateBtn.hidden = true;
+  if (ragCreateBtn) {
+    ragCreateBtn.hidden = true;
+    ragCreateBtn.style.display = 'none';
+  }
   const titleEl = document.getElementById('wikiViewerTitle');
   const state = _wikiViewerState(entry);
   if (titleEl) titleEl.textContent = entry ? (entry.label || '') : '';
@@ -146,10 +149,22 @@ function _wikiRenderViewer(entry) {
   const rebuildBtn = document.getElementById('wikiRebuildBtn');
   const openBtn = document.getElementById('wikiOpenTabBtn');
   const initBtn = document.getElementById('wikiInitBtn');
-  if (rebuildBtn) rebuildBtn.hidden = !entry || state === 'missing_wiki' || state === 'building';
-  if (openBtn) openBtn.hidden = state !== 'ready';
+  if (rebuildBtn) {
+    const show = !!entry && state !== 'missing_wiki' && state !== 'building';
+    rebuildBtn.hidden = !show;
+    rebuildBtn.style.display = show ? '' : 'none';
+  }
+  if (openBtn) {
+    const show = state === 'ready';
+    openBtn.hidden = !show;
+    openBtn.style.display = show ? '' : 'none';
+  }
   const canWrite = entry && entry.can_write !== false;
-  if (initBtn) initBtn.hidden = !entry || !canWrite || !(entry.wiki && entry.wiki.init_available);
+  if (initBtn) {
+    const show = !!entry && !!canWrite && !!(entry.wiki && entry.wiki.init_available);
+    initBtn.hidden = !show;
+    initBtn.style.display = show ? '' : 'none';
+  }
 
   if (!entry) {
     _wikiSetViewerVisible('empty');

@@ -65,7 +65,10 @@ function selectFirstRagKb() {
   const createBtn = document.getElementById('ragCreateBtn');
   if (detail) detail.hidden = true;
   if (error) error.hidden = true;
-  if (createBtn) createBtn.hidden = true;
+  if (createBtn) {
+    createBtn.hidden = true;
+    createBtn.style.display = 'none';
+  }
   if (empty) empty.hidden = false;
   return false;
 }
@@ -171,7 +174,10 @@ function _hideWikiViewerStates() {
   });
   ['wikiInitBtn', 'wikiRebuildBtn', 'wikiOpenTabBtn', 'ragCreateBtn'].forEach(function (id) {
     const node = document.getElementById(id);
-    if (node) node.hidden = true;
+    if (node) {
+      node.hidden = true;
+      node.style.display = 'none';
+    }
   });
   if (typeof _wikiStopBuildPoll === 'function') _wikiStopBuildPoll();
 }
@@ -194,7 +200,10 @@ async function renderRagKbDetail(kb) {
   if (!detail) return;
   detail.hidden = false;
   const createBtn = document.getElementById('ragCreateBtn');
-  if (createBtn) createBtn.hidden = false;
+  if (createBtn) {
+    createBtn.hidden = false;
+    createBtn.style.display = '';
+  }
   const title = document.getElementById('ragViewerTitle');
   const meta = document.getElementById('ragViewerMeta');
   if (title) title.textContent = kb.name || kb.id || '';

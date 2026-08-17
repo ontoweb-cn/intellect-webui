@@ -57,6 +57,7 @@ def test_rag_kb_panel_first_selection_and_i18n():
     i18n = read("static/i18n.js")
     assert "function selectFirstRagKb" in rag
     assert "function createRagKbForCurrentScope" in rag
+    assert "createBtn.style.display = ''" in rag
     assert "onclick=\"createRagKbForScope(" not in rag
     assert "kb_sidebar_tab_wiki: 'WIKI'" in i18n
     assert ".wiki-build-progress" in css
