@@ -360,9 +360,43 @@ async function createRagKbForCurrentScope() {
   await createRagKbForScope(scope.scopeType, scope.scopeId);
 }
 
+function _ragKbScopeLabel(scopeType, scopeId) {
+  const scopeKeyMap = {
+    member: 'wiki_catalog_personal',
+    team: 'wiki_catalog_teams',
+    project: 'wiki_catalog_projects',
+    organization: 'wiki_catalog_global'
+  };
+  if ((scopeType === 'team' || scopeType === 'project') && _ragKbCatalog) {
+    const groups = scopeType === 'team'
+      ? (_ragKbCatalog.teams || [])
+      : (_ragKbCatalog.projects || []);
+    const group = groups.find(function (g) {
+      return String(g.scope_id || '') === String(scopeId || '');
+    });
+    if (group && group.label) return group.label;
+  }
+  const key = scopeKeyMap[scopeType] || 'wiki_catalog_global';
+  return _ragKbT(key, scopeType || '');
+}
+
 async function createRagKbForScope(scopeType, scopeId) {
-  const name = window.prompt(_ragKbT('rag_kb_create', 'Create KB') + ':', '');
-  if (name === null) return;
+  const title = _ragKbT('rag_kb_create', 'Create KB');
+  const scopeLabel = _ragKbScopeLabel(scopeType, scopeId);
+  const message = _ragKbT('rag_kb_create_scope_hint', 'Create in {scope}')
+    .replace('{scope}', scopeLabel);
+  let name;
+  if (typeof showPromptDialog === 'function') {
+    name = await showPromptDialog({
+      title: title,
+      message: message,
+      placeholder: _ragKbT('rag_kb_name_placeholder', 'Knowledge base name'),
+      confirmLabel: title
+    });
+  } else {
+    name = window.prompt(message + ':', '');
+  }
+  if (name == null) return;
   const trimmed = String(name).trim();
   if (!trimmed) return;
   const visibilityMap = {
