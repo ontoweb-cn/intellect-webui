@@ -139,6 +139,33 @@ def test_kb_create_passes_canonical_body(fake_gateway):
     assert body == {"name": "KB", "visibility": "project"}
 
 
+def test_kb_create_forwards_explicit_scope(monkeypatch):
+    import api.routes as routes
+
+    captured = {}
+
+    def fake_call(handler, method, path, body=None, files=None, *,
+                  scope_mode="active", scope_type=None, scope_id=None):
+        captured.update({
+            "scope_mode": scope_mode,
+            "scope_type": scope_type,
+            "scope_id": scope_id,
+        })
+        return True
+
+    monkeypatch.setattr(routes, "_rag_kb_gateway_call", fake_call)
+    handler = _FakeHandler(path="/api/rag/kb?scope=team&scope_id=team-alpha")
+    with monkeypatch.context() as m:
+        m.setattr("api.members.resolve_member_id", lambda _h, _p: "mem_1")
+        m.setattr("api.members._member_has_team", lambda _mid, _tid: True)
+        routes._handle_rag_kb_create(handler, {"name": "KB", "visibility": "team"})
+    assert captured == {
+        "scope_mode": "explicit",
+        "scope_type": "team",
+        "scope_id": "team-alpha",
+    }
+
+
 def test_kb_gateway_http_error_preserves_status(monkeypatch):
     from api.remote_agent_client import RemoteAgentError
 

@@ -1,0 +1,345 @@
+/** RAG knowledge-base catalog + detail view (migrated from Settings). */
+
+let _ragKbCatalog = null;
+let _ragKbSelected = null;
+let _ragKbExpandedDocs = {};
+
+function _ragKbT(key, fallback) {
+  return typeof t === 'function' ? (t(key) || fallback) : fallback;
+}
+
+function _ragKbEsc(value) {
+  return typeof esc === 'function' ? esc(value) : String(value == null ? '' : value);
+}
+
+function _ragKbApiError(data) {
+  if (!data || typeof data !== 'object') return null;
+  if (data.code != null && Number(data.code) !== 0) {
+    return new Error(data.message || data.error || 'RAG request failed');
+  }
+  if (data.success === false) {
+    return new Error(data.error || data.message || 'RAG request failed');
+  }
+  return null;
+}
+
+function _ragKbFind(id) {
+  if (!_ragKbCatalog || !id) return null;
+  const groups = [
+    _ragKbCatalog.personal || [],
+    _ragKbCatalog.global || []
+  ];
+  (_ragKbCatalog.teams || []).forEach(g => groups.push(g.kbs || []));
+  (_ragKbCatalog.projects || []).forEach(g => groups.push(g.kbs || []));
+  for (const list of groups) {
+    const hit = (list || []).find(kb => String(kb.id || '') === String(id));
+    if (hit) return hit;
+  }
+  return null;
+}
+
+function _ragKbRow(kb) {
+  const id = kb.id || '';
+  const name = kb.name || id;
+  let sub = id;
+  if (kb.doc_num != null) sub += ' · ' + _ragKbT('settings_rag_kb_documents', 'Documents') + ' ' + kb.doc_num;
+  if (kb.chunk_num != null) sub += ' · chunks ' + kb.chunk_num;
+  const active = _ragKbSelected && String(_ragKbSelected.id || '') === String(id);
+  return '<button type="button" class="side-menu-item wiki-catalog-item' + (active ? ' active' : '') + '"'
+    + ' role="treeitem" aria-selected="' + (active ? 'true' : 'false') + '"'
+    + ' data-rag-kb-id="' + _ragKbEsc(id) + '">'
+    + '<span class="wiki-catalog-item-main">'
+    + '<span class="wiki-catalog-item-label">' + _ragKbEsc(name) + '</span>'
+    + '<span class="wiki-catalog-item-sub">' + _ragKbEsc(sub) + '</span>'
+    + '</span></button>';
+}
+
+function _ragKbGroupTitle(label, scopeType, scopeId) {
+  const create = '<button type="button" class="btn-tiny" style="margin-left:6px"'
+    + ' onclick="createRagKbForScope(' + JSON.stringify(scopeType) + ',' + JSON.stringify(scopeId || '') + ')"'
+    + ' title="' + _ragKbEsc(_ragKbT('rag_kb_create', 'Create KB')) + '">+</button>';
+  return '<div class="side-menu-group-title" style="display:flex;align-items:center;justify-content:space-between">'
+    + '<span>' + _ragKbEsc(label) + '</span>' + create + '</div>';
+}
+
+function renderRagKbCatalog() {
+  const el = document.getElementById('ragCatalog');
+  if (!el) return;
+  if (!_ragKbCatalog) {
+    el.innerHTML = '<div style="padding:12px;color:var(--muted);font-size:12px">' + _ragKbT('loading', 'Loading…') + '</div>';
+    return;
+  }
+  if (_ragKbCatalog.available === false) {
+    el.innerHTML = '<div style="padding:12px;color:var(--danger,#d33);font-size:12px">'
+      + _ragKbEsc(_ragKbCatalog.error || _ragKbT('rag_kb_unavailable', 'RAG knowledge base is unavailable')) + '</div>';
+    return;
+  }
+  const personal = _ragKbCatalog.personal || [];
+  const teams = _ragKbCatalog.teams || [];
+  const projects = _ragKbCatalog.projects || [];
+  const global = _ragKbCatalog.global || [];
+  let html = '<div class="wiki-catalog" role="tree">';
+  if (personal.length) {
+    html += _ragKbGroupTitle(_ragKbT('wiki_catalog_personal', 'Personal'), 'member', '');
+    html += personal.map(_ragKbRow).join('');
+  }
+  teams.forEach(group => {
+    if (!group.kbs || !group.kbs.length) return;
+    html += _ragKbGroupTitle(_ragKbT('wiki_catalog_teams', 'Teams'), 'team', group.scope_id);
+    html += '<div class="side-menu-group-title">' + _ragKbEsc(group.label || group.scope_id) + '</div>';
+    html += group.kbs.map(_ragKbRow).join('');
+  });
+  projects.forEach(group => {
+    if (!group.kbs || !group.kbs.length) return;
+    html += _ragKbGroupTitle(_ragKbT('wiki_catalog_projects', 'Projects'), 'project', group.scope_id);
+    html += '<div class="side-menu-group-title">' + _ragKbEsc(group.label || group.scope_id) + '</div>';
+    html += group.kbs.map(_ragKbRow).join('');
+  });
+  if (global.length) {
+    html += _ragKbGroupTitle(_ragKbT('wiki_catalog_global', 'Organization'), 'organization', '');
+    html += global.map(_ragKbRow).join('');
+  }
+  if (!personal.length && !teams.length && !projects.length && !global.length) {
+    html += '<div style="padding:12px;color:var(--muted);font-size:12px">' + _ragKbT('rag_kb_empty', 'No knowledge bases') + '</div>';
+  }
+  html += '</div>';
+  el.innerHTML = html;
+  _bindRagCatalogClicks();
+}
+
+async function loadRagKbCatalog(force) {
+  const el = document.getElementById('ragCatalog');
+  if (!el) return;
+  if (!force && _ragKbCatalog) {
+    renderRagKbCatalog();
+    return;
+  }
+  el.innerHTML = '<div style="padding:12px;color:var(--muted);font-size:12px">' + _ragKbT('loading', 'Loading…') + '</div>';
+  try {
+    const data = await api('/api/rag/kb/catalog');
+    const apiErr = _ragKbApiError(data);
+    if (apiErr) throw apiErr;
+    if (!data || data.available === false) {
+      _ragKbCatalog = {
+        available: false,
+        error: (data && data.error) || _ragKbT('rag_kb_unavailable', 'RAG knowledge base is unavailable')
+      };
+    } else {
+      _ragKbCatalog = data;
+    }
+  } catch (e) {
+    _ragKbCatalog = { available: false, error: e.message || String(e) };
+  }
+  renderRagKbCatalog();
+}
+
+function _hideWikiViewerStates() {
+  [
+    'wikiViewerLoading', 'wikiViewerEmpty', 'wikiViewerMissingWiki',
+    'wikiViewerNoVault', 'wikiViewerBuilding', 'wikiViewerFailed', 'wikiViewerReady'
+  ].forEach(function (id) {
+    const node = document.getElementById(id);
+    if (node) node.hidden = true;
+  });
+  ['wikiInitBtn', 'wikiRebuildBtn', 'wikiOpenTabBtn'].forEach(function (id) {
+    const node = document.getElementById(id);
+    if (node) node.hidden = true;
+  });
+  if (typeof _wikiStopBuildPoll === 'function') _wikiStopBuildPoll();
+}
+
+function selectRagKb(kbId) {
+  const kb = _ragKbFind(kbId);
+  if (!kb) return;
+  _ragKbSelected = kb;
+  renderRagKbCatalog();
+  renderRagKbDetail(kb);
+}
+
+async function renderRagKbDetail(kb) {
+  _hideWikiViewerStates();
+  ['ragViewerEmpty', 'ragViewerError'].forEach(function (id) {
+    const node = document.getElementById(id);
+    if (node) node.hidden = true;
+  });
+  const detail = document.getElementById('ragViewerDetail');
+  if (!detail) return;
+  detail.hidden = false;
+  const title = document.getElementById('ragViewerTitle');
+  const meta = document.getElementById('ragViewerMeta');
+  if (title) title.textContent = kb.name || kb.id || '';
+  if (meta) {
+    let text = kb.id || '';
+    if (kb.visibility) text += ' · ' + kb.visibility;
+    if (kb.doc_num != null) text += ' · ' + _ragKbT('settings_rag_kb_documents', 'Documents') + ' ' + kb.doc_num;
+    if (kb.chunk_num != null) text += ' · chunks ' + kb.chunk_num;
+    meta.textContent = text;
+  }
+  await refreshRagKbDocuments(kb.id);
+}
+
+function _ragKbDocsContainer(kbId) {
+  return document.getElementById('ragDocumentsList');
+}
+
+async function refreshRagKbDocuments(kbId) {
+  const box = _ragKbDocsContainer(kbId);
+  if (!box) return;
+  box.innerHTML = '<div style="padding:12px;color:var(--muted);font-size:12px">' + _ragKbT('loading', 'Loading…') + '</div>';
+  try {
+    const data = await api('/api/rag/kb/' + encodeURIComponent(kbId) + '/documents');
+    const apiErr = _ragKbApiError(data);
+    if (apiErr) throw apiErr;
+    const docs = Array.isArray(data) ? data : ((data && (data.documents || data.data)) || []);
+    if (!docs.length) {
+      box.innerHTML = '<div style="padding:12px;color:var(--muted);font-size:12px">' + _ragKbT('settings_rag_kb_empty', 'No knowledge bases found.') + '</div>';
+      return;
+    }
+    box.innerHTML = docs.map(function (doc) {
+      const docId = doc.id || doc.document_id || '';
+      const name = doc.name || doc.filename || docId;
+      const status = doc.status || '';
+      return '<div class="rag-document-row">'
+        + '<span class="rag-document-name">' + _ragKbEsc(name) + (status ? ' <span style="color:var(--muted)">(' + _ragKbEsc(status) + ')</span>' : '') + '</span>'
+        + '<button type="button" class="btn-tiny" onclick="deleteRagKbDocument('
+        + JSON.stringify(kbId) + ',' + JSON.stringify(docId) + ')">' + _ragKbEsc(_ragKbT('settings_rag_kb_delete', 'Delete')) + '</button>'
+        + '</div>';
+    }).join('');
+  } catch (e) {
+    box.innerHTML = '<div style="color:var(--danger,#d33);padding:12px">' + _ragKbEsc(e.message || String(e)) + '</div>';
+  }
+}
+
+async function uploadSelectedRagKbDocument(event) {
+  const input = event && event.target;
+  const file = input && input.files && input.files[0];
+  if (!file || !_ragKbSelected) return;
+  const kbId = _ragKbSelected.id;
+  const fd = new FormData();
+  fd.append('file', file, file.name);
+  try {
+    const res = await fetch(
+      'api/rag/kb/' + encodeURIComponent(kbId) + '/documents',
+      { method: 'POST', credentials: 'include', body: fd }
+    );
+    if (!res.ok) {
+      let msg = await res.text();
+      try { msg = JSON.parse(msg).error || msg; } catch (_) {}
+      throw new Error(msg);
+    }
+    const result = await res.json();
+    const apiErr = _ragKbApiError(result);
+    if (apiErr) throw apiErr;
+    if (typeof showToast === 'function') showToast(_ragKbT('settings_rag_kb_uploaded', 'Uploaded'));
+    await refreshRagKbDocuments(kbId);
+  } catch (e) {
+    if (typeof showToast === 'function') showToast(String(e.message || e));
+  } finally {
+    if (input) input.value = '';
+  }
+}
+
+async function deleteRagKbDocument(kbId, docId) {
+  if (!kbId || !docId) return;
+  if (!window.confirm((_ragKbT('settings_rag_kb_confirm_delete', 'Delete') || 'Delete') + '?')) return;
+  try {
+    const data = await api(
+      '/api/rag/kb/' + encodeURIComponent(kbId) + '/documents/' + encodeURIComponent(docId),
+      { method: 'DELETE' }
+    );
+    const apiErr = _ragKbApiError(data);
+    if (apiErr) throw apiErr;
+    if (typeof showToast === 'function') showToast(_ragKbT('settings_rag_kb_deleted', 'Deleted'));
+    await refreshRagKbDocuments(kbId);
+  } catch (e) {
+    if (typeof showToast === 'function') showToast(String(e.message || e));
+  }
+}
+
+async function showSelectedRagKbStats() {
+  if (!_ragKbSelected) return;
+  try {
+    const data = await api('/api/rag/kb/' + encodeURIComponent(_ragKbSelected.id) + '/stats');
+    const apiErr = _ragKbApiError(data);
+    if (apiErr) throw apiErr;
+    const text = typeof data === 'string' ? data : JSON.stringify(data);
+    if (typeof showToast === 'function') showToast(text);
+    else window.alert(text);
+  } catch (e) {
+    if (typeof showToast === 'function') showToast(String(e.message || e));
+  }
+}
+
+async function deleteSelectedRagKb() {
+  if (!_ragKbSelected) return;
+  const kb = _ragKbSelected;
+  if (!window.confirm((_ragKbT('settings_rag_kb_confirm_delete', 'Delete') || 'Delete') + ' ' + (kb.name || kb.id) + '?')) return;
+  try {
+    const data = await api('/api/rag/kb/' + encodeURIComponent(kb.id), { method: 'DELETE' });
+    const apiErr = _ragKbApiError(data);
+    if (apiErr) throw apiErr;
+    if (typeof showToast === 'function') showToast(_ragKbT('settings_rag_kb_deleted', 'Deleted'));
+    _ragKbSelected = null;
+    await loadRagKbCatalog(true);
+    const empty = document.getElementById('ragViewerEmpty');
+    const detail = document.getElementById('ragViewerDetail');
+    if (empty) empty.hidden = false;
+    if (detail) detail.hidden = true;
+  } catch (e) {
+    if (typeof showToast === 'function') showToast(String(e.message || e));
+  }
+}
+
+async function createRagKbForScope(scopeType, scopeId) {
+  const name = window.prompt(_ragKbT('rag_kb_create', 'Create KB') + ':', '');
+  if (name === null) return;
+  const trimmed = String(name).trim();
+  if (!trimmed) return;
+  const visibilityMap = {
+    member: 'private',
+    team: 'team',
+    project: 'project',
+    organization: 'tenant'
+  };
+  const visibility = visibilityMap[scopeType] || 'tenant';
+  const params = new URLSearchParams();
+  if (scopeType) params.set('scope', scopeType);
+  if (scopeId) params.set('scope_id', scopeId);
+  const qs = params.toString();
+  try {
+    const data = await api('/api/rag/kb' + (qs ? '?' + qs : ''), {
+      method: 'POST',
+      body: JSON.stringify({ name: trimmed, visibility: visibility })
+    });
+    const apiErr = _ragKbApiError(data);
+    if (apiErr) throw apiErr;
+    if (typeof showToast === 'function') showToast(_ragKbT('settings_rag_kb_created', 'Created'));
+    await loadRagKbCatalog(true);
+  } catch (e) {
+    if (typeof showToast === 'function') showToast(String(e.message || e));
+  }
+}
+
+function _bindRagCatalogClicks() {
+  const el = document.getElementById('ragCatalog');
+  if (!el || el.dataset.ragBound === '1') return;
+  el.dataset.ragBound = '1';
+  el.addEventListener('click', function (ev) {
+    const btn = ev.target && ev.target.closest ? ev.target.closest('[data-rag-kb-id]') : null;
+    if (!btn) return;
+    selectRagKb(btn.getAttribute('data-rag-kb-id'));
+  });
+}
+
+if (typeof window !== 'undefined') {
+  window.loadRagKbCatalog = loadRagKbCatalog;
+  window.renderRagKbCatalog = renderRagKbCatalog;
+  window.selectRagKb = selectRagKb;
+  window.uploadSelectedRagKbDocument = uploadSelectedRagKbDocument;
+  window.deleteRagKbDocument = deleteRagKbDocument;
+  window.showSelectedRagKbStats = showSelectedRagKbStats;
+  window.deleteSelectedRagKb = deleteSelectedRagKb;
+  window.createRagKbForScope = createRagKbForScope;
+}
+
+_bindRagCatalogClicks();

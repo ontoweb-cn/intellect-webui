@@ -2905,7 +2905,7 @@ main.main > #mainTasks,
 main.main > #mainKanban,
 main.main > #mainWorkspaces,
 main.main > #mainProfiles,
-main.main > #mainWiki,
+main.main > #mainKb,
 main.main > #mainOntology,
 main.main > #mainInsights,
 main.main > #mainLogs,
@@ -2926,7 +2926,7 @@ main.main.showing-projects > #mainProjects{display:flex;overflow-y:auto;}
 #mainProjects .projects-pane.active{display:block;}
 main.main.showing-skills > #mainSkills{display:flex;}
 main.main.showing-memory > #mainMemory{display:flex;}
-main.main.showing-wiki > #mainWiki{display:flex;}
+main.main.showing-wiki > #mainKb{display:flex;}
 main.main.showing-ontology > #mainOntology{display:flex;}
 main.main.showing-tasks > #mainTasks{display:flex;}
 main.main.showing-kanban > #mainKanban{display:flex;overflow-y:auto;}
@@ -2965,14 +2965,27 @@ main.main.showing-plugins > #mainPlugins{display:flex;}
 .wiki-catalog-badge--missing,.wiki-catalog-badge--no_vault{background:color-mix(in srgb,var(--muted) 20%,transparent);color:var(--muted);}
 .wiki-catalog-badge--empty{background:color-mix(in srgb,var(--warning, #d97706) 18%,transparent);color:var(--warning, #d97706);}
 .wiki-catalog-badge--failed{background:color-mix(in srgb,var(--error) 18%,transparent);color:var(--error);}
-#mainWiki .wiki-viewer-body{flex:1;min-height:0;display:flex;flex-direction:column;}
-#mainWiki .wiki-viewer-state{flex:1;min-height:0;}
-#mainWiki .wiki-viewer-state[hidden]{display:none!important;}
-#mainWiki .wiki-vault-frame-wrap{flex:1;min-height:0;padding:0;}
+#mainKb .wiki-viewer-body{flex:1;min-height:0;display:flex;flex-direction:column;}
+#mainKb .wiki-viewer-state{flex:1;min-height:0;}
+#mainKb .wiki-viewer-state[hidden]{display:none!important;}
+#mainKb .wiki-vault-frame-wrap{flex:1;min-height:0;padding:0;}
 .wiki-vault-frame{width:100%;height:100%;min-height:320px;border:none;background:var(--bg);}
 .wiki-build-progress{height:6px;background:var(--border);border-radius:999px;overflow:hidden;margin-top:16px;max-width:360px;width:100%;}
 .wiki-build-progress-bar{height:100%;background:var(--accent);border-radius:999px;transition:width .4s ease;}
 .wiki-build-progress-note{font-size:11px;color:var(--muted);margin-top:8px;}
+.kb-sidebar-tabs{display:flex;gap:2px;padding:6px 8px 0;border-bottom:1px solid var(--border);flex-shrink:0;}
+.kb-sidebar-tab{flex:1;padding:7px 8px;border:none;background:transparent;color:var(--muted);font-size:12px;font-weight:600;cursor:pointer;border-bottom:2px solid transparent;transition:color .15s,border-color .15s;}
+.kb-sidebar-tab:hover{color:var(--text);}
+.kb-sidebar-tab.active{color:var(--accent-text);border-bottom-color:var(--accent);}
+.kb-sidebar-section{min-height:0;}
+.rag-viewer-detail{display:flex;flex-direction:column;padding:16px;overflow-y:auto;}
+.rag-viewer-detail-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:12px;}
+.rag-viewer-detail-title{font-size:18px;font-weight:600;color:var(--text);}
+.rag-viewer-detail-meta{font-size:12px;color:var(--muted);margin-top:4px;}
+.rag-viewer-actions{display:flex;gap:6px;align-items:center;flex-wrap:wrap;}
+.rag-documents-list{display:flex;flex-direction:column;gap:6px;}
+.rag-document-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--surface);font-size:13px;}
+.rag-document-row .rag-document-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 
 /* Main canvas: centered, comfortable max-width */
 .settings-main{padding:24px;max-width:768px;width:100%;margin:0 auto;min-width:0;}

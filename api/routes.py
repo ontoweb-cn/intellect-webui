@@ -7164,6 +7164,8 @@ def handle_get(handler, parsed) -> bool:
     # ── RAG Knowledge Base management (Phase 4d, GET) ──
     if parsed.path == "/api/rag/kb":
         return _handle_rag_kb_list(handler)
+    if parsed.path == "/api/rag/kb/catalog":
+        return _handle_rag_kb_catalog(handler)
     m = re.match(r"^/api/rag/kb/([^/]+)$", parsed.path)
     if m:
         return _handle_rag_kb_list(handler, unquote(m.group(1)))
@@ -12566,7 +12568,17 @@ def _build_kb_multipart(files: dict, fields: dict) -> tuple[str, bytes]:
     return f"multipart/form-data; boundary={boundary}", b"".join(chunks)
 
 
-def _rag_kb_gateway_call_payload(handler, method: str, path: str, body=None, files=None):
+def _rag_kb_gateway_call_payload(
+    handler,
+    method: str,
+    path: str,
+    body=None,
+    files=None,
+    *,
+    scope_mode: str = "active",
+    scope_type: str | None = None,
+    scope_id: str | None = None,
+):
     """Proxy a KB request to the remote gateway and return ``(payload, status)``.
 
     ``status`` is ``None`` on success so callers can chain follow-up calls
@@ -12578,7 +12590,12 @@ def _rag_kb_gateway_call_payload(handler, method: str, path: str, body=None, fil
             {"error": "Knowledge base management requires remote agent gateway mode"},
             503,
         )
-    identity_headers = _rag_kb_identity_headers(handler)
+    identity_headers = _rag_kb_identity_headers(
+        handler,
+        scope_mode=scope_mode,
+        scope_type=scope_type,
+        scope_id=scope_id,
+    )
     try:
         if method == "GET":
             data = rc.raw_get(path, extra_headers=identity_headers)
@@ -12609,13 +12626,38 @@ def _rag_kb_gateway_call_payload(handler, method: str, path: str, body=None, fil
         return {"error": f"RAG gateway request failed: {e}"}, 502
 
 
-def _rag_kb_gateway_call(handler, method: str, path: str, body=None, files=None):
+def _rag_kb_gateway_call(
+    handler,
+    method: str,
+    path: str,
+    body=None,
+    files=None,
+    *,
+    scope_mode: str = "active",
+    scope_type: str | None = None,
+    scope_id: str | None = None,
+):
     """Proxy a knowledge-base request to the remote agent gateway."""
-    payload, status = _rag_kb_gateway_call_payload(handler, method, path, body, files)
+    payload, status = _rag_kb_gateway_call_payload(
+        handler,
+        method,
+        path,
+        body,
+        files,
+        scope_mode=scope_mode,
+        scope_type=scope_type,
+        scope_id=scope_id,
+    )
     return j(handler, payload, status=status if status is not None else 200)
 
 
-def _rag_kb_identity_headers(handler) -> dict[str, str]:
+def _rag_kb_identity_headers(
+    handler,
+    *,
+    scope_mode: str = "active",
+    scope_type: str | None = None,
+    scope_id: str | None = None,
+) -> dict[str, str]:
     """Build identity headers for the logged-in WebUI member (KB proxy).
 
     Forwards the member identity plus the active team/project scope so the
@@ -12624,6 +12666,12 @@ def _rag_kb_identity_headers(handler) -> dict[str, str]:
     membership-validated helpers used by every other tenant-scoped path —
     the WebUI owns the membership store, so forged headers must not reach
     the gateway.
+
+    ``scope_mode``:
+    - ``active``: use the current cookie/header team/project (default).
+    - ``none``: forward only the member identity (personal/org catalog).
+    - ``explicit``: forward ``scope_type``/``scope_id`` only; callers must
+      validate the scope through membership before calling this helper.
     """
     try:
         from api.members import resolve_member_id, resolve_project_id, resolve_team_id
@@ -12633,6 +12681,14 @@ def _rag_kb_identity_headers(handler) -> dict[str, str]:
         if member_id:
             user = member_id if member_id.startswith("mem_") else f"mem_{member_id}"
             headers["X-Intellect-User"] = user
+        if scope_mode == "none":
+            return headers
+        if scope_mode == "explicit":
+            if scope_type == "team" and scope_id:
+                headers["X-Intellect-Team"] = scope_id
+            elif scope_type == "project" and scope_id:
+                headers["X-Intellect-Project"] = scope_id
+            return headers
         # Format + membership validation; only validated scopes are forwarded.
         team_id = resolve_team_id(handler, parsed, member_id=member_id)
         if team_id:
@@ -12644,6 +12700,313 @@ def _rag_kb_identity_headers(handler) -> dict[str, str]:
     except Exception:
         logger.exception("Failed to resolve member identity for RAG KB proxy")
         return {}
+
+
+def _rag_kb_validate_scope(
+    handler,
+    scope_type: str | None,
+    scope_id: str | None,
+    member_id: str | None = None,
+) -> tuple[str | None, str | None]:
+    """Validate an explicit KB catalog/create scope.
+
+    Returns ``(validated_id, error)``. ``validated_id`` is ``None`` when the
+    scope is personal/global or when no scope was supplied.
+    """
+    scope_type = str(scope_type or "").strip().lower()
+    scope_id = str(scope_id or "").strip()
+    if scope_type in ("", "member", "global", "organization"):
+        return None, None
+    if scope_type == "team":
+        try:
+            from agent.membership import validate_team_id
+            tid = validate_team_id(scope_id)
+        except Exception:
+            return None, "invalid team scope"
+        if member_id:
+            from api.members import _member_has_team
+            if not _member_has_team(member_id, tid):
+                return None, "team scope denied"
+        return tid, None
+    if scope_type == "project":
+        try:
+            from agent.membership import validate_project_id
+            pid = validate_project_id(scope_id)
+        except Exception:
+            return None, "invalid project scope"
+        if member_id:
+            from api.members import _member_has_project
+            if not _member_has_project(member_id, pid):
+                return None, "project scope denied"
+        return pid, None
+    return None, "invalid scope"
+
+
+def _rag_kb_list_payload(payload) -> list:
+    """Extract the KB list from gateway/RAG App payloads."""
+    if isinstance(payload, list):
+        return payload
+    if isinstance(payload, dict):
+        for key in ("data", "kbs", "datasets"):
+            value = payload.get(key)
+            if isinstance(value, list):
+                return value
+    return []
+
+
+def _rag_kb_total_payload(payload) -> int | None:
+    """Extract the total count from a gateway/RAG App payload."""
+    if not isinstance(payload, dict):
+        return None
+    for key in ("total_datasets", "total"):
+        value = payload.get(key)
+        if isinstance(value, int):
+            return value
+        if isinstance(value, str) and value.isdigit():
+            return int(value)
+    return None
+
+
+def _rag_kb_normalize_kb(kb) -> dict:
+    """Normalize a KB row into the WebUI catalog contract."""
+    if not isinstance(kb, dict):
+        return {}
+    kb_id = str(kb.get("id") or kb.get("kb_id") or kb.get("dataset_id") or "")
+    doc_num = kb.get("doc_num")
+    if doc_num is None:
+        doc_num = kb.get("document_count")
+    chunk_num = kb.get("chunk_num")
+    if chunk_num is None:
+        chunk_num = kb.get("chunk_count")
+    return {
+        "id": kb_id,
+        "name": str(kb.get("name") or kb_id),
+        "description": str(kb.get("description") or ""),
+        "visibility": str(kb.get("visibility") or ""),
+        "doc_num": doc_num,
+        "chunk_num": chunk_num,
+        "team_id": kb.get("team_id"),
+        "project_id": kb.get("project_id"),
+        "owner_user_id": str(kb.get("owner_user_id") or ""),
+        "permission": str(kb.get("permission") or ""),
+    }
+
+
+def _rag_kb_fetch_kbs(
+    handler,
+    *,
+    scope_mode: str = "none",
+    scope_type: str | None = None,
+    scope_id: str | None = None,
+    page_size: int = 200,
+    max_pages: int = 20,
+) -> list[dict]:
+    """Fetch all pages of KBs for a single scope."""
+    collected: list[dict] = []
+    page = 1
+    total = None
+    while page <= max_pages:
+        path = f"/v1/rag/knowledge-bases?page={page}&page_size={page_size}"
+        payload, status = _rag_kb_gateway_call_payload(
+            handler,
+            "GET",
+            path,
+            scope_mode=scope_mode,
+            scope_type=scope_type,
+            scope_id=scope_id,
+        )
+        if status is not None:
+            message = (
+                str((payload or {}).get("error") or "RAG gateway request failed")
+                if isinstance(payload, dict)
+                else "RAG gateway request failed"
+            )
+            raise RuntimeError(message)
+        rows = _rag_kb_list_payload(payload)
+        if not rows:
+            break
+        collected.extend(_rag_kb_normalize_kb(row) for row in rows)
+        total = _rag_kb_total_payload(payload)
+        if total is not None and len(collected) >= total:
+            break
+        if len(rows) < page_size:
+            break
+        page += 1
+    return collected
+
+
+def _rag_kb_catalog_bucket(kb: dict, member_id: str | None, tenant_hint: str = "") -> object:
+    """Classify a normalized KB into a catalog bucket.
+
+    Returns ``"personal"`` / ``"global"`` or ``("team"|"project", scope_id)``.
+    """
+    visibility = kb.get("visibility") or ""
+    team_id = kb.get("team_id")
+    project_id = kb.get("project_id")
+    owner = kb.get("owner_user_id") or ""
+    permission = kb.get("permission") or ""
+
+    def _owned() -> bool:
+        if not owner:
+            return False
+        if member_id and owner == member_id:
+            return True
+        if tenant_hint and owner == tenant_hint:
+            return True
+        return False
+
+    if visibility == "private":
+        if _owned():
+            return "personal"
+        if not team_id and not project_id:
+            return "personal"
+        return None
+    if visibility == "project":
+        return ("project", str(project_id)) if project_id else None
+    if visibility == "team":
+        return ("team", str(team_id)) if team_id else None
+    if visibility == "tenant":
+        return "global"
+
+    # Legacy rows without a visibility column.
+    if project_id:
+        return ("project", str(project_id))
+    if team_id:
+        return ("team", str(team_id))
+    if permission == "me" or _owned():
+        return "personal"
+    return "global"
+
+
+def _handle_rag_kb_catalog(handler):
+    """Return the RAG knowledge-base catalog for the wiki sidebar."""
+    empty = {
+        "ok": True,
+        "available": True,
+        "personal": [],
+        "teams": [],
+        "projects": [],
+        "global": [],
+    }
+    if not remote_agent_url():
+        return j(handler, {
+            **empty,
+            "ok": False,
+            "available": False,
+            "error": "requires remote agent gateway",
+        })
+    try:
+        from api.members import _load_config, _store, resolve_member_id
+
+        parsed = urlsplit(handler.path)
+        actor = resolve_member_id(handler, parsed)
+        config = _load_config()
+        members_on = teams_on = projects_on = False
+        try:
+            from agent.membership import (
+                is_members_enabled,
+                is_projects_enabled,
+                is_teams_enabled,
+            )
+            members_on = is_members_enabled(config)
+            teams_on = is_teams_enabled(config) if members_on else False
+            projects_on = is_projects_enabled(config) if members_on else False
+        except Exception:
+            pass
+
+        team_groups: list[dict] = []
+        project_groups: list[dict] = []
+        if actor and members_on:
+            store = _store()
+            try:
+                if teams_on:
+                    for row in store.list_teams_brief(actor):
+                        tid = row.get("team_id") or row.get("id")
+                        if tid:
+                            team_groups.append({
+                                "scope": "team",
+                                "scope_id": str(tid),
+                                "label": str(row.get("display_name") or tid),
+                                "kbs": [],
+                            })
+                if projects_on:
+                    for row in store.list_projects_brief(actor):
+                        pid = row.get("project_id") or row.get("id")
+                        if pid:
+                            project_groups.append({
+                                "scope": "project",
+                                "scope_id": str(pid),
+                                "label": str(
+                                    row.get("display_name")
+                                    or row.get("name")
+                                    or pid
+                                ),
+                                "kbs": [],
+                            })
+            finally:
+                store.close()
+
+        tenant_hint = os.environ.get("INTELLECT_TENANT_ID") or ""
+        personal: list[dict] = []
+        org: list[dict] = []
+        for kb in _rag_kb_fetch_kbs(handler, scope_mode="none"):
+            bucket = _rag_kb_catalog_bucket(kb, actor, tenant_hint)
+            if bucket == "personal":
+                personal.append(kb)
+            elif bucket == "global":
+                org.append(kb)
+
+        for group in team_groups:
+            scope_id = group["scope_id"]
+            for kb in _rag_kb_fetch_kbs(
+                handler,
+                scope_mode="explicit",
+                scope_type="team",
+                scope_id=scope_id,
+            ):
+                bucket = _rag_kb_catalog_bucket(kb, actor, tenant_hint)
+                if (
+                    bucket == ("team", scope_id)
+                    or (isinstance(bucket, tuple) and bucket[0] == "team" and bucket[1] == scope_id)
+                    or str(kb.get("team_id") or "") == scope_id
+                ):
+                    group["kbs"].append(kb)
+
+        for group in project_groups:
+            scope_id = group["scope_id"]
+            for kb in _rag_kb_fetch_kbs(
+                handler,
+                scope_mode="explicit",
+                scope_type="project",
+                scope_id=scope_id,
+            ):
+                bucket = _rag_kb_catalog_bucket(kb, actor, tenant_hint)
+                if (
+                    bucket == ("project", scope_id)
+                    or (isinstance(bucket, tuple) and bucket[0] == "project" and bucket[1] == scope_id)
+                    or str(kb.get("project_id") or "") == scope_id
+                ):
+                    group["kbs"].append(kb)
+
+        return j(handler, {
+            "ok": True,
+            "available": True,
+            "personal": personal,
+            "teams": [group for group in team_groups if group["kbs"]],
+            "projects": [group for group in project_groups if group["kbs"]],
+            "global": org,
+        })
+    except Exception as exc:
+        logger.exception("RAG KB catalog failed")
+        return j(handler, {
+            "ok": False,
+            "available": False,
+            "error": str(exc),
+            "personal": [],
+            "teams": [],
+            "projects": [],
+            "global": [],
+        })
 
 
 def _handle_rag_kb_list(handler, kb_id: str | None = None):
@@ -12658,7 +13021,29 @@ def _handle_rag_kb_list(handler, kb_id: str | None = None):
 def _handle_rag_kb_create(handler, body):
     if not isinstance(body, dict):
         return bad(handler, "request body is required")
-    return _rag_kb_gateway_call(handler, "POST", "/v1/rag/knowledge-bases", body)
+    try:
+        from api.members import resolve_member_id
+        qs = parse_qs(urlsplit(handler.path).query)
+        scope_type = (qs.get("scope") or [""])[0] or None
+        scope_id = (qs.get("scope_id") or [None])[0] or None
+        member_id = resolve_member_id(handler, urlsplit(handler.path))
+        validated_id, error = _rag_kb_validate_scope(
+            handler, scope_type, scope_id, member_id=member_id
+        )
+        if error:
+            return bad(handler, error, status=403)
+    except Exception:
+        logger.exception("Failed to resolve explicit RAG KB create scope")
+        return bad(handler, "failed to resolve scope", status=403)
+    return _rag_kb_gateway_call(
+        handler,
+        "POST",
+        "/v1/rag/knowledge-bases",
+        body,
+        scope_mode="explicit" if scope_type else "active",
+        scope_type=scope_type,
+        scope_id=validated_id,
+    )
 
 
 def _handle_rag_kb_update(handler, kb_id: str, body):

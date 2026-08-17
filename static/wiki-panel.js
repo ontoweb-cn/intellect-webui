@@ -133,6 +133,10 @@ function _wikiSetViewerVisible(state) {
 }
 
 function _wikiRenderViewer(entry) {
+  ['ragViewerEmpty', 'ragViewerError', 'ragViewerDetail'].forEach(function (id) {
+    const node = document.getElementById(id);
+    if (node) node.hidden = true;
+  });
   const titleEl = document.getElementById('wikiViewerTitle');
   const state = _wikiViewerState(entry);
   if (titleEl) titleEl.textContent = entry ? (entry.label || '') : '';
@@ -251,22 +255,65 @@ async function loadWikiPanel(force) {
   if (!force && _wikiCatalog) {
     renderWikiCatalog();
     if (_wikiSelected) _wikiRenderViewer(_wikiSelected);
+    _restoreKbSidebarTab();
     return;
   }
   catalogEl.innerHTML = '<div style="padding:12px;color:var(--muted);font-size:12px">' + _wikiEsc(_wikiT('loading', 'Loading…')) + '</div>';
   _wikiSetViewerVisible('loading');
   try {
-    const data = await api('/api/wiki/catalog');
-    _wikiCatalog = data;
-    if (!_wikiSelected && data && data.personal) {
-      _wikiSelected = data.personal;
+    const results = await Promise.allSettled([
+      api('/api/wiki/catalog'),
+      typeof loadRagKbCatalog === 'function' ? loadRagKbCatalog(force) : Promise.resolve()
+    ]);
+    const data = results[0].status === 'fulfilled' ? results[0].value : null;
+    if (data) {
+      _wikiCatalog = data;
+      if (!_wikiSelected && data.personal) {
+        _wikiSelected = data.personal;
+      }
+      renderWikiCatalog();
+      _wikiRenderViewer(_wikiSelected);
+    } else {
+      catalogEl.innerHTML = '<p class="members-error" style="padding:12px">' + _wikiEsc(results[0].reason ? (results[0].reason.message || String(results[0].reason)) : 'Failed to load wiki catalog') + '</p>';
+      _wikiSetViewerVisible('empty');
     }
-    renderWikiCatalog();
-    _wikiRenderViewer(_wikiSelected);
   } catch (e) {
     catalogEl.innerHTML = '<p class="members-error" style="padding:12px">' + _wikiEsc(e.message || String(e)) + '</p>';
     _wikiSetViewerVisible('empty');
   }
+  _restoreKbSidebarTab();
+}
+
+function switchKbSidebarTab(tab) {
+  const wikiWrap = document.getElementById('wikiCatalogWrap');
+  const ragWrap = document.getElementById('ragCatalogWrap');
+  if (!wikiWrap || !ragWrap) return;
+  const showRag = tab === 'rag';
+  wikiWrap.style.display = showRag ? 'none' : '';
+  ragWrap.style.display = showRag ? '' : 'none';
+  document.querySelectorAll('#kbSidebarTabs .kb-sidebar-tab').forEach(function (btn) {
+    const active = btn.getAttribute('data-kb-sidebar-tab') === tab;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-selected', active ? 'true' : 'false');
+  });
+  try {
+    localStorage.setItem('intellect-webui-kb-sidebar-tab', tab);
+  } catch (_) {}
+  if (showRag && typeof loadRagKbCatalog === 'function') {
+    const needsRefresh = !_ragKbCatalog || _ragKbCatalog.available === false;
+    loadRagKbCatalog(!!needsRefresh);
+  } else if (!showRag && typeof _wikiStopBuildPoll === 'function') {
+    _wikiStopBuildPoll();
+  }
+}
+
+function _restoreKbSidebarTab() {
+  let tab = 'wiki';
+  try {
+    tab = localStorage.getItem('intellect-webui-kb-sidebar-tab') || 'wiki';
+  } catch (_) {}
+  if (tab !== 'rag') tab = 'wiki';
+  switchKbSidebarTab(tab);
 }
 
 function _wikiScopeQuery(scope, scopeId) {
@@ -353,6 +400,7 @@ function _wikiBindCatalogClicks() {
 
 if (typeof window !== 'undefined') {
   window.loadWikiPanel = loadWikiPanel;
+  window.switchKbSidebarTab = switchKbSidebarTab;
   window.renderWikiCatalog = renderWikiCatalog;
   window.selectWikiScope = selectWikiScope;
   window.initWikiForScope = initWikiForScope;

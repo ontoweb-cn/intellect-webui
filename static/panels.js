@@ -252,7 +252,8 @@ async function switchPanel(name, opts = {}) {
   if (typeof _syncSidebarAria === 'function') _syncSidebarAria();
   // Update panel views
   document.querySelectorAll('.panel-view').forEach(p => p.classList.remove('active'));
-  const panelEl = $('panel' + nextPanel.charAt(0).toUpperCase() + nextPanel.slice(1));
+  const PANEL_VIEW_ID_OVERRIDES = { wiki: 'panelKb' };
+  const panelEl = $(PANEL_VIEW_ID_OVERRIDES[nextPanel] || ('panel' + nextPanel.charAt(0).toUpperCase() + nextPanel.slice(1)));
   if (panelEl) panelEl.classList.add('active');
   // Update main content view. Each entry in MAIN_VIEW_PANELS gets a matching
   // showing-<name> class on <main>; no class means chat (the default).
