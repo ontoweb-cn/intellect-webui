@@ -6122,6 +6122,18 @@ def handle_get(handler, parsed) -> bool:
     if parsed.path == "/api/providers":
         return j(handler, get_providers())
 
+    # ── Provider registry status (T4, review G4): read-only diagnostics for
+    # the Settings Providers panel — registry availability, encryption mode,
+    # Step 2 gate state and first-run import state.
+    if parsed.path == "/api/providers/status":
+        try:
+            from api.provider_store import registry_status
+
+            j(handler, registry_status())
+            return True
+        except Exception as exc:
+            return bad(handler, f"registry status unavailable: {exc}", 500)
+
     # ── Plugins/hooks visibility (read-only, no callback/source internals) ──
     if parsed.path == "/api/plugins":
         return _handle_plugins(handler, parsed)
@@ -7239,6 +7251,8 @@ def handle_get(handler, parsed) -> bool:
     # ── RAG Knowledge Base management (Phase 4d, GET) ──
     if parsed.path == "/api/rag/kb":
         return _handle_rag_kb_list(handler)
+    if parsed.path == "/api/rag/kb/catalog":
+        return _handle_rag_kb_catalog(handler)
     m = re.match(r"^/api/rag/kb/([^/]+)$", parsed.path)
     if m:
         return _handle_rag_kb_list(handler, unquote(m.group(1)))
@@ -7570,6 +7584,19 @@ def handle_post(handler, parsed) -> bool:
         return bad(handler, f"unknown scope: {scope}", status=400)
 
     # ── Providers (POST) ──
+    if parsed.path == "/api/providers/import":
+        # T4 (review G4): explicit, idempotent retry of the first-run import
+        # — same auth surface as the /api/providers POST write path.
+        try:
+            from api.provider_store import registry_status, run_first_run_import
+
+            result = run_first_run_import()
+            result["status"] = registry_status()
+            j(handler, result)
+            return True
+        except Exception as exc:
+            return bad(handler, f"provider import failed: {exc}", 500)
+
     if parsed.path == "/api/providers":
         provider_id = (body.get("provider") or "").strip().lower()
         api_key = body.get("api_key")
@@ -9382,6 +9409,12 @@ def handle_post(handler, parsed) -> bool:
     if parsed.path == "/api/rag/agent-config":
         return _handle_rag_agent_config_save(handler, body)
 
+    m = re.match(r"^/api/rag/kb/([^/]+)/documents/parse$", parsed.path)
+    if m:
+        return _handle_rag_kb_documents_parse(
+            handler, unquote(m.group(1)), body,
+        )
+
     if parsed.path == "/api/rag/kb":
         return _handle_rag_kb_create(handler, body)
 
@@ -9453,7 +9486,6 @@ def handle_delete(handler, parsed) -> bool:
 
     # ── MCP server management (DELETE) ──
     if parsed.path.startswith("/api/mcp/servers/"):
-        from urllib.parse import unquote
         name = unquote(parsed.path[len("/api/mcp/servers/"):])
         if name:
             return _handle_mcp_server_delete(handler, name)
@@ -11900,6 +11932,7 @@ def _handle_rag_provider_get(handler, provider_name):
     # Read current config values from provider's config file
     values = {}
     env_values = {}
+    schema_keys = {field.get("key") for field in schema}
     try:
         import os
         provider_config = _load_rag_provider_config(provider_name, intellect_home)
@@ -11928,12 +11961,92 @@ def _handle_rag_provider_get(handler, provider_name):
             if key and "default" in field:
                 values[key] = field["default"]
 
-    return j(handler, {
+    # Overlay the live RAG service object-storage configuration so the panel
+    # shows values that were applied directly on the service (not only the
+    # plugin config.json mirror).  Hardened: secrets are masked, values are
+    # validated against the typed schema fields, and a malformed payload can
+    # never take down the whole provider-config GET.
+    storage_overlay = None
+    storage_impl = ""
+    if provider_name == "intellect-rag":
+        storage_overlay = "unavailable"
+        try:
+            live_storage = _fetch_intellect_rag_storage(intellect_home)
+            if isinstance(live_storage, dict):
+                storage_impl = str(live_storage.get("storage_impl") or "")
+                live_s3 = live_storage.get("s3")
+                if isinstance(live_s3, dict):
+                    storage_overlay = "applied" if live_s3 else "empty"
+                    schema_by_key = {
+                        f.get("key"): f for f in schema if isinstance(f, dict) and f.get("key")
+                    }
+                    for s3_key, s3_value in live_s3.items():
+                        field_key = f"storage.s3.{s3_key}"
+                        field = schema_by_key.get(field_key)
+                        if field is None or s3_value is None:
+                            continue
+                        if s3_key in ("secret_key", "session_token"):
+                            # Never echo the live secret back into the form —
+                            # mask it like every other secret.  Anything else
+                            # would be rendered into the password input and
+                            # re-submitted (and persisted to .env) by the next
+                            # autosave without the user typing anything.
+                            env_values[field_key] = "(set)" if s3_value else None
+                            continue
+                        if isinstance(s3_value, (dict, list)):
+                            # A structured value would render as the literal
+                            # string "[object Object]" and be persisted as such.
+                            logger.warning(
+                                "Skipping live overlay for %s: structured value %r",
+                                field_key, s3_value,
+                            )
+                            continue
+                        opts = field.get("options")
+                        if (
+                            field.get("type") == "select"
+                            and isinstance(opts, list)
+                            and opts
+                            and str(s3_value) not in [str(o) for o in opts]
+                        ):
+                            # The browser silently displays/submits the FIRST
+                            # option for an out-of-options value — the next
+                            # autosave would then persist that wrong value.
+                            logger.warning(
+                                "Skipping live overlay for %s: %r not in options %r",
+                                field_key, s3_value, opts,
+                            )
+                            continue
+                        values[field_key] = s3_value
+        except Exception:
+            # The overlay is best-effort; it must never break the panel GET.
+            logger.exception("Failed to overlay live intellect-rag storage config")
+
+    # §7.4 Step 3: capability-filtered model suggestions for known free-text
+    # model fields (llm.embedding_model / search.rerank_id).  The panel
+    # renders a combobox (datalist) when suggestions exist; free text stays
+    # legal.  Best-effort — registry unavailable or empty capability lists
+    # leave the schema untouched.
+    try:
+        from api.provider_store import capability_field_suggestions
+
+        _suggestions = capability_field_suggestions()
+        if _suggestions:
+            for field in schema:
+                if isinstance(field, dict) and field.get("key") in _suggestions:
+                    field["suggestions"] = _suggestions[field["key"]]
+    except Exception:
+        logger.debug("capability field suggestions skipped", exc_info=True)
+
+    resp = {
         "name": provider_name,
         "schema": schema,
         "values": values,
         "env_values": env_values,
-    })
+    }
+    if storage_overlay is not None:
+        resp["storage_overlay"] = storage_overlay
+        resp["storage_impl"] = storage_impl
+    return j(handler, resp)
 
 
 # RAG providers whose config module is wired for WebUI read/write.
@@ -11970,7 +12083,7 @@ def _load_rag_provider_config(provider_name: str, intellect_home: str):
 
 
 def _rag_secret_env_vars(provider_name: str, key: str) -> list[str]:
-    """Return every env var name that may carry a secret config key.
+    """Return process-env candidates that may carry a secret config key.
 
     Keeps the historical ``LIGHTRAG_API_KEY`` / ``LIGHTRAG_SERVER_API_KEY``
     aliases for LightRAG's ``server.api_key`` alongside the dot-notation
@@ -11987,7 +12100,31 @@ def _rag_secret_env_vars(provider_name: str, key: str) -> list[str]:
         # SERVER_API_KEY, and a random env var of that name would show a
         # false "(set)".  .env state is consulted by _rag_env_is_set.
         return ["INTELLECT_RAG_API_KEY"]
+    if provider_name == "intellect-rag" and key == "storage.s3.secret_key":
+        # Namespaced name only: a bare S3_SECRET_KEY exported by AWS/MinIO
+        # tooling would show a false "(set)" for a secret the RAG service
+        # does not have.  Legacy names are still read from the .env file —
+        # see _rag_secret_dotenv_vars.
+        return ["INTELLECT_RAG_S3_SECRET_KEY"]
+    if provider_name == "intellect-rag" and key == "storage.s3.session_token":
+        return ["INTELLECT_RAG_S3_SESSION_TOKEN"]
     return [env_var]
+
+
+def _rag_secret_dotenv_vars(provider_name: str, key: str) -> list[str]:
+    """``.env``-file candidates — the process-env list plus legacy panel names.
+
+    Earlier builds wrote the S3 secrets to bare ``S3_SECRET_KEY`` /
+    ``STORAGE_S3_SECRET_KEY`` lines in ``~/.intellect/.env``; keep reading
+    them so previously saved credentials still show as set.  New writes
+    always go to the namespaced name (_rag_save_env_var).
+    """
+    candidates = list(_rag_secret_env_vars(provider_name, key))
+    if provider_name == "intellect-rag" and key == "storage.s3.secret_key":
+        candidates += ["STORAGE_S3_SECRET_KEY", "S3_SECRET_KEY"]
+    if provider_name == "intellect-rag" and key == "storage.s3.session_token":
+        candidates += ["STORAGE_S3_SESSION_TOKEN", "S3_SESSION_TOKEN"]
+    return candidates
 
 
 def _rag_save_env_var(provider_name: str, env_var: str) -> str:
@@ -11995,6 +12132,14 @@ def _rag_save_env_var(provider_name: str, env_var: str) -> str:
     to the env var the provider actually reads.  Falls back to the key as-is."""
     if provider_name == "intellect-rag" and env_var == "SERVER_API_KEY":
         return "INTELLECT_RAG_API_KEY"
+    if provider_name == "intellect-rag" and env_var in (
+        "INTELLECT_RAG_S3_SECRET_KEY", "STORAGE_S3_SECRET_KEY", "S3_SECRET_KEY",
+    ):
+        return "INTELLECT_RAG_S3_SECRET_KEY"
+    if provider_name == "intellect-rag" and env_var in (
+        "INTELLECT_RAG_S3_SESSION_TOKEN", "STORAGE_S3_SESSION_TOKEN", "S3_SESSION_TOKEN",
+    ):
+        return "INTELLECT_RAG_S3_SESSION_TOKEN"
     return env_var
 
 
@@ -12013,9 +12158,128 @@ def _rag_env_is_set(provider_name: str, key: str) -> bool:
         from api.intellect_home import resolve_active_intellect_home
         env_path = Path(resolve_active_intellect_home()) / ".env"
         dotenv = _load_env_file(env_path)
-        return any(c in dotenv for c in candidates)
+        return any(c in dotenv for c in _rag_secret_dotenv_vars(provider_name, key))
     except Exception:
         return False
+
+
+def _push_error_message(exc: Exception) -> str:
+    """Sanitize a push failure for the browser — urllib errors embed the
+    internal service URL in str(exc), which must not leak to the client."""
+    import urllib.error
+    if isinstance(exc, urllib.error.HTTPError):
+        return f"RAG service returned HTTP {exc.code}"
+    if isinstance(exc, urllib.error.URLError):
+        return f"Cannot reach RAG service: {exc.reason}"
+    return f"{type(exc).__name__}: {exc}"
+
+
+def _intellect_rag_service_base(intellect_home: str) -> tuple[str, str]:
+    """Resolve (base_url, api_key) for the intellect-rag service."""
+    from importlib import import_module
+    cfg_mod = import_module("plugins.rag.intellect-rag.config")
+    cfg = cfg_mod.load_config(intellect_home)
+    server = cfg.get("server", {}) if isinstance(cfg, dict) else {}
+    base_url = (
+        str(server.get("base_url") or "").strip()
+        or os.environ.get("INTELLECT_RAG_SERVICE_URL", "").strip()
+    )
+    base = base_url.rstrip("/")
+    if base.endswith("/api/v1"):
+        base = base[: -len("/api/v1")]
+    api_key = (
+        str(server.get("api_key") or "").strip()
+        or os.environ.get("INTELLECT_RAG_API_KEY", "").strip()
+    )
+    return base, api_key
+
+
+def _push_intellect_rag_storage(s3_update: dict, intellect_home: str) -> dict:
+    """Persist S3 settings to the intellect-rag service (service_conf.yaml).
+
+    The WebUI panel stores S3 values in the plugin config.json so they survive
+    independently; this helper applies the same values to the running RAG
+    service through ``PUT /api/v1/system/storage/config``.
+
+    The result is deliberately sanitized: the service's response body (which
+    may echo the persisted config, secrets included) and raw urllib errors
+    (which embed the internal URL) never reach the browser.
+    """
+    try:
+        import urllib.request
+
+        base, api_key = _intellect_rag_service_base(intellect_home)
+        if not base:
+            return {"applied": False, "error": "RAG service URL not configured"}
+        headers = {"Content-Type": "application/json"}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        req = urllib.request.Request(
+            f"{base}/api/v1/system/storage/config",
+            data=json.dumps({"s3": s3_update}).encode("utf-8"),
+            headers=headers,
+            method="PUT",
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            raw = resp.read().decode("utf-8") or "{}"
+            payload = json.loads(raw)
+        if isinstance(payload, dict):
+            # RAGFlow-style envelope: a logical error can arrive with HTTP 200.
+            code = payload.get("code")
+            if code is not None and str(code) not in ("0", "200"):
+                return {
+                    "applied": False,
+                    "error": f"RAG service rejected the config (code {code})",
+                }
+            data = payload.get("data")
+            if isinstance(data, dict):
+                return {
+                    "applied": True,
+                    "restart_required": bool(data.get("restart_required")),
+                    "storage_impl": str(data.get("storage_impl") or ""),
+                }
+        return {"applied": True}
+    except Exception as exc:
+        logger.warning("Failed to push intellect-rag S3 config: %s", exc)
+        return {"applied": False, "error": _push_error_message(exc)}
+
+
+def _fetch_intellect_rag_storage(intellect_home: str) -> dict | None:
+    """Fetch the live S3 config from the intellect-rag service, if reachable.
+
+    Returns the storage payload dict (with ``s3`` / ``storage_impl`` keys),
+    tolerating both the ``{"code":0, "data": {...}}`` envelope and a
+    top-level (healthz-style) response.  ``None`` when unreachable or the
+    endpoint does not exist.
+    """
+    try:
+        import urllib.request
+
+        base, api_key = _intellect_rag_service_base(intellect_home)
+        if not base:
+            return None
+        headers = {}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        req = urllib.request.Request(
+            f"{base}/api/v1/system/storage/config",
+            headers=headers,
+            method="GET",
+        )
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            raw = resp.read().decode("utf-8") or "{}"
+            payload = json.loads(raw)
+        if not isinstance(payload, dict):
+            return None
+        data = payload.get("data")
+        if isinstance(data, dict):
+            return data
+        if "s3" in payload or "storage_impl" in payload:
+            return payload
+        return None
+    except Exception as exc:
+        logger.debug("Failed to fetch intellect-rag S3 config: %s", exc)
+        return None
 
 
 def _handle_rag_provider_set_active(handler, body):
@@ -12077,6 +12341,16 @@ def _handle_rag_provider_save(handler, body, provider_name):
 
     fields = body.get("fields", {}) or {}
     secrets = body.get("secrets", {}) or {}
+    # Validate payload shapes BEFORE anything is persisted — a type error
+    # discovered later would 500 a save that partially succeeded.
+    if not isinstance(fields, dict) or not isinstance(secrets, dict):
+        return j(handler, {"error": "'fields' and 'secrets' must be objects"}, status=400)
+    storage_in = fields.get("storage")
+    if storage_in is not None and not isinstance(storage_in, dict):
+        return j(handler, {"error": "'fields.storage' must be an object"}, status=400)
+    s3_in = (storage_in or {}).get("s3")
+    if s3_in is not None and not isinstance(s3_in, dict):
+        return j(handler, {"error": "'fields.storage.s3' must be an object"}, status=400)
 
     from api.intellect_home import resolve_active_intellect_home
     intellect_home = str(resolve_active_intellect_home())
@@ -12085,6 +12359,41 @@ def _handle_rag_provider_save(handler, body, provider_name):
         return j(handler, {
             "error": f"Provider '{provider_name}' has no WebUI config support",
         }, status=400)
+
+    # ── Compute the S3 change set BEFORE the local mirror is updated ──────
+    # The frontend submits every rendered field on each autosave; pushing the
+    # full section every time would fire a blocking service PUT per save and
+    # freeze stale/empty form values onto the service.  Only keys differing
+    # from the pre-save local config (plus any provided secrets) are pushed.
+    s3_secret_wire_names = (
+        "INTELLECT_RAG_S3_SECRET_KEY", "STORAGE_S3_SECRET_KEY", "S3_SECRET_KEY",
+        "INTELLECT_RAG_S3_SESSION_TOKEN", "STORAGE_S3_SESSION_TOKEN", "S3_SESSION_TOKEN",
+    )
+    s3_update: dict = {}
+    current_cfg: dict = {}
+    if provider_name == "intellect-rag":
+        current_s3: dict = {}
+        # Pre-save config — also used below to skip the registry binding
+        # sync when the capability fields did not change (the frontend
+        # autosaves ALL rendered fields on a 500ms debounce).
+        current_cfg = _load_rag_provider_config(provider_name, intellect_home) or {}
+        if isinstance(current_cfg, dict):
+            cur_storage = current_cfg.get("storage")
+            if isinstance(cur_storage, dict) and isinstance(cur_storage.get("s3"), dict):
+                current_s3 = cur_storage["s3"]
+        for s3_key, s3_value in (s3_in or {}).items():
+            if s3_value is None:
+                continue
+            if str(s3_value) != str(current_s3.get(s3_key, "")):
+                s3_update[s3_key] = s3_value
+        for wire_names, s3_key in (
+            (s3_secret_wire_names[:3], "secret_key"),
+            (s3_secret_wire_names[3:], "session_token"),
+        ):
+            for name in wire_names:
+                if secrets.get(name):
+                    s3_update[s3_key] = str(secrets[name])
+                    break
 
     # Save non-secret config via provider's own save mechanism
     try:
@@ -12110,17 +12419,102 @@ def _handle_rag_provider_save(handler, body, provider_name):
         logger.exception("Failed to save %s plugin config", provider_name)
         return j(handler, {"error": f"Failed to save config: {e}"}, status=500)
 
+    # ── Push S3 changes to the RAG service BEFORE writing secrets to .env ─
+    # (intellect-rag only — s3_update is empty for every other provider, so a
+    # crafted body can never reach the intellect-rag service through another
+    # provider's save.)  When the push fails the S3 secrets are NOT written
+    # to .env either, keeping .env consistent with the service — otherwise
+    # the next live overlay would silently revert the just-saved credential.
+    storage_push = None
+    if s3_update:
+        storage_push = _push_intellect_rag_storage(s3_update, intellect_home)
+        if not storage_push.get("applied"):
+            logger.warning(
+                "intellect-rag S3 config saved locally but not applied to "
+                "the RAG service: %s",
+                storage_push.get("error"),
+            )
+    s3_push_failed = storage_push is not None and not storage_push.get("applied")
+
     # Write secrets to environment
     try:
         from intellect_cli.config import save_env_value
         for env_var, value in secrets.items():
-            if value:
-                save_env_value(_rag_save_env_var(provider_name, env_var), str(value))
+            if not value:
+                continue
+            if s3_push_failed and env_var in s3_secret_wire_names:
+                continue
+            save_env_value(_rag_save_env_var(provider_name, env_var), str(value))
     except Exception as e:
         logger.exception("Failed to save env values for RAG provider")
         return j(handler, {"error": f"Failed to save secrets: {e}"}, status=500)
 
-    return j(handler, {"ok": True, "provider": provider_name})
+    # ── Mirror RAG model selections into the shared registry (§7.2(c)) ───
+    # The gateway resolves rag.embedding / rag.rerank from
+    # inference_auxiliary_bindings when a request carries no explicit model.
+    # Runs LAST — after config, S3 push and secrets all succeeded — so a
+    # "failed" save never leaves a half-applied binding; skipped when the
+    # S3 push failed (the save is reported degraded) or when the capability
+    # fields did not change (the frontend autosaves ALL rendered fields on
+    # a 500ms debounce — no point paying DB round-trips per keystroke).
+    binding_sync = None
+    if provider_name == "intellect-rag" and fields and not s3_push_failed:
+        try:
+            from api.provider_store import sync_auxiliary_bindings
+
+            def _dotted(cfg, key):
+                cur = cfg if isinstance(cfg, dict) else {}
+                for p in key.split("."):
+                    if isinstance(cur, dict) and p in cur:
+                        cur = cur[p]
+                    else:
+                        return None
+                return cur
+
+            # The frontend submits NESTED fields (fields.llm.embedding_model
+            # — _setNestedValue in rag-settings.js); the sync contract is
+            # dotted keys, so flatten before the change gate (review F1 —
+            # a flat-key check would never match and the mirror never ran).
+            def _flatten(obj, prefix=""):
+                flat = {}
+                if isinstance(obj, dict):
+                    for k, v in obj.items():
+                        p = f"{prefix}.{k}" if prefix else str(k)
+                        if isinstance(v, dict):
+                            flat.update(_flatten(v, p))
+                        else:
+                            flat[p] = v
+                return flat
+
+            flat_fields = _flatten(fields)
+            changed = [
+                k for k in ("llm.embedding_model", "search.rerank_id")
+                if k in flat_fields
+                and str(flat_fields[k] or "") != str(_dotted(current_cfg, k) or "")
+            ]
+            if not changed:
+                binding_sync = {"skipped": True, "reason": "unchanged"}
+            else:
+                # Only the changed fields are synced (review F12): the
+                # untouched one is neither re-queried nor at risk of an
+                # accidental delete by a stale autosave value.
+                binding_sync = sync_auxiliary_bindings(
+                    flat_fields, only_fields=changed
+                )
+        except Exception as exc:
+            # Surface the failure (review F9): the save succeeds but the
+            # panel must see the mirror did not run — a swallowed debug log
+            # would show "Saved" with zero signal.
+            logger.warning("auxiliary binding sync failed for %s: %s",
+                           provider_name, exc)
+            binding_sync = {"error": str(exc)}
+
+    return j(handler, {
+        "ok": True,
+        "provider": provider_name,
+        "storage_push": storage_push,
+        "binding_sync": binding_sync,
+    })
 
 
 def _handle_rag_agent_config_get(handler):
@@ -12210,11 +12604,37 @@ def _deep_merge_dict(base: dict, overlay: dict) -> None:
 
 
 def _rag_kb_gateway_client():
-    """Return the remote agent gateway client when remote mode is active."""
-    from api.config import is_remote_mode_safe, get_remote_client
-    if not is_remote_mode_safe():
+    """Return the remote agent gateway client when a gateway URL is configured."""
+    from api.config import get_remote_client
+    if not remote_agent_url():
         return None
     return get_remote_client()
+
+
+def _rag_kb_error_status(data) -> tuple[int, str] | None:
+    """Translate RAG service ``code``-style errors into HTTP errors.
+
+    The RAG app returns business errors as HTTP 200 with a non-zero ``code``
+    (e.g. ``{"code": 101, "message": "Tenant not found"}``).  Without this
+    translation the WebUI would report success while the KB was never created.
+    Returns ``(http_status, message)`` for errors, or ``None`` for success.
+    """
+    if not isinstance(data, dict):
+        return None
+    code = data.get("code")
+    if code is None:
+        return None
+    try:
+        code_int = int(code)
+    except (TypeError, ValueError):
+        return None
+    if code_int == 0:
+        return None
+    message = data.get("message") or data.get("error") or "RAG request failed"
+    if isinstance(message, dict):
+        message = message.get("message") or str(message)
+    status = code_int if 400 <= code_int < 600 else 400
+    return status, str(message)
 
 
 def _build_kb_multipart(files: dict, fields: dict) -> tuple[str, bytes]:
@@ -12244,33 +12664,445 @@ def _build_kb_multipart(files: dict, fields: dict) -> tuple[str, bytes]:
     return f"multipart/form-data; boundary={boundary}", b"".join(chunks)
 
 
-def _rag_kb_gateway_call(handler, method: str, path: str, body=None, files=None):
-    """Proxy a knowledge-base request to the remote agent gateway."""
+def _rag_kb_gateway_call_payload(
+    handler,
+    method: str,
+    path: str,
+    body=None,
+    files=None,
+    *,
+    scope_mode: str = "active",
+    scope_type: str | None = None,
+    scope_id: str | None = None,
+):
+    """Proxy a KB request to the remote gateway and return ``(payload, status)``.
+
+    ``status`` is ``None`` on success so callers can chain follow-up calls
+    (e.g. auto-triggering parse after upload) before writing the response.
+    """
     rc = _rag_kb_gateway_client()
     if rc is None:
-        return j(
-            handler,
+        return (
             {"error": "Knowledge base management requires remote agent gateway mode"},
-            status=503,
+            503,
         )
+    identity_headers = _rag_kb_identity_headers(
+        handler,
+        scope_mode=scope_mode,
+        scope_type=scope_type,
+        scope_id=scope_id,
+    )
     try:
         if method == "GET":
-            data = rc.raw_get(path)
+            data = rc.raw_get(path, extra_headers=identity_headers)
         elif method == "POST" and files:
             content_type, payload = _build_kb_multipart(files, body or {})
-            data = rc.raw_post_bytes(path, payload, content_type)
+            data = rc.raw_post_bytes(
+                path, payload, content_type, extra_headers=identity_headers
+            )
         elif method == "POST":
-            data = rc.raw_post(path, body or {})
+            data = rc.raw_post(path, body or {}, extra_headers=identity_headers)
         elif method == "PUT":
-            data = rc.raw_put(path, body or {})
+            data = rc.raw_put(path, body or {}, extra_headers=identity_headers)
         elif method == "DELETE":
-            data = rc.raw_delete(path)
+            data = rc.raw_delete(path, extra_headers=identity_headers)
         else:
-            return bad(handler, "unsupported method")
-        return j(handler, data)
+            return {"error": "unsupported method"}, 400
+        err = _rag_kb_error_status(data)
+        if err is not None:
+            status, message = err
+            return {"error": message}, status
+        return data, None
+    except RemoteAgentError as e:
+        logger.warning("RAG gateway %s %s rejected: %s", method, path, e)
+        status = e.code if isinstance(e.code, int) and 400 <= e.code < 600 else 502
+        return {"error": e.message}, status
     except Exception as e:
         logger.warning("RAG gateway %s %s failed: %s", method, path, e)
-        return j(handler, {"error": f"RAG gateway request failed: {e}"}, status=502)
+        return {"error": f"RAG gateway request failed: {e}"}, 502
+
+
+def _rag_kb_gateway_call(
+    handler,
+    method: str,
+    path: str,
+    body=None,
+    files=None,
+    *,
+    scope_mode: str = "active",
+    scope_type: str | None = None,
+    scope_id: str | None = None,
+):
+    """Proxy a knowledge-base request to the remote agent gateway."""
+    payload, status = _rag_kb_gateway_call_payload(
+        handler,
+        method,
+        path,
+        body,
+        files,
+        scope_mode=scope_mode,
+        scope_type=scope_type,
+        scope_id=scope_id,
+    )
+    return j(handler, payload, status=status if status is not None else 200)
+
+
+def _rag_kb_identity_headers(
+    handler,
+    *,
+    scope_mode: str = "active",
+    scope_type: str | None = None,
+    scope_id: str | None = None,
+) -> dict[str, str]:
+    """Build identity headers for the logged-in WebUI member (KB proxy).
+
+    Forwards the member identity plus the active team/project scope so the
+    gateway/RAG app can create and filter KBs in the same context the user
+    is browsing in.  Team/project values are resolved through the same
+    membership-validated helpers used by every other tenant-scoped path —
+    the WebUI owns the membership store, so forged headers must not reach
+    the gateway.
+
+    ``scope_mode``:
+    - ``active``: use the current cookie/header team/project (default).
+    - ``none``: forward only the member identity (personal/org catalog).
+    - ``explicit``: forward ``scope_type``/``scope_id`` only; callers must
+      validate the scope through membership before calling this helper.
+    """
+    try:
+        from api.members import resolve_member_id, resolve_project_id, resolve_team_id
+        parsed = urlsplit(handler.path)
+        member_id = resolve_member_id(handler, parsed)
+        headers: dict[str, str] = {}
+        if member_id:
+            user = member_id if member_id.startswith("mem_") else f"mem_{member_id}"
+            headers["X-Intellect-User"] = user
+        if scope_mode == "none":
+            return headers
+        if scope_mode == "explicit":
+            if scope_type == "team" and scope_id:
+                headers["X-Intellect-Team"] = scope_id
+            elif scope_type == "project" and scope_id:
+                headers["X-Intellect-Project"] = scope_id
+            return headers
+        # Format + membership validation; only validated scopes are forwarded.
+        team_id = resolve_team_id(handler, parsed, member_id=member_id)
+        if team_id:
+            headers["X-Intellect-Team"] = team_id
+        project_id = resolve_project_id(handler, parsed, member_id=member_id)
+        if project_id:
+            headers["X-Intellect-Project"] = project_id
+        return headers
+    except Exception:
+        logger.exception("Failed to resolve member identity for RAG KB proxy")
+        return {}
+
+
+def _rag_kb_validate_scope(
+    handler,
+    scope_type: str | None,
+    scope_id: str | None,
+    member_id: str | None = None,
+) -> tuple[str | None, str | None]:
+    """Validate an explicit KB catalog/create scope.
+
+    Returns ``(validated_id, error)``. ``validated_id`` is ``None`` when the
+    scope is personal/global or when no scope was supplied.
+    """
+    scope_type = str(scope_type or "").strip().lower()
+    scope_id = str(scope_id or "").strip()
+    if scope_type in ("", "member", "global", "organization"):
+        return None, None
+    if scope_type == "team":
+        try:
+            from agent.membership import validate_team_id
+            tid = validate_team_id(scope_id)
+        except Exception:
+            return None, "invalid team scope"
+        if member_id:
+            from api.members import _member_has_team
+            if not _member_has_team(member_id, tid):
+                return None, "team scope denied"
+        return tid, None
+    if scope_type == "project":
+        try:
+            from agent.membership import validate_project_id
+            pid = validate_project_id(scope_id)
+        except Exception:
+            return None, "invalid project scope"
+        if member_id:
+            from api.members import _member_has_project
+            if not _member_has_project(member_id, pid):
+                return None, "project scope denied"
+        return pid, None
+    return None, "invalid scope"
+
+
+def _rag_kb_list_payload(payload) -> list:
+    """Extract the KB list from gateway/RAG App payloads."""
+    if isinstance(payload, list):
+        return payload
+    if isinstance(payload, dict):
+        for key in ("data", "kbs", "datasets"):
+            value = payload.get(key)
+            if isinstance(value, list):
+                return value
+    return []
+
+
+def _rag_kb_total_payload(payload) -> int | None:
+    """Extract the total count from a gateway/RAG App payload."""
+    if not isinstance(payload, dict):
+        return None
+    for key in ("total_datasets", "total"):
+        value = payload.get(key)
+        if isinstance(value, int):
+            return value
+        if isinstance(value, str) and value.isdigit():
+            return int(value)
+    return None
+
+
+def _rag_kb_normalize_kb(kb) -> dict:
+    """Normalize a KB row into the WebUI catalog contract."""
+    if not isinstance(kb, dict):
+        return {}
+    kb_id = str(kb.get("id") or kb.get("kb_id") or kb.get("dataset_id") or "")
+    doc_num = kb.get("doc_num")
+    if doc_num is None:
+        doc_num = kb.get("document_count")
+    chunk_num = kb.get("chunk_num")
+    if chunk_num is None:
+        chunk_num = kb.get("chunk_count")
+    return {
+        "id": kb_id,
+        "name": str(kb.get("name") or kb_id),
+        "description": str(kb.get("description") or ""),
+        "visibility": str(kb.get("visibility") or ""),
+        "doc_num": doc_num,
+        "chunk_num": chunk_num,
+        "team_id": kb.get("team_id"),
+        "project_id": kb.get("project_id"),
+        "owner_user_id": str(kb.get("owner_user_id") or ""),
+        "permission": str(kb.get("permission") or ""),
+    }
+
+
+def _rag_kb_fetch_kbs(
+    handler,
+    *,
+    scope_mode: str = "none",
+    scope_type: str | None = None,
+    scope_id: str | None = None,
+    page_size: int = 200,
+    max_pages: int = 20,
+) -> list[dict]:
+    """Fetch all pages of KBs for a single scope."""
+    collected: list[dict] = []
+    page = 1
+    total = None
+    while page <= max_pages:
+        path = f"/v1/rag/knowledge-bases?page={page}&page_size={page_size}"
+        payload, status = _rag_kb_gateway_call_payload(
+            handler,
+            "GET",
+            path,
+            scope_mode=scope_mode,
+            scope_type=scope_type,
+            scope_id=scope_id,
+        )
+        if status is not None:
+            message = (
+                str((payload or {}).get("error") or "RAG gateway request failed")
+                if isinstance(payload, dict)
+                else "RAG gateway request failed"
+            )
+            raise RuntimeError(message)
+        rows = _rag_kb_list_payload(payload)
+        if not rows:
+            break
+        collected.extend(_rag_kb_normalize_kb(row) for row in rows)
+        total = _rag_kb_total_payload(payload)
+        if total is not None and len(collected) >= total:
+            break
+        if len(rows) < page_size:
+            break
+        page += 1
+    return collected
+
+
+def _rag_kb_catalog_bucket(kb: dict, member_id: str | None, tenant_hint: str = "") -> object:
+    """Classify a normalized KB into a catalog bucket.
+
+    Returns ``"personal"`` / ``"global"`` or ``("team"|"project", scope_id)``.
+    """
+    visibility = kb.get("visibility") or ""
+    team_id = kb.get("team_id")
+    project_id = kb.get("project_id")
+    owner = kb.get("owner_user_id") or ""
+    permission = kb.get("permission") or ""
+
+    def _owned() -> bool:
+        if not owner:
+            return False
+        if member_id and owner == member_id:
+            return True
+        if tenant_hint and owner == tenant_hint:
+            return True
+        return False
+
+    if visibility == "private":
+        if _owned():
+            return "personal"
+        if not team_id and not project_id:
+            return "personal"
+        return None
+    if visibility == "project":
+        return ("project", str(project_id)) if project_id else None
+    if visibility == "team":
+        return ("team", str(team_id)) if team_id else None
+    if visibility == "tenant":
+        return "global"
+
+    # Legacy rows without a visibility column.
+    if project_id:
+        return ("project", str(project_id))
+    if team_id:
+        return ("team", str(team_id))
+    if permission == "me" or _owned():
+        return "personal"
+    return "global"
+
+
+def _handle_rag_kb_catalog(handler):
+    """Return the RAG knowledge-base catalog for the wiki sidebar."""
+    empty = {
+        "ok": True,
+        "available": True,
+        "personal": [],
+        "teams": [],
+        "projects": [],
+        "global": [],
+    }
+    if not remote_agent_url():
+        return j(handler, {
+            **empty,
+            "ok": False,
+            "available": False,
+            "error": "requires remote agent gateway",
+        })
+    try:
+        from api.members import _load_config, _store, resolve_member_id
+
+        parsed = urlsplit(handler.path)
+        actor = resolve_member_id(handler, parsed)
+        config = _load_config()
+        members_on = teams_on = projects_on = False
+        try:
+            from agent.membership import (
+                is_members_enabled,
+                is_projects_enabled,
+                is_teams_enabled,
+            )
+            members_on = is_members_enabled(config)
+            teams_on = is_teams_enabled(config) if members_on else False
+            projects_on = is_projects_enabled(config) if members_on else False
+        except Exception:
+            pass
+
+        team_groups: list[dict] = []
+        project_groups: list[dict] = []
+        if actor and members_on:
+            store = _store()
+            try:
+                if teams_on:
+                    for row in store.list_teams_brief(actor):
+                        tid = row.get("team_id") or row.get("id")
+                        if tid:
+                            team_groups.append({
+                                "scope": "team",
+                                "scope_id": str(tid),
+                                "label": str(row.get("display_name") or tid),
+                                "kbs": [],
+                            })
+                if projects_on:
+                    for row in store.list_projects_brief(actor):
+                        pid = row.get("project_id") or row.get("id")
+                        if pid:
+                            project_groups.append({
+                                "scope": "project",
+                                "scope_id": str(pid),
+                                "label": str(
+                                    row.get("display_name")
+                                    or row.get("name")
+                                    or pid
+                                ),
+                                "kbs": [],
+                            })
+            finally:
+                store.close()
+
+        tenant_hint = os.environ.get("INTELLECT_TENANT_ID") or ""
+        personal: list[dict] = []
+        org: list[dict] = []
+        for kb in _rag_kb_fetch_kbs(handler, scope_mode="none"):
+            bucket = _rag_kb_catalog_bucket(kb, actor, tenant_hint)
+            if bucket == "personal":
+                personal.append(kb)
+            elif bucket == "global":
+                org.append(kb)
+
+        for group in team_groups:
+            scope_id = group["scope_id"]
+            for kb in _rag_kb_fetch_kbs(
+                handler,
+                scope_mode="explicit",
+                scope_type="team",
+                scope_id=scope_id,
+            ):
+                bucket = _rag_kb_catalog_bucket(kb, actor, tenant_hint)
+                if (
+                    bucket == ("team", scope_id)
+                    or (isinstance(bucket, tuple) and bucket[0] == "team" and bucket[1] == scope_id)
+                    or str(kb.get("team_id") or "") == scope_id
+                ):
+                    group["kbs"].append(kb)
+
+        for group in project_groups:
+            scope_id = group["scope_id"]
+            for kb in _rag_kb_fetch_kbs(
+                handler,
+                scope_mode="explicit",
+                scope_type="project",
+                scope_id=scope_id,
+            ):
+                bucket = _rag_kb_catalog_bucket(kb, actor, tenant_hint)
+                if (
+                    bucket == ("project", scope_id)
+                    or (isinstance(bucket, tuple) and bucket[0] == "project" and bucket[1] == scope_id)
+                    or str(kb.get("project_id") or "") == scope_id
+                ):
+                    group["kbs"].append(kb)
+
+        return j(handler, {
+            "ok": True,
+            "available": True,
+            "personal": personal,
+            "teams": [group for group in team_groups if group["kbs"]],
+            "projects": [group for group in project_groups if group["kbs"]],
+            "global": org,
+        })
+    except Exception as exc:
+        logger.exception("RAG KB catalog failed")
+        return j(handler, {
+            "ok": False,
+            "available": False,
+            "error": str(exc),
+            "personal": [],
+            "teams": [],
+            "projects": [],
+            "global": [],
+        })
 
 
 def _handle_rag_kb_list(handler, kb_id: str | None = None):
@@ -12285,7 +13117,29 @@ def _handle_rag_kb_list(handler, kb_id: str | None = None):
 def _handle_rag_kb_create(handler, body):
     if not isinstance(body, dict):
         return bad(handler, "request body is required")
-    return _rag_kb_gateway_call(handler, "POST", "/v1/rag/knowledge-bases", body)
+    try:
+        from api.members import resolve_member_id
+        qs = parse_qs(urlsplit(handler.path).query)
+        scope_type = (qs.get("scope") or [""])[0] or None
+        scope_id = (qs.get("scope_id") or [None])[0] or None
+        member_id = resolve_member_id(handler, urlsplit(handler.path))
+        validated_id, error = _rag_kb_validate_scope(
+            handler, scope_type, scope_id, member_id=member_id
+        )
+        if error:
+            return bad(handler, error, status=403)
+    except Exception:
+        logger.exception("Failed to resolve explicit RAG KB create scope")
+        return bad(handler, "failed to resolve scope", status=403)
+    return _rag_kb_gateway_call(
+        handler,
+        "POST",
+        "/v1/rag/knowledge-bases",
+        body,
+        scope_mode="explicit" if scope_type else "active",
+        scope_type=scope_type,
+        scope_id=validated_id,
+    )
 
 
 def _handle_rag_kb_update(handler, kb_id: str, body):
@@ -12305,6 +13159,21 @@ def _handle_rag_kb_documents_list(handler, kb_id: str):
     return _rag_kb_gateway_call(handler, "GET", path)
 
 
+def _kb_doc_ids_from_upload_response(payload) -> list[str]:
+    """Extract uploaded document ids from the gateway upload response."""
+    if not isinstance(payload, dict):
+        return []
+    data = payload.get("data")
+    if isinstance(data, dict):
+        data = data.get("data", data)
+    if not isinstance(data, list):
+        return []
+    return [
+        str(doc["id"]) for doc in data
+        if isinstance(doc, dict) and doc.get("id")
+    ]
+
+
 def _handle_rag_kb_document_upload(handler, kb_id: str):
     from api.upload import parse_multipart
 
@@ -12321,7 +13190,40 @@ def _handle_rag_kb_document_upload(handler, kb_id: str):
         return bad(handler, "missing 'file' part")
     fields.setdefault("kb_id", kb_id)
     path = f"/v1/rag/knowledge-bases/{quote(kb_id, safe='')}/documents"
-    return _rag_kb_gateway_call(handler, "POST", path, body=fields, files=files)
+    payload, status = _rag_kb_gateway_call_payload(
+        handler, "POST", path, body=fields, files=files,
+    )
+    if status is not None:
+        return j(handler, payload, status=status)
+
+    # Upload only stores the Document row (run=UNSTART); auto-trigger
+    # parsing/chunking so chunk counts move off 0 without a manual step.
+    doc_ids = _kb_doc_ids_from_upload_response(payload)
+    if doc_ids:
+        parse_path = (
+            f"/v1/rag/knowledge-bases/{quote(kb_id, safe='')}/documents/parse"
+        )
+        parse_payload, parse_status = _rag_kb_gateway_call_payload(
+            handler, "POST", parse_path, {"document_ids": doc_ids},
+        )
+        if parse_status is not None:
+            logger.warning(
+                "RAG KB auto-parse failed for %s: %s", kb_id, parse_payload,
+            )
+            if isinstance(payload, dict):
+                payload["parse_warning"] = str(
+                    parse_payload.get("error") or parse_payload
+                )
+        elif isinstance(payload, dict):
+            payload["parse_triggered"] = True
+    return j(handler, payload)
+
+
+def _handle_rag_kb_documents_parse(handler, kb_id: str, body):
+    if not isinstance(body, dict):
+        return bad(handler, "request body is required")
+    path = f"/v1/rag/knowledge-bases/{quote(kb_id, safe='')}/documents/parse"
+    return _rag_kb_gateway_call(handler, "POST", path, body)
 
 
 def _handle_rag_kb_document_delete(handler, kb_id: str, doc_id: str):
@@ -12967,6 +13869,20 @@ def _handle_chat_start(handler, body, diag=None):
             s = get_session(body["session_id"])
         except KeyError:
             return bad(handler, "Session not found", 404)
+        # Resolve the acting member from the request so RAG/member-scoped
+        # context works even for sessions created before member stamping.
+        _request_member_id = None
+        try:
+            from api.members import resolve_member_id
+            _request_member_id = resolve_member_id(handler, urlsplit(handler.path))
+        except Exception:
+            pass
+        if _request_member_id and not getattr(s, "member_id", None):
+            try:
+                s.member_id = _request_member_id
+                s.save()
+            except Exception:
+                logger.debug("failed to stamp session member_id", exc_info=True)
         diag.stage("validate_profile") if diag else None
         requested_profile = str(body.get("profile") or "").strip()
         if requested_profile:
@@ -13052,7 +13968,7 @@ def _handle_chat_start(handler, body, diag=None):
                         provider=model_provider,
                         model=model,
                         source="webui",
-                        member_id=getattr(s, 'member_id', None),
+                        member_id=_request_member_id or getattr(s, 'member_id', None),
                         metadata={"route": "/api/chat/start"},
                     )
                 )

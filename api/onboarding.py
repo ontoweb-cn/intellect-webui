@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import os
+import secrets
 import socket
 import time
 import urllib.error
@@ -750,7 +752,7 @@ def _pg_error_is_missing_database(exc: Exception) -> bool:
     ``database "X" does not exist`` as a fallback.
     """
     try:
-        if hasattr(exc, "pgcode") and getattr(exc, "pgcode") == "3D000":
+        if hasattr(exc, "pgcode") and exc.pgcode == "3D000":
             return True
     except Exception:
         pass
@@ -803,6 +805,31 @@ def _invalidate_db_status_cache() -> None:
     _db_status_cache = None
     _db_status_cache_ts = 0.0
     _db_status_cache_fp = None
+
+
+def _import_onboarding_provider_to_db() -> None:
+    """Best-effort first-run import after the wizard writes provider files.
+
+    The wizard itself only writes config.yaml/.env; under
+    ``provider_registry_mode=db`` the chosen provider/key would otherwise be
+    invisible to the runtime until the next process start (design §8 gap,
+    review G3).  ``run_first_run_import`` is idempotent and no-ops when the
+    registry is unavailable; any failure degrades to file-based behavior and
+    never fails the wizard.
+    """
+    if not _configured_onboarding_pg_dsn():
+        return
+    try:
+        from api.provider_store import run_first_run_import
+
+        result = run_first_run_import()
+        if result.get("attempted") and not result.get("ok"):
+            logger.warning(
+                "onboarding: provider DB import incomplete: %s",
+                result.get("error"),
+            )
+    except Exception:
+        logger.exception("onboarding: provider DB import failed")
 
 
 def _cfg_fingerprint(cfg: dict) -> str:
@@ -909,6 +936,9 @@ def _get_database_status(cfg: dict | None = None) -> dict:
         "pg_connected": pg_connected,
         "storage_backend": backend,
         "defaults": _onboarding_pg_defaults(dsn),
+        # §4.4 — the wizard's database step surfaces this so an unset/invalid
+        # master key (→ plaintext DB secrets) is visible before finishing.
+        "secret_key_status": _master_key_status_safe(),
     }
     _db_status_cache = result
     _db_status_cache_ts = now
@@ -1041,7 +1071,7 @@ def create_onboarding_pg_database(body: dict) -> dict:
         }
     try:
         import psycopg2 as _psycopg2
-        from psycopg2 import extensions, sql as _sql
+        from psycopg2 import sql as _sql
     except ImportError:
         return {
             "ok": False,
@@ -1222,6 +1252,100 @@ def _seed_builtin_oauth_providers(store) -> int:
             logger.debug("Failed to commit seeded OAuth providers", exc_info=True)
 
     return inserted
+
+
+# ── §4.4 master key generation ──────────────────────────────────────────────
+
+_MASTER_KEY_ENV_VAR = "INTELLECT_SECRET_KEY"
+
+
+def _master_key_status_safe() -> str:
+    """``ok`` | ``unset`` | ``invalid`` | ``unavailable`` — never raises.
+
+    Deliberately reads the process env only (via the team module): that is
+    exactly what the in-process DB writer (facade upsert) will see, so the
+    status the wizard displays matches the encryption behavior that applies.
+    """
+    try:
+        from intellect_cli.secret_crypto import master_key_status
+
+        return master_key_status()
+    except ImportError:
+        return "unavailable"
+    except Exception:
+        return "unavailable"
+
+
+def ensure_master_key(env_path: Path | None = None) -> dict:
+    """Ensure ``INTELLECT_SECRET_KEY`` exists, generating one when absent.
+
+    §4.4 (full version): the shared inference DB encrypts provider API keys
+    and OAuth client secrets with this master key; without it they are stored
+    in PLAINTEXT.  Onboarding is the one moment we can provision the key
+    before the first secret write, so the very first row is encrypted.
+
+    Resolution order: process env → ``.env`` file (the process may predate
+    the write) → generate.  An existing key is NEVER overwritten — rotating
+    or replacing it would orphan every ``enc:v1:`` row already in the DB.
+    An operator-set but malformed key is reported, not clobbered.
+
+    The key material itself is never logged, returned, or included in the
+    result.  Returns ``{"status": …, "generated": bool, "source": …}`` where
+    status is one of ``ok`` / ``invalid`` / ``unavailable`` (team crypto
+    module missing) / ``error``.
+    """
+    try:
+        from intellect_cli.secret_crypto import master_key_status
+    except ImportError:
+        return {"status": "unavailable", "generated": False}
+
+    status = master_key_status()
+    if status == "ok":
+        return {"status": "ok", "generated": False, "source": "env"}
+    if status == "invalid":
+        # Operator-set but malformed (not 32-byte base64).  Surfacing beats
+        # silently replacing: the old value may already have been used to
+        # encrypt rows, and an automatic swap would make them unreadable.
+        logger.warning(
+            "onboarding: %s is set but invalid (need 32-byte base64) — "
+            "leaving it untouched; fix it manually",
+            _MASTER_KEY_ENV_VAR,
+        )
+        return {"status": "invalid", "generated": False}
+
+    # Unset in the process env — the .env file may still carry one written
+    # after this process started (or by a sibling process).
+    env_path = env_path or _get_active_intellect_home() / ".env"
+    existing = _load_env_file(env_path).get(_MASTER_KEY_ENV_VAR, "")
+    if existing:
+        os.environ[_MASTER_KEY_ENV_VAR] = existing
+        status = master_key_status()
+        if status == "invalid":
+            logger.warning(
+                "onboarding: %s in .env is invalid — leaving it untouched",
+                _MASTER_KEY_ENV_VAR,
+            )
+        return {"status": status, "generated": False, "source": "dotenv"}
+
+    # Generate: 32 random bytes, base64 URL_SAFE_NO_PAD — the first alphabet
+    # in the Rust/Python decode order, so both sides accept it verbatim.
+    key = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode("ascii").rstrip("=")
+    try:
+        _write_env_file(env_path, {_MASTER_KEY_ENV_VAR: key})
+    except Exception as exc:
+        # _write_env_file rolls back the env vars it activated when the
+        # atomic write fails (providers.py), so no ghost key survives here —
+        # and no pop is done in this scope, which would race concurrent
+        # writers outside _ENV_LOCK (a failed request must not erase the key
+        # a concurrent successful request just persisted).
+        logger.warning("onboarding: failed to persist %s: %s", _MASTER_KEY_ENV_VAR, exc)
+        return {"status": "error", "generated": False}
+    # Belt-and-braces: make the key effective for THIS process immediately
+    # (the same pattern apply_onboarding_setup uses for provider keys), so
+    # secrets written before the next restart are encrypted too.
+    os.environ[_MASTER_KEY_ENV_VAR] = key
+    logger.info("onboarding: generated %s (32-byte, urlsafe-b64) into .env", _MASTER_KEY_ENV_VAR)
+    return {"status": "ok", "generated": True, "source": "generated"}
 
 
 def _normalize_table_entry(t) -> dict:
@@ -1481,11 +1605,23 @@ def init_onboarding_pg_database(body: dict) -> dict:
         logger.debug("OAuth seeding skipped — membership unavailable", exc_info=True)
 
     tables = schema_result.get("tables") or []
+
+    # §4.4: the DB backend encrypts provider/OAuth secrets with a master
+    # key.  Provision it now — before the first secret write — so the very
+    # first provider_api_keys row is encrypted, not plaintext.  Best-effort:
+    # a read-only .env must not fail an otherwise-successful DB step.
+    try:
+        secret_key = ensure_master_key()
+    except Exception:
+        logger.exception("onboarding: master key provisioning failed")
+        secret_key = {"status": "error", "generated": False}
+
     return {
         "ok": True,
         "message": "PostgreSQL schema initialized and OAuth providers seeded",
         "tables": [_normalize_table_entry(t) for t in tables] if isinstance(tables, list) else [],
         "oauth_providers_seeded": oauth_seeded,
+        "secret_key": secret_key,
         "schema_result": schema_result,
     }
 
@@ -2328,6 +2464,33 @@ def apply_onboarding_setup(body: dict) -> dict:
         logger.debug("Failed to reload intellect_cli config")
 
     reload_config()
+
+    # §4.4: when PostgreSQL is the storage backend, provision the master key
+    # before the first provider secret can be written to the DB.  This is the
+    # fallback hook for flows that skipped the database-init step (e.g.
+    # dbUseExisting — operator-managed DSN).  No-op for SQLite installs.
+    if _configured_onboarding_pg_dsn():
+        try:
+            key_result = ensure_master_key()
+            if key_result.get("status") == "invalid":
+                logger.warning(
+                    "onboarding: master key invalid — DB secrets will be "
+                    "stored in plaintext until INTELLECT_SECRET_KEY is fixed"
+                )
+        except Exception:
+            logger.exception("onboarding: master key provisioning failed")
+
+    # The master key may have just been generated — drop the DB-status cache
+    # so the status returned below (and the next poll) reports the fresh
+    # secret_key_status instead of a stale "unset" (same pattern as
+    # init_onboarding_pg_database).
+    _invalidate_db_status_cache()
+
+    # §8 first-run import: mirror the just-written config.yaml/.env into the
+    # shared inference DB within this process, so db-mode runtime resolution
+    # sees the wizard's provider immediately (review G3).
+    _import_onboarding_provider_to_db()
+
     # Invalidate the in-memory /api/models cache so the next poll picks up
     # the provider + model just written to config.yaml / .env.  Without this
     # the frontend model dropdowns render stale (empty) until the 24 h TTL

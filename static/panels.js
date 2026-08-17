@@ -252,7 +252,8 @@ async function switchPanel(name, opts = {}) {
   if (typeof _syncSidebarAria === 'function') _syncSidebarAria();
   // Update panel views
   document.querySelectorAll('.panel-view').forEach(p => p.classList.remove('active'));
-  const panelEl = $('panel' + nextPanel.charAt(0).toUpperCase() + nextPanel.slice(1));
+  const PANEL_VIEW_ID_OVERRIDES = { wiki: 'panelKb' };
+  const panelEl = $(PANEL_VIEW_ID_OVERRIDES[nextPanel] || ('panel' + nextPanel.charAt(0).toUpperCase() + nextPanel.slice(1)));
   if (panelEl) panelEl.classList.add('active');
   // Update main content view. Each entry in MAIN_VIEW_PANELS gets a matching
   // showing-<name> class on <main>; no class means chat (the default).
@@ -6691,6 +6692,118 @@ async function _fetchProviderQuotaStatus(force=false){
 
 var _providersPanelLoaded = false;
 
+async function _fetchProviderRegistryStatus(){
+  try{
+    const s=await api('/api/providers/status',{cache:'no-store'});
+    return s&&typeof s==='object'?s:null;
+  }catch(e){
+    return null;
+  }
+}
+
+async function _retryProviderImport(alertEl, btn){
+  if(btn){
+    btn.disabled=true;
+    btn.textContent=t('provider_import_retrying');
+    btn.setAttribute('aria-busy','true');
+  }
+  try{
+    const r=await api('/api/providers/import',{method:'POST',body:'{}'});
+    const st=r&&r.status?r.status:await _fetchProviderRegistryStatus();
+    if(!st||!st.import){
+      // api() can return undefined after a 401 redirect — never treat that
+      // as a successful retry.
+      throw new Error(t('provider_import_retry_failed')||'import status unavailable');
+    }
+    if(st.import.failed){
+      const errEl=alertEl.querySelector('.provider-import-alert-err');
+      if(errEl) errEl.textContent=(st.import.error||'').trim()||t('provider_import_failed_title');
+      if(btn){
+        btn.disabled=false;
+        btn.textContent=t('provider_import_retry');
+        btn.removeAttribute('aria-busy');
+      }
+      return;
+    }
+    const parent=alertEl.parentElement;
+    const oldBar=parent?parent.querySelector('.provider-registry-status'):null;
+    alertEl.remove();
+    if(oldBar&&oldBar.parentElement){
+      const bar=_buildProviderRegistryStatusBar(st);
+      if(bar) oldBar.replaceWith(bar);
+      else oldBar.remove();
+    }
+    if(typeof showToast==='function') showToast(t('provider_import_ok'));
+  }catch(e){
+    if(btn){
+      btn.disabled=false;
+      btn.textContent=t('provider_import_retry');
+      btn.removeAttribute('aria-busy');
+    }
+    if(typeof showToast==='function') showToast(t('provider_import_retry_failed')+' '+esc(e.message||''));
+  }
+}
+
+function _buildProviderImportAlert(status){
+  const imp=status&&status.import;
+  if(!imp||!imp.failed) return null;
+  const el=document.createElement('div');
+  el.className='provider-import-alert';
+  el.style.cssText='display:flex;gap:10px;align-items:flex-start;padding:10px 12px;border:1px solid var(--error);border-radius:8px;margin-bottom:10px;font-size:13px;';
+  const msg=document.createElement('span');
+  msg.className='provider-import-alert-err';
+  msg.style.cssText='flex:1;color:var(--error);white-space:pre-wrap;word-break:break-word;';
+  msg.textContent=(imp.error||'').trim()||t('provider_import_failed_title');
+  const btn=document.createElement('button');
+  btn.type='button';
+  btn.textContent=t('provider_import_retry');
+  btn.style.cssText='flex-shrink:0;padding:4px 10px;border:1px solid var(--accent);border-radius:6px;background:transparent;color:var(--accent);cursor:pointer;font-size:12px;';
+  btn.addEventListener('click',()=>_retryProviderImport(el,btn));
+  el.appendChild(msg);
+  el.appendChild(btn);
+  return el;
+}
+
+function _buildProviderRegistryStatusBar(status){
+  if(!status||typeof status!=='object') return null;
+  const enc=status.encryption||'unavailable';
+  const chips=[
+    t('provider_registry_label')+': '+(
+      enc==='aes-256-gcm'
+        ?t('provider_registry_encryption_aes')
+        :enc==='plaintext'
+          ?t('provider_registry_encryption_plaintext')
+          :t('provider_registry_encryption_unavailable')
+    ),
+    t('provider_registry_phase2_label')+': '+(
+      status.phase2==='detected'
+        ?t('provider_registry_phase2_detected')
+        :t('provider_registry_phase2_not_detected')
+    ),
+    t('provider_registry_db_primary_label')+': '+(
+      status.db_primary
+        ?t('provider_registry_db_primary_on')
+        :t('provider_registry_db_primary_off')
+    ),
+    t('provider_registry_import_label')+': '+(
+      status.import&&status.import.completed
+        ?t('provider_registry_import_done')
+        :status.import&&status.import.failed
+          ?t('provider_import_failed_title')
+          :t('provider_registry_import_pending')
+    ),
+  ];
+  const el=document.createElement('div');
+  el.className='provider-registry-status';
+  el.style.cssText='display:flex;flex-wrap:wrap;gap:8px;padding:8px 12px;margin-bottom:10px;border:1px solid rgba(128,128,128,.25);border-radius:8px;font-size:12px;color:var(--muted);';
+  for(const text of chips){
+    const chip=document.createElement('span');
+    chip.textContent=text;
+    el.appendChild(chip);
+  }
+  return el;
+}
+
 async function loadProvidersPanel(force){
   const list=$('providersList');
   const empty=$('providersEmpty');
@@ -6701,14 +6814,23 @@ async function loadProvidersPanel(force){
   // Show loading indicator
   list.innerHTML = '<div style="text-align:center;padding:24px;color:var(--muted)">' + esc(t('loading') || 'Loading...') + '</div>';
   try{
-    // Fetch providers and quota in parallel
-    const [data, quota] = await Promise.all([
+    // Fetch providers, quota and registry status in parallel (T4/T5)
+    const [data, quota, registryStatus] = await Promise.all([
       api('/api/providers'),
-      _fetchProviderQuotaStatus(false).catch(e => ({ok:false,status:'unavailable',quota:null,message:e.message||t('provider_quota_unavailable'),client_fetched_at:new Date().toISOString()}))
+      _fetchProviderQuotaStatus(false).catch(e => ({ok:false,status:'unavailable',quota:null,message:e.message||t('provider_quota_unavailable'),client_fetched_at:new Date().toISOString()})),
+      _fetchProviderRegistryStatus()
     ]);
-    const providers=(data.providers||[]).filter(p=>p.configurable||p.is_oauth||p.is_custom);
+    // DB-only registry cards are read-only but must stay visible (Step 0);
+    // they carry key_source "db" and configurable=false (review finding).
+    const providers=(data.providers||[]).filter(p=>p.configurable||p.is_oauth||p.is_custom||p.db_only);
     list.innerHTML='';
     _providerCardEls.clear();
+    // §8.2 Step 4 (T5): failed first-run import → actionable alert + retry.
+    const importAlert=_buildProviderImportAlert(registryStatus);
+    if(importAlert) list.appendChild(importAlert);
+    // T9: registry status chips (encryption / Phase 2 gate / DB-primary / import).
+    const statusBar=_buildProviderRegistryStatusBar(registryStatus);
+    if(statusBar) list.appendChild(statusBar);
     const quotaCard=_buildProviderQuotaCard(quota);
     if(quotaCard) list.appendChild(quotaCard);
     if(providers.length===0){
@@ -7052,6 +7174,11 @@ function _buildProviderCard(p){
   if(modelCount>0) metaParts.push(modelCount+(modelCount===1?' model':' models'));
   metaParts.push(sourceLabel);
   const metaText=metaParts.join(' · ');
+  // §7.4 Step 3: capability chips from the provider registry DB
+  // (chat / vlm / embedding / rerank / …).  Absent/empty when the DB
+  // backend is unavailable — the card then looks exactly as before.
+  const capChips=(Array.isArray(p.capabilities)?p.capabilities:[])
+    .map(c=>`<span class="provider-card-cap">${esc(c)}</span>`).join('');
 
   // Clickable header (toggles body)
   const header=document.createElement('button');
@@ -7063,6 +7190,7 @@ function _buildProviderCard(p){
       <div class="provider-card-meta">${esc(metaText)}</div>
     </div>
     ${p.has_key?`<span class="provider-card-badge">${esc(t('providers_status_configured'))}</span>`:''}
+    ${capChips}
     <svg class="provider-card-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" width="16" height="16"><path d="M6 9l6 6 6-6"/></svg>
   `;
   card.appendChild(header);

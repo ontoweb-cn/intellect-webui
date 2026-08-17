@@ -771,6 +771,57 @@ def main() -> None:
     # exhausting the connection pool with parallel CREATE INDEX statements.
     _ensure_pg_schema_once()
 
+    # Step 2 (§8.4 reverse direction): when the DB-primary switch is live,
+    # .env is a compatibility export of the DB — propagate DB keys to the
+    # file so legacy consumers see them (and remove .env keys whose DB rows
+    # are gone — revocation propagation).  No-op unless the Step 2 gate
+    # (signal row + registry mode) is active.  Runs BEFORE the first-run
+    # import (review F3): import_env_keys inserts .env values into the DB
+    # insert-if-absent, so an import-first ordering would RESURRECT a
+    # revoked key (its .env line) into the DB at every boot — export-first
+    # removes the stale line first, and the import then has nothing to
+    # resurrect.
+    try:
+        from api.provider_store import export_env_from_db
+
+        _export = export_env_from_db()
+        if not _export.get("skipped") and (_export.get("exported") or _export.get("removed")):
+            print(
+                f"[startup] provider registry: exported "
+                f"{_export.get('exported', 0)} / removed "
+                f"{_export.get('removed', 0)} DB key(s) in .env "
+                f"(Step 2 compat export).",
+                flush=True,
+            )
+    except Exception as e:
+        print(f"[startup] WARNING: provider .env compat export skipped: {e}", flush=True)
+
+    # First-run import of LLM provider config into the shared inference
+    # registry DB (design: docs/plans/webui-llm-provider-db-backend.md §8).
+    # No-op unless storage.backend == "postgresql" AND the team's Rust
+    # migrations created the inference_* tables — the actual gate is the
+    # read-only table check inside provider_store, not the schema-init
+    # return value (which is True even on failure).  Sibling try block: a
+    # failure in one subsystem must not silently disable the other — the
+    # two startup states stay distinguishable in the logs (review F12).
+    try:
+        from api.provider_store import run_first_run_import, startup_warnings
+
+        for _w in startup_warnings():
+            print(f"[startup] WARNING: {_w}", flush=True)
+        _import = run_first_run_import()
+        if _import.get("attempted"):
+            if _import.get("ok"):
+                print("[startup] provider registry first-run import done.", flush=True)
+            else:
+                print(
+                    f"[startup] WARNING: provider registry import failed: "
+                    f"{_import.get('error')} — file-based provider config "
+                    f"remains authoritative.", flush=True,
+                )
+    except Exception as e:
+        print(f"[startup] WARNING: provider registry import skipped: {e}", flush=True)
+
     # Start the gateway session watcher for real-time SSE updates
     try:
         from api.gateway_watcher import start_watcher

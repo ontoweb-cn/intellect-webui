@@ -585,24 +585,69 @@ def _localhost_urlopener():
 def _free_test_port(port: int) -> None:
     """Release stale listeners on *port* before starting the test server.
 
-    ``fuser -k`` is Linux-specific and is a no-op on macOS, leaving ghost
-    listeners that break the next pytest session.
+    Linux: pure-Python /proc reaper — no external tools.  ``fuser -k`` used
+    to be used here, but on WSL2 a fuser /proc scan can wedge in an
+    uninterruptible (D) state; subprocess.run's timeout then cannot kill the
+    child, so the whole test session hangs forever.  macOS keeps lsof.
     """
-    try:
-        if sys.platform == "darwin":
+    if sys.platform == "darwin":
+        try:
             subprocess.run(
                 ["sh", "-c", f"lsof -ti :{port} | xargs kill -9 2>/dev/null || true"],
                 capture_output=True,
                 timeout=5,
             )
-        else:
-            subprocess.run(
-                ["fuser", "-k", f"{port}/tcp"],
-                capture_output=True,
-                timeout=5,
-            )
-    except Exception:
-        pass
+        except Exception:
+            pass
+        return
+
+    import signal as _signal
+
+    hex_port = f"{port:04X}"
+    listeners: set[str] = set()  # socket inodes with a LISTEN entry on *port*
+    for table_path in ("/proc/net/tcp", "/proc/net/tcp6"):
+        try:
+            with open(table_path, encoding="utf-8") as _f:
+                next(_f, None)  # header line
+                for line in _f:
+                    parts = line.split()
+                    if len(parts) < 10 or parts[3] != "0A":
+                        continue  # not LISTEN
+                    _local_addr, _local_port = parts[1].rsplit(":", 1)
+                    if _local_port.upper() == hex_port:
+                        listeners.add(parts[9])  # inode
+        except OSError:
+            continue
+
+    if not listeners:
+        return
+
+    try:
+        proc_entries = list(pathlib.Path("/proc").iterdir())
+    except OSError:
+        return  # /proc unreadable — never fail the session over this
+    for pid_dir in proc_entries:
+        if not pid_dir.name.isdigit():
+            continue
+        try:
+            if int(pid_dir.name) == os.getpid():
+                continue  # never kill ourselves
+        except ValueError:
+            continue
+        try:
+            for fd in (pid_dir / "fd").iterdir():
+                try:
+                    target = fd.resolve()
+                except OSError:
+                    continue
+                if target.name.startswith("socket:[") and target.name[8:-1] in listeners:
+                    try:
+                        os.kill(int(pid_dir.name), _signal.SIGKILL)
+                    except (OSError, ValueError):
+                        pass
+                    break  # one kill per pid is enough
+        except OSError:
+            continue
 
 
 def _post(base, path, body=None):

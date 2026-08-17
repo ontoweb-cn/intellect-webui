@@ -9,7 +9,7 @@ Protocol: JSON-RPC over HTTP POST for synchronous calls, NDJSON streaming
 
 Usage::
 
-    client = RemoteAgentClient("http://gateway:9091")
+    client = RemoteAgentClient("http://gateway:8642")
     client.session_create(session_id="s1", model="claude-sonnet-4-6", ...)
     client.run_turn_streaming(
         session_id="s1",
@@ -124,7 +124,7 @@ class RemoteAgentClient:
     ) -> None:
         """
         Args:
-            base_url: Remote agent base URL (e.g. ``http://gateway:9091``).
+            base_url: Remote agent base URL (e.g. ``http://gateway:8642``).
             api_token: Optional Bearer token for ``Authorization`` header.
             timeout: Default timeout for synchronous calls (seconds).
             connect_timeout: TCP connection timeout (seconds).
@@ -766,12 +766,15 @@ class RemoteAgentClient:
     # /health, /version).  These methods send requests to the base URL
     # without prepending the /v1/agent/ prefix used by _get / _request.
 
-    def raw_get(self, path: str) -> Any:
+    def raw_get(self, path: str, extra_headers: dict[str, str] | None = None) -> Any:
         """GET request to an arbitrary path on the remote Gateway.
 
         Unlike :meth:`_get`, this does NOT prepend ``/v1/agent/``.
         Use this for Gateway endpoints like ``/oauth/providers``,
         ``/health``, ``/version``, etc.
+
+        ``extra_headers`` are merged into the request headers (e.g. the
+        ``X-Intellect-User`` identity header for KB proxy calls).
 
         Returns the parsed JSON body (may be a list or dict).
         """
@@ -782,6 +785,8 @@ class RemoteAgentClient:
         }
         if self._api_token:
             headers["Authorization"] = f"Bearer {self._api_token}"
+        if extra_headers:
+            headers.update(extra_headers)
 
         req = request.Request(url, headers=headers, method="GET")
 
@@ -816,12 +821,20 @@ class RemoteAgentClient:
                 f"Invalid JSON from {path}: {resp_body[:200]}"
             ) from e
 
-    def raw_post(self, path: str, body: dict[str, Any] | None = None) -> Any:
+    def raw_post(
+        self,
+        path: str,
+        body: dict[str, Any] | None = None,
+        extra_headers: dict[str, str] | None = None,
+    ) -> Any:
         """POST request to an arbitrary path on the remote Gateway.
 
         Unlike :meth:`_request`, this does NOT prepend ``/v1/agent/`` and
         does NOT wrap the body in ``{"params": ...}`` JSON-RPC envelope.
         Use this for Gateway endpoints like ``/oauth/login``.
+
+        ``extra_headers`` are merged into the request headers (e.g. the
+        ``X-Intellect-User`` identity header for KB proxy calls).
 
         Returns the parsed JSON body.
         """
@@ -834,6 +847,8 @@ class RemoteAgentClient:
         }
         if self._api_token:
             headers["Authorization"] = f"Bearer {self._api_token}"
+        if extra_headers:
+            headers.update(extra_headers)
 
         req = request.Request(url, data=data, headers=headers, method="POST")
 
@@ -868,22 +883,40 @@ class RemoteAgentClient:
                 f"Invalid JSON from {path}: {resp_body[:200]}"
             ) from e
 
-    def raw_put(self, path: str, body: dict[str, Any] | None = None) -> Any:
+    def raw_put(
+        self,
+        path: str,
+        body: dict[str, Any] | None = None,
+        extra_headers: dict[str, str] | None = None,
+    ) -> Any:
         """PUT request to an arbitrary path on the remote Gateway."""
         return self._raw_request(
             "PUT",
             path,
             data=json.dumps(body or {}).encode("utf-8"),
             content_type="application/json",
+            extra_headers=extra_headers,
         )
 
-    def raw_delete(self, path: str) -> Any:
+    def raw_delete(self, path: str, extra_headers: dict[str, str] | None = None) -> Any:
         """DELETE request to an arbitrary path on the remote Gateway."""
-        return self._raw_request("DELETE", path)
+        return self._raw_request("DELETE", path, extra_headers=extra_headers)
 
-    def raw_post_bytes(self, path: str, data: bytes, content_type: str) -> Any:
+    def raw_post_bytes(
+        self,
+        path: str,
+        data: bytes,
+        content_type: str,
+        extra_headers: dict[str, str] | None = None,
+    ) -> Any:
         """POST raw bytes (e.g. multipart upload) to the remote Gateway."""
-        return self._raw_request("POST", path, data=data, content_type=content_type)
+        return self._raw_request(
+            "POST",
+            path,
+            data=data,
+            content_type=content_type,
+            extra_headers=extra_headers,
+        )
 
     def _raw_request(
         self,
@@ -892,6 +925,7 @@ class RemoteAgentClient:
         *,
         data: bytes | None = None,
         content_type: str = "application/json",
+        extra_headers: dict[str, str] | None = None,
     ) -> Any:
         """Shared raw HTTP helper for PUT/DELETE/multipart gateway calls."""
         url = f"{self._base_url}{path}"
@@ -903,6 +937,8 @@ class RemoteAgentClient:
             headers["Content-Type"] = content_type
         if self._api_token:
             headers["Authorization"] = f"Bearer {self._api_token}"
+        if extra_headers:
+            headers.update(extra_headers)
 
         req = request.Request(url, data=data, headers=headers, method=method)
         try:

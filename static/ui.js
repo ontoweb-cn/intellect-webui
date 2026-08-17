@@ -3849,7 +3849,7 @@ function _isAppDialogOpen(){
 }
 
 function _getAppDialogFocusable(){
-  return [$('appDialogInput'), $('appDialogCancel'), $('appDialogConfirm'), $('appDialogClose')]
+  return [$('appDialogInput'), $('appDialogSelect'), $('appDialogCancel'), $('appDialogConfirm'), $('appDialogClose')]
     .filter(el=>el&&el.style.display!=='none'&&!el.disabled);
 }
 
@@ -3857,6 +3857,7 @@ function _finishAppDialog(result, restoreFocus=true){
   const overlay=$('appDialogOverlay');
   const dialog=$('appDialog');
   const input=$('appDialogInput');
+  const select=$('appDialogSelect');
   const confirmBtn=$('appDialogConfirm');
   const resolve=APP_DIALOG.resolve;
   const lastFocus=APP_DIALOG.lastFocus;
@@ -3866,6 +3867,7 @@ function _finishAppDialog(result, restoreFocus=true){
   if(overlay){overlay.style.display='none';overlay.setAttribute('aria-hidden','true');}
   if(dialog) dialog.setAttribute('role','dialog');
   if(input){input.value='';input.style.display='none';input.placeholder='';}
+  if(select){select.remove();}
   if(confirmBtn){confirmBtn.classList.remove('danger');confirmBtn.textContent=t('dialog_confirm_btn');}
   if(restoreFocus&&lastFocus&&typeof lastFocus.focus==='function'){setTimeout(()=>lastFocus.focus(),0);}
   if(resolve) resolve(result);
@@ -3889,7 +3891,10 @@ function _ensureAppDialogBindings(){
     confirmBtn.addEventListener('click',()=>{
       if(APP_DIALOG.kind==='prompt'){
         const input=$('appDialogInput');
-        _finishAppDialog(input?input.value:null);
+        const select=$('appDialogSelect');
+        _finishAppDialog(select
+          ? {value: input?input.value:null, selectValue: select.value}
+          : (input?input.value:null));
       }else{
         _finishAppDialog(true);
       }
@@ -3912,7 +3917,10 @@ function _ensureAppDialogBindings(){
           _finishAppDialog(APP_DIALOG.kind==='prompt'?null:false);
         }else if(APP_DIALOG.kind==='prompt'){
           const input=$('appDialogInput');
-          _finishAppDialog(input?input.value:null);
+          const select=$('appDialogSelect');
+          _finishAppDialog(select
+            ? {value: input?input.value:null, selectValue: select.value}
+            : (input?input.value:null));
         }else{
           _finishAppDialog(true);
         }
@@ -3970,6 +3978,21 @@ function showPromptDialog(opts={}){
     const prefill=(opts.value!=null?opts.value:(opts.defaultValue!=null?opts.defaultValue:''));
     input.value=prefill;input.placeholder=opts.placeholder||'';
     input.autocomplete='off';input.spellcheck=false;
+  }
+  const oldSelect=$('appDialogSelect');
+  if(oldSelect) oldSelect.remove();
+  if(opts.selectOptions&&Array.isArray(opts.selectOptions)&&input){
+    const select=document.createElement('select');
+    select.id='appDialogSelect';
+    select.style.cssText='width:100%;margin-top:10px;padding:8px;background:var(--code-bg);color:var(--text);border:1px solid var(--border2);border-radius:6px;font-size:13px;';
+    opts.selectOptions.forEach(function(opt){
+      const option=document.createElement('option');
+      option.value=opt.value;
+      option.textContent=opt.label;
+      select.appendChild(option);
+    });
+    select.value=opts.selectValue!=null?opts.selectValue:'';
+    input.insertAdjacentElement('afterend',select);
   }
   if(cancelBtn) cancelBtn.textContent=opts.cancelLabel||t('cancel');
   if(confirmBtn){confirmBtn.textContent=opts.confirmLabel||t('create');confirmBtn.classList.remove('danger');}

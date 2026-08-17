@@ -7,7 +7,7 @@
 #
 # Services:
 #   postgres        — shared database (team state, sessions)
-#   intellect-gateway — Rust API server (port 9091, NDJSON+SSE streaming)
+#   intellect-gateway — Rust API server (port 8642, NDJSON+SSE streaming)
 #   intellect-webui — browser UI in REMOTE mode (connects to Gateway)
 #
 # The Gateway image can be provided in two ways:
@@ -43,18 +43,18 @@ services:
       context: ${INTELLECT_TEAM_SRC:-.}
       dockerfile: ${INTELLECT_TEAM_SRC:-.}/Dockerfile
     environment:
-      - API_SERVER_PORT=9091
+      - API_SERVER_PORT=8642
       - INTELLECT_BASE_PATH=${INTELLECT_BASE_PATH:-}
       - DATABASE_URL=postgresql://${POSTGRES_USER:-intellect}:${POSTGRES_PASSWORD:-intellect}@postgres:5432/${POSTGRES_DB:-intellect}
       - RUST_LOG=${GATEWAY_LOG:-info}
     ports:
-      - "9091:9091"
+      - "8642:8642"
     depends_on:
       postgres:
         condition: service_healthy
     healthcheck:
       # Gateway 与 WebUI 共用同一个部署前缀，避免 WebUI 在 Gateway 路由尚未就绪时启动。
-      test: ["CMD-SHELL", "base=$${INTELLECT_BASE_PATH:-}; [ \"$$base\" = / ] && base=; [ -z \"$$base\" ] || { base=/$${base#/}; base=$${base%/}; }; curl -fsS http://localhost:9091$${base}/health || exit 1"]
+      test: ["CMD-SHELL", "base=$${INTELLECT_BASE_PATH:-}; [ \"$$base\" = / ] && base=; [ -z \"$$base\" ] || { base=/$${base#/}; base=$${base%/}; }; curl -fsS http://localhost:8642$${base}/health || exit 1"]
       interval: 10s
       timeout: 5s
       start_period: 20s
@@ -83,8 +83,7 @@ services:
       - INTELLECT_HOME=/home/intellect/.intellect
       # ── Remote mode configuration ──
       - INTELLECT_WEBUI_AGENT_BACKEND=remote
-      # WebUI 会基于已规范化的 INTELLECT_BASE_PATH 自动为 Gateway origin 追加前缀。
-      - INTELLECT_REMOTE_AGENT_URL=http://intellect-gateway:9091
+      - INTELLECT_REMOTE_AGENT_URL=http://intellect-gateway:8642
       - INTELLECT_REMOTE_AGENT_TOKEN=${INTELLECT_REMOTE_AGENT_TOKEN:-}
     restart: unless-stopped
     healthcheck:

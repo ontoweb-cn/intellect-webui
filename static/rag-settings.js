@@ -60,261 +60,6 @@ async function loadRagPanel() {
   }
 }
 
-// ── RAG Knowledge Base management (Phase 4d) ────────────────────────────────
-
-var _ragKbLoaded = false;
-var _ragKbExpanded = {};
-
-function switchRagKbTab(tab) {
-  const providers = $('ragProvidersSection');
-  const kb = $('ragKbSection');
-  if (!providers || !kb) return;
-  providers.style.display = tab === 'providers' ? '' : 'none';
-  kb.style.display = tab === 'kb' ? '' : 'none';
-  document.querySelectorAll('#ragKbTabs .rag-kb-tab').forEach(function (btn) {
-    btn.classList.toggle('active', btn.getAttribute('data-rag-kb-tab') === tab);
-  });
-  if (tab === 'kb' && !_ragKbLoaded) loadRagKbPanel();
-}
-
-async function loadRagKbPanel() {
-  const list = $('ragKbList');
-  if (!list) return;
-  _ragKbLoaded = true;
-  list.innerHTML = '<div style="text-align:center;padding:24px;color:var(--muted)">'
-    + esc(t('loading') || 'Loading…') + '</div>';
-  try {
-    const data = await api('/api/rag/kb');
-    let kbs = Array.isArray(data) ? data : (data && (data.kbs || data.data || []));
-    if (!Array.isArray(kbs)) kbs = [];
-    renderRagKbList(kbs);
-  } catch (e) {
-    list.innerHTML = '<div style="color:var(--danger,#d33);padding:12px">'
-      + esc(e.message || String(e)) + '</div>';
-  }
-}
-
-function _ragKbActionBtn(label, onClick) {
-  const b = document.createElement('button');
-  b.type = 'button';
-  b.className = 'btn-tiny';
-  b.textContent = label;
-  b.style.whiteSpace = 'nowrap';
-  b.onclick = onClick;
-  return b;
-}
-
-function renderRagKbList(kbs) {
-  const list = $('ragKbList');
-  if (!list) return;
-  list.innerHTML = '';
-  if (!kbs.length) {
-    const empty = document.createElement('div');
-    empty.style.textAlign = 'center';
-    empty.style.padding = '24px 0';
-    empty.style.color = 'var(--muted)';
-    empty.style.fontSize = '13px';
-    empty.textContent = t('settings_rag_kb_empty') || 'No knowledge bases found.';
-    list.appendChild(empty);
-    return;
-  }
-  kbs.forEach(function (kb) {
-    const id = kb.id || kb.kb_id || '';
-    const name = kb.name || id;
-    const card = document.createElement('div');
-    card.className = 'provider-card rag-provider-card';
-    card.style.marginBottom = '10px';
-
-    const head = document.createElement('div');
-    head.style.display = 'flex';
-    head.style.alignItems = 'center';
-    head.style.justifyContent = 'space-between';
-    head.style.gap = '8px';
-    let meta = esc(id);
-    if (kb.doc_num != null) meta += ' · ' + (t('settings_rag_kb_documents') || 'Documents') + ' ' + kb.doc_num;
-    if (kb.chunk_num != null) meta += ' · chunks ' + kb.chunk_num;
-    head.innerHTML = '<div style="flex:1;min-width:0">'
-      + '<div style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(name) + '</div>'
-      + '<div style="font-size:11px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + meta + '</div>'
-      + '</div>';
-
-    const actions = document.createElement('div');
-    actions.style.display = 'flex';
-    actions.style.gap = '6px';
-    actions.style.flexWrap = 'wrap';
-    actions.appendChild(_ragKbActionBtn(t('settings_rag_kb_documents') || 'Documents', function () { toggleRagKbDocuments(id); }));
-    actions.appendChild(_ragKbActionBtn(t('settings_rag_kb_stats') || 'Stats', function () { showRagKbStats(id); }));
-    actions.appendChild(_ragKbActionBtn(t('settings_rag_kb_delete') || 'Delete', function () { deleteRagKb(id, name); }));
-    head.appendChild(actions);
-    card.appendChild(head);
-
-    const docs = document.createElement('div');
-    docs.id = 'ragKbDocs-' + CSS.escape(id);
-    docs.style.display = 'none';
-    docs.style.marginTop = '8px';
-    card.appendChild(docs);
-    list.appendChild(card);
-  });
-}
-
-async function toggleRagKbDocuments(kbId) {
-  const box = $('ragKbDocs-' + CSS.escape(kbId));
-  if (!box) return;
-  if (_ragKbExpanded[kbId]) {
-    box.style.display = 'none';
-    _ragKbExpanded[kbId] = false;
-    return;
-  }
-  _ragKbExpanded[kbId] = true;
-  box.style.display = '';
-  await refreshRagKbDocuments(kbId);
-}
-
-async function refreshRagKbDocuments(kbId) {
-  const box = $('ragKbDocs-' + CSS.escape(kbId));
-  if (!box) return;
-  box.innerHTML = '<div style="color:var(--muted);font-size:12px">'
-    + esc(t('loading') || 'Loading…') + '</div>';
-  try {
-    const data = await api('/api/rag/kb/' + encodeURIComponent(kbId) + '/documents');
-    let docs = Array.isArray(data) ? data : (data && (data.docs || data.data || []));
-    if (!Array.isArray(docs)) docs = [];
-    renderRagKbDocuments(box, kbId, docs);
-  } catch (e) {
-    box.innerHTML = '<div style="color:var(--danger,#d33);font-size:12px">'
-      + esc(e.message || String(e)) + '</div>';
-  }
-}
-
-function renderRagKbDocuments(box, kbId, docs) {
-  box.innerHTML = '';
-  const uploadRow = document.createElement('div');
-  uploadRow.style.display = 'flex';
-  uploadRow.style.alignItems = 'center';
-  uploadRow.style.gap = '8px';
-  uploadRow.style.marginBottom = '8px';
-  const fileInput = document.createElement('input');
-  fileInput.type = 'file';
-  const upBtn = _ragKbActionBtn(t('settings_rag_kb_upload') || 'Upload', function () {
-    uploadRagKbDocument(kbId, fileInput.files && fileInput.files[0]);
-  });
-  uploadRow.appendChild(fileInput);
-  uploadRow.appendChild(upBtn);
-  box.appendChild(uploadRow);
-
-  if (!docs.length) {
-    const empty = document.createElement('div');
-    empty.style.color = 'var(--muted)';
-    empty.style.fontSize = '12px';
-    empty.textContent = t('settings_rag_kb_empty') || 'No knowledge bases found.';
-    box.appendChild(empty);
-    return;
-  }
-  docs.forEach(function (doc) {
-    const row = document.createElement('div');
-    row.style.display = 'flex';
-    row.style.alignItems = 'center';
-    row.style.justifyContent = 'space-between';
-    row.style.gap = '8px';
-    row.style.padding = '4px 0';
-    row.style.borderTop = '1px solid var(--border)';
-    const info = document.createElement('span');
-    info.textContent = doc.name || doc.id || '';
-    info.style.flex = '1';
-    info.style.overflow = 'hidden';
-    info.style.textOverflow = 'ellipsis';
-    info.style.whiteSpace = 'nowrap';
-    row.appendChild(info);
-    const del = _ragKbActionBtn(t('settings_rag_kb_delete') || 'Delete', function () {
-      deleteRagKbDocument(kbId, doc.id || doc.document_id);
-    });
-    row.appendChild(del);
-    box.appendChild(row);
-  });
-}
-
-async function uploadRagKbDocument(kbId, file) {
-  if (!file) return;
-  const fd = new FormData();
-  fd.append('file', file, file.name);
-  const url = new URL(
-    'api/rag/kb/' + encodeURIComponent(kbId) + '/documents',
-    document.baseURI || location.href,
-  ).href;
-  try {
-    const res = await fetch(url, { method: 'POST', credentials: 'include', body: fd });
-    if (!res.ok) {
-      let msg = await res.text();
-      try { msg = JSON.parse(msg).error || msg; } catch (_e) { /* keep text */ }
-      throw new Error(msg);
-    }
-    await res.json();
-    if (typeof showToast === 'function') showToast(t('settings_rag_kb_uploaded') || 'Uploaded');
-    await refreshRagKbDocuments(kbId);
-  } catch (e) {
-    if (typeof showToast === 'function') showToast(String(e.message || e));
-  }
-}
-
-async function deleteRagKbDocument(kbId, docId) {
-  if (!docId) return;
-  if (!window.confirm((t('settings_rag_kb_confirm_delete') || 'Delete') + '?')) return;
-  try {
-    await api(
-      '/api/rag/kb/' + encodeURIComponent(kbId) + '/documents/' + encodeURIComponent(docId),
-      { method: 'DELETE' },
-    );
-    if (typeof showToast === 'function') showToast(t('settings_rag_kb_deleted') || 'Deleted');
-    await refreshRagKbDocuments(kbId);
-  } catch (e) {
-    if (typeof showToast === 'function') showToast(String(e.message || e));
-  }
-}
-
-async function createRagKb() {
-  const nameInput = $('ragKbName');
-  const visSel = $('ragKbVisibility');
-  const name = (nameInput && nameInput.value || '').trim();
-  if (!name) {
-    if (typeof showToast === 'function') showToast('Name is required');
-    return;
-  }
-  try {
-    await api('/api/rag/kb', {
-      method: 'POST',
-      body: JSON.stringify({ name: name, visibility: visSel ? visSel.value : 'tenant' }),
-    });
-    if (nameInput) nameInput.value = '';
-    if (typeof showToast === 'function') showToast(t('settings_rag_kb_created') || 'Created');
-    await loadRagKbPanel();
-  } catch (e) {
-    if (typeof showToast === 'function') showToast(String(e.message || e));
-  }
-}
-
-async function deleteRagKb(kbId, name) {
-  if (!kbId) return;
-  if (!window.confirm((t('settings_rag_kb_confirm_delete') || 'Delete') + ' ' + (name || kbId) + '?')) return;
-  try {
-    await api('/api/rag/kb/' + encodeURIComponent(kbId), { method: 'DELETE' });
-    if (typeof showToast === 'function') showToast(t('settings_rag_kb_deleted') || 'Deleted');
-    await loadRagKbPanel();
-  } catch (e) {
-    if (typeof showToast === 'function') showToast(String(e.message || e));
-  }
-}
-
-async function showRagKbStats(kbId) {
-  try {
-    const data = await api('/api/rag/kb/' + encodeURIComponent(kbId) + '/stats');
-    const text = typeof data === 'string' ? data : JSON.stringify(data);
-    if (typeof showToast === 'function') showToast(text);
-    else window.alert(text);
-  } catch (e) {
-    if (typeof showToast === 'function') showToast(String(e.message || e));
-  }
-}
-
 // ── Provider card ───────────────────────────────────────────────────────────
 
 function _ragDisplayName(name) {
@@ -431,11 +176,42 @@ async function _expandRagProvider(key) {
     const values = data.values || {};
     const envValues = data.env_values || {};
     _renderRagProviderFields(schema, values, envValues);
+    _ragStorageOverlayHint(data.storage_overlay, data.storage_impl);
   } catch (e) {
     fields.innerHTML = '<div style="color:var(--error);padding:12px;font-size:13px">'
       + esc(t('rag_load_failed') || 'Failed to load config: ')
       + esc(e.message || String(e)) + '</div>';
   }
+}
+
+// Show a local-vs-live hint in the intellect-rag storage section: without it
+// the panel displays local mirror values indistinguishable from live service
+// state, and a non-S3 service would silently accept a rogue pushed config.
+function _ragStorageOverlayHint(overlay, impl) {
+  const container = $('ragProviderConfigFields');
+  if (!container) return;
+  const sec = container.querySelector('[data-rag-section="storage"]');
+  if (!sec) return;
+  sec.querySelectorAll('.rag-storage-overlay-hint').forEach(function (n) { n.remove(); });
+  let msg = '';
+  if (overlay === 'unavailable') {
+    msg = t('rag_storage_overlay_unavailable')
+      || 'RAG service unreachable (or endpoint unsupported) — showing locally saved values; S3 changes are stored locally only.';
+  } else if (overlay === 'empty') {
+    msg = t('rag_storage_overlay_empty')
+      || 'The RAG service reports no S3 configuration — showing locally saved values.';
+  }
+  if (overlay && impl) {
+    msg += (msg ? ' ' : '') + (t('rag_storage_impl') || 'Service storage backend: {impl}.').replace('{impl}', impl);
+  }
+  if (!msg) return;
+  const hint = document.createElement('div');
+  hint.className = 'rag-field-hint rag-storage-overlay-hint';
+  hint.style.marginBottom = '6px';
+  hint.textContent = msg;
+  const title = sec.querySelector('.rag-config-section-title');
+  if (title && title.nextSibling) sec.insertBefore(hint, title.nextSibling);
+  else sec.appendChild(hint);
 }
 
 function _renderRagProviderFields(schema, values, envValues) {
@@ -459,6 +235,7 @@ function _renderRagProviderFields(schema, values, envValues) {
     const fields = sections[secName];
     const secDiv = document.createElement('div');
     secDiv.className = 'rag-config-section';
+    secDiv.dataset.ragSection = secName;
 
     const title = document.createElement('div');
     title.className = 'rag-config-section-title';
@@ -649,9 +426,25 @@ function _buildRagField(field, value, isSecret) {
       }
     }, 0);
   } else {
-    inputHtml = '<input type="text" id="ragcf_' + safeKey + '" data-rag-key="' + esc(field.key) + '"'
+    // §7.4: capability-filtered suggestions from the provider registry —
+    // render a combobox (native datalist) so known models are one click
+    // away while free text stays legal (custom/unregistered models).
+    var sugg = Array.isArray(field.suggestions) ? field.suggestions : [];
+    var listAttr = '';
+    var datalistHtml = '';
+    if (sugg.length) {
+      var dlId = 'ragdl_' + safeKey;
+      listAttr = ' list="' + dlId + '"';
+      datalistHtml = '<datalist id="' + dlId + '">'
+        + sugg.map(function (s) {
+            return '<option value="' + esc(s.value) + '">' + esc(s.label || s.value) + '</option>';
+          }).join('')
+        + '</datalist>';
+    }
+    inputHtml = '<input type="text" id="ragcf_' + safeKey + '" data-rag-key="' + esc(field.key) + '"' + listAttr
       + ' value="' + esc(String(value != null ? value : '')) + '"'
-      + ' style="padding:6px 8px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--input-bg);color:var(--text);width:100%">';
+      + ' style="padding:6px 8px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--input-bg);color:var(--text);width:100%">'
+      + datalistHtml;
   }
 
   div.innerHTML =
@@ -680,10 +473,30 @@ async function _applyRagPluginConfig() {
   if (_ragPluginAutosaveTimer) clearTimeout(_ragPluginAutosaveTimer);
   var payload = _ragCollectPluginFields();
   try {
-    await api('/api/rag/providers/' + encodeURIComponent(_ragActiveProvider || 'lightrag'), {
+    const res = await api('/api/rag/providers/' + encodeURIComponent(_ragActiveProvider || 'lightrag'), {
       method: 'POST',
       body: JSON.stringify(payload)
     });
+    const sp = res && res.storage_push;
+    if (sp && sp.applied === false) {
+      // The local mirror was saved but the service rejected/is unreachable —
+      // saying just "Saved" would leave the user believing the S3 config
+      // reached the service (and the next live overlay would repaint the
+      // service's stale values over theirs).
+      const failMsg = (t('rag_storage_push_failed')
+        || 'Saved locally, but applying S3 config to the RAG service failed: ')
+        + (sp.error || 'unknown error');
+      _setRagAutosaveStatus('ragProviderAutosaveStatus', failMsg, true);
+      showToast(failMsg);
+      return;
+    }
+    if (sp && sp.applied && sp.restart_required) {
+      const restartMsg = t('rag_storage_restart_required')
+        || 'Saved — restart the RAG service for the new S3 credentials to take effect';
+      _setRagAutosaveStatus('ragProviderAutosaveStatus', restartMsg, false);
+      showToast(restartMsg);
+      return;
+    }
     _setRagAutosaveStatus('ragProviderAutosaveStatus', t('rag_plugin_config_saved') || 'Saved', false);
   } catch (e) {
     _setRagAutosaveStatus('ragProviderAutosaveStatus', t('rag_load_failed') + (e.message || ''), true);
@@ -803,6 +616,7 @@ function _ragSectionLabel(name) {
     'query': 'Query / Search',
     'search': 'Search & Rerank',
     'ingest': 'Conversation Ingest',
+    'storage': 'Object Storage (S3)',
     'circuit_breaker': 'Circuit Breaker',
     'upload': 'Document Upload',
   };
