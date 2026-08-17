@@ -18,6 +18,7 @@ def test_wiki_panel_html_shell():
     assert 'id="kbSidebarTabs"' in html
     assert 'data-i18n="kb_sidebar_tab_wiki"' in html
     assert 'id="ragCatalog"' in html
+    assert 'id="ragCreateBtn"' in html
     assert 'id="ragViewerDetail"' in html
     assert 'id="wikiCatalog"' in html
     assert 'id="wikiVaultFrame"' in html
@@ -54,5 +55,7 @@ def test_rag_kb_panel_first_selection_and_i18n():
     rag = read("static/rag-kb-panel.js")
     i18n = read("static/i18n.js")
     assert "function selectFirstRagKb" in rag
+    assert "function createRagKbForCurrentScope" in rag
+    assert "onclick=\"createRagKbForScope(" not in rag
     assert "kb_sidebar_tab_wiki: 'WIKI'" in i18n
     assert ".wiki-build-progress" in css

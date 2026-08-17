@@ -137,6 +137,8 @@ function _wikiRenderViewer(entry) {
     const node = document.getElementById(id);
     if (node) node.hidden = true;
   });
+  const ragCreateBtn = document.getElementById('ragCreateBtn');
+  if (ragCreateBtn) ragCreateBtn.hidden = true;
   const titleEl = document.getElementById('wikiViewerTitle');
   const state = _wikiViewerState(entry);
   if (titleEl) titleEl.textContent = entry ? (entry.label || '') : '';

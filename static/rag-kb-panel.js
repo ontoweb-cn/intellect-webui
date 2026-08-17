@@ -62,8 +62,10 @@ function selectFirstRagKb() {
   const detail = document.getElementById('ragViewerDetail');
   const empty = document.getElementById('ragViewerEmpty');
   const error = document.getElementById('ragViewerError');
+  const createBtn = document.getElementById('ragCreateBtn');
   if (detail) detail.hidden = true;
   if (error) error.hidden = true;
+  if (createBtn) createBtn.hidden = true;
   if (empty) empty.hidden = false;
   return false;
 }
@@ -84,12 +86,8 @@ function _ragKbRow(kb) {
     + '</span></button>';
 }
 
-function _ragKbGroupTitle(label, scopeType, scopeId) {
-  const create = '<button type="button" class="btn-tiny" style="margin-left:6px"'
-    + ' onclick="createRagKbForScope(' + JSON.stringify(scopeType) + ',' + JSON.stringify(scopeId || '') + ')"'
-    + ' title="' + _ragKbEsc(_ragKbT('rag_kb_create', 'Create KB')) + '">+</button>';
-  return '<div class="side-menu-group-title" style="display:flex;align-items:center;justify-content:space-between">'
-    + '<span>' + _ragKbEsc(label) + '</span>' + create + '</div>';
+function _ragKbGroupTitle(label) {
+  return '<div class="side-menu-group-title">' + _ragKbEsc(label) + '</div>';
 }
 
 function renderRagKbCatalog() {
@@ -110,23 +108,23 @@ function renderRagKbCatalog() {
   const global = _ragKbCatalog.global || [];
   let html = '<div class="wiki-catalog" role="tree">';
   if (personal.length) {
-    html += _ragKbGroupTitle(_ragKbT('wiki_catalog_personal', 'Personal'), 'member', '');
+    html += _ragKbGroupTitle(_ragKbT('wiki_catalog_personal', 'Personal'));
     html += personal.map(_ragKbRow).join('');
   }
   teams.forEach(group => {
     if (!group.kbs || !group.kbs.length) return;
-    html += _ragKbGroupTitle(_ragKbT('wiki_catalog_teams', 'Teams'), 'team', group.scope_id);
+    html += _ragKbGroupTitle(_ragKbT('wiki_catalog_teams', 'Teams'));
     html += '<div class="side-menu-group-title">' + _ragKbEsc(group.label || group.scope_id) + '</div>';
     html += group.kbs.map(_ragKbRow).join('');
   });
   projects.forEach(group => {
     if (!group.kbs || !group.kbs.length) return;
-    html += _ragKbGroupTitle(_ragKbT('wiki_catalog_projects', 'Projects'), 'project', group.scope_id);
+    html += _ragKbGroupTitle(_ragKbT('wiki_catalog_projects', 'Projects'));
     html += '<div class="side-menu-group-title">' + _ragKbEsc(group.label || group.scope_id) + '</div>';
     html += group.kbs.map(_ragKbRow).join('');
   });
   if (global.length) {
-    html += _ragKbGroupTitle(_ragKbT('wiki_catalog_global', 'Organization'), 'organization', '');
+    html += _ragKbGroupTitle(_ragKbT('wiki_catalog_global', 'Organization'));
     html += global.map(_ragKbRow).join('');
   }
   if (!personal.length && !teams.length && !projects.length && !global.length) {
@@ -171,7 +169,7 @@ function _hideWikiViewerStates() {
     const node = document.getElementById(id);
     if (node) node.hidden = true;
   });
-  ['wikiInitBtn', 'wikiRebuildBtn', 'wikiOpenTabBtn'].forEach(function (id) {
+  ['wikiInitBtn', 'wikiRebuildBtn', 'wikiOpenTabBtn', 'ragCreateBtn'].forEach(function (id) {
     const node = document.getElementById(id);
     if (node) node.hidden = true;
   });
@@ -195,6 +193,8 @@ async function renderRagKbDetail(kb) {
   const detail = document.getElementById('ragViewerDetail');
   if (!detail) return;
   detail.hidden = false;
+  const createBtn = document.getElementById('ragCreateBtn');
+  if (createBtn) createBtn.hidden = false;
   const title = document.getElementById('ragViewerTitle');
   const meta = document.getElementById('ragViewerMeta');
   if (title) title.textContent = kb.name || kb.id || '';
@@ -320,6 +320,36 @@ async function deleteSelectedRagKb() {
   }
 }
 
+function _ragKbCurrentScope() {
+  const fallback = { scopeType: 'organization', scopeId: '' };
+  if (!_ragKbCatalog || !_ragKbSelected) return fallback;
+  const id = _ragKbSelected.id;
+  const personal = _ragKbCatalog.personal || [];
+  if (personal.some(kb => String(kb.id || '') === String(id))) {
+    return { scopeType: 'member', scopeId: '' };
+  }
+  for (const group of (_ragKbCatalog.teams || [])) {
+    if ((group.kbs || []).some(kb => String(kb.id || '') === String(id))) {
+      return { scopeType: 'team', scopeId: group.scope_id || '' };
+    }
+  }
+  for (const group of (_ragKbCatalog.projects || [])) {
+    if ((group.kbs || []).some(kb => String(kb.id || '') === String(id))) {
+      return { scopeType: 'project', scopeId: group.scope_id || '' };
+    }
+  }
+  const global = _ragKbCatalog.global || [];
+  if (global.some(kb => String(kb.id || '') === String(id))) {
+    return { scopeType: 'organization', scopeId: '' };
+  }
+  return fallback;
+}
+
+async function createRagKbForCurrentScope() {
+  const scope = _ragKbCurrentScope();
+  await createRagKbForScope(scope.scopeType, scope.scopeId);
+}
+
 async function createRagKbForScope(scopeType, scopeId) {
   const name = window.prompt(_ragKbT('rag_kb_create', 'Create KB') + ':', '');
   if (name === null) return;
@@ -370,6 +400,7 @@ if (typeof window !== 'undefined') {
   window.deleteRagKbDocument = deleteRagKbDocument;
   window.showSelectedRagKbStats = showSelectedRagKbStats;
   window.deleteSelectedRagKb = deleteSelectedRagKb;
+  window.createRagKbForCurrentScope = createRagKbForCurrentScope;
   window.createRagKbForScope = createRagKbForScope;
 }
 
