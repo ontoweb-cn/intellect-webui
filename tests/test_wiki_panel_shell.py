@@ -50,6 +50,7 @@ def test_wiki_panel_styles():
     css = read("static/style.css")
     assert "showing-wiki" in css
     assert "#mainKb" in css
+    assert "#mainKb .wiki-viewer-state.main-view-empty" in css
     assert ".kb-sidebar-tab" in css
     assert ".panel-head-btn[hidden]" in css
     assert ".wiki-vault-frame" in css
