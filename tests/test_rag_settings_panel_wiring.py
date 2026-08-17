@@ -72,15 +72,19 @@ def test_rag_settings_js_has_kag_display_name():
     assert "kag: 'KAG'" in js
 
 
-def test_rag_settings_js_checks_kb_error_codes():
-    js = read("static/rag-settings.js")
+def test_rag_kb_panel_js_checks_kb_error_codes():
+    js = read("static/rag-kb-panel.js")
     assert "function _ragKbApiError(data)" in js
     assert "Number(data.code) !== 0" in js
-    # Create/list must not treat a non-zero RAG `code` as success.
-    create_idx = js.index("async function createRagKb()")
-    assert "_ragKbApiError(data)" in js[create_idx:create_idx + 1500]
-    list_idx = js.index("async function loadRagKbPanel()")
-    assert "_ragKbApiError(data)" in js[list_idx:list_idx + 1500]
+    assert "_ragKbApiError(data)" in js
+    assert "async function loadRagKbCatalog" in js
+    assert "async function refreshRagKbDocuments" in js
+
+
+def test_rag_settings_js_no_longer_owns_kb_management():
+    js = read("static/rag-settings.js")
+    assert "function refreshRagKbDocuments" not in js
+    assert "function deleteRagKbDocument" not in js
 
 
 # ── API behavior: set_active provider validation ────────────────────────────

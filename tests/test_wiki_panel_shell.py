@@ -16,6 +16,7 @@ def test_wiki_panel_html_shell():
     assert 'id="panelKb"' in html
     assert 'id="mainKb"' in html
     assert 'id="kbSidebarTabs"' in html
+    assert 'data-i18n="kb_sidebar_tab_wiki"' in html
     assert 'id="ragCatalog"' in html
     assert 'id="ragViewerDetail"' in html
     assert 'id="wikiCatalog"' in html
@@ -35,6 +36,7 @@ def test_wiki_panel_js_wired():
     assert "loadWikiPanel" in panels
     assert "function loadWikiPanel" in wiki
     assert "function switchKbSidebarTab" in wiki
+    assert "selectFirstRagKb" in wiki
     assert "panelKb" in panels
     assert "_wikiStopBuildPoll" in wiki
     assert "switchPanel('wiki'" in index or "switchPanel('wiki'" in panels
@@ -46,4 +48,11 @@ def test_wiki_panel_styles():
     assert "#mainKb" in css
     assert ".kb-sidebar-tab" in css
     assert ".wiki-vault-frame" in css
+
+
+def test_rag_kb_panel_first_selection_and_i18n():
+    rag = read("static/rag-kb-panel.js")
+    i18n = read("static/i18n.js")
+    assert "function selectFirstRagKb" in rag
+    assert "kb_sidebar_tab_wiki: 'WIKI'" in i18n
     assert ".wiki-build-progress" in css

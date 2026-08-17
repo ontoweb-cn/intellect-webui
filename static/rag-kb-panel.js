@@ -38,6 +38,36 @@ function _ragKbFind(id) {
   return null;
 }
 
+function _ragKbFirst() {
+  if (!_ragKbCatalog || _ragKbCatalog.available === false) return null;
+  if ((_ragKbCatalog.personal || []).length) return _ragKbCatalog.personal[0];
+  for (const group of (_ragKbCatalog.teams || [])) {
+    if (group.kbs && group.kbs.length) return group.kbs[0];
+  }
+  for (const group of (_ragKbCatalog.projects || [])) {
+    if (group.kbs && group.kbs.length) return group.kbs[0];
+  }
+  if ((_ragKbCatalog.global || []).length) return _ragKbCatalog.global[0];
+  return null;
+}
+
+function selectFirstRagKb() {
+  const kb = _ragKbFirst();
+  if (kb) {
+    selectRagKb(kb.id);
+    return true;
+  }
+  _ragKbSelected = null;
+  renderRagKbCatalog();
+  const detail = document.getElementById('ragViewerDetail');
+  const empty = document.getElementById('ragViewerEmpty');
+  const error = document.getElementById('ragViewerError');
+  if (detail) detail.hidden = true;
+  if (error) error.hidden = true;
+  if (empty) empty.hidden = false;
+  return false;
+}
+
 function _ragKbRow(kb) {
   const id = kb.id || '';
   const name = kb.name || id;
@@ -335,6 +365,7 @@ if (typeof window !== 'undefined') {
   window.loadRagKbCatalog = loadRagKbCatalog;
   window.renderRagKbCatalog = renderRagKbCatalog;
   window.selectRagKb = selectRagKb;
+  window.selectFirstRagKb = selectFirstRagKb;
   window.uploadSelectedRagKbDocument = uploadSelectedRagKbDocument;
   window.deleteRagKbDocument = deleteRagKbDocument;
   window.showSelectedRagKbStats = showSelectedRagKbStats;

@@ -301,7 +301,14 @@ function switchKbSidebarTab(tab) {
   } catch (_) {}
   if (showRag && typeof loadRagKbCatalog === 'function') {
     const needsRefresh = !_ragKbCatalog || _ragKbCatalog.available === false;
-    loadRagKbCatalog(!!needsRefresh);
+    const loadPromise = loadRagKbCatalog(!!needsRefresh);
+    if (loadPromise && loadPromise.then) {
+      loadPromise.then(function () {
+        if (typeof selectFirstRagKb === 'function') selectFirstRagKb();
+      });
+    } else if (typeof selectFirstRagKb === 'function') {
+      selectFirstRagKb();
+    }
   } else if (!showRag && typeof _wikiStopBuildPoll === 'function') {
     _wikiStopBuildPoll();
   }
