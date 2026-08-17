@@ -318,16 +318,25 @@ function switchKbSidebarTab(tab) {
   } catch (_) {}
   if (showRag && typeof loadRagKbCatalog === 'function') {
     const needsRefresh = !_ragKbCatalog || _ragKbCatalog.available === false;
+    let didSelect = false;
+    if (_ragKbCatalog && _ragKbCatalog.available !== false
+        && typeof selectFirstRagKb === 'function') {
+      selectFirstRagKb();
+      didSelect = true;
+    }
     const loadPromise = loadRagKbCatalog(!!needsRefresh);
     if (loadPromise && loadPromise.then) {
       loadPromise.then(function () {
-        if (typeof selectFirstRagKb === 'function') selectFirstRagKb();
+        if (!didSelect && typeof selectFirstRagKb === 'function') selectFirstRagKb();
       });
-    } else if (typeof selectFirstRagKb === 'function') {
+    } else if (!didSelect && typeof selectFirstRagKb === 'function') {
       selectFirstRagKb();
     }
   } else if (!showRag && typeof _wikiStopBuildPoll === 'function') {
     _wikiStopBuildPoll();
+    if (typeof _wikiRenderViewer === 'function') {
+      _wikiRenderViewer(_wikiSelected);
+    }
   }
 }
 
