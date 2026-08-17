@@ -327,6 +327,81 @@ def test_upload_requires_file(fake_gateway):
     assert fake_gateway.calls == []
 
 
+def test_upload_auto_triggers_parse(monkeypatch):
+    class _UploadParseGateway:
+        def __init__(self):
+            self.calls = []
+            self.header_calls = []
+
+        def raw_post_bytes(self, path, data, content_type, extra_headers=None):
+            self.calls.append(("POST_BYTES", path, None, content_type))
+            self.header_calls.append(dict(extra_headers or {}))
+            return {"code": 0, "data": [{"id": "doc-1", "name": "x"}]}
+
+        def raw_post(self, path, body=None, extra_headers=None):
+            self.calls.append(("POST", path, body, None))
+            self.header_calls.append(dict(extra_headers or {}))
+            return {"code": 0, "data": {"started": True}}
+
+    gw = _UploadParseGateway()
+    monkeypatch.setattr(routes, "_rag_kb_gateway_client", lambda: gw)
+    content_type, payload = _multipart_body(
+        "notes.txt", b"hello", {"kb_id": "kb-1"},
+    )
+    handler = _FakeHandler(payload, headers={"Content-Type": content_type})
+    routes._handle_rag_kb_document_upload(handler, "kb-1")
+    assert handler.status == 200
+    assert gw.calls[0][0] == "POST_BYTES"
+    assert gw.calls[1] == (
+        "POST",
+        "/v1/rag/knowledge-bases/kb-1/documents/parse",
+        {"document_ids": ["doc-1"]},
+        None,
+    )
+    assert handler.json_body()["parse_triggered"] is True
+
+
+def test_upload_parse_failure_returns_warning(monkeypatch):
+    class _ParseFailGateway:
+        def __init__(self):
+            self.calls = []
+
+        def raw_post_bytes(self, path, data, content_type, extra_headers=None):
+            self.calls.append(("POST_BYTES", path))
+            return {"code": 0, "data": [{"id": "doc-1", "name": "x"}]}
+
+        def raw_post(self, path, body=None, extra_headers=None):
+            self.calls.append(("POST", path))
+            return {"code": 101, "message": "queue unavailable"}
+
+    gw = _ParseFailGateway()
+    monkeypatch.setattr(routes, "_rag_kb_gateway_client", lambda: gw)
+    content_type, payload = _multipart_body(
+        "notes.txt", b"hello", {"kb_id": "kb-1"},
+    )
+    handler = _FakeHandler(payload, headers={"Content-Type": content_type})
+    routes._handle_rag_kb_document_upload(handler, "kb-1")
+    assert handler.status == 200
+    body = handler.json_body()
+    assert "parse_triggered" not in body
+    assert "parse_warning" in body
+    assert "queue unavailable" in body["parse_warning"]
+
+
+def test_kb_documents_parse_proxies_post(fake_gateway):
+    handler = _FakeHandler()
+    routes._handle_rag_kb_documents_parse(
+        handler, "kb-1", {"document_ids": ["doc-1"]},
+    )
+    assert handler.status == 200
+    assert fake_gateway.calls[0] == (
+        "POST",
+        "/v1/rag/knowledge-bases/kb-1/documents/parse",
+        {"document_ids": ["doc-1"]},
+        None,
+    )
+
+
 def test_gateway_error_maps_to_502(monkeypatch):
     class _BoomGateway:
         def raw_get(self, path, extra_headers=None):

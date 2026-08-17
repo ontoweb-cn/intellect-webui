@@ -269,6 +269,13 @@ async function uploadRagKbDocument(kbId, file) {
     const result = await res.json();
     const apiErr = _ragKbApiError(result);
     if (apiErr) throw apiErr;
+    if (result && result.parse_warning) {
+      if (typeof showToast === 'function') {
+        showToast('Uploaded, but parse trigger failed: ' + result.parse_warning);
+      }
+      await refreshRagKbDocuments(kbId);
+      return;
+    }
     if (typeof showToast === 'function') showToast(t('settings_rag_kb_uploaded') || 'Uploaded');
     await refreshRagKbDocuments(kbId);
   } catch (e) {

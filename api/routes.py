@@ -9311,6 +9311,12 @@ def handle_post(handler, parsed) -> bool:
     if parsed.path == "/api/rag/agent-config":
         return _handle_rag_agent_config_save(handler, body)
 
+    m = re.match(r"^/api/rag/kb/([^/]+)/documents/parse$", parsed.path)
+    if m:
+        return _handle_rag_kb_documents_parse(
+            handler, unquote(m.group(1)), body,
+        )
+
     if parsed.path == "/api/rag/kb":
         return _handle_rag_kb_create(handler, body)
 
@@ -9382,7 +9388,6 @@ def handle_delete(handler, parsed) -> bool:
 
     # ── MCP server management (DELETE) ──
     if parsed.path.startswith("/api/mcp/servers/"):
-        from urllib.parse import unquote
         name = unquote(parsed.path[len("/api/mcp/servers/"):])
         if name:
             return _handle_mcp_server_delete(handler, name)
@@ -12561,14 +12566,17 @@ def _build_kb_multipart(files: dict, fields: dict) -> tuple[str, bytes]:
     return f"multipart/form-data; boundary={boundary}", b"".join(chunks)
 
 
-def _rag_kb_gateway_call(handler, method: str, path: str, body=None, files=None):
-    """Proxy a knowledge-base request to the remote agent gateway."""
+def _rag_kb_gateway_call_payload(handler, method: str, path: str, body=None, files=None):
+    """Proxy a KB request to the remote gateway and return ``(payload, status)``.
+
+    ``status`` is ``None`` on success so callers can chain follow-up calls
+    (e.g. auto-triggering parse after upload) before writing the response.
+    """
     rc = _rag_kb_gateway_client()
     if rc is None:
-        return j(
-            handler,
+        return (
             {"error": "Knowledge base management requires remote agent gateway mode"},
-            status=503,
+            503,
         )
     identity_headers = _rag_kb_identity_headers(handler)
     try:
@@ -12586,19 +12594,25 @@ def _rag_kb_gateway_call(handler, method: str, path: str, body=None, files=None)
         elif method == "DELETE":
             data = rc.raw_delete(path, extra_headers=identity_headers)
         else:
-            return bad(handler, "unsupported method")
+            return {"error": "unsupported method"}, 400
         err = _rag_kb_error_status(data)
         if err is not None:
             status, message = err
-            return j(handler, {"error": message}, status=status)
-        return j(handler, data)
+            return {"error": message}, status
+        return data, None
     except RemoteAgentError as e:
         logger.warning("RAG gateway %s %s rejected: %s", method, path, e)
         status = e.code if isinstance(e.code, int) and 400 <= e.code < 600 else 502
-        return j(handler, {"error": e.message}, status=status)
+        return {"error": e.message}, status
     except Exception as e:
         logger.warning("RAG gateway %s %s failed: %s", method, path, e)
-        return j(handler, {"error": f"RAG gateway request failed: {e}"}, status=502)
+        return {"error": f"RAG gateway request failed: {e}"}, 502
+
+
+def _rag_kb_gateway_call(handler, method: str, path: str, body=None, files=None):
+    """Proxy a knowledge-base request to the remote agent gateway."""
+    payload, status = _rag_kb_gateway_call_payload(handler, method, path, body, files)
+    return j(handler, payload, status=status if status is not None else 200)
 
 
 def _rag_kb_identity_headers(handler) -> dict[str, str]:
@@ -12664,6 +12678,21 @@ def _handle_rag_kb_documents_list(handler, kb_id: str):
     return _rag_kb_gateway_call(handler, "GET", path)
 
 
+def _kb_doc_ids_from_upload_response(payload) -> list[str]:
+    """Extract uploaded document ids from the gateway upload response."""
+    if not isinstance(payload, dict):
+        return []
+    data = payload.get("data")
+    if isinstance(data, dict):
+        data = data.get("data", data)
+    if not isinstance(data, list):
+        return []
+    return [
+        str(doc["id"]) for doc in data
+        if isinstance(doc, dict) and doc.get("id")
+    ]
+
+
 def _handle_rag_kb_document_upload(handler, kb_id: str):
     from api.upload import parse_multipart
 
@@ -12680,7 +12709,40 @@ def _handle_rag_kb_document_upload(handler, kb_id: str):
         return bad(handler, "missing 'file' part")
     fields.setdefault("kb_id", kb_id)
     path = f"/v1/rag/knowledge-bases/{quote(kb_id, safe='')}/documents"
-    return _rag_kb_gateway_call(handler, "POST", path, body=fields, files=files)
+    payload, status = _rag_kb_gateway_call_payload(
+        handler, "POST", path, body=fields, files=files,
+    )
+    if status is not None:
+        return j(handler, payload, status=status)
+
+    # Upload only stores the Document row (run=UNSTART); auto-trigger
+    # parsing/chunking so chunk counts move off 0 without a manual step.
+    doc_ids = _kb_doc_ids_from_upload_response(payload)
+    if doc_ids:
+        parse_path = (
+            f"/v1/rag/knowledge-bases/{quote(kb_id, safe='')}/documents/parse"
+        )
+        parse_payload, parse_status = _rag_kb_gateway_call_payload(
+            handler, "POST", parse_path, {"document_ids": doc_ids},
+        )
+        if parse_status is not None:
+            logger.warning(
+                "RAG KB auto-parse failed for %s: %s", kb_id, parse_payload,
+            )
+            if isinstance(payload, dict):
+                payload["parse_warning"] = str(
+                    parse_payload.get("error") or parse_payload
+                )
+        elif isinstance(payload, dict):
+            payload["parse_triggered"] = True
+    return j(handler, payload)
+
+
+def _handle_rag_kb_documents_parse(handler, kb_id: str, body):
+    if not isinstance(body, dict):
+        return bad(handler, "request body is required")
+    path = f"/v1/rag/knowledge-bases/{quote(kb_id, safe='')}/documents/parse"
+    return _rag_kb_gateway_call(handler, "POST", path, body)
 
 
 def _handle_rag_kb_document_delete(handler, kb_id: str, doc_id: str):
