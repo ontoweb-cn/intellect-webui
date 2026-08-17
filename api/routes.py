@@ -13388,6 +13388,20 @@ def _handle_chat_start(handler, body, diag=None):
             s = get_session(body["session_id"])
         except KeyError:
             return bad(handler, "Session not found", 404)
+        # Resolve the acting member from the request so RAG/member-scoped
+        # context works even for sessions created before member stamping.
+        _request_member_id = None
+        try:
+            from api.members import resolve_member_id
+            _request_member_id = resolve_member_id(handler, urlsplit(handler.path))
+        except Exception:
+            pass
+        if _request_member_id and not getattr(s, "member_id", None):
+            try:
+                s.member_id = _request_member_id
+                s.save()
+            except Exception:
+                logger.debug("failed to stamp session member_id", exc_info=True)
         diag.stage("validate_profile") if diag else None
         requested_profile = str(body.get("profile") or "").strip()
         if requested_profile:
@@ -13473,7 +13487,7 @@ def _handle_chat_start(handler, body, diag=None):
                         provider=model_provider,
                         model=model,
                         source="webui",
-                        member_id=getattr(s, 'member_id', None),
+                        member_id=_request_member_id or getattr(s, 'member_id', None),
                         metadata={"route": "/api/chat/start"},
                     )
                 )
