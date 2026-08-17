@@ -58,10 +58,13 @@ def test_wiki_panel_styles():
 def test_rag_kb_panel_first_selection_and_i18n():
     rag = read("static/rag-kb-panel.js")
     i18n = read("static/i18n.js")
+    ui = read("static/ui.js")
     assert "function selectFirstRagKb" in rag
     assert "function createRagKbForCurrentScope" in rag
     assert "createBtn.style.display = ''" in rag
     assert "showPromptDialog" in rag
+    assert "selectOptions" in rag
+    assert "appDialogSelect" in ui
     assert "onclick=\"createRagKbForScope(" not in rag
     assert "kb_sidebar_tab_wiki: 'WIKI'" in i18n
     assert "rag_kb_create_scope_hint" in i18n

@@ -382,19 +382,50 @@ function _ragKbScopeLabel(scopeType, scopeId) {
 
 async function createRagKbForScope(scopeType, scopeId) {
   const title = _ragKbT('rag_kb_create', 'Create KB');
-  const scopeLabel = _ragKbScopeLabel(scopeType, scopeId);
-  const message = _ragKbT('rag_kb_create_scope_hint', 'Create in {scope}')
-    .replace('{scope}', scopeLabel);
-  let name;
-  if (typeof showPromptDialog === 'function') {
-    name = await showPromptDialog({
-      title: title,
-      message: message,
-      placeholder: _ragKbT('rag_kb_name_placeholder', 'Knowledge base name'),
-      confirmLabel: title
+  const defaultScope = (scopeType || 'organization') + '|' + (scopeId || '');
+  const selectOptions = [
+    { value: 'member|', label: _ragKbT('wiki_catalog_personal', 'Personal') }
+  ];
+  if (_wikiCatalog) {
+    (_wikiCatalog.teams || []).forEach(function (group) {
+      selectOptions.push({
+        value: 'team|' + (group.scope_id || ''),
+        label: group.label || group.scope_id || _ragKbT('wiki_catalog_teams', 'Teams')
+      });
     });
+    (_wikiCatalog.projects || []).forEach(function (group) {
+      selectOptions.push({
+        value: 'project|' + (group.scope_id || ''),
+        label: group.label || group.scope_id || _ragKbT('wiki_catalog_projects', 'Projects')
+      });
+    });
+  }
+  selectOptions.push({
+    value: 'organization|',
+    label: _ragKbT('wiki_catalog_global', 'Organization')
+  });
+
+  let name;
+  let chosenScopeType = scopeType || 'organization';
+  let chosenScopeId = scopeId || '';
+  if (typeof showPromptDialog === 'function') {
+    const result = await showPromptDialog({
+      title: title,
+      message: _ragKbT('rag_kb_create_scope_hint', 'Choose where to create the knowledge base'),
+      placeholder: _ragKbT('rag_kb_name_placeholder', 'Knowledge base name'),
+      confirmLabel: title,
+      selectOptions: selectOptions,
+      selectValue: defaultScope
+    });
+    if (!result) return;
+    name = typeof result === 'object' ? result.value : result;
+    if (typeof result === 'object' && result.selectValue) {
+      const parts = String(result.selectValue).split('|');
+      chosenScopeType = parts[0] || chosenScopeType;
+      chosenScopeId = parts[1] || '';
+    }
   } else {
-    name = window.prompt(message + ':', '');
+    name = window.prompt(_ragKbScopeLabel(chosenScopeType, chosenScopeId) + ':', '');
   }
   if (name == null) return;
   const trimmed = String(name).trim();
@@ -405,10 +436,10 @@ async function createRagKbForScope(scopeType, scopeId) {
     project: 'project',
     organization: 'tenant'
   };
-  const visibility = visibilityMap[scopeType] || 'tenant';
+  const visibility = visibilityMap[chosenScopeType] || 'tenant';
   const params = new URLSearchParams();
-  if (scopeType) params.set('scope', scopeType);
-  if (scopeId) params.set('scope_id', scopeId);
+  if (chosenScopeType) params.set('scope', chosenScopeType);
+  if (chosenScopeId) params.set('scope_id', chosenScopeId);
   const qs = params.toString();
   try {
     const data = await api('/api/rag/kb' + (qs ? '?' + qs : ''), {
