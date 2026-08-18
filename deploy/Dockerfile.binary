@@ -83,7 +83,16 @@ RUN if [ "A${HTTP_PROXY:-}" != "A" ]; then \
 # Ubuntu 24.04 无官方 node:22 镜像，采用与 ARM64 runtime-arm64-24 相同的方式：
 # 下载 node 官方二进制 tarball 解压到 /usr/local（含 node/npm/npx）。
 # 默认走 npmmirror 国内源；受限网络可用 --build-arg NODE_TARBALL_URL 覆盖。
-RUN curl -fsSL --retry 5 --retry-delay 3 "${NODE_TARBALL_URL}" -o /tmp/node.tar.xz \
+# Workaround（CentOS7 / kernel 3.10 / overlay2 环境）: curl 的 getaddrinfo() 线程创建
+# 失败报 "getaddrinfo() thread failed to start"。用 getent 同步解析主机 IPv4，再以
+# curl --resolve host:port:ip 强制指定地址绕过（不经 curl 线程池）；正常主机不受影响。
+RUN _host="$(printf '%s' "${NODE_TARBALL_URL}" | sed -E 's#^[a-z]+://([^/:]+).*#\1#')"; \
+    _port="$(printf '%s' "${NODE_TARBALL_URL}" | sed -E 's#^[a-z]+://[^/:]+:([0-9]+)/.*#\1#')"; \
+    [ "$_port" = "${NODE_TARBALL_URL}" ] && _port=443; \
+    _ip="$(getent ahostsv4 "$_host" 2>/dev/null | awk 'NR==1{print \$1}')"; \
+    _RES=""; \
+    if [ -n "$_ip" ] && [ "$_ip" != "$_host" ]; then _RES="--resolve $_host:$_port:$_ip"; fi; \
+    curl -fsSL --retry 5 --retry-delay 3 $_RES "${NODE_TARBALL_URL}" -o /tmp/node.tar.xz \
     && tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 \
     && rm -f /tmp/node.tar.xz \
     && node --version \
