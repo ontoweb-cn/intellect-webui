@@ -66,6 +66,7 @@ RUN if [ "A${HTTP_PROXY:-}" != "A" ]; then \
         /etc/apt/sources.list.d/ubuntu.sources 2>/dev/null || \
        sed -i 's|archive.ubuntu.com|mirrors.ustc.edu.cn|g; s|security.ubuntu.com|mirrors.ustc.edu.cn|g' \
         /etc/apt/sources.list 2>/dev/null || true \
+    && rm -f /etc/apt/apt.conf.d/docker-clean \
     && apt-get update \
     && apt-get install -y --no-install-recommends \
         ca-certificates \
