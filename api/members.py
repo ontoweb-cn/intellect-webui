@@ -437,10 +437,17 @@ def _request_public_base(handler, parsed) -> str:
     return f"{req.url.scheme}://{_canonical_loopback_netloc(handler.headers.get('Host') or '')}".rstrip("/")
 
 
-def _provider_to_member_dict(p) -> dict[str, Any]:
+def _provider_to_member_dict(p, *, is_ready: Optional[bool] = None) -> dict[str, Any]:
     """Convert an OAuth provider (engine config or legacy dict) to the member-facing shape."""
     # OAuthEngine OAuthProviderConfig
     if hasattr(p, "id") and hasattr(p, "name"):
+        if is_ready is None:
+            try:
+                from agent.oauth.login_flow import provider_login_ready
+
+                is_ready = provider_login_ready(p)
+            except Exception:
+                is_ready = False
         return {
             "id": p.id,
             "display_name": p.name,
@@ -449,12 +456,23 @@ def _provider_to_member_dict(p) -> dict[str, Any]:
             "scopes": p.scopes,
             "logo_svg": p.logo_svg,
             "description": p.description,
+            "is_ready": bool(is_ready),
+            "is_builtin": bool(getattr(p, "is_builtin", False)),
         }
+    if is_ready is None:
+        try:
+            from agent.members_oauth import provider_oauth_login_ready
+
+            is_ready = provider_oauth_login_ready(p)
+        except Exception:
+            is_ready = False
     # Legacy dict from members_oauth
     return {
         "id": p.get("id", ""),
         "display_name": p.get("display_name", p.get("id", "")),
         "type": p.get("type", p.get("auth_flow", "")),
+        "is_ready": bool(is_ready),
+        "is_builtin": bool(p.get("is_builtin", False)),
     }
 
 
@@ -713,15 +731,16 @@ def _oauth_status_fields(handler, parsed, config: dict[str, Any]) -> dict[str, A
             try:
                 engine = OAuthEngine(config=config, db=store)
                 for p in engine.list_providers(usage="login", enabled_only=True):
-                    if provider_login_ready(p):
-                        providers.append(_provider_to_member_dict(p))
+                    providers.append(_provider_to_member_dict(p, is_ready=provider_login_ready(p)))
             finally:
                 store.close()
         except Exception:
             try:
                 from agent.members_oauth import list_enabled_providers
 
-                providers = list_enabled_providers(config)
+                providers = [
+                    _provider_to_member_dict(p) for p in list_enabled_providers(config)
+                ]
             except Exception:
                 pass
 
@@ -2106,14 +2125,15 @@ def handle_get(handler, parsed) -> bool:
             try:
                 engine = OAuthEngine(config=config, db=store)
                 for p in engine.list_providers(usage="login", enabled_only=True):
-                    if provider_login_ready(p):
-                        providers.append(_provider_to_member_dict(p))
+                    providers.append(_provider_to_member_dict(p, is_ready=provider_login_ready(p)))
             finally:
                 store.close()
         except Exception:
             from agent.members_oauth import list_enabled_providers
 
-            providers = list_enabled_providers(config)
+            providers = [
+                _provider_to_member_dict(p) for p in list_enabled_providers(config)
+            ]
         json_response(handler, {"providers": providers})
         return True
 

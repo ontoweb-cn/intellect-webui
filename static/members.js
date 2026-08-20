@@ -317,11 +317,44 @@ async function membersLoadLinkProviders(status) {
     host.innerHTML = linkedList;
   }
 
-  var linkable = providers.filter(function (p) { return p.id && !linked.has(p.id); });
+  // Only providers with complete credentials can actually be linked.
+  // `is_ready` is emitted by the backend; older payloads without the field
+  // are treated as ready for backward compatibility.
+  var readyProviders = providers.filter(function (p) { return p.id && p.is_ready !== false; });
+  var notReady = providers.filter(function (p) { return p.id && p.is_ready === false; });
+  var linkable = readyProviders.filter(function (p) { return !linked.has(p.id); });
+
+  function renderNotReadyProviders() {
+    if (!notReady.length) return '';
+    var html = '<div style="margin-top:8px;padding:8px 10px;border:1px solid var(--border2);border-radius:8px;background:var(--surface)">'
+      + '<div style="font-size:11px;font-weight:600;color:var(--muted);margin-bottom:4px">'
+      + esc(t('members_not_ready_title') || 'Configured but not ready to link') + '</div>'
+      + '<div id="membersNotReadyProvidersGrid"></div></div>';
+    host.insertAdjacentHTML('beforeend', html);
+    var grid = document.getElementById('membersNotReadyProvidersGrid');
+    if (grid && typeof renderMemberOAuthProviders === 'function') {
+      renderMemberOAuthProviders(grid, notReady, {
+        mode: 'link',
+        onSelect: null,
+        groupLabel: t('members_not_ready_title') || 'Configured but not ready to link',
+      });
+    }
+  }
+
   if (!linkable.length) {
-    host.innerHTML += '<p class="members-hint">' + esc(t('members_all_providers_linked') || 'All configured providers are already linked.') + '</p>';
+    if (!readyProviders.length) {
+      host.innerHTML += '<p class="members-hint">'
+        + esc(t('members_no_ready_providers') || 'No configured OAuth providers are ready to link (missing client credentials).')
+        + '</p>';
+    } else {
+      host.innerHTML += '<p class="members-hint">'
+        + esc(t('members_all_providers_linked') || 'All configured providers are already linked.')
+        + '</p>';
+    }
+    renderNotReadyProviders();
     return;
   }
+
   var returnTo = membersOAuthReturnPath();
   host.innerHTML += '<p class="members-hint" style="margin-bottom:8px">' + esc(t('members_link_provider_hint') || 'Link another sign-in method to this member:') + '</p>'
     + '<div class="members-link-providers" id="membersLinkProvidersGrid"></div>';
@@ -332,6 +365,7 @@ async function membersLoadLinkProviders(status) {
       authorizeUrl: membersOAuthLinkUrl,
       groupLabel: t('members_link_provider_group') || t('oauth_choose_provider') || 'Link a provider',
     });
+    renderNotReadyProviders();
     return;
   }
   if (row) {
@@ -360,6 +394,7 @@ async function membersLoadLinkProviders(status) {
       row.appendChild(form);
     }
   }
+  renderNotReadyProviders();
 }
 
 async function membersLinkProvider(providerId) {

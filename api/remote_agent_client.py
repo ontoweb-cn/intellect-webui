@@ -252,6 +252,7 @@ class RemoteAgentClient:
         credential_pool: list[dict] | None = None,
         member_context: dict | None = None,
         messages: list[dict] | None = None,
+        rag: dict | None = None,
     ) -> dict:
         """POST /v1/agent/session.create — create or restore an agent session.
 
@@ -292,6 +293,8 @@ class RemoteAgentClient:
             params["member_context"] = member_context
         if messages is not None:
             params["messages"] = messages
+        if rag is not None:
+            params["rag"] = rag
         return self.get_result("session.create", params)
 
     def session_close(self, session_id: str) -> dict:

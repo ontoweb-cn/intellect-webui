@@ -665,10 +665,16 @@ def test_100dvh_viewport_height():
         "style.css must use 100dvh for correct mobile viewport height (100vh hides content under address bar)"
 
 
-def test_viewport_disables_page_zoom_for_native_pwa_shell():
-    """Installed PWA launches should not rubber-band into browser-style page zoom."""
-    assert 'name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no"' in HTML
+def test_viewport_allows_accessible_zoom():
+    """The responsive shell must keep browser zoom available to users.
 
+    The previous maximum-scale/user-scalable lock was removed in favor of the
+    accessibility-safe viewport contract; iOS input auto-zoom is prevented by
+    the 16px input font-size rule instead of disabling user zoom globally.
+    """
+    assert 'name="viewport" content="width=device-width, initial-scale=1"' in HTML
+    assert "maximum-scale" not in HTML
+    assert "user-scalable=no" not in HTML
 
 def test_pwa_safe_area_top_stays_scoped_to_installed_modes():
     """The PWA shell should not opt into cover-mode geometry for every browser surface."""
@@ -1070,8 +1076,8 @@ def test_mobile_config_kickers_have_i18n_fallbacks():
     panel_end = HTML.index('<div class="profile-dropdown"', panel_start)
     panel_html = HTML[panel_start:panel_end]
     i18n_js = (REPO / "static" / "i18n.js").read_text(encoding="utf-8")
-    en_start = i18n_js.index("  en: {")
-    en_end = i18n_js.index("\n  ru: {", en_start)
+    en_start = i18n_js.index("en: {")
+    en_end = i18n_js.index("\n ru: {", en_start)
     english = i18n_js[en_start:en_end]
     for key, label in (
         ("composer_mobile_workspace", "Workspace"),

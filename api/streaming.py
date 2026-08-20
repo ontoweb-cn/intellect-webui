@@ -3660,6 +3660,36 @@ def cleanup_rust_bridge(session_id: str) -> None:
                         pass
 
 
+def _resolve_rag_service_credentials() -> tuple[str, str, str]:
+    """Resolve direct intellect-rag service credentials for the Rust subprocess."""
+    base_url = str(os.environ.get("INTELLECT_RAG_SERVICE_URL") or os.environ.get("RAG_SERVICE_URL") or "").strip()
+    api_key = str(os.environ.get("INTELLECT_RAG_API_KEY") or "").strip()
+    tenant_id = str(os.environ.get("INTELLECT_TENANT_ID") or "").strip()
+    try:
+        from api.intellect_home import resolve_active_intellect_home
+        from importlib import import_module
+
+        home = resolve_active_intellect_home()
+        cfg_mod = import_module("plugins.rag.intellect-rag.config")
+        cfg = cfg_mod.load_config(home)
+        server = cfg.get("server", {}) if isinstance(cfg, dict) else {}
+        base_url = (
+            str(server.get("base_url") or "").strip()
+            or base_url
+        )
+        api_key = (
+            str(server.get("api_key") or "").strip()
+            or api_key
+        )
+        tenant_id = (
+            str(cfg.get("tenant_id") or "").strip()
+            or tenant_id
+        )
+    except Exception:
+        logger.debug("Failed to resolve RAG service credentials", exc_info=True)
+    return base_url, api_key, tenant_id
+
+
 def _run_agent_streaming_rust(
     session_id,
     msg_text,
@@ -3673,6 +3703,8 @@ def _run_agent_streaming_rust(
     ephemeral=False,
     workspace=None,
     attachments=None,
+    extra_context="",
+    knowledge_base_ids=None,
 ):
     """Run agent via Rust backend (intellect-team-rust), SSE events to *q*.
 
@@ -3813,6 +3845,15 @@ def _run_agent_streaming_rust(
         }
         if mc is not None:
             create_params["member_context"] = mc
+        if knowledge_base_ids is not None:
+            rag_service_url, rag_api_key, rag_tenant_id = _resolve_rag_service_credentials()
+            create_params["rag"] = {
+                "enabled": True,
+                "knowledge_base_ids": list(knowledge_base_ids),
+                "service_url": rag_service_url,
+                "api_key": rag_api_key,
+                "tenant_id": rag_tenant_id,
+            }
 
         # Pass resolved credentials to the Rust `session.create` handler.
         # This takes highest priority in Rust's credential resolution chain
@@ -3865,7 +3906,7 @@ def _run_agent_streaming_rust(
 
         run_turn_params: dict = {
             "session_id": session_id,
-            "message": msg_text,
+            "message": (extra_context + "\n\n" if extra_context else "") + msg_text,
         }
         if mc is not None:
             run_turn_params["member_context"] = mc
@@ -4141,6 +4182,8 @@ def _run_agent_streaming_llm_service(
     ephemeral=False,
     workspace=None,
     attachments=None,
+    extra_context="",
+    knowledge_base_ids=None,
 ):
     """Run agent via Intellect Gateway LLM Service (Phase 3).
 
@@ -4191,10 +4234,11 @@ def _run_agent_streaming_llm_service(
     _workspace_ctx = ""
     if workspace:
         _workspace_ctx = _workspace_context_prefix(str(workspace))
-    _content: str | list = _workspace_ctx + msg_text
+    _msg_for_model = (extra_context + "\n\n" if extra_context else "") + msg_text
+    _content: str | list = _workspace_ctx + _msg_for_model
     if attachments and workspace:
         _multimodal = _build_native_multimodal_message(
-            _workspace_ctx, msg_text, attachments, str(workspace),
+            _workspace_ctx, _msg_for_model, attachments, str(workspace),
         )
         _content = _multimodal  # plain text string or list of content parts
 
@@ -4244,6 +4288,8 @@ def _run_agent_streaming_remote(
     ephemeral=False,
     workspace=None,
     attachments=None,
+    extra_context="",
+    knowledge_base_ids=None,
 ):
     """Run agent via remote Intellect Agent (Gateway) over HTTP/SSE.
 
@@ -4349,6 +4395,8 @@ def _run_agent_streaming_remote(
         from api.config import resolve_agent_config_params, get_config
         _cfg = get_config()
         _params = resolve_agent_config_params(_cfg, session_id=session_id)
+        if knowledge_base_ids is not None and "rag" not in _params["toolsets"]:
+            _params["toolsets"] = list(_params["toolsets"]) + ["rag"]
 
         _prefill_messages = None
         try:
@@ -4379,6 +4427,11 @@ def _run_agent_streaming_remote(
         }
         if mc is not None:
             create_params["member_context"] = mc
+        if knowledge_base_ids is not None:
+            create_params["rag"] = {
+                "enabled": True,
+                "knowledge_base_ids": list(knowledge_base_ids),
+            }
 
         # Pass previous-turn history so multi-turn context survives.
         if not ephemeral:
@@ -4485,11 +4538,19 @@ def _run_agent_streaming_remote(
             _workspace_ctx = ""
 
         _content_for_gateway: list | None = None
-        _msg_for_turn = _workspace_ctx + msg_text
+        _msg_for_turn = (
+            _workspace_ctx
+            + (extra_context + "\n\n" if extra_context else "")
+            + msg_text
+        )
 
         if attachments and _eff_workspace:
             _multimodal = _build_native_multimodal_message(
-                _workspace_ctx, msg_text, attachments, str(_eff_workspace), cfg=_cfg
+                _workspace_ctx,
+                (extra_context + "\n\n" if extra_context else "") + msg_text,
+                attachments,
+                str(_eff_workspace),
+                cfg=_cfg,
             )
             if isinstance(_multimodal, list):
                 # Multimodal content parts (text + image_url)
@@ -4923,6 +4984,175 @@ def _write_to_queue(q, event: dict) -> None:
         logger.exception("Failed to write SSE event to queue")
 
 
+_RETRIEVAL_CONTEXT_CACHE: dict[tuple, tuple] = {}
+_RETRIEVAL_CONTEXT_LOCK = threading.Lock()
+_RETRIEVAL_CACHE_TTL = 30.0
+
+
+def _retrieval_cache_key(session_id, workspace, kb_ids) -> tuple:
+    """Return the M1 prefetch cache key for a session + KB selection."""
+    return (
+        str(session_id or ""),
+        str(workspace or ""),
+        tuple(sorted({str(x) for x in (kb_ids or [])})),
+    )
+
+
+def _get_cached_chat_context(session_id, workspace, kb_ids):
+    """Return ``(context, rag_count, mem_count)`` from the M1 cache or None."""
+    key = _retrieval_cache_key(session_id, workspace, kb_ids)
+    with _RETRIEVAL_CONTEXT_LOCK:
+        entry = _RETRIEVAL_CONTEXT_CACHE.get(key)
+        if not entry:
+            return None
+        ts, context, rag_count, mem_count = entry
+        if time.monotonic() - ts > _RETRIEVAL_CACHE_TTL:
+            _RETRIEVAL_CONTEXT_CACHE.pop(key, None)
+            return None
+        return context, rag_count, mem_count
+
+
+def _store_cached_chat_context(
+    session_id,
+    workspace,
+    kb_ids,
+    context: str,
+    rag_count,
+    mem_count,
+) -> None:
+    """Store a completed retrieval in the M1 cache for the next turn."""
+    key = _retrieval_cache_key(session_id, workspace, kb_ids)
+    with _RETRIEVAL_CONTEXT_LOCK:
+        now = time.monotonic()
+        if len(_RETRIEVAL_CONTEXT_CACHE) >= 64:
+            expired = [
+                k for k, v in _RETRIEVAL_CONTEXT_CACHE.items()
+                if now - v[0] > _RETRIEVAL_CACHE_TTL
+            ]
+            for k in expired:
+                _RETRIEVAL_CONTEXT_CACHE.pop(k, None)
+            if len(_RETRIEVAL_CONTEXT_CACHE) >= 64:
+                _RETRIEVAL_CONTEXT_CACHE.clear()
+        _RETRIEVAL_CONTEXT_CACHE[key] = (
+            now,
+            context,
+            int(rag_count or 0),
+            int(mem_count or 0),
+        )
+
+
+def _start_background_chat_context_prefetch(
+    session_id,
+    stream_id,
+    q,
+    message: str,
+    kb_ids: list,
+    identity_headers,
+    workspace,
+) -> None:
+    """Run RAG/MEM retrieval on a daemon thread without blocking the LLM start."""
+    thread = threading.Thread(
+        target=_prepare_chat_context_async,
+        args=(
+            session_id,
+            stream_id,
+            q,
+            message,
+            kb_ids,
+            identity_headers,
+            workspace,
+        ),
+        daemon=True,
+        name=f"ragmem-{str(stream_id)[:8]}",
+    )
+    thread.start()
+
+
+def _prepare_chat_context_async(
+    session_id,
+    stream_id,
+    q,
+    message: str,
+    kb_ids: list,
+    identity_headers=None,
+    workspace=None,
+) -> str:
+    """Run RAG/MEM retrieval on a daemon thread and emit retrieval events.
+
+    The LLM starts immediately in the worker; this function runs concurrently
+    so the first token never waits for retrieval. On success the context is
+    cached (M1) for the next turn with the same KB selection.
+    """
+    run_journal = None
+    try:
+        run_journal = RunJournalWriter(session_id, stream_id)
+    except Exception:
+        logger.debug("Failed to init retrieval run journal", exc_info=True)
+
+    def _emit(payload: dict) -> None:
+        event = dict(payload)
+        event.setdefault("session_id", session_id)
+        event.setdefault("stream_id", stream_id)
+        event["type"] = "retrieval"
+        if run_journal is not None:
+            try:
+                run_journal.append_sse_event("retrieval", event)
+            except Exception:
+                logger.debug("Failed to journal retrieval event", exc_info=True)
+        _write_to_queue(q, event)
+
+    started = time.monotonic()
+    _emit({
+        "state": "start",
+        "sources": ["rag", "mem"],
+    })
+    try:
+        from api.routes import _aggregate_chat_context_with_stats
+        context, rag_count, mem_count = _aggregate_chat_context_with_stats(
+            None,
+            message,
+            kb_ids,
+            identity_headers=identity_headers,
+        )
+        if kb_ids:
+            try:
+                from api.config import agent_backend
+                _backend = agent_backend()
+            except Exception:
+                _backend = ""
+            # llm-service is a thin chat passthrough with no tool registry; do
+            # not instruct the model to call search_knowledge there.
+            if _backend != "llm-service":
+                kb_hint = (
+                    "\n\nUse the search_knowledge tool with kb_ids: "
+                    + json.dumps(kb_ids)
+                    + " when you need to retrieve from the selected knowledge bases."
+                )
+                context = (context + kb_hint) if context else kb_hint.strip()
+        _store_cached_chat_context(
+            session_id,
+            workspace,
+            kb_ids,
+            context,
+            rag_count,
+            mem_count,
+        )
+        _emit({
+            "state": "done",
+            "rag_chunks": int(rag_count or 0),
+            "mem_items": int(mem_count or 0),
+            "duration_ms": int((time.monotonic() - started) * 1000),
+        })
+        return context
+    except Exception as exc:
+        logger.debug("Async RAG/MEM context retrieval failed", exc_info=True)
+        _emit({
+            "state": "error",
+            "error": str(exc)[:300],
+        })
+        return ""
+
+
 def _run_agent_streaming(
     session_id,
     msg_text,
@@ -4938,6 +5168,9 @@ def _run_agent_streaming(
     member_team_id=None,
     member_project_id=None,
     session_scope=None,
+    extra_context="",
+    knowledge_base_ids=None,
+    retrieval_identity_headers=None,
 ):
     """Run agent in background thread, writing SSE events to STREAMS[stream_id].
 
@@ -4957,6 +5190,48 @@ def _run_agent_streaming(
         provider=model_provider,
         ephemeral=bool(ephemeral),
     )
+    # ── Async RAG/MEM context prefetch (non-blocking chat start) ─────────
+    # Retrieval runs whenever the chat request carried a knowledge-base
+    # selection; an empty selection means "no restriction (all knowledge
+    # bases)" and resolves via scope=auto on the RAG service.  It only runs
+    # against the remote gateway; local-mode chats have no /v1/rag/retrieval
+    # and must not emit misleading 0-chunk retrieval status.
+    # On cache hit, the LLM starts with context immediately. On miss, retrieval
+    # runs in a daemon thread while the agent starts right away; its result is
+    # cached for the next turn (M1). True mid-turn injection / refinement (M2)
+    # is not implemented yet.
+    from api.config import remote_agent_url
+    if (
+        knowledge_base_ids is not None
+        and not extra_context
+        and remote_agent_url()
+    ):
+        cached = _get_cached_chat_context(
+            session_id, workspace, knowledge_base_ids
+        )
+        if cached is not None:
+            extra_context, _cached_rag, _cached_mem = cached
+            try:
+                _write_to_queue(q, {
+                    "type": "retrieval",
+                    "state": "cache_hit",
+                    "session_id": session_id,
+                    "stream_id": stream_id,
+                    "rag_chunks": int(_cached_rag or 0),
+                    "mem_items": int(_cached_mem or 0),
+                })
+            except Exception:
+                logger.debug("Failed to emit retrieval cache_hit event", exc_info=True)
+        else:
+            _start_background_chat_context_prefetch(
+                session_id,
+                stream_id,
+                q,
+                msg_text,
+                knowledge_base_ids,
+                retrieval_identity_headers,
+                workspace,
+            )
     # ── Agent backend selection ──────────────────────────────────────────
     # Route to Rust or remote backend when configured.
     # Early return avoids the ~1800 lines of Python AIAgent setup below.
@@ -4977,6 +5252,8 @@ def _run_agent_streaming(
             ephemeral=bool(ephemeral),
             workspace=workspace,
             attachments=attachments,
+            extra_context=extra_context,
+            knowledge_base_ids=knowledge_base_ids,
         )
         return
 
@@ -4994,6 +5271,8 @@ def _run_agent_streaming(
             ephemeral=bool(ephemeral),
             workspace=workspace,
             attachments=attachments,
+            extra_context=extra_context,
+            knowledge_base_ids=knowledge_base_ids,
         )
         return
 
@@ -5011,6 +5290,8 @@ def _run_agent_streaming(
             ephemeral=bool(ephemeral),
             workspace=workspace,
             attachments=attachments,
+            extra_context=extra_context,
+            knowledge_base_ids=knowledge_base_ids,
         )
         return
 
@@ -5858,6 +6139,8 @@ def _run_agent_streaming(
             # server toolsets are included, matching native CLI behaviour.
             from api.config import _resolve_cli_toolsets
             _toolsets = _resolve_cli_toolsets(_cfg)
+            if knowledge_base_ids is not None and "rag" not in _toolsets:
+                _toolsets = list(_toolsets) + ["rag"]
 
             # Per-session toolset override (#493): if the session has
             # enabled_toolsets set, use that instead of the global config.
@@ -5875,6 +6158,8 @@ def _run_agent_streaming(
                     _override = getattr(_session_meta, 'enabled_toolsets', None) if _session_meta else None
                     if _override:
                         _toolsets = _override
+                        if knowledge_base_ids is not None and "rag" not in _toolsets:
+                            _toolsets = list(_toolsets) + ["rag"]
             except Exception as _ts_err:
                 print(f"[webui] WARNING: failed to read per-session toolsets for {session_id}: {_ts_err}", flush=True)
 
@@ -6368,6 +6653,8 @@ def _run_agent_streaming(
             _agent_msg_text = msg_text
             if _process_notifications:
                 _agent_msg_text = "\n\n".join([*_process_notifications, msg_text]).strip()
+            if extra_context:
+                _agent_msg_text = extra_context + "\n\n" + _agent_msg_text
             user_message = _build_native_multimodal_message(workspace_ctx, _agent_msg_text, attachments, workspace, cfg=_cfg)
             result = agent.run_conversation(
                 user_message=user_message,

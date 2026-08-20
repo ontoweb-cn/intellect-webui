@@ -1955,6 +1955,7 @@ function closeMobileComposerConfig(){
   if(panel) panel.classList.remove('open');
   _syncMobileComposerConfigButton(false);
   if(typeof closeWsDropdown==='function') closeWsDropdown();
+  if(typeof closeComposerRagDropdown==='function') closeComposerRagDropdown();
 }
 
 function toggleMobileComposerConfig(){
@@ -1970,6 +1971,7 @@ function toggleMobileComposerConfig(){
   }
   if(typeof closeProfileDropdown==='function') closeProfileDropdown();
   if(typeof closeWsDropdown==='function') closeWsDropdown();
+  if(typeof closeComposerRagDropdown==='function') closeComposerRagDropdown();
   closeModelDropdown();
   closeReasoningDropdown();
   if(typeof closeToolsetsDropdown==='function') closeToolsetsDropdown();
@@ -1981,7 +1983,10 @@ document.addEventListener('click',function(e){
   if(
     e.target.closest('#composerMobileConfigBtn') ||
     e.target.closest('#composerMobileConfigPanel') ||
+    e.target.closest('#composerRagChip') ||
     e.target.closest('#composerWsDropdown') ||
+    e.target.closest('#composerRagDropdown') ||
+    e.target.closest('#composerMobileRagAction') ||
     e.target.closest('#composerModelDropdown') ||
     e.target.closest('#composerReasoningDropdown')
   ) return;

@@ -773,12 +773,17 @@ def build_login_context(handler, parsed) -> dict:
             mode = "multi_user"
             status = get_status(handler, parsed)
             actor = status.get("actor_member_id")
+            # Login/register must only offer providers that can actually start
+            # a flow. The full list (including is_ready=false entries) is used
+            # by the members identity panel so it can explain why a provider
+            # cannot be bound; clickable login buttons must stay ready-only.
+            ready_providers = _ready_login_providers(status.get("oauth_providers"))
             members_block = {
                 "enabled": True,
                 "teams_enabled": bool(status.get("teams_enabled")),
                 "oauth_enabled": bool(status.get("oauth_enabled")),
                 "oauth_required": bool(status.get("oauth_required")),
-                "oauth_providers": status.get("oauth_providers") or [],
+                "oauth_providers": ready_providers,
                 "oauth_callback_uri": status.get("oauth_callback_uri"),
             }
     else:
@@ -805,6 +810,17 @@ def build_login_context(handler, parsed) -> dict:
         "agent_available": agent_ok,
         "members": members_block,
     }
+
+
+def _ready_login_providers(providers) -> list[dict]:
+    """Return providers that can actually start a login flow.
+
+    Providers without an ``is_ready`` flag are treated as ready for backward
+    compatibility with older backend payloads.
+    """
+    if not providers:
+        return []
+    return [p for p in providers if p.get("is_ready", True)]
 
 
 def build_register_context(handler, parsed) -> dict:

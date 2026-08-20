@@ -62,6 +62,7 @@ def test_rag_kb_panel_first_selection_and_i18n():
     rag = read("static/rag-kb-panel.js")
     i18n = read("static/i18n.js")
     ui = read("static/ui.js")
+    css = read("static/style.css")
     assert "function selectFirstRagKb" in rag
     assert "function createRagKbForCurrentScope" in rag
     assert "createBtn.style.display = ''" in rag

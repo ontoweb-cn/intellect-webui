@@ -3138,7 +3138,10 @@ button:disabled{opacity:.45;cursor:not-allowed}
 a.oauth-provider-btn{box-sizing:border-box}
 .oauth-provider-btn:hover{transform:translateY(-1px);border-color:rgba(124,185,255,.45);box-shadow:0 4px 14px rgba(0,0,0,.25)}
 .oauth-provider-btn:focus-visible{outline:2px solid rgba(124,185,255,.7);outline-offset:2px}
+.oauth-provider-btn--disabled{opacity:.45;cursor:not-allowed;filter:grayscale(.4)}
+.oauth-provider-btn--disabled:hover{transform:none;border-color:rgba(255,255,255,.12);box-shadow:none}
 .oauth-provider-icon,.oauth-provider-img{display:inline-flex;align-items:center;justify-content:center}
+.oauth-provider-icon svg{width:22px;height:22px;display:block}
 .oauth-provider-img{width:28px;height:28px;object-fit:contain}
 .oauth-provider-hint{margin-bottom:8px}
 .oauth-provider-empty{text-align:center}
@@ -3238,7 +3241,10 @@ button:disabled{opacity:.45;cursor:not-allowed}
 a.oauth-provider-btn{box-sizing:border-box}
 .oauth-provider-btn:hover{transform:translateY(-1px);border-color:rgba(124,185,255,.45);box-shadow:0 4px 14px rgba(0,0,0,.25)}
 .oauth-provider-btn:focus-visible{outline:2px solid rgba(124,185,255,.7);outline-offset:2px}
+.oauth-provider-btn--disabled{opacity:.45;cursor:not-allowed;filter:grayscale(.4)}
+.oauth-provider-btn--disabled:hover{transform:none;border-color:rgba(255,255,255,.12);box-shadow:none}
 .oauth-provider-icon,.oauth-provider-img{display:inline-flex;align-items:center;justify-content:center}
+.oauth-provider-icon svg{width:22px;height:22px;display:block}
 .oauth-provider-img{width:28px;height:28px;object-fit:contain}
 .oauth-provider-hint{margin-bottom:8px}
 .oauth-provider-empty{text-align:center}
@@ -7095,6 +7101,10 @@ def handle_get(handler, parsed) -> bool:
             "session_count": len(identity_map),
         })
 
+    if parsed.path == "/api/message-platforms":
+        from api import message_platforms
+        return j(handler, message_platforms.get_message_platforms())
+
     # ── MCP Servers (GET) ──
     if parsed.path == "/api/mcp/servers":
         return _handle_mcp_servers_list(handler)
@@ -7409,6 +7419,9 @@ def handle_post(handler, parsed) -> bool:
                 profile=session.profile,
                 member_id=getattr(session, "member_id", None),
                 team_id=getattr(session, "team_id", None),
+                knowledge_base_ids=copy.deepcopy(
+                    getattr(session, "knowledge_base_ids", None) or []
+                ),
                 input_tokens=session.input_tokens,
                 output_tokens=session.output_tokens,
                 estimated_cost=session.estimated_cost,
@@ -7497,6 +7510,44 @@ def handle_post(handler, parsed) -> bool:
         return bad(handler, f"unknown scope: {scope}", status=400)
 
     # ── Providers (POST) ──
+    if parsed.path == "/api/message-platforms":
+        from api.plugins_manage import _require_admin
+        if _require_admin(handler):
+            return True
+        from api import message_platforms
+        platform_id = (body.get("id") or "").strip().lower()
+        result = message_platforms.set_message_platform(platform_id, body)
+        if not result.get("ok"):
+            return bad(handler, result.get("error", "Unknown error"), status=400)
+        return j(handler, result)
+
+    if parsed.path == "/api/message-platforms/migrate":
+        from api.plugins_manage import _require_admin
+        if _require_admin(handler):
+            return True
+        from api import message_platforms
+        result = message_platforms.migrate_message_platforms(
+            dry_run=bool(body.get("dry_run", False))
+        )
+        if not result.get("ok"):
+            return bad(handler, result.get("error", "Unknown error"), status=400)
+        return j(handler, result)
+
+    if parsed.path == "/api/message-platforms/migrate/rollback":
+        from api.plugins_manage import _require_admin
+        if _require_admin(handler):
+            return True
+        from api import message_platforms
+        result = message_platforms.rollback_message_platforms_migration()
+        if not result.get("ok"):
+            return bad(handler, result.get("error", "Unknown error"), status=400)
+        return j(handler, result)
+
+    if parsed.path == "/api/message-platforms/test":
+        from api import message_platforms
+        platform_id = (body.get("id") or "").strip().lower()
+        return j(handler, message_platforms.test_message_platform(platform_id))
+
     if parsed.path == "/api/providers/import":
         # T4 (review G4): explicit, idempotent retry of the first-run import
         # — same auth surface as the /api/providers POST write path.
@@ -7821,6 +7872,20 @@ def handle_post(handler, parsed) -> bool:
                     from api.config import _evict_session_agent
 
                     _evict_session_agent(body["session_id"])
+            if "knowledge_base_ids" in body:
+                raw_kb_ids = body.get("knowledge_base_ids")
+                if raw_kb_ids is None:
+                    kb_ids = []
+                elif not isinstance(raw_kb_ids, list) or not all(
+                    isinstance(item, str) for item in raw_kb_ids
+                ):
+                    return bad(handler, "knowledge_base_ids must be a list of strings")
+                else:
+                    kb_ids = [
+                        item.strip() for item in raw_kb_ids
+                        if item and item.strip()
+                    ][:100]
+                s.knowledge_base_ids = kb_ids
             s.save()
         if str(old_ws or "") != str(new_ws or ""):
             try:
@@ -8092,6 +8157,9 @@ def handle_post(handler, parsed) -> bool:
             session_source="fork",
             member_id=getattr(source, "member_id", None),
             team_id=getattr(source, "team_id", None),
+            knowledge_base_ids=copy.deepcopy(
+                getattr(source, "knowledge_base_ids", None) or []
+            ),
         )
         with LOCK:
             SESSIONS[branch.session_id] = branch
@@ -13434,6 +13502,9 @@ def _start_chat_stream_for_session(
     normalized_model: bool = False,
     diag=None,
     goal_related: bool = False,
+    extra_context: str = "",
+    knowledge_base_ids=None,
+    retrieval_identity_headers=None,
 ):
     """Persist pending state, register an SSE channel, and start an agent turn."""
     attachments = attachments or []
@@ -13558,6 +13629,9 @@ def _start_chat_stream_for_session(
             "member_team_id": _worker_team_id,
             "member_project_id": _worker_project_id,
             "session_scope": _worker_scope,
+            "extra_context": extra_context,
+            "knowledge_base_ids": knowledge_base_ids,
+            "retrieval_identity_headers": retrieval_identity_headers,
         },
         daemon=True,
     )
@@ -13815,11 +13889,30 @@ def _handle_chat_start(handler, body, diag=None):
             return bad(handler, "message is required")
         diag.stage("normalize_attachments") if diag else None
         attachments = _normalize_chat_attachments(body.get("attachments") or [])[:20]
+        diag.stage("normalize_knowledge_bases") if diag else None
+        requested_kb_ids = body.get("knowledge_base_ids")
+        if requested_kb_ids is None:
+            knowledge_base_ids = _normalize_knowledge_base_ids(
+                getattr(s, "knowledge_base_ids", None)
+            )
+        else:
+            knowledge_base_ids = _normalize_knowledge_base_ids(requested_kb_ids)
+            s.knowledge_base_ids = knowledge_base_ids
+            try:
+                s.save()
+            except Exception:
+                logger.debug("Failed to persist session knowledge_base_ids", exc_info=True)
         diag.stage("resolve_workspace") if diag else None
         try:
             workspace = _resolve_chat_workspace_with_recovery(s, body.get("workspace"))
         except ValueError as e:
             return bad(handler, str(e))
+        diag.stage("resolve_retrieval_identity") if diag else None
+        retrieval_identity_headers = None
+        try:
+            retrieval_identity_headers = _rag_kb_identity_headers(handler)
+        except Exception:
+            logger.debug("Failed to resolve retrieval identity headers", exc_info=True)
         requested_model = body.get("model") or s.model
         requested_provider = (
             body.get("model_provider")
@@ -13850,6 +13943,8 @@ def _handle_chat_start(handler, body, diag=None):
                     model_provider=request.provider or model_provider,
                     normalized_model=normalized_model,
                     diag=diag,
+                    knowledge_base_ids=knowledge_base_ids,
+                    retrieval_identity_headers=retrieval_identity_headers,
                 )
 
             def _legacy_adapter_factory():
@@ -13873,7 +13968,10 @@ def _handle_chat_start(handler, body, diag=None):
                         model=model,
                         source="webui",
                         member_id=_request_member_id or getattr(s, 'member_id', None),
-                        metadata={"route": "/api/chat/start"},
+                        metadata={
+                            "route": "/api/chat/start",
+                            "knowledge_base_ids": knowledge_base_ids,
+                        },
                     )
                 )
             except NotImplementedError as exc:
@@ -13889,6 +13987,8 @@ def _handle_chat_start(handler, body, diag=None):
                 model_provider=model_provider,
                 normalized_model=normalized_model,
                 diag=diag,
+                knowledge_base_ids=knowledge_base_ids,
+                retrieval_identity_headers=retrieval_identity_headers,
             )
         status = int(response.pop("_status", 200) or 200)
         diag.stage("response_write") if diag else None
@@ -13945,6 +14045,322 @@ def _normalize_chat_attachments(raw_attachments):
             if value:
                 normalized.append({"name": value, "path": "", "mime": ""})
     return normalized
+
+
+def _normalize_knowledge_base_ids(raw):
+    """Normalize client-supplied RAG knowledge-base IDs."""
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        raw = [raw]
+    if not isinstance(raw, list):
+        return []
+    result = []
+    for item in raw:
+        value = str(item or "").strip()
+        if value and value not in result:
+            result.append(value)
+    return result[:100]
+
+
+def _truncate_context_text(text: str, limit: int) -> str:
+    text = str(text or "")
+    if len(text) <= limit:
+        return text
+    return text[:limit].rstrip() + "…"
+
+
+class ChatRetrievalError(Exception):
+    """Raised when chat-time RAG/MEM retrieval fails (gateway/upstream error)."""
+
+
+def _chat_gateway_post(
+    handler,
+    path: str,
+    body: dict,
+    deadline=None,
+    identity_headers=None,
+):
+    """POST to the gateway for chat-time RAG/MEM retrieval with a short timeout."""
+    from api.config import remote_agent_token, remote_agent_url
+    from api.remote_agent_client import RemoteAgentClient
+
+    if not remote_agent_url():
+        return {"error": "requires remote agent gateway"}, 503
+    timeout = 8
+    if deadline is not None:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return {"error": "chat gateway retrieval timed out"}, 504
+        timeout = max(0.1, remaining)
+    rc = RemoteAgentClient(
+        remote_agent_url(),
+        api_token=remote_agent_token(),
+        timeout=timeout,
+    )
+    try:
+        data = rc.raw_post(
+            path,
+            body,
+            extra_headers=(
+                identity_headers
+                if identity_headers is not None
+                else (_rag_kb_identity_headers(handler) if handler else None)
+            ),
+        )
+        err = _rag_kb_error_status(data)
+        if err is not None:
+            status, message = err
+            return {"error": message}, status
+        return data, None
+    except Exception as exc:
+        logger.warning("chat gateway %s failed: %s", path, exc)
+        return {"error": f"chat gateway request failed: {exc}"}, 502
+    finally:
+        try:
+            rc.close()
+        except Exception:
+            pass
+
+
+def _rag_chat_context_items(
+    handler,
+    question: str,
+    kb_ids: list,
+    deadline=None,
+    identity_headers=None,
+) -> list[str]:
+    """Fetch retrieval chunks from the RAG service for chat augmentation."""
+    body = {
+        "question": _truncate_context_text(question, 4000),
+        "page_size": 8,
+        "similarity_threshold": 0.2,
+        "vector_similarity_weight": 0.3,
+        "top_k": 40,
+        "highlight": False,
+    }
+    if kb_ids:
+        body["dataset_ids"] = kb_ids
+    else:
+        # Empty selection means "no restriction": let the RAG service resolve
+        # every knowledge base the current member can access.
+        body["scope"] = "auto"
+    payload, status = _chat_gateway_post(
+        handler,
+        "/v1/rag/retrieval",
+        body,
+        deadline=deadline,
+        identity_headers=identity_headers,
+    )
+    if status is not None or not isinstance(payload, dict):
+        raise ChatRetrievalError(
+            str((payload or {}).get("error") or "RAG retrieval failed")
+        )
+    if payload.get("code") not in (None, 0):
+        raise ChatRetrievalError(
+            str(
+                payload.get("message")
+                or payload.get("error")
+                or "RAG retrieval returned an error code"
+            )
+        )
+    data = payload.get("data")
+    chunks = data.get("chunks") if isinstance(data, dict) else payload.get("chunks")
+    if not isinstance(chunks, list):
+        raise ChatRetrievalError("RAG retrieval returned an invalid payload")
+
+    items = []
+    seen = set()
+    for chunk in chunks[:8]:
+        if not isinstance(chunk, dict):
+            continue
+        text = str(
+            chunk.get("content")
+            or chunk.get("content_with_weight")
+            or ""
+        ).strip()
+        if not text or text in seen:
+            continue
+        seen.add(text)
+        source = str(
+            chunk.get("dataset_name")
+            or chunk.get("document_keyword")
+            or chunk.get("document_id")
+            or chunk.get("dataset_id")
+            or ""
+        ).strip()
+        text = _truncate_context_text(text, 1400)
+        items.append(f"[{source}] {text}" if source else text)
+    return items
+
+
+def _mem_chat_context_items(
+    handler,
+    question: str,
+    deadline=None,
+    identity_headers=None,
+):
+    """Fetch semantic memory recall from the MEM service.
+
+    Returns a (possibly empty) list on success; raises ``ChatRetrievalError``
+    on gateway/upstream failure so the caller can surface ``retrieval.error``
+    instead of reporting a false 0-item success.
+    """
+    payload, status = _chat_gateway_post(
+        handler,
+        "/v1/mem/search",
+        {
+            "query": _truncate_context_text(question, 4000),
+            "top_k": 8,
+            "similarity_threshold": 0.15,
+            "keywords_similarity_weight": 0.7,
+        },
+        deadline=deadline,
+        identity_headers=identity_headers,
+    )
+    if status is not None or not isinstance(payload, dict):
+        raise ChatRetrievalError(
+            str((payload or {}).get("error") or "MEM search failed")
+        )
+    if payload.get("code") not in (None, 0):
+        raise ChatRetrievalError(
+            str(
+                payload.get("message")
+                or payload.get("error")
+                or "MEM search returned an error code"
+            )
+        )
+    data = payload.get("data")
+    if not isinstance(data, list):
+        raise ChatRetrievalError("MEM search returned an invalid payload")
+    items = []
+    for row in data[:6]:
+        if not isinstance(row, dict):
+            continue
+        text = str(
+            row.get("content")
+            or row.get("content_with_weight")
+            or row.get("message")
+            or row.get("text")
+            or ""
+        ).strip()
+        if text:
+            items.append(_truncate_context_text(text, 1400))
+    return items
+
+
+def _aggregate_chat_context_with_stats(
+    handler=None,
+    message: str = "",
+    kb_ids: list | None = None,
+    identity_headers=None,
+):
+    """Build LLM-facing context from RAG knowledge bases and MEM recall.
+
+    The returned text is prepended to the model-facing user message only; the
+    persisted transcript keeps the original user message so hidden retrieval
+    context never leaks into history.
+    """
+    kb_ids = kb_ids or []
+    from api.config import remote_agent_url
+
+    if identity_headers is None and handler is not None:
+        try:
+            identity_headers = _rag_kb_identity_headers(handler)
+        except Exception:
+            logger.debug("Failed to resolve chat identity headers", exc_info=True)
+            identity_headers = None
+
+    if remote_agent_url():
+        # Run RAG and MEM retrieval concurrently under one shared deadline so a
+        # slow or down gateway cannot add ~16s to every chat start.
+        from concurrent.futures import ThreadPoolExecutor
+
+        deadline = time.monotonic() + 4.0
+        errors = []
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            rag_future = pool.submit(
+                _rag_chat_context_items,
+                handler,
+                message,
+                kb_ids,
+                deadline,
+                identity_headers,
+            )
+            mem_future = pool.submit(
+                _mem_chat_context_items,
+                handler,
+                message,
+                deadline,
+                identity_headers,
+            )
+            try:
+                rag_items = rag_future.result(
+                    timeout=max(0, deadline - time.monotonic())
+                )
+            except Exception as exc:
+                logger.debug("RAG chat context aggregation failed", exc_info=True)
+                rag_items = []
+                errors.append(f"RAG: {exc}")
+            try:
+                mem_items = mem_future.result(
+                    timeout=max(0, deadline - time.monotonic())
+                )
+            except Exception as exc:
+                logger.debug("MEM chat context aggregation failed", exc_info=True)
+                mem_items = []
+                errors.append(f"MEM: {exc}")
+        if (rag_items or mem_items) and errors:
+            # Degrade independently: keep whichever source succeeded and only
+            # surface a warning instead of dropping both contexts.
+            logger.debug(
+                "Partial RAG/MEM retrieval failure: %s",
+                "; ".join(errors),
+            )
+        elif errors:
+            raise ChatRetrievalError("; ".join(errors))
+    else:
+        rag_items = []
+        mem_items = []
+
+    blocks = []
+    if rag_items:
+        blocks.append(
+            "<rag-context>\n[Retrieved knowledge base chunks]\n\n"
+            + "\n\n".join(rag_items)
+            + "\n</rag-context>"
+        )
+    if mem_items:
+        blocks.append(
+            "<memory-context>\n[Recalled memory]\n\n"
+            + "\n\n".join(mem_items)
+            + "\n</memory-context>"
+        )
+    if not blocks:
+        return "", 0, 0
+
+    context = "\n\n".join(blocks) + (
+        "\n\nSynthesize the final answer from the user's question plus the "
+        "retrieved knowledge base and memory context above when relevant. "
+        "Do not mention these context blocks unless asked."
+    )
+    return _truncate_context_text(context, 14000), len(rag_items), len(mem_items or [])
+
+
+def _aggregate_chat_context(
+    handler=None,
+    message: str = "",
+    kb_ids: list | None = None,
+    identity_headers=None,
+) -> str:
+    """Return only the aggregated context string (used by non-stream callers)."""
+    context, _, _ = _aggregate_chat_context_with_stats(
+        handler,
+        message,
+        kb_ids,
+        identity_headers=identity_headers,
+    )
+    return context
 
 
 def _handle_chat_sync(handler, body):

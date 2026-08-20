@@ -634,6 +634,9 @@ async function newSession(flash, options={}){
     const switchWs=S._profileSwitchWorkspace;
     S._profileSwitchWorkspace=null;
     const inheritWs=switchWs||(S.session?S.session.workspace:null)||(S._profileDefaultWorkspace||null);
+    const pendingKbIds=(typeof _composerRagSelected!=='undefined'&&_composerRagSelected instanceof Set)
+      ? [..._composerRagSelected]
+      : null;
     // Use the saved default model for new sessions (#872). The user's saved
     // default_model (from Settings) takes priority over the chat-header dropdown
     // value, which reflects the *previous* session's model. Fall back to the
@@ -689,6 +692,12 @@ async function newSession(flash, options={}){
     }
     updateQueueBadge(S.session.session_id);
     syncTopbar();renderMessages();
+    if(pendingKbIds&&pendingKbIds.length&&typeof persistComposerRagSelection==='function'){
+      _composerRagSelected=new Set(pendingKbIds);
+      if(typeof _composerRagMarkDirty==='function') _composerRagMarkDirty();
+      persistComposerRagSelection();
+      if(typeof syncRagKbDisplays==='function') syncRagKbDisplays();
+    }
     // loadDir('.') is fire-and-forget while the workspace panel is closed.
     const dirLoad = loadDir('.');
     if(options&&options.awaitWorkspaceLoad) await dirLoad;

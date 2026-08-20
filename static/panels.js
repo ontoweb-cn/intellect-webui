@@ -4465,6 +4465,7 @@ function syncWorkspaceDisplays(){
     mobileAction.title=hasWorkspace?ws:t('no_workspace');
     mobileAction.classList.toggle('active',!!(composerDropdown&&composerDropdown.classList.contains('open')));
   }
+  if(typeof syncRagKbDisplays==='function') syncRagKbDisplays();
 }
 
 async function loadWorkspaceList(){
@@ -4507,6 +4508,363 @@ function _positionComposerWsDropdown(){
   left=Math.max(0, Math.min(left, maxLeft));
   dd.style.left=`${left}px`;
 }
+
+// ── RAG knowledge-base selector (composer) ─────────────────────────────────
+let _composerRagCatalog = null;
+let _composerRagSelected = new Set();
+let _composerRagDirty = false;
+let _composerRagSessionId = null;
+let _composerRagPersistSeq = 0;
+let _composerRagPersistChain = Promise.resolve();
+
+function _composerRagMarkDirty() {
+  _composerRagDirty = true;
+  _composerRagSessionId = S.session ? S.session.session_id : null;
+}
+
+function _composerRagT(key, fallback) {
+  return typeof t === 'function' ? (t(key) || fallback) : fallback;
+}
+
+function _composerRagFlatList() {
+  const catalog = _composerRagCatalog;
+  if (!catalog || catalog.available === false) return [];
+  const rows = [];
+  const pushGroup = (groupLabel, kbs) => {
+    (kbs || []).forEach(kb => rows.push({
+      id: String(kb.id || ''),
+      name: kb.name || kb.id || '',
+      group: groupLabel,
+      meta: kb.doc_num != null
+        ? `${kb.doc_num} ${_composerRagT('settings_rag_kb_documents', 'Documents')}`
+        : ''
+    }));
+  };
+  pushGroup(_composerRagT('wiki_catalog_personal', 'Personal'), catalog.personal);
+  (catalog.teams || []).forEach(group => {
+    pushGroup(group.label || group.scope_id || _composerRagT('wiki_catalog_teams', 'Teams'), group.kbs);
+  });
+  (catalog.projects || []).forEach(group => {
+    pushGroup(group.label || group.scope_id || _composerRagT('wiki_catalog_projects', 'Projects'), group.kbs);
+  });
+  pushGroup(_composerRagT('wiki_catalog_global', 'Organization'), catalog.global);
+  return rows.filter(row => row.id);
+}
+
+function _composerRagLabelFor(ids) {
+  if (!ids || !ids.length) return _composerRagT('composer_rag_kb', 'Knowledge base');
+  const rows = _composerRagFlatList();
+  const byId = {};
+  rows.forEach(row => { byId[row.id] = row.name; });
+  const names = ids.map(id => byId[id] || id).filter(Boolean);
+  if (!rows.length && ids.length) {
+    return `${_composerRagT('composer_rag_kb', 'Knowledge base')} · ${ids.length}`;
+  }
+  if (names.length <= 2) return names.join(', ');
+  return `${names[0]} +${names.length - 1}`;
+}
+
+function syncRagKbDisplays() {
+  const sessionId = S.session ? S.session.session_id : null;
+  const sameSession = !!sessionId && sessionId === _composerRagSessionId;
+  let ids;
+  if (_composerRagDirty && sameSession) {
+    // The user has unsaved toggles in flight; keep the live selection instead
+    // of letting a stale /api/session/update round-trip clobber it.
+    ids = [..._composerRagSelected];
+  } else {
+    ids = (S.session && Array.isArray(S.session.knowledge_base_ids))
+      ? S.session.knowledge_base_ids.map(String)
+      : [];
+    _composerRagSelected = new Set(ids);
+    _composerRagSessionId = sessionId;
+    _composerRagDirty = false;
+  }
+  const label = _composerRagLabelFor(ids);
+  const chip = $('composerRagChip');
+  const chipLabel = $('composerRagLabel');
+  const mobileLabel = $('composerMobileRagLabel');
+  const mobileAction = $('composerMobileRagAction');
+  if (chip) chip.title = ids.length
+    ? _composerRagT('composer_rag_kb_title', 'RAG knowledge bases') + ': ' + ids.join(', ')
+    : _composerRagT('composer_rag_kb_title', 'RAG knowledge bases');
+  if (chipLabel) chipLabel.textContent = label;
+  if (mobileLabel) mobileLabel.textContent = label;
+  if (mobileAction) mobileAction.title = ids.length
+    ? _composerRagT('composer_rag_kb_title', 'RAG knowledge bases') + ': ' + ids.join(', ')
+    : _composerRagT('composer_rag_kb_title', 'RAG knowledge bases');
+}
+
+async function loadComposerRagChoices(force) {
+  if (typeof loadRagKbCatalog === 'function') {
+    await loadRagKbCatalog(force);
+  }
+  _composerRagCatalog = (typeof _ragKbCatalog !== 'undefined') ? _ragKbCatalog : null;
+  syncRagKbDisplays();
+  return _composerRagCatalog;
+}
+
+function _positionComposerRagDropdown() {
+  const dd = $('composerRagDropdown');
+  const chip = $('composerRagChip');
+  const mobileAction = $('composerMobileRagAction');
+  const panel = $('composerMobileConfigPanel');
+  const footer = document.querySelector('.composer-footer');
+  const anchor = (panel && panel.classList.contains('open') && mobileAction) ? mobileAction : chip;
+  if (!dd || !anchor || !footer) return;
+  const anchorRect = anchor.getBoundingClientRect();
+  const footerRect = footer.getBoundingClientRect();
+  let left = anchorRect.left - footerRect.left;
+  const maxLeft = Math.max(0, footer.clientWidth - dd.offsetWidth);
+  left = Math.max(0, Math.min(left, maxLeft));
+  dd.style.left = `${left}px`;
+}
+
+function renderComposerRagDropdownInto(dd) {
+  if (!dd) return;
+  dd.innerHTML = '';
+  const catalog = _composerRagCatalog;
+  const rows = _composerRagFlatList();
+  const unavailable = !catalog || catalog.available === false;
+
+  // Search row
+  const searchRow = document.createElement('div');
+  searchRow.className = 'rag-search-row';
+  searchRow.innerHTML = `<input class="rag-search-input" type="text" placeholder="${_composerRagT('rag_kb_search_placeholder', 'Search knowledge bases…')}" spellcheck="false" autocomplete="off"><button class="rag-search-clear" title="Clear search">${li('x', 10)}</button>`;
+  const searchInput = searchRow.querySelector('.rag-search-input');
+  const searchClear = searchRow.querySelector('.rag-search-clear');
+  dd.appendChild(searchRow);
+
+  const listContainer = document.createElement('div');
+  listContainer.className = 'rag-list-container';
+  dd.appendChild(listContainer);
+
+  const noResults = document.createElement('div');
+  noResults.className = 'rag-empty';
+  noResults.textContent = _composerRagT('rag_kb_no_results', 'No knowledge bases found');
+  noResults.style.display = 'none';
+
+  const errorEl = document.createElement('div');
+  errorEl.className = 'rag-error';
+  errorEl.textContent = unavailable
+    ? (catalog && catalog.error) || _composerRagT('rag_kb_unavailable', 'RAG knowledge base is unavailable')
+    : '';
+  let allOpt = null;
+
+  function filterRows(term) {
+    term = (term || '').trim().toLowerCase();
+    let visible = 0;
+    if (allOpt && !term) {
+      allOpt.style.display = '';
+      visible++;
+    } else if (allOpt) {
+      allOpt.style.display = 'none';
+    }
+    listContainer.querySelectorAll('.rag-opt').forEach(opt => {
+      const name = (opt.dataset.name || '').toLowerCase();
+      const meta = (opt.dataset.meta || '').toLowerCase();
+      const show = !term || name.includes(term) || meta.includes(term);
+      opt.style.display = show ? '' : 'none';
+      if (show) visible++;
+    });
+    noResults.style.display = (visible || unavailable) ? 'none' : '';
+  }
+
+  function renderList() {
+    listContainer.innerHTML = '';
+    if (unavailable) {
+      listContainer.appendChild(errorEl);
+      return;
+    }
+    allOpt = document.createElement('div');
+    allOpt.className = 'rag-opt' + (_composerRagSelected.size === 0 ? ' selected' : '');
+    const allChecked = _composerRagSelected.size === 0 ? ' checked' : '';
+    allOpt.innerHTML = `<input type="checkbox"${allChecked} tabindex="-1" aria-hidden="true"><span class="rag-opt-copy"><span class="rag-opt-name">${esc(_composerRagT('rag_kb_all', 'No restriction (all knowledge bases)'))}</span></span>`;
+    allOpt.onclick = (e) => {
+      e.stopPropagation();
+      if (e.target && e.target.matches && e.target.matches('input[type="checkbox"]')) {
+        e.preventDefault();
+      }
+      _composerRagSelected.clear();
+      _composerRagMarkDirty();
+      renderList();
+      filterRows(searchInput.value);
+      syncRagKbDisplays();
+      persistComposerRagSelection();
+    };
+    listContainer.appendChild(allOpt);
+    let lastGroup = null;
+    rows.forEach(row => {
+      if (row.group !== lastGroup) {
+        const group = document.createElement('div');
+        group.className = 'rag-group';
+        group.textContent = row.group || '';
+        listContainer.appendChild(group);
+        lastGroup = row.group;
+      }
+      const opt = document.createElement('div');
+      opt.className = 'rag-opt' + (_composerRagSelected.has(row.id) ? ' selected' : '');
+      opt.dataset.name = row.name;
+      opt.dataset.meta = row.meta;
+      const checked = _composerRagSelected.has(row.id) ? ' checked' : '';
+      opt.innerHTML = `<input type="checkbox"${checked} tabindex="-1" aria-hidden="true"><span class="rag-opt-copy"><span class="rag-opt-name">${esc(row.name)}</span>${row.meta ? `<span class="rag-opt-meta">${esc(row.meta)}</span>` : ''}</span>`;
+      opt.onclick = (e) => {
+        e.stopPropagation();
+        if (e.target && e.target.matches && e.target.matches('input[type="checkbox"]')) {
+          e.preventDefault();
+        }
+        const next = !_composerRagSelected.has(row.id);
+        if (next) _composerRagSelected.add(row.id);
+        else _composerRagSelected.delete(row.id);
+        _composerRagMarkDirty();
+        opt.classList.toggle('selected', next);
+        const cb = opt.querySelector('input[type="checkbox"]');
+        if (cb) cb.checked = next;
+        if (allOpt) {
+          allOpt.classList.toggle('selected', _composerRagSelected.size === 0);
+          const allCb = allOpt.querySelector('input[type="checkbox"]');
+          if (allCb) allCb.checked = _composerRagSelected.size === 0;
+        }
+        persistComposerRagSelection();
+      };
+      listContainer.appendChild(opt);
+    });
+    if (!rows.length) {
+      noResults.textContent = _composerRagT('rag_kb_empty', 'No knowledge bases');
+      listContainer.appendChild(noResults);
+    } else {
+      listContainer.appendChild(noResults);
+    }
+  }
+
+  renderList();
+  filterRows('');
+
+  searchInput.addEventListener('input', () => filterRows(searchInput.value));
+  searchClear.addEventListener('click', () => {
+    searchInput.value = '';
+    filterRows('');
+    searchInput.focus();
+  });
+
+  const manageRow = document.createElement('div');
+  manageRow.className = 'rag-manage-row';
+  const manageBtn = document.createElement('button');
+  manageBtn.type = 'button';
+  manageBtn.className = 'rag-manage-btn';
+  manageBtn.innerHTML = `<span class="ws-opt-icon">${li('settings', 12)}</span>${esc(_composerRagT('rag_kb_manage', 'Manage knowledge bases'))}`;
+  manageBtn.onclick = () => {
+    closeComposerRagDropdown();
+    if (typeof closeMobileComposerConfig === 'function') closeMobileComposerConfig();
+    switchPanel('wiki');
+    if (typeof switchKbSidebarTab === 'function') switchKbSidebarTab('rag');
+    if (typeof loadRagKbCatalog === 'function') loadRagKbCatalog();
+  };
+  manageRow.appendChild(manageBtn);
+  dd.appendChild(manageRow);
+}
+
+async function _sendComposerRagPersist(seq, sid, ids) {
+  try {
+    const data = await api('/api/session/update', {
+      method: 'POST',
+      body: JSON.stringify({
+        session_id: sid,
+        knowledge_base_ids: ids
+      })
+    });
+    if (seq !== _composerRagPersistSeq) return; // stale out-of-order response
+    if (data && data.session && S.session && S.session.session_id === sid) {
+      // Only refresh the KB selection; never replace S.messages so live
+      // streamed partials are not clobbered by an update snapshot.
+      S.session.knowledge_base_ids = Array.isArray(data.session.knowledge_base_ids)
+        ? data.session.knowledge_base_ids
+        : ids;
+      _composerRagDirty = false;
+      _composerRagSessionId = sid;
+      syncRagKbDisplays();
+    }
+  } catch (e) {
+    if (seq !== _composerRagPersistSeq) return; // stale request failed
+    if (typeof showToast === 'function') {
+      showToast((e && e.message) || _composerRagT('rag_kb_save_failed', 'Failed to save knowledge base selection'), 'error');
+    }
+  }
+}
+
+async function persistComposerRagSelection() {
+  if (!S.session) return;
+  const seq = ++_composerRagPersistSeq;
+  const ids = [..._composerRagSelected];
+  const sid = S.session.session_id;
+  // Serialize updates so the server always converges on the latest selection,
+  // and ignore responses that no longer match the newest request.
+  _composerRagPersistChain = _composerRagPersistChain
+    .then(() => _sendComposerRagPersist(seq, sid, ids))
+    .catch(() => {});
+}
+
+function toggleComposerRagDropdown() {
+  const dd = $('composerRagDropdown');
+  const chip = $('composerRagChip');
+  const mobileAction = $('composerMobileRagAction');
+  const panel = $('composerMobileConfigPanel');
+  const usingMobileAction = !!(panel && panel.classList.contains('open') && mobileAction);
+  if (!dd || (!usingMobileAction && !chip)) return;
+  if (dd.classList.contains('open')) {
+    closeComposerRagDropdown();
+    return;
+  }
+  if (typeof closeProfileDropdown === 'function') closeProfileDropdown();
+  if (typeof closeModelDropdown === 'function') closeModelDropdown();
+  if (typeof closeReasoningDropdown === 'function') closeReasoningDropdown();
+  if (typeof closeWsDropdown === 'function') closeWsDropdown();
+  const openNow = () => {
+    renderComposerRagDropdownInto(dd);
+    dd.classList.add('open');
+    _positionComposerRagDropdown();
+    if (chip) chip.classList.add('active');
+    if (mobileAction) mobileAction.classList.add('active');
+  };
+  if (_composerRagCatalog) {
+    // Open immediately from cache so global click handlers cannot race the
+    // async load and close the dropdown before it appears.
+    openNow();
+    loadComposerRagChoices(false).then(() => {
+      if (dd.classList.contains('open')) {
+        renderComposerRagDropdownInto(dd);
+        _positionComposerRagDropdown();
+      }
+    }).catch(() => {});
+    return;
+  }
+  loadComposerRagChoices(false).then(() => {
+    openNow();
+  }).catch(() => {
+    openNow();
+  });
+}
+
+function closeComposerRagDropdown() {
+  const dd = $('composerRagDropdown');
+  const chip = $('composerRagChip');
+  const mobileAction = $('composerMobileRagAction');
+  if (dd) dd.classList.remove('open');
+  if (chip) chip.classList.remove('active');
+  if (mobileAction) mobileAction.classList.remove('active');
+}
+
+document.addEventListener('click', e => {
+  if (
+    !e.target.closest('#composerRagChip') &&
+    !e.target.closest('#composerMobileRagAction') &&
+    !e.target.closest('#composerRagDropdown')
+  ) closeComposerRagDropdown();
+});
+window.addEventListener('resize', () => {
+  const dd = $('composerRagDropdown');
+  if (dd && dd.classList.contains('open')) _positionComposerRagDropdown();
+});
 
 // TEMPORARY: profiles.management_enabled gate (config.yaml + api/profile/active).
 // Hides Profiles nav/panel and composer chip; blocks client-side switch/create/delete.
@@ -4671,6 +5029,7 @@ function toggleComposerWsDropdown(){
     closeProfileDropdown();
     if(typeof closeModelDropdown==='function') closeModelDropdown();
     if(typeof closeReasoningDropdown==='function') closeReasoningDropdown();
+    if(typeof closeComposerRagDropdown==='function') closeComposerRagDropdown();
     loadWorkspaceList().then(data=>{
       renderWorkspaceDropdownInto(dd, data.workspaces, S.session?S.session.workspace:'');
       dd.classList.add('open');
@@ -5930,16 +6289,16 @@ function _toggleTabVisibilityChip(panel){
 }
 
 function switchSettingsSection(name){
-  const section=(name==='appearance'||name==='preferences'||name==='providers'||name==='oauth-providers'||name==='plugins'||name==='rag'||name==='system')?name:'conversation';
+  const section=(name==='appearance'||name==='preferences'||name==='providers'||name==='oauth-providers'||name==='message-platforms'||name==='plugins'||name==='rag'||name==='system')?name:'conversation';
   _settingsSection=section;
   _currentSettingsSection=section;
-  const map={conversation:'Conversation',appearance:'Appearance',preferences:'Preferences',providers:'Providers','oauth-providers':'OauthProviders',plugins:'Plugins',rag:'Rag',system:'System'};
+  const map={conversation:'Conversation',appearance:'Appearance',preferences:'Preferences',providers:'Providers','oauth-providers':'OauthProviders','message-platforms':'MessagePlatforms',plugins:'Plugins',rag:'Rag',system:'System'};
   // Sidebar menu items
   document.querySelectorAll('#settingsMenu .side-menu-item').forEach(it=>{
     it.classList.toggle('active', it.dataset.settingsSection===section);
   });
   // Panes in main
-  ['conversation','appearance','preferences','providers','oauth-providers','plugins','rag','system'].forEach(key=>{
+  ['conversation','appearance','preferences','providers','oauth-providers','message-platforms','plugins','rag','system'].forEach(key=>{
     const pane=$('settingsPane'+map[key]);
     if(pane) pane.classList.toggle('active', key===section);
   });
@@ -5949,6 +6308,7 @@ function switchSettingsSection(name){
   // Lazy-load integration panels when their tabs are opened
   if(section==='providers') loadProvidersPanel();
   if(section==='oauth-providers') loadOAuthProvidersPanel();
+  if(section==='message-platforms') loadMessagePlatformsPanel();
   if(section==='rag') loadRagPanel();
 }
 

@@ -196,21 +196,25 @@ class TestPluginsApi:
 
 
 class TestPluginsSettingsUi:
-    def test_settings_sidebar_has_plugins_section(self):
+    def test_plugins_panel_has_rail_entry_and_manager_script(self):
         html = read("static/index.html")
         js = read("static/panels.js")
+        manager_js = read("static/plugins-manage.js")
 
-        assert 'data-settings-section="plugins"' in html
-        assert "settingsPanePlugins" in html
+        # Plugins now live in the dedicated rail panel (full lifecycle
+        # management) rather than a Settings section.
+        assert 'data-panel="plugins"' in html
+        assert 'id="panelPlugins"' in html
         assert "'plugins'" in js
-        assert "loadPluginsPanel()" in js
+        assert "loadPluginsManage()" in manager_js
+        assert "plugins-manage.js" in html
 
     def test_plugins_panel_has_list_and_empty_state(self):
         html = read("static/index.html")
 
-        assert 'id="pluginsList"' in html
-        assert 'id="pluginsEmpty"' in html
-        assert "No Intellect plugins are currently visible" in html
+        assert 'id="pluginsManageList"' in html
+        assert 'id="pluginsManageEmpty"' in html
+        assert "No plugins found. Install or enable plugins to get started." in html
 
     def test_plugins_panel_fetches_api_and_renders_hook_badges_safely(self):
         js = read("static/panels.js")

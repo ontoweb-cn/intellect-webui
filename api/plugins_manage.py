@@ -34,9 +34,56 @@ def _uses_remote_agent_runtime() -> bool:
     return bool(os.environ.get("INTELLECT_REMOTE_AGENT_URL", "").strip())
 
 
+def _get_active_memory_provider() -> str:
+    """Return the configured ``memory.provider`` name ('' = built-in only).
+
+    Memory providers are exclusive plugins: they are activated by this
+    config key instead of ``plugins.enabled``, so the general plugin manager
+    only records their manifest for introspection.
+    """
+    try:
+        from intellect_cli.config import load_config
+        config = load_config() or {}
+    except Exception:
+        return ""
+    try:
+        memory = config.get("memory") or {}
+    except Exception:
+        return ""
+    return str(memory.get("provider", "") or "")
+
+
 def _plugin_management_fields(plugin: Dict[str, Any]) -> Dict[str, Any]:
     kind = str(plugin.get("kind") or "standalone")
     if kind in _SUBSYSTEM_MANAGED_KINDS:
+        if kind == "exclusive":
+            active_provider = _get_active_memory_provider()
+            # Only the provider actually selected in memory.provider is active.
+            # Other installed memory plugins (kind="exclusive") must not show
+            # the "active provider" badge just because *some* provider is set.
+            plugin_key = str(plugin.get("key") or "").strip()
+            plugin_name = str(plugin.get("name") or "").strip()
+            provider_matches = bool(active_provider) and active_provider in {
+                plugin_key,
+                plugin_name,
+            }
+            return {
+                "toggleable": False,
+                "management_scope": "subsystem",
+                "provider_active": provider_matches,
+                "provider_name": active_provider,
+                "management_reason": (
+                    f"Active memory provider: '{active_provider}'. It is managed "
+                    "by the memory subsystem, not by the general plugin switch."
+                    if provider_matches
+                    else (
+                        "Not selected as the active memory provider. Activate it "
+                        "via Settings → Memory Provider (memory.provider in "
+                        "config.yaml); it is managed by the memory subsystem, "
+                        "not by the general plugin switch."
+                    )
+                ),
+            }
         return {
             "toggleable": False,
             "management_scope": "subsystem",
@@ -59,6 +106,28 @@ def _plugin_management_fields(plugin: Dict[str, Any]) -> Dict[str, Any]:
         "management_scope": "webui",
         "management_reason": "",
     }
+
+
+def _exclusive_display_state(plugin: Dict[str, Any]) -> Dict[str, Any]:
+    """Normalize exclusive-plugin display state for the WebUI manager.
+
+    The general loader intentionally records exclusive plugins with
+    ``status="skipped_exclusive"`` and a static explanatory ``error`` string.
+    That raw string is not an error and would mislead users in the manager
+    panel, so we replace it with a friendly display state derived from the
+    active ``memory.provider`` config.
+    """
+    if str(plugin.get("kind") or "") != "exclusive":
+        return plugin
+    provider_active = bool(plugin.get("provider_active"))
+    plugin["error"] = ""
+    plugin["status"] = "exclusive_active" if provider_active else "skipped_exclusive"
+    plugin["activation"] = "exclusive"
+    # ``enabled`` mirrors whether the provider is currently selected so older
+    # WebUI clients that key off ``enabled`` don't render an active provider
+    # as "disabled". New clients should prefer ``provider_active``.
+    plugin["enabled"] = provider_active
+    return plugin
 
 
 def _reject_unmanageable_plugin(handler, manager, key: str) -> bool:
@@ -411,6 +480,7 @@ def _handle_list(handler, parsed) -> bool:
     enabled_count = 0
     for p in plugins:
         p = {**p, **_plugin_management_fields(p)}
+        p = _exclusive_display_state(p)
         if p.get("enabled"):
             enabled_count += 1
         enriched.append(p)
@@ -429,6 +499,7 @@ def _handle_detail(handler, key: str) -> bool:
     mgr.discover_and_load(force=False)
     detail = mgr.get_plugin_detail(key)
     detail = {**detail, **_plugin_management_fields(detail)}
+    detail = _exclusive_display_state(detail)
     return _ok(handler, detail)
 
 
@@ -582,7 +653,11 @@ def _handle_bulk(handler, parsed) -> bool:
         # subsystem-managed kinds (exclusive/model-provider/rag) and any
         # plugin under a remote agent runtime must not be toggled here either,
         # otherwise the bulk path silently bypasses the per-plugin protection.
-        if not _plugin_management_fields({"kind": loaded.manifest.kind})["toggleable"]:
+        if not _plugin_management_fields({
+            "kind": loaded.manifest.kind,
+            "key": loaded.manifest.key or loaded.manifest.name,
+            "name": loaded.manifest.name,
+        })["toggleable"]:
             skipped.append({"key": key, "reason": "not_toggleable"})
             continue
         reg_key = mgr._config_plugin_key(loaded.manifest)

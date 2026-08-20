@@ -8,6 +8,31 @@ REPO_ROOT = Path(__file__).parent.parent.resolve()
 
 
 class TestOAuthCredentialFieldsWebui:
+    def test_store_returns_fresh_instance_each_call(self, monkeypatch):
+        from unittest.mock import MagicMock
+
+        from api import oauth_providers as mod
+
+        instances = []
+
+        def fake_store(config=None):
+            store = MagicMock()
+            instances.append(store)
+            return store
+
+        monkeypatch.setattr("agent.membership.MembershipStore", fake_store)
+        monkeypatch.setattr(mod, "_load_config", lambda: {})
+
+        first = mod._store()
+        first.close()
+        second = mod._store()
+
+        # Closing one store must never poison the next request (regression:
+        # a shared cached singleton had _db set to None by close()).
+        assert first is not second
+        assert len(instances) == 2
+        first.close.assert_called_once()
+
     def test_provider_dict_includes_wecom_credential_fields(self):
         from api.oauth_providers import _provider_to_public_dict
         from agent.oauth import OAuthProviderConfig  # type: ignore[import-not-found]

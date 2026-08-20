@@ -32,10 +32,80 @@ def test_remote_plugin_toggle_is_disabled():
 
 def test_subsystem_plugin_toggle_is_disabled_even_locally():
     with patch.dict("os.environ", {}, clear=True):
-        for kind in ("exclusive", "model-provider", "rag"):
-            result = plugins_manage._plugin_management_fields({"kind": kind})
-            assert result["toggleable"] is False
-            assert result["management_scope"] == "subsystem"
+        with patch.object(plugins_manage, "_get_active_memory_provider", return_value=""):
+            for kind in ("exclusive", "model-provider", "rag"):
+                result = plugins_manage._plugin_management_fields({"kind": kind})
+                assert result["toggleable"] is False
+                assert result["management_scope"] == "subsystem"
+
+
+def test_exclusive_plugin_fields_report_inactive_memory_provider():
+    with patch.object(plugins_manage, "_get_active_memory_provider", return_value=""):
+        result = plugins_manage._plugin_management_fields({"kind": "exclusive"})
+
+    assert result["toggleable"] is False
+    assert result["management_scope"] == "subsystem"
+    assert result["provider_active"] is False
+    assert result["provider_name"] == ""
+    assert "Settings → Memory Provider" in result["management_reason"]
+
+
+def test_exclusive_plugin_fields_report_active_memory_provider():
+    with patch.object(plugins_manage, "_get_active_memory_provider", return_value="intellect-mem"):
+        result = plugins_manage._plugin_management_fields({
+            "kind": "exclusive",
+            "key": "intellect-mem",
+            "name": "intellect-mem",
+        })
+
+    assert result["toggleable"] is False
+    assert result["provider_active"] is True
+    assert result["provider_name"] == "intellect-mem"
+    assert "intellect-mem" in result["management_reason"]
+
+
+def test_exclusive_plugin_fields_only_mark_selected_provider_active():
+    with patch.object(plugins_manage, "_get_active_memory_provider", return_value="intellect-mem"):
+        selected = plugins_manage._plugin_management_fields({
+            "kind": "exclusive",
+            "key": "intellect-mem",
+            "name": "intellect-mem",
+        })
+        other = plugins_manage._plugin_management_fields({
+            "kind": "exclusive",
+            "key": "mem0",
+            "name": "mem0",
+        })
+
+    assert selected["provider_active"] is True
+    assert selected["provider_name"] == "intellect-mem"
+    assert other["provider_active"] is False
+    assert other["provider_name"] == "intellect-mem"
+
+
+def test_exclusive_display_state_clears_raw_error_and_marks_active():
+    inactive = plugins_manage._exclusive_display_state({
+        "kind": "exclusive",
+        "provider_active": False,
+        "error": "kind='exclusive' — plugin is handled by its own category discovery",
+        "status": "skipped_exclusive",
+    })
+    assert inactive["error"] == ""
+    assert inactive["status"] == "skipped_exclusive"
+    assert inactive["activation"] == "exclusive"
+    assert inactive["enabled"] is False
+
+    active = plugins_manage._exclusive_display_state({
+        "kind": "exclusive",
+        "provider_active": True,
+        "provider_name": "intellect-mem",
+        "error": "kind='exclusive' — plugin is handled by its own category discovery",
+        "status": "skipped_exclusive",
+    })
+    assert active["error"] == ""
+    assert active["status"] == "exclusive_active"
+    assert active["activation"] == "exclusive"
+    assert active["enabled"] is True
 
 
 def test_frontend_disables_unavailable_toggles_and_checks_loaded_state():
@@ -46,11 +116,28 @@ def test_frontend_disables_unavailable_toggles_and_checks_loaded_state():
     # Only a hard load failure (status "failed") is surfaced as an error —
     # register()-less plugins loaded by a subsystem stay a config success.
     assert "result.status === 'failed'" in source
+    assert "p.status === 'failed' && p.error" in source
     assert "disabled'}" in source
     # Bulk collection excludes non-toggleable plugins and counts applied
     # results explicitly instead of falling back to the requested key count.
     assert "p.toggleable !== false" in source
     assert "typeof res.count === 'number'" in source
+
+
+def test_frontend_renders_exclusive_provider_state_and_config_entry():
+    source = (ROOT / "static" / "plugins-manage.js").read_text(encoding="utf-8")
+
+    assert "provider_active" in source
+    assert "exclusive_active" in source
+    assert "openMemoryProviderSettings" in source
+    assert "plugins_configure_provider" in source
+    # The raw exclusive-skip note must not be rendered as a red error block.
+    assert "data.error && data.status === 'failed'" in source
+    assert "p.error && p.status === 'failed'" in source
+
+    i18n = (ROOT / "static" / "i18n.js").read_text(encoding="utf-8")
+    assert "plugins_status_exclusive_active:" in i18n
+    assert "plugins_configure_provider:" in i18n
 
 
 def test_bulk_skips_non_toggleable_plugins():

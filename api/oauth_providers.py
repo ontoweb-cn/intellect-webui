@@ -15,17 +15,16 @@ from api.helpers import bad, j as json_response, read_body
 from api.members import _load_config, agent_membership_available, resolve_member_id
 
 
-_oauth_store_cache = None
-_oauth_store_lock = __import__('threading').Lock()
-
 def _store():
-    """Get a shared MembershipStore instance (process-level, pooled)."""
-    global _oauth_store_cache
+    """Return a fresh MembershipStore instance.
+
+    Callers MUST close it after use.  A shared singleton cannot be used here:
+    every handler closes the store in ``finally``, which would leave the cached
+    instance with ``_db = None`` and make the next request fail with
+    ``AttributeError: 'NoneType' object has no attribute '_conn'``.
+    """
     from agent.membership import MembershipStore
-    with _oauth_store_lock:
-        if _oauth_store_cache is None:
-            _oauth_store_cache = MembershipStore(config=_load_config())
-        return _oauth_store_cache
+    return MembershipStore(config=_load_config())
 
 
 def _require_admin(handler, parsed) -> str | None:

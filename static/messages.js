@@ -593,7 +593,14 @@ async function send(){
       model:S.session.model||$('modelSelect').value,workspace:S.session.workspace,
       model_provider:S.session.model_provider||null,
       profile:S.activeProfile||S.session.profile||'default',
-      attachments:uploaded.length?uploaded:undefined
+      attachments:uploaded.length?uploaded:undefined,
+      // Only send the selection when the user has an unsaved local change.
+      // A clean client omits the field so a stale tab/session can never
+      // overwrite the server's saved knowledge_base_ids with [].
+      knowledge_base_ids:(typeof _composerRagDirty!=='undefined'&&_composerRagDirty
+        && typeof _composerRagSelected!=='undefined'&&_composerRagSelected instanceof Set)
+        ? [..._composerRagSelected]
+        : undefined
     })});
 
     if(startData.title) applySessionTitleUpdate(activeSid, startData.title, {provisionalText:displayText.slice(0,64), rememberProvisional:true});
@@ -1837,6 +1844,32 @@ function attachLiveStream(activeSid, streamId, uploaded=[], options={}){
       }
     });
 
+    source.addEventListener('retrieval',e=>{
+      if(!S.session||S.session.session_id!==activeSid) return;
+      let d={};
+      try{ d=JSON.parse(e.data||'{}')||{}; }catch(_){ d={}; }
+      if(d.session_id&&d.session_id!==activeSid) return;
+      const state=String(d.state||'');
+      if(state==='start'){
+        setComposerStatus(t('rag_retrieval_start')||'Searching knowledge bases and memory…');
+      }else if(state==='done'){
+        const doneLabel=t('rag_retrieval_done', d.rag_chunks||0, d.mem_items||0)
+          || `Retrieved ${d.rag_chunks||0} knowledge chunks and ${d.mem_items||0} memory items`;
+        setComposerStatus(doneLabel);
+        setTimeout(()=>setComposerStatus(''),3000);
+      }else if(state==='cache_hit'){
+        const doneLabel=t('rag_retrieval_done', d.rag_chunks||0, d.mem_items||0)
+          || `Retrieved ${d.rag_chunks||0} knowledge chunks and ${d.mem_items||0} memory items`;
+        setComposerStatus(doneLabel);
+        setTimeout(()=>setComposerStatus(''),3000);
+      }else if(state==='error'){
+        const errLabel=t('rag_retrieval_error')||'Knowledge retrieval unavailable; continuing without it';
+        setComposerStatus(errLabel);
+        if(typeof showToast==='function') showToast(errLabel,3600,'warning');
+        setTimeout(()=>setComposerStatus(''),4000);
+      }
+    });
+
     function _resolveGoalMessage(d){
       const key=String(d && d.message_key ? d.message_key : '').trim();
       const args=Array.isArray(d && d.message_args) ? d.message_args : [];
@@ -2374,7 +2407,7 @@ function attachLiveStream(activeSid, streamId, uploaded=[], options={}){
       _setActivePaneIdleIfOwner();
     });
 
-    for(const _runJournalEventName of ['token','interim_assistant','reasoning','tool','tool_complete','approval','clarify','title','title_status','context_status','goal','goal_continue','done','stream_end','pending_steer_leftover','compressing','compressed','metering','apperror','warning','error','cancel','tool_progress','approval_responded']){
+    for(const _runJournalEventName of ['token','interim_assistant','reasoning','tool','tool_complete','approval','clarify','title','title_status','context_status','retrieval','goal','goal_continue','done','stream_end','pending_steer_leftover','compressing','compressed','metering','apperror','warning','error','cancel','tool_progress','approval_responded']){
       source.addEventListener(_runJournalEventName,_rememberRunJournalCursor);
     }
   }

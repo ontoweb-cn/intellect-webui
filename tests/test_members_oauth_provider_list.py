@@ -58,5 +58,44 @@ def test_oauth_status_fields_includes_login_ready_gitee(tmp_path, monkeypatch):
         pass
 
     fields = _oauth_status_fields(Handler(), Parsed(), config)
-    ids = {p["id"] for p in fields.get("oauth_providers") or []}
-    assert "gitee" in ids
+    by_id = {p["id"]: p for p in fields.get("oauth_providers") or []}
+    assert "gitee" in by_id
+    assert by_id["gitee"]["is_ready"] is True
+
+
+def test_oauth_status_fields_includes_enabled_but_not_ready_provider(tmp_path, monkeypatch):
+    _ensure_agent_on_path()
+    monkeypatch.setenv("INTELLECT_HOME", str(tmp_path))
+
+    from agent.membership import MembershipDB
+
+    config = {
+        "members": {
+            "enabled": True,
+            "oauth": {
+                "enabled": True,
+                "providers": [],
+            },
+        },
+    }
+    db = MembershipDB(config=config)
+    try:
+        db._conn.execute("UPDATE oauth_providers SET enabled=1 WHERE id='gitee'")
+        db._conn.commit()
+    finally:
+        db.close()
+
+    from api.members import _oauth_status_fields
+
+    class Handler:
+        headers = {"Host": "localhost:9119"}
+
+        client_address = ("127.0.0.1", 1234)
+
+    class Parsed:
+        pass
+
+    fields = _oauth_status_fields(Handler(), Parsed(), config)
+    by_id = {p["id"]: p for p in fields.get("oauth_providers") or []}
+    assert "gitee" in by_id
+    assert by_id["gitee"]["is_ready"] is False

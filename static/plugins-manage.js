@@ -57,6 +57,9 @@
         return '';
       case 'skipped_exclusive':
         return _tt('plugins_status_skipped_exclusive', 'activate via config');
+      case 'exclusive_active':
+        // Active provider — covered by the provider badge below.
+        return '';
       case 'skipped_subsystem':
         return _tt('plugins_status_skipped_subsystem', 'subsystem-managed');
       case 'skipped_no_register':
@@ -199,6 +202,8 @@
   function _renderPluginCard(p) {
     const key = esc(p.key || p.name);
     const enabled = !!p.enabled;
+    const isExclusive = p.kind === 'exclusive';
+    const providerActive = isExclusive && p.provider_active === true;
     const kind = esc(p.kind || 'standalone');
     const source = esc(p.source || 'unknown');
     const version = p.version ? `<span class="plugin-manage-card-version">v${esc(p.version)}</span>` : '';
@@ -206,9 +211,9 @@
     const toggleable = p.toggleable !== false;
     const managementReason = p.management_reason || '';
     // Error badge: only for genuine errors (failed status). Configuration
-    // states (disabled, not-enabled, subsystem-loaded) are NOT errors and
-    // are surfaced via the status badge below.
-    const errorBadge = p.error
+    // states (disabled, not-enabled, subsystem-loaded, exclusive) are NOT
+    // errors and are surfaced via the status/provider badge below.
+    const errorBadge = p.status === 'failed' && p.error
       ? `<span class="plugin-badge plugin-badge-error" title="${esc(p.error)}">${esc(_tt('plugins_status_error', 'error'))}</span>`
       : '';
     // Status badge: surfaces why a plugin is not active. Maps the backend
@@ -218,9 +223,11 @@
     const statusBadge = statusLabel
       ? `<span class="plugin-badge plugin-badge-status" title="${esc(statusLabel)}">${esc(statusLabel)}</span>`
       : '';
-    const enabledBadge = enabled
-      ? `<span class="plugin-badge plugin-badge-enabled">${esc(_tt('plugins_status_enabled', 'enabled'))}</span>`
-      : `<span class="plugin-badge plugin-badge-disabled">${esc(_tt('plugins_status_disabled', 'disabled'))}</span>`;
+    const enabledBadge = providerActive
+      ? `<span class="plugin-badge plugin-badge-enabled">${esc(_tt('plugins_status_exclusive_active', 'active provider'))}</span>`
+      : enabled
+        ? `<span class="plugin-badge plugin-badge-enabled">${esc(_tt('plugins_status_enabled', 'enabled'))}</span>`
+        : `<span class="plugin-badge plugin-badge-disabled">${esc(_tt('plugins_status_disabled', 'disabled'))}</span>`;
     const sourceBadge = `<span class="plugin-badge plugin-badge-source">${esc(source)}</span>`;
     const kindBadge = `<span class="plugin-badge plugin-badge-kind">${esc(kind)}</span>`;
     // Stats: always derived from plugin.yaml declarations, independent of
@@ -238,7 +245,7 @@
     return `
       <div class="plugin-manage-card${isSelected ? ' plugin-manage-card-selected' : ''}" data-plugin-key="${key}"
            data-plugin-kind="${kind}" data-plugin-source="${source}"
-           data-plugin-enabled="${enabled ? 'true' : 'false'}"
+           data-plugin-enabled="${(enabled || providerActive) ? 'true' : 'false'}"
            onclick="selectPlugin('${key}')" style="cursor:pointer">
         <div class="plugin-manage-card-header">
           <div class="plugin-manage-card-info">
@@ -417,9 +424,10 @@
     const key = p.key || p.name;
     const isActive = _currentPluginKey === key;
     const enabled = !!p.enabled;
+    const providerActive = p.provider_active === true;
     const badges = [];
-    if (enabled) badges.push(`<span class="plugins-tree-leaf-badge">on</span>`);
-    if (p.error) badges.push(`<span class="plugins-tree-leaf-badge">!</span>`);
+    if (enabled || providerActive) badges.push(`<span class="plugins-tree-leaf-badge">on</span>`);
+    if (p.error && p.status === 'failed') badges.push(`<span class="plugins-tree-leaf-badge">!</span>`);
     return `<div class="plugins-tree-leaf${isActive ? ' active' : ''}" onclick="selectPlugin('${esc(key)}'); event.stopPropagation();">
       <svg class="plugins-tree-leaf-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
       <span class="plugins-tree-leaf-label">${esc(p.name || key)}</span>
@@ -499,12 +507,19 @@
     }
     if (actionsEl) {
       const enabled = !!data.enabled;
+      const isExclusive = data.kind === 'exclusive';
       const isBundled = data.source === 'bundled';
+      const toggleBtn = isExclusive
+        ? `<button class="plugin-main-action-btn primary" onclick="openMemoryProviderSettings()">
+             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+             ${esc(_tt('plugins_configure_provider', 'Configure Provider'))}
+           </button>`
+        : `<button class="plugin-main-action-btn ${enabled ? '' : 'primary'}" onclick="togglePlugin('${esc(key)}')">
+             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${enabled ? '<path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/>' : '<polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>'}</svg>
+             ${enabled ? esc(_tt('plugins_disable', 'Disable')) : esc(_tt('plugins_enable', 'Enable'))}
+           </button>`;
       actionsEl.innerHTML = `
-        <button class="plugin-main-action-btn ${enabled ? '' : 'primary'}" onclick="togglePlugin('${esc(key)}')">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${enabled ? '<path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/>' : '<polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>'}</svg>
-          ${enabled ? esc(_tt('plugins_disable', 'Disable')) : esc(_tt('plugins_enable', 'Enable'))}
-        </button>
+        ${toggleBtn}
         <button class="plugin-main-action-btn" onclick="reloadPlugin('${esc(key)}')">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
           ${esc(_tt('plugins_reload', 'Reload'))}
@@ -542,18 +557,29 @@
       if (kind === 'hooks') return list.map((h) => `<span class="plugin-hook-badge">${esc(h)}</span>`).join('');
       return list.map((c) => `<code>${esc(c)}</code>`).join(' ');
     };
-    const errorBlock = data.error ? `<div class="plugin-main-error">${esc(data.error)}</div>` : '';
+    const isExclusive = data.kind === 'exclusive';
+    const errorBlock = data.error && data.status === 'failed'
+      ? `<div class="plugin-main-error">${esc(data.error)}</div>` : '';
+    const noteBlock = isExclusive && data.management_reason
+      ? `<div class="plugin-main-note">${esc(data.management_reason)}</div>` : '';
+    const statusText = isExclusive
+      ? (data.provider_active
+          ? _tt('plugins_status_exclusive_active', 'active provider')
+          : _tt('plugins_status_skipped_exclusive', 'activate via config'))
+      : data.enabled
+        ? _tt('plugins_status_enabled', 'enabled')
+        : _tt('plugins_status_disabled', 'disabled');
     const metaItems = [
       `<div class="plugin-main-meta-item"><div class="plugin-main-meta-label">${esc(_tt('plugins_detail_version', 'Version'))}</div><div class="plugin-main-meta-value">${esc(data.version || '—')}</div></div>`,
       `<div class="plugin-main-meta-item"><div class="plugin-main-meta-label">${esc(_tt('plugins_detail_kind', 'Kind'))}</div><div class="plugin-main-meta-value">${esc(data.kind || '—')}</div></div>`,
       `<div class="plugin-main-meta-item"><div class="plugin-main-meta-label">${esc(_tt('plugins_detail_source', 'Source'))}</div><div class="plugin-main-meta-value">${esc(data.source || '—')}</div></div>`,
-      `<div class="plugin-main-meta-item"><div class="plugin-main-meta-label">${esc(_tt('plugins_detail_status', 'Status'))}</div><div class="plugin-main-meta-value">${data.enabled ? esc(_tt('plugins_status_enabled', 'enabled')) : esc(_tt('plugins_status_disabled', 'disabled'))}</div></div>`,
+      `<div class="plugin-main-meta-item"><div class="plugin-main-meta-label">${esc(_tt('plugins_detail_status', 'Status'))}</div><div class="plugin-main-meta-value">${esc(statusText)}</div></div>`,
     ];
     if (data.source_path) {
       metaItems.push(`<div class="plugin-main-meta-item"><div class="plugin-main-meta-label">${esc(_tt('plugins_detail_source_path', 'Source Path'))}</div><div class="plugin-main-meta-value"><code>${esc(data.source_path)}</code></div></div>`);
     }
     return `
-      ${errorBlock}
+      ${errorBlock}${noteBlock}
       <div class="plugin-main-meta-grid">${metaItems.join('')}</div>
       <div class="plugin-main-section">
         <div class="plugin-main-section-title">${esc(_tt('plugins_detail_description', 'Description'))}</div>
@@ -1006,6 +1032,17 @@
       _toast(_tt('error_prefix', 'Error: ') + (e.message || e), 'error');
       // Revert checkbox state by re-rendering.
       _renderPluginList();
+    }
+  };
+
+  // Exclusive plugins (memory providers) are activated in Settings → System
+  // → Memory Provider rather than through the general plugin toggle.
+  window.openMemoryProviderSettings = function () {
+    if (typeof switchPanel === 'function') switchPanel('settings');
+    if (typeof switchSettingsSection === 'function') switchSettingsSection('system');
+    const card = $('memoryProviderCard');
+    if (card && card.scrollIntoView) {
+      card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     }
   };
 

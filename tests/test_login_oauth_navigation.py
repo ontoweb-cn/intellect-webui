@@ -52,9 +52,84 @@ def test_members_identity_link_uses_get_authorize_with_link_flag():
     assert "noAuthRedirect" in src
 
 
+def test_members_link_providers_distinguishes_no_ready_from_all_linked():
+    src = (REPO / "static" / "members.js").read_text(encoding="utf-8")
+    provider_js = (REPO / "static" / "member-oauth-providers.js").read_text(encoding="utf-8")
+    i18n = (REPO / "static" / "i18n.js").read_text(encoding="utf-8")
+
+    assert "p.is_ready !== false" in src
+    assert "members_no_ready_providers" in src
+    assert "members_provider_not_ready" in provider_js
+    assert "members_not_ready_title" in src
+    # "All linked" must only be shown when there is at least one ready
+    # provider; an empty/not-ready provider list gets its own message.
+    assert "members_all_providers_linked" in src
+    assert "members_no_ready_providers:" in i18n
+    assert "members_provider_not_ready:" in i18n
+
+
+def test_provider_to_member_dict_includes_is_ready_flag():
+    from types import SimpleNamespace
+
+    from api.members import _provider_to_member_dict
+
+    provider = SimpleNamespace(
+        id="gitee",
+        name="Gitee",
+        auth_flow="pkce_loopback",
+        scopes=[],
+        logo_svg="",
+        description="",
+    )
+    not_ready = _provider_to_member_dict(provider, is_ready=False)
+    assert not_ready["id"] == "gitee"
+    assert not_ready["is_ready"] is False
+    assert not_ready["is_builtin"] is False
+
+    ready = _provider_to_member_dict(provider, is_ready=True)
+    assert ready["id"] == "gitee"
+    assert ready["is_ready"] is True
+
+
+def test_ready_login_providers_filters_not_ready():
+    from api.auth import _ready_login_providers
+
+    providers = [
+        {"id": "gitee", "is_ready": False},
+        {"id": "github", "is_ready": True},
+        {"id": "legacy"},
+    ]
+    ready = _ready_login_providers(providers)
+    assert [p["id"] for p in ready] == ["github", "legacy"]
+    assert _ready_login_providers([]) == []
+
+
 def test_member_oauth_link_mode_uses_native_anchor():
     src = (REPO / "static" / "member-oauth-providers.js").read_text(encoding="utf-8")
     assert "mode === 'link' && authorizeUrl" in src
+
+
+def test_member_oauth_provider_logos_use_brand_background_and_disable_not_ready():
+    provider_js = (REPO / "static" / "member-oauth-providers.js").read_text(encoding="utf-8")
+    members_js = (REPO / "static" / "members.js").read_text(encoding="utf-8")
+    style = (REPO / "static" / "style.css").read_text(encoding="utf-8")
+
+    # DB-stored single-color logos must keep the provider brand background.
+    assert "resolveIconArt(provider)" in provider_js
+    assert "bg: art ? art.bg : '#fff'" in provider_js
+    # Built-in providers prefer local official brand icons over DB glyphs.
+    assert "provider.is_builtin && art" in provider_js
+    # Google uses the official multi-color mark, not a single blue G.
+    assert "#34A853" in provider_js
+    assert "#FBBC05" in provider_js
+    # Not-ready providers render as disabled buttons (with logo), not as
+    # clickable links that fail at authorize time.
+    assert "is_ready === false" in provider_js
+    assert "oauth-provider-btn--disabled" in provider_js
+    assert "membersNotReadyProvidersGrid" in members_js
+    assert "renderMemberOAuthProviders(grid, notReady" in members_js
+    assert ".oauth-provider-btn--disabled" in style
+    assert ".oauth-provider-icon svg" in style
 
 
 def test_oauth_authorize_fail_redirects_to_login():
