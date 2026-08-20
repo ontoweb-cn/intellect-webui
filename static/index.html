@@ -522,6 +522,10 @@
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg>
           <span data-i18n="settings_tab_oauth_providers">认证服务</span>
         </button>
+        <button type="button" class="side-menu-item" data-settings-section="rag" onclick="switchSettingsSection('rag')">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
+          <span data-i18n="settings_tab_rag">RAG 知识库</span>
+        </button>
         <button type="button" class="side-menu-item" data-settings-section="system" onclick="switchSettingsSection('system')">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="8" rx="2"/><rect x="2" y="13" width="20" height="8" rx="2"/><line x1="6" y1="7" x2="6.01" y2="7"/><line x1="6" y1="17" x2="6.01" y2="17"/></svg>
           <span data-i18n="settings_tab_system">System</span>
@@ -1455,6 +1459,47 @@
               <!-- Populated by loadOAuthProvidersPanel() -->
             </div>
           </div>
+          <div class="settings-pane" id="settingsPaneRag">
+            <div class="settings-section-head">
+              <div>
+                <div class="settings-section-title" data-i18n="settings_rag_title">RAG 知识库</div>
+                <div class="settings-section-meta" data-i18n="settings_rag_meta">配置文档检索增强（RAG）提供方。活动提供方启用后，agent 将获得 kag_* / lightrag_* 工具。</div>
+              </div>
+            </div>
+            <!-- Layer 1: provider list & enable toggle -->
+            <div id="ragProvidersList" style="display:flex;flex-direction:column;margin-top:4px">
+              <!-- Populated by loadRagPanel() -->
+            </div>
+            <div id="ragProvidersEmpty" style="display:none;text-align:center;padding:32px 0;color:var(--muted);font-size:13px" data-i18n="rag_empty">
+              未发现 RAG 提供方。请在 config.yaml 中启用 rag 插件后重启。
+            </div>
+            <!-- Layer 2: provider plugin config (config.json) -->
+            <div id="ragProviderConfig" style="display:none;margin-top:18px;padding-top:16px;border-top:1px solid var(--border)">
+              <div class="settings-section-head">
+                <div>
+                  <div class="settings-section-title" data-i18n="settings_rag_plugin_config_title">插件配置</div>
+                  <div class="settings-section-meta" id="ragProviderConfigMeta" data-i18n="settings_rag_plugin_config_meta">Stored in {name}/config.json</div>
+                </div>
+                <span id="ragProviderAutosaveStatus" class="settings-autosave-status" aria-live="polite"></span>
+              </div>
+              <div id="ragProviderConfigFields" style="display:flex;flex-direction:column;gap:8px;margin-top:8px">
+                <!-- Populated by _expandRagProvider() -->
+              </div>
+            </div>
+            <!-- Layer 3: agent-level RAG config (config.yaml: rag.*, auxiliary.lightrag.*) -->
+            <div id="ragAgentConfig" style="display:none;margin-top:18px;padding-top:16px;border-top:1px solid var(--border)">
+              <div class="settings-section-head">
+                <div>
+                  <div class="settings-section-title" data-i18n="settings_rag_agent_config_title">Agent 行为配置</div>
+                  <div class="settings-section-meta" data-i18n="settings_rag_agent_config_meta">config.yaml 中的 rag.* 与 auxiliary.lightrag.* 选项。</div>
+                </div>
+                <span id="ragAgentAutosaveStatus" class="settings-autosave-status" aria-live="polite"></span>
+              </div>
+              <div id="ragAgentConfigFields" style="display:flex;flex-direction:column;gap:8px;margin-top:8px">
+                <!-- Populated by _loadRagAgentConfig() -->
+              </div>
+            </div>
+          </div>
           <div class="settings-pane" id="settingsPaneSystem">
             <div class="settings-section-head">
               <div>
@@ -1668,6 +1713,7 @@
 <script src="static/onboarding.js?v=__WEBUI_VERSION__" defer></script>
 <script src="static/oauth.js?v=__WEBUI_VERSION__" defer></script>
 <script src="static/oauth-providers.js?v=__WEBUI_VERSION__" defer></script>
+<script src="static/rag-settings.js?v=__WEBUI_VERSION__" defer></script>
 <script src="static/member-auth.js?v=__WEBUI_VERSION__" defer></script>
 <script src="static/member-oauth-providers.js?v=__WEBUI_VERSION__" defer></script>
 <script src="static/user-profile.js?v=__WEBUI_VERSION__" defer></script>
