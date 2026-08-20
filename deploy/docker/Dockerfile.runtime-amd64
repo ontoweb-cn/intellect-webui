@@ -1,0 +1,118 @@
+# ============================================================================
+# Intellect WebUI — 无源码运行基础镜像 (AMD64)
+# ============================================================================
+# Jenkins AMD 集群 webui 运行镜像（Dockerfile.Jenkins-amd64）的底层基础镜像。
+# 预置 Quartz SSG 离线运行环境 + 国内 apt/npm 源，使最终镜像构建时无需再拉
+# GitHub/npm，构建快且稳定。最终镜像只 COPY server.bin + team 的 plugins/tools
+# （运行时资源配置），不含任何 team/agent 源码 —— 无源码双容器架构。
+#
+# 架构：无源码双容器。
+#   - webui 容器：本镜像（server.bin，amd64 经 mold 链接器把 agent 一并编译
+#     进二进制，进程内 import 可用），通过 stdio 调用共享目录
+#     /opt/data/intellect-agent/bin/intellect-agent（team 编译产物）实现 agent。
+#   - team 容器：intellect-python（team 编译的 Nuitka 二进制），seed 到共享目录。
+#
+# 基于 Ubuntu 24.04（GLIBC 2.39），与编译镜像 Dockerfile.ci-build-amd64 产物
+# 完全匹配（编译产物链接到 GLIBC 2.39，与运行环境一致，避免 amd64 GLIBC 混用）。
+# 与华为 ARM64 集群的 intellect-webui-runtime-arm64-24 做法一致（GLIBC 2.39）。
+# ============================================================================
+
+ARG NODE_BASE_IMAGE=docker.1ms.run/library/ubuntu:24.04
+ARG NODE_VERSION=22.23.2
+ARG NODE_TARBALL_URL=https://cdn.npmmirror.com/binaries/node/v22.23.2/node-v22.23.2-linux-x64.tar.xz
+
+FROM ${NODE_BASE_IMAGE}
+
+# ARG 需在 FROM 之后重新声明才能在 RUN 中使用（Docker 作用域规则）
+ARG NODE_VERSION=22.23.2
+ARG NODE_TARBALL_URL=https://cdn.npmmirror.com/binaries/node/v22.23.2/node-v22.23.2-linux-x64.tar.xz
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+# ── 国内 apt 源（USTC/Aliyun）+ 基础运行时依赖 ─────────────────────────────
+RUN sed -i 's|archive.ubuntu.com|mirrors.ustc.edu.cn|g; s|security.ubuntu.com|mirrors.ustc.edu.cn|g' \
+        /etc/apt/sources.list.d/ubuntu.sources 2>/dev/null || \
+    sed -i 's|archive.ubuntu.com|mirrors.ustc.edu.cn|g; s|security.ubuntu.com|mirrors.ustc.edu.cn|g' \
+        /etc/apt/sources.list 2>/dev/null || true \
+    && rm -f /etc/apt/apt.conf.d/docker-clean \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        curl \
+        git \
+        locales \
+        xz-utils \
+        libstdc++6 \
+    && locale-gen en_US.UTF-8 \
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/* /etc/apt/apt.conf.d/01proxy
+
+# ── Install Node 22 (official binary tarball) for Quartz SSG ────────────────
+# Ubuntu 24.04 无官方 node:22 镜像，采用与 ARM64 runtime-arm64-24 相同的方式：
+# 下载 node 官方二进制 tarball 解压到 /usr/local（含 node/npm/npx）。
+# 默认走 npmmirror 国内源；受限网络可用 --build-arg NODE_TARBALL_URL 覆盖。
+RUN curl -fsSL --retry 5 --retry-delay 3 "${NODE_TARBALL_URL}" -o /tmp/node.tar.xz \
+    && tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 \
+    && rm -f /tmp/node.tar.xz \
+    && node --version \
+    && npm --version
+
+ENV LANG=en_US.utf8
+ENV LC_ALL=en_US.utf8
+ENV PYTHONUTF8=1
+
+# ── Quartz 离线运行时（预置 clone + npm ci，运行不再访问网络）───────────
+ARG QUARTZ_GIT_URL=https://github.com/jackyzha0/quartz.git
+ARG QUARTZ_GIT_REF=d25a6eabf96751ffca56f8a8139272def7a65041
+ARG NPM_CONFIG_REGISTRY=https://registry.npmmirror.com
+
+RUN mkdir -p /opt/intellect/quartz/project \
+    && cd /opt/intellect/quartz/project \
+    && git init \
+    && git remote add origin "${QUARTZ_GIT_URL}" \
+    && if git fetch --depth 1 origin "${QUARTZ_GIT_REF}"; then \
+         :; \
+       else \
+         echo "Ref ${QUARTZ_GIT_REF} unavailable; fetching default branch" \
+         && git fetch --depth 1 origin \
+         || { echo "Failed to fetch Quartz from ${QUARTZ_GIT_URL}"; exit 1; }; \
+       fi \
+    && git checkout --detach FETCH_HEAD \
+    && npm_attempt=1 \
+    && until if [ -n "${NPM_CONFIG_REGISTRY:-}" ]; then \
+         npm ci --ignore-engines --registry "${NPM_CONFIG_REGISTRY}"; \
+       else \
+         npm ci --ignore-engines; \
+       fi; do \
+         if [ "${npm_attempt}" -ge 5 ]; then \
+           echo "npm ci failed after ${npm_attempt} attempts" >&2; \
+           exit 1; \
+         fi; \
+         npm_attempt=$((npm_attempt + 1)); \
+         echo "npm ci failed, retrying attempt ${npm_attempt}/5" >&2; \
+         sleep 5; \
+       done \
+    && npm cache clean --force \
+    && rm -rf /root/.npm /opt/intellect/quartz/project/.git \
+    && node -e "require('/opt/intellect/quartz/project/quartz/bootstrap-cli.mjs')" 2>/dev/null || true \
+    && test -f /opt/intellect/quartz/project/quartz/bootstrap-cli.mjs \
+    && echo "== Quartz SSG preinstalled OK"
+
+# ── 运行用户（Ubuntu 24.04 自带 uid 1000 的 ubuntu 用户/组，先移除再创建）─
+RUN userdel -r ubuntu 2>/dev/null || true \
+    && groupdel ubuntu 2>/dev/null || true \
+    && groupadd -g 1000 intellect \
+    && useradd -m -u 1000 -g 1000 -d /home/intellect -s /bin/bash intellect \
+    && usermod -aG users intellect \
+    && mkdir -p /app /workspace /opt/intellect/quartz \
+    && chown -R intellect:intellect /home/intellect /app /workspace /opt/intellect/quartz \
+    && chmod 0755 /home/intellect \
+    && chmod 1777 /app /workspace \
+    && chmod -R u+rwX,go+rX /opt/intellect/quartz
+
+ENV INTELLECT_INSTALL_PREFIX=/opt/intellect
+ENV QUARTZ_HOME=/opt/intellect/quartz
+ENV QUARTZ_OFFLINE=1
+ENV INTELLECT_BUNDLED_PLUGINS=/opt/intellect/plugins
+
+LABEL description="Intellect WebUI runtime base — AMD64, GLIBC 2.39, Quartz preinstalled (offline)"

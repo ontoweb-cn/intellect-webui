@@ -284,14 +284,47 @@ def get_session_db(profile: str | None = None):
             if resolve_storage_backend_name(profile) == "postgresql":
                 # Cache the PG SessionDB so concurrent requests share one
                 # connection pool instead of each creating a new pool + DDL.
+                # Wrap in a no-op-close proxy so the many callers that
+                # ``db.close()`` in a finally do not dispose the shared
+                # engine/pool (which silently broke later state reads and
+                # forced repeated re-initialization). See _NoCloseSessionDB.
                 global _pg_session_db_cache
                 if _pg_session_db_cache is None:
                     _pg_session_db_cache = SessionDB()
-                return _pg_session_db_cache
+                return _NoCloseSessionDB(_pg_session_db_cache)
             db_path = resolve_state_db_path(profile)
             if db_path is None or not db_path.is_file():
                 return None
             return SessionDB(db_path=db_path)
     except Exception:
         logger.debug("Failed to open SessionDB for profile %r", profile, exc_info=True)
+        return None
+
+
+class _NoCloseSessionDB:
+    """Delegate-forwards :class:`intellect_state.SessionDB`, making ``close()`` a no-op.
+
+    The PostgreSQL SessionDB is cached globally in :mod:`api.storage_bridge` so
+    every request shares one SQLAlchemy connection pool instead of each request
+    building a fresh pool + running DDL (see :func:`get_session_db`).  Many
+    callers still ``db.close()`` in a ``finally`` after reading the shared
+    instance; that was silently disposing the shared engine/pool on the first
+    request that ran, forcing a full re-initialize (new connections + DDL) and
+    causing the cached—but now-closed—SessionDB to return empty results on every
+    subsequent read.  This wrapper forwards all attribute access to the real
+    SessionDB but swallows ``close()`` (mirrors the member-store
+    ``_NoCloseStore`` pattern in ``api/members.py``) so the shared pool survives.
+    """
+
+    __slots__ = ("_db",)
+
+    def __init__(self, db) -> None:
+        self._db = db
+
+    def __getattr__(self, name):
+        return getattr(self._db, name)
+
+    def close(self) -> None:
+        # Intentional no-op: the shared PG SessionDB must stay alive across
+        # requests.  The process tears it down on shutdown/legacy path only.
         return None

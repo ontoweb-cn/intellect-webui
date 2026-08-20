@@ -929,6 +929,7 @@ def _clear_live_models_cache() -> None:
         _LIVE_MODELS_CACHE.clear()
 
 from api.config import (
+    BASE_PATH,
     STATE_DIR,
     SESSION_DIR,
     DEFAULT_WORKSPACE,
@@ -973,6 +974,7 @@ from api.config import (
     _load_yaml_config_file,
     _save_yaml_config_file,
     reload_config,
+    public_path,
     _cfg_lock,
 )
 from api.helpers import (
@@ -980,6 +982,7 @@ from api.helpers import (
     bad,
     safe_resolve,
     j,
+    j_with_cookies,
     t,
     drain_body,
     read_body,
@@ -1715,7 +1718,53 @@ def _should_attach_codex_provider_context(model: str, raw_active_provider: str, 
     return False
 
 
+# Short-TTL cache for session-model resolution (the frontend fires
+# ``resolve_model=1`` as part of every session load / sidebar refresh).
+# ``_resolve_compatible_session_model_state_uncached`` calls
+# ``get_available_models()`` which deep-copies the full model catalog on the
+# warm path (~100ms) and can rebuild it (with network calls) on the cold path
+# (~200ms+).  A session's effective display model is stable across loads, so
+# caching the computed (effective_model, provider, changed) tuple for a few
+# seconds collapses that cost across the burst.  Keyed on the (model, provider)
+# inputs only (cheap to compute); the TTL bounds staleness and the next miss
+# picks up any provider/catalog/config change.  Cache stores are guarded by a
+# lock because the WSGI worker pool resolves multiple sessions concurrently.
+_SESSION_MODEL_RESOLVE_CACHE: dict[tuple, tuple[float, str, str | None, bool]] = {}
+_SESSION_MODEL_RESOLVE_LOCK = threading.Lock()
+_SESSION_MODEL_RESOLVE_TTL: float = 6.0  # seconds
+
+
 def _resolve_compatible_session_model_state(
+    model_id: str | None,
+    model_provider: str | None = None,
+) -> tuple[str, str | None, bool]:
+    """Cached wrapper around :func:`_resolve_compatible_session_model_state_uncached`.
+
+    The hit path performs only a cheap (model, provider) dict lookup and an
+    expiry check — it deliberately does NOT recompute the model-catalog source
+    fingerprint, which itself reads/hashes config+auth+models on every call and
+    would become the new per-request bottleneck (observed ~50-70ms).  The TTL
+    bounds staleness; the first miss after the TTL naturally re-resolves against
+    the current catalog.
+    """
+    model = str(model_id or "").strip()
+    provider = str(model_provider or "").strip() or None
+    _key = (model, provider)
+    _now = time.time()
+    with _SESSION_MODEL_RESOLVE_LOCK:
+        _hit = _SESSION_MODEL_RESOLVE_CACHE.get(_key)
+        if _hit is not None and (_now - _hit[0]) < _SESSION_MODEL_RESOLVE_TTL:
+            return _hit[1], _hit[2], _hit[3]
+    _eff, _prov, _changed = _resolve_compatible_session_model_state_uncached(model_id, model_provider)
+    try:
+        with _SESSION_MODEL_RESOLVE_LOCK:
+            _SESSION_MODEL_RESOLVE_CACHE[_key] = (_now, _eff, _prov, _changed)
+    except Exception:
+        pass
+    return _eff, _prov, _changed
+
+
+def _resolve_compatible_session_model_state_uncached(
     model_id: str | None,
     model_provider: str | None = None,
 ) -> tuple[str, str | None, bool]:
@@ -3776,9 +3825,10 @@ def _handle_llm_wiki_status(handler, parsed) -> bool:
 
 
 def _vault_url_for_scope(scope: str, scope_id: str | None) -> str:
+    """返回浏览器可直接访问的 Vault URL，并统一带上部署前缀。"""
     if scope in _VAULT_SCOPE_DIRS and scope_id:
-        return f"/vault/{scope[0]}/{scope_id}/"
-    return "/vault/"
+        return public_path(f"/vault/{scope[0]}/{scope_id}/", BASE_PATH)
+    return public_path("/vault/", BASE_PATH)
 
 
 def _llm_wiki_members_enabled() -> bool:
@@ -4230,9 +4280,10 @@ def _queue_vault_build(handler, body, *, wiki_path: Path | None = None) -> dict:
             title = "LLM Wiki"
             if scope_id:
                 title = f"{scope.title()} Wiki — {scope_id}"
-            base_path = "/vault"
-            if scope in _VAULT_SCOPE_DIRS and scope_id:
-                base_path = f"/vault/{scope[0]}/{scope_id}"
+            # Quartz 会把 base_path 编译进 HTML、搜索索引和客户端脚本。这里必须
+            # 使用浏览器看到的完整公开路径；否则新构建产物仍会写出 /vault，
+            # 部署在 /intellect 后点击知识页或加载搜索索引时会逃逸到站点根目录。
+            base_path = _vault_url_for_scope(scope, scope_id).rstrip("/")
 
             timeout = int(vcfg.get("build_timeout_seconds", 300))
             build_env = os.environ.copy()
@@ -4341,6 +4392,26 @@ def _vault_resolve_static_file(vault_dir: Path, file_path: str) -> Path | None:
     return None
 
 
+# 旧版 Quartz 包可能把 /vault 或 /static/vault 编译成根相对 URL。负向后顾
+# 排除了协议、主机名和普通标识符中的斜杠；``~`` 也是部署前缀允许的字符，
+# 必须一并排除，避免已经带前缀的 ``/tenant~/vault`` 被重复改写。因此
+# https://example.test/static/vault/og.png 不会被错误改写。
+_VAULT_ROOT_ABSOLUTE_PATH_RE = re.compile(
+    rb"(?<![A-Za-z0-9_:+.~\-])/(?:static/)?vault(?=[/\"'?#])"
+)
+
+
+def _rewrite_vault_public_paths(data: bytes) -> bytes:
+    """把旧 Quartz 产物中的根相对 Vault URL 映射到当前公开挂载点。
+
+    新构建会直接使用包含 ``INTELLECT_BASE_PATH`` 的 Quartz base_path；此兼容
+    层用于已经存在的用户 Vault 和随程序分发的静态示例包，使升级后无需立即
+    重建全部知识库。根路径部署时替换目标仍是 ``/vault``，行为与现状一致。
+    """
+    public_vault_path = public_path("/vault", BASE_PATH).encode("ascii")
+    return _VAULT_ROOT_ABSOLUTE_PATH_RE.sub(public_vault_path, data)
+
+
 def _handle_vault_serve(handler, parsed) -> bool:
     """Serve Quartz vault static files with tenant-aware routing.
 
@@ -4393,12 +4464,12 @@ def _handle_vault_serve(handler, parsed) -> bool:
                     project_id = resolve_project_id(handler, parsed_url, member_id=member_id)
                     if project_id:
                         from api.helpers import redirect
-                        redirect(handler, f"/vault/p/{project_id}/")
+                        redirect(handler, _vault_url_for_scope("project", project_id))
                         return True
                     team_id = resolve_team_id(handler, parsed_url, member_id=member_id)
                     if team_id:
                         from api.helpers import redirect
-                        redirect(handler, f"/vault/t/{team_id}/")
+                        redirect(handler, _vault_url_for_scope("team", team_id))
                         return True
             except Exception:
                 pass
@@ -4469,6 +4540,10 @@ def _handle_vault_serve(handler, parsed) -> bool:
     cache_control = "no-cache"
 
     data = target.read_bytes()
+    if suffix in {".html", ".css", ".js", ".json", ".xml"}:
+        # HTML 之外，Quartz 的搜索索引和客户端脚本也可能包含编译期 base_path，
+        # 因此只对明确的文本资源执行兼容改写；图片、字体等二进制内容保持原样。
+        data = _rewrite_vault_public_paths(data)
     handler.send_response(200)
     handler.send_header("Content-Type", content_type)
     handler.send_header("Content-Length", str(len(data)))
@@ -5715,6 +5790,9 @@ def handle_get(handler, parsed) -> bool:
                 .replace("__WEBUI_VERSION__", version_token)
                 .replace("__MAX_UPLOAD_BYTES__", str(MAX_UPLOAD_BYTES))
                 .replace("__CSRF_TOKEN_JSON__", json.dumps(csrf_token))
+                # 页面运行时需要一个由服务端确认的公开挂载点。不能根据当前 URL
+                # 猜测，因为 /session/<id> 深链和反向代理重写都会让猜测产生歧义。
+                .replace("__INTELLECT_BASE_PATH_JSON__", json.dumps(BASE_PATH))
                 .replace(
                     "__INTELLECT_CONFIG_EXTRA__",
                     f'"agent_backend":{json.dumps(agent_backend())}',
@@ -5931,7 +6009,9 @@ def handle_get(handler, parsed) -> bool:
             handler.send_response(200)
             handler.send_header("Content-Type", "application/javascript; charset=utf-8")
             handler.send_header("Cache-Control", "no-store")
-            handler.send_header("Service-Worker-Allowed", "/")
+            # Service Worker 的最大作用域应与应用公开挂载点一致，既保证子路径下
+            # 的 PWA 页面可用，也避免在共享域名上意外控制其他应用的根路由。
+            handler.send_header("Service-Worker-Allowed", public_path("/"))
             handler.send_header("Content-Length", str(len(data)))
             handler.end_headers()
             handler.wfile.write(data)
@@ -6605,11 +6685,18 @@ def handle_get(handler, parsed) -> bool:
                 diag.stage("cli_cap")
                 scoped = _cap_recent_cli_sessions(scoped, cli_cap=CLI_VISIBLE_SESSION_CAP)
             diag.stage("redact_sessions")
+            # Read the redaction toggle ONCE (settings already loaded above) and
+            # thread it through _redact_text so we don't reload settings.json
+            # from disk for every session title (matches redact_session_data's
+            # per-response optimization). Each load_settings() paid for config
+            # parsing + ensure_intellect_home mkdir, so this was O(n) disk I/O
+            # per sidebar poll.
+            _redact_enabled = bool(settings.get("api_redact_enabled", True))
             safe_merged = []
             for s in scoped:
                 item = dict(s)
                 if isinstance(item.get("title"), str):
-                    item["title"] = _redact_text(item["title"])
+                    item["title"] = _redact_text(item["title"], _enabled=_redact_enabled)
                 # Attach attention metadata for pending approvals / clarify
                 try:
                     attention = _session_attention_summary(item.get("session_id", ""))
@@ -8476,7 +8563,7 @@ def handle_post(handler, parsed) -> bool:
             return bad(handler, "name is required")
         try:
             from api.profiles import switch_profile, _validate_profile_name
-            from api.helpers import build_profile_cookie
+            from api.helpers import build_profile_cookie_lines
             if name != 'default':
                 _validate_profile_name(name)
             # process_wide=False: don't mutate the process-global _active_profile.
@@ -8487,9 +8574,11 @@ def handle_post(handler, parsed) -> bool:
             # the old profile's cached model list (#1200 — profile-switch model bug).
             from api.config import invalidate_models_cache
             invalidate_models_cache()
-            return j(handler, result, extra_headers={
-                'Set-Cookie': build_profile_cookie(name),
-            })
+            return j_with_cookies(
+                handler,
+                result,
+                cookies=build_profile_cookie_lines(name),
+            )
         except (ValueError, FileNotFoundError) as e:
             return bad(handler, _sanitize_error(e), 404)
         except RuntimeError as e:
@@ -9218,7 +9307,7 @@ def handle_post(handler, parsed) -> bool:
             create_session,
             is_auth_enabled,
             is_loopback_client,
-            webui_auth_cookie_line,
+            webui_auth_cookie_lines,
         )
         from api.auth import _check_login_rate, _record_login_attempt
         from api.helpers import j_with_cookies
@@ -9227,7 +9316,14 @@ def handle_post(handler, parsed) -> bool:
             load_members_config,
             member_session_cookie_lines,
         )
-        from agent.membership import is_members_enabled
+        # agent 模块在"无源码 python 模式"下未随 webui 打包，需容错降级
+        # （成员/多用户登录仅在 agent 可用时才启用）。
+        try:
+            from agent.membership import is_members_enabled
+        except Exception:
+
+            def is_members_enabled(_config=None) -> bool:
+                return False
 
         member_id_raw = str(body.get("member_id") or "").strip()
         password = body.get("password", "")
@@ -9317,7 +9413,7 @@ def handle_post(handler, parsed) -> bool:
             _record_login_attempt(client_ip)
             return bad(handler, "Invalid password", 401)
 
-        cookies = [webui_auth_cookie_line(handler, create_session())]
+        cookies = webui_auth_cookie_lines(handler, create_session())
         payload: dict = {"ok": True}
 
         if resolved_mid:

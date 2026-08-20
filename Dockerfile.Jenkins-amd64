@@ -1,0 +1,68 @@
+# ============================================================================
+# Intellect WebUI — 无源码运行镜像 (AMD64 / python 模式 / 双容器)
+# ============================================================================
+# 在基础镜像 Dockerfile.runtime-amd64（已预置 Quartz 离线 + 国内 apt/npm）之上，
+# 只 COPY 预编译的 server.bin + team 的 plugins/tools（运行时资源配置，用户可
+# 扩展），不含任何 team/agent 源码。
+#
+# 架构：无源码双容器。
+#   - webui 容器：本镜像（server.bin，2026-08-16 起 AMD64 经 mold 链接器把
+#     agent 一并编译进二进制，进程内 import 可用），通过 stdio 调用共享目录
+#     /opt/data/intellect-agent/bin/intellect-agent（team 编译产物）实现 agent。
+#   - team 容器：intellect-python（team 编译的 Nuitka 二进制），seed 到共享目录。
+#
+# 依赖：构建前需先用 Dockerfile.ci-build-amd64 编译出 bundle 版 server.bin
+#   （build_nuitka_glibc31.sh），且 Jenkins job 需将 team 仓库的 plugins/、
+#   tools/ 分别预置到构建上下文 intellect_plugins/、intellect_tools/
+#   （经典 builder 兼容，docker 18.09 无 BuildKit —— 无需 buildx）。
+#
+# 参考：华为 ARM64 集群的 Dockerfile.Jenkins-arm64（本文件为其 amd64 对等版）。
+# ============================================================================
+
+ARG RUNTIME_BASE_IMAGE=ai-harbor.wust.edu.cn/intellect/intellect-webui-runtime-amd64-24:latest
+FROM ${RUNTIME_BASE_IMAGE}
+
+# ── 预编译二进制 + 静态资源 ────────────────────────────────────────────────
+# server.bin 是 build_nuitka_glibc31.sh 产出的 Nuitka onefile 二进制（bundle 版）。
+WORKDIR /apptoo
+COPY server.bin /apptoo/server.bin
+RUN chmod +x /apptoo/server.bin
+COPY static/ /apptoo/static/
+RUN chmod -R a+rX /apptoo
+
+# 运行时资源配置（用户可扩展，非核心源码）—— 由 Jenkins job 预置到构建上下文。
+# team 仓库的 plugins/、tools/ 分别放在构建上下文的 intellect_plugins/、intellect_tools/。
+COPY intellect_plugins/ /opt/intellect/plugins/
+RUN chmod -R a+rX /opt/intellect/plugins
+COPY intellect_tools/ /opt/intellect/tools/
+RUN chmod -R a+rX /opt/intellect/tools
+
+# ── 二进制入口（无 Python/pip 依赖，仅 UID/GID 对齐后 exec server.bin）────
+COPY deploy/docker_init_binary.bash /intellect_init.bash
+RUN chmod 555 /intellect_init.bash && touch /.within_container
+
+# ── 版本标记 ──────────────────────────────────────────────────────────────
+ARG INTELLECT_VERSION=unknown
+RUN mkdir -p /apptoo/api \
+    && echo "__version__ = '${INTELLECT_VERSION}'" > /apptoo/api/_version.py
+
+# ── 运行时配置（与无源码双容器一致）───────────────────────────────────────
+ENV INTELLECT_WEBUI_STATE_DIR=/home/intellect/.intellect/webui
+ENV INTELLECT_WEBUI_HOST=0.0.0.0
+ENV INTELLECT_WEBUI_PORT=9119
+ENV INTELLECT_WEBUI_DEFAULT_WORKSPACE=/workspace
+ENV INTELLECT_WEBUI_AGENT_BACKEND=python
+ENV INTELLECT_WEBUI_AGENT_DIR=/opt/data/intellect-agent
+ENV INTELLECT_BUNDLED_PLUGINS=/opt/intellect/plugins
+ENV INTELLECT_INSTALL_PREFIX=/opt/intellect
+ENV QUARTZ_HOME=/opt/intellect/quartz
+ENV QUARTZ_OFFLINE=1
+
+EXPOSE 9119
+
+HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=2 \
+  CMD sh -c 'base="${INTELLECT_BASE_PATH:-}"; [ "$base" = "/" ] && base=""; [ -z "$base" ] || { base="/${base#/}"; base="${base%/}"; }; curl -fsS "http://localhost:${INTELLECT_WEBUI_PORT:-9119}${base}/health" || exit 1'
+
+# 入口以 root 运行做 UID/GID 对齐，随后降权到 intellect。
+USER root
+CMD ["/intellect_init.bash"]

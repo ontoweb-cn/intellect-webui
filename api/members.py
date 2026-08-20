@@ -100,13 +100,13 @@ from urllib.parse import parse_qs, urlparse
 
 from api.helpers import MAX_BODY_BYTES, bad, j_with_cookies, login_redirect_location, redirect, read_body
 from api.helpers import j as json_response
+from api.config import cookie_path, public_path
 
 logger = logging.getLogger(__name__)
 
 _TEAM_HEADER = "X-Intellect-Team"
 _PROJECT_HEADER = "X-Intellect-Project"
 _TOKEN_PREFIX = "imt_"
-_COOKIE_PATH = "/"
 
 _tls = threading.local()
 
@@ -290,12 +290,26 @@ def _webui_return_to(path: Optional[str]) -> str:
 def _morsel(name: str, value: str, *, max_age: int | None = None) -> str:
     c = http.cookies.SimpleCookie()
     c[name] = value
-    c[name]["path"] = _COOKIE_PATH
+    # 成员、团队和项目身份 Cookie 只能发送给当前 Intellect 挂载点，避免共享域名
+    # 上的应用相互污染身份上下文。
+    c[name]["path"] = cookie_path()
     c[name]["httponly"] = True
     c[name]["samesite"] = "Lax"
     if max_age is not None:
         c[name]["max-age"] = str(max_age)
     return c.output(header="").strip()
+
+
+def _legacy_root_cookie_clear_lines(*names: str) -> list[str]:
+    """为从根路径部署迁移而生成历史身份 Cookie 的删除指令。"""
+    if cookie_path() == "/":
+        return []
+    # 历史版本统一使用 Path=/。新旧路径 Cookie 可以在浏览器中同时存在，因此每次
+    # 创建或清理身份上下文时都主动删除旧值，保证迁移后的请求头只有一个同名 Cookie。
+    return [
+        f"{name}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"
+        for name in names
+    ]
 
 
 def _request_bound_host() -> str:
@@ -380,7 +394,9 @@ def maybe_redirect_oauth_canonical_host(handler, parsed) -> bool:
         canon = oauth_loopback_host_mismatch(config, handler)
         if not canon:
             return False
-        target = canon.rstrip("/") + (path or "/")
+        # parsed.path 已在 HTTP 入口被剥离成内部路径；跨主机规范化跳转必须重新加回
+        # 公开挂载点，否则 OAuth 登录会从 /intellect 逃逸到宿主站点根目录。
+        target = canon.rstrip("/") + public_path(path or "/")
         if parsed.query:
             target += "?" + parsed.query
         redirect(handler, target)
@@ -394,9 +410,13 @@ def _normalize_callback_base_url(raw: str) -> str:
     """Strip trailing slash and accidental full callback path from config."""
     base = str(raw or "").strip().rstrip("/")
     lower = base.lower()
-    suffix = _OAUTH_CALLBACK_SUFFIX.lower()
-    if lower.endswith(suffix):
-        base = base[: -len(_OAUTH_CALLBACK_SUFFIX)].rstrip("/")
+    # 同时兼容旧配置中的根回调和开启子路径后的完整回调。先匹配更长的公开路径，
+    # 防止只删除 /api/... 后把 /intellect 错当成额外的 callback_base_url。
+    callback_paths = (public_path(_OAUTH_CALLBACK_SUFFIX), _OAUTH_CALLBACK_SUFFIX)
+    for callback_path in dict.fromkeys(callback_paths):
+        if lower.endswith(callback_path.lower()):
+            base = base[: -len(callback_path)].rstrip("/")
+            break
     return base
 
 
@@ -676,16 +696,23 @@ def webui_oauth_callback_uri(config: dict[str, Any], handler, parsed) -> str:
 
     oauth = get_oauth_config(config)
     override = _normalize_callback_base_url(str(oauth.get("callback_base_url") or ""))
+    callback_path = public_path(_OAUTH_CALLBACK_SUFFIX)
     if override:
-        return f"{override.rstrip('/')}{_OAUTH_CALLBACK_SUFFIX}"
+        # callback_base_url 既可能只配置 origin，也可能已经包含挂载点。后者仅追加
+        # 内部回调后缀，避免生成 /intellect/intellect/api/... 的重复前缀。
+        mount_path = public_path("/").rstrip("/")
+        override_path = urlparse(override).path.rstrip("/")
+        if mount_path and override_path.endswith(mount_path):
+            return f"{override.rstrip('/')}{_OAUTH_CALLBACK_SUFFIX}"
+        return f"{override.rstrip('/')}{callback_path}"
 
     if is_loopback_client(handler):
-        return f"{_request_public_base(handler, parsed)}{_OAUTH_CALLBACK_SUFFIX}"
+        return f"{_request_public_base(handler, parsed)}{callback_path}"
 
     req = _WebUIRequest(handler, parsed)
     host = (handler.headers.get("Host") or "localhost").split(",")[0].strip()
     origin = f"{req.url.scheme}://{host}"
-    return f"{origin.rstrip('/')}{_OAUTH_CALLBACK_SUFFIX}"
+    return f"{origin.rstrip('/')}{callback_path}"
 
 
 def _oauth_status_fields(handler, parsed, config: dict[str, Any]) -> dict[str, Any]:
@@ -1031,10 +1058,14 @@ def _session_cookie_lines(
     except Exception:
         logger.debug("DB member session record skipped", exc_info=True)
     max_age = int(max(float(ttl_hours), 0.01) * 3600)
-    lines = [
+    lines = _legacy_root_cookie_clear_lines(
+        member_cookie_name(),
+        member_session_cookie_name(),
+    )
+    lines.extend([
         _morsel(member_cookie_name(), member_id, max_age=60 * 60 * 24 * 365),
         _morsel(member_session_cookie_name(), session_id, max_age=max_age),
-    ]
+    ])
     return lines
 
 
@@ -1061,12 +1092,19 @@ def _clear_session_cookie_lines(handler) -> list[str]:
     if sid:
         delete_member_session(sid)
     expired = "Max-Age=0"
-    return [
-        f"{member_cookie_name()}=; Path={_COOKIE_PATH}; HttpOnly; SameSite=Lax; {expired}",
-        f"{member_session_cookie_name()}=; Path={_COOKIE_PATH}; HttpOnly; SameSite=Lax; {expired}",
-        f"{team_cookie_name()}=; Path={_COOKIE_PATH}; HttpOnly; SameSite=Lax; {expired}",
-        f"{project_cookie_name()}=; Path={_COOKIE_PATH}; HttpOnly; SameSite=Lax; {expired}",
+    lines = [
+        f"{member_cookie_name()}=; Path={cookie_path()}; HttpOnly; SameSite=Lax; {expired}",
+        f"{member_session_cookie_name()}=; Path={cookie_path()}; HttpOnly; SameSite=Lax; {expired}",
+        f"{team_cookie_name()}=; Path={cookie_path()}; HttpOnly; SameSite=Lax; {expired}",
+        f"{project_cookie_name()}=; Path={cookie_path()}; HttpOnly; SameSite=Lax; {expired}",
     ]
+    lines.extend(_legacy_root_cookie_clear_lines(
+        member_cookie_name(),
+        member_session_cookie_name(),
+        team_cookie_name(),
+        project_cookie_name(),
+    ))
+    return lines
 
 
 def _team_cookie_line(team_id: str) -> str:
@@ -1117,18 +1155,28 @@ def _project_cookie_line(project_id: str) -> str:
 
 
 def _member_is_project_admin_on_any(store, member_id: str) -> bool:
+    """检查成员是否在任一项目中担任管理员。
+
+    当前成员存储的生产实现使用 PostgreSQL；因此这里必须使用 psycopg2
+    兼容的 ``%s`` 参数占位符，而不能沿用 SQLite 专用的 ``?``。
+    """
     row = store.conn.execute(
         "SELECT 1 FROM project_memberships "
-        "WHERE member_id=? AND role='project_admin' AND joined_at IS NOT NULL LIMIT 1",
+        "WHERE member_id=%s AND role='project_admin' AND joined_at IS NOT NULL LIMIT 1",
         (member_id,),
     ).fetchone()
     return row is not None
 
 
 def _member_is_team_admin_on_any(store, member_id: str) -> bool:
+    """检查成员是否在任一团队中担任管理员。
+
+    与项目管理员查询保持同一 PostgreSQL 参数约定，避免仅在某些成员接口
+    触发数据库语法错误。
+    """
     row = store.conn.execute(
         "SELECT 1 FROM team_memberships "
-        "WHERE member_id=? AND role='admin' AND joined_at IS NOT NULL LIMIT 1",
+        "WHERE member_id=%s AND role='admin' AND joined_at IS NOT NULL LIMIT 1",
         (member_id,),
     ).fetchone()
     return row is not None
@@ -1204,8 +1252,58 @@ def build_runtime_context(
 _membership_available_cache: tuple[float, bool] | None = None
 _MEMBERSHIP_AVAILABLE_CACHE_TTL: float = 60.0
 
+# Per-request member-context cache. The WebUI dispatcher calls
+# ``bind_request_member_context`` on EVERY HTTP request (before the route
+# handler), and the frontend fires several API calls in a burst when the user
+# loads/switches a session (metadata, messages, model resolution, sidebar
+# list). Re-resolving member/team/project + session-scope on each of those
+# requests is pure overhead that dominates the perceived latency of loading a
+# conversation. Resolving the identity once per authenticated browser session
+# and reusing it for a short window collapses that burst cost while remaining
+# correct: the cache is keyed on the identity cookies/headers themselves (so
+# login/logout/switch produce a new key) and expires after a few seconds, so a
+# team/project switch is picked up promptly.
+_MEMBER_CTX_CACHE: dict[str, tuple[float, str | None, str | None, str | None, object | None, object | None]] = {}
+_MEMBER_CTX_CACHE_LOCK = threading.Lock()
+_MEMBER_CTX_CACHE_TTL: float = 3.0  # seconds
+
+def _member_ctx_cache_key(handler, parsed) -> str:
+    """Stable key for the per-request member-context cache.
+
+    Must capture every identity input the resolution reads so a login/logout,
+    profile switch, or team/project change yields a fresh key instead of a
+    stale cached context.  Falls back to ``""`` when cookies are unavailable
+    so unauthenticated/loopback requests simply bypass the cache.
+    """
+    try:
+        import hashlib
+
+        req = _WebUIRequest(handler, parsed)
+        cookies = dict(req.cookies or {})
+        # Order-independent cookie fingerprint.
+        sorted_items = sorted((str(k), str(v)) for k, v in cookies.items())
+        parts = [f"{k}={v}" for k, v in sorted_items]
+        fwd = handler.headers.get("X-Forwarded-For", "") if getattr(handler, "headers", None) else ""
+        if fwd:
+            parts.append(f"fwd={fwd.split(',')[0].strip()}")
+        payload = ",".join(parts)
+        if not payload:
+            return ""
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+    except Exception:
+        return ""
+
+
 def bind_request_member_context(handler, parsed) -> None:
-    """Resolve member/team/project for this HTTP request (thread-local)."""
+    """Resolve member/team/project for this HTTP request (thread-local).
+
+    Results are cached per browser session (keyed on the identity cookies) for
+    a short TTL so the frontend's burst of session-load API calls does not each
+    re-pay the cost of resolving member/team/project + session scope (3+ DB
+    queries and runtime-context construction).  The thread-local values are
+    still installed on every call so existing per-request teardown semantics
+    are unchanged; only the expensive *resolution* is skipped on a cache hit.
+    """
     _tls.member_id = None
     _tls.team_id = None
     _tls.project_id = None
@@ -1229,7 +1327,23 @@ def bind_request_member_context(handler, parsed) -> None:
         from agent.members_team import TeamRequiredError, resolve_member_team_id
     except ImportError:
         return
-    
+
+    # ── Fast path: reuse a freshly-resolved context for the same browser
+    #    session (burst of session-load API calls).  The key uses the identity
+    #    cookies themselves, so auth changes naturally invalidate it.
+    _cache_key = _member_ctx_cache_key(handler, parsed)
+    if _cache_key:
+        with _MEMBER_CTX_CACHE_LOCK:
+            _cached = _MEMBER_CTX_CACHE.get(_cache_key)
+        if _cached is not None and (now - _cached[0]) < _MEMBER_CTX_CACHE_TTL:
+            (_ts, _c_mid, _c_tid, _c_pid, _c_ctx, _c_scope) = _cached
+            _tls.member_id = _c_mid
+            _tls.team_id = _c_tid
+            _tls.project_id = _c_pid
+            _tls.runtime_context = _c_ctx
+            _tls.session_scope = _c_scope
+            return
+
     config = _load_config()
     if not is_members_enabled(config):
         return
@@ -1280,6 +1394,15 @@ def bind_request_member_context(handler, parsed) -> None:
                 _tls.session_scope = SessionListScope(unrestricted=True)
         except ImportError:
             pass
+        # ── Slow path: persist the resolved context for the burst window.
+        if _cache_key:
+            try:
+                with _MEMBER_CTX_CACHE_LOCK:
+                    _MEMBER_CTX_CACHE[_cache_key] = (
+                        time.time(), mid, tid, pid, ctx, _tls.session_scope,
+                    )
+            except Exception:
+                pass
     finally:
         store.close()
 
@@ -2461,8 +2584,10 @@ def handle_delete(handler, parsed) -> bool:
         actor = resolve_member_id(handler, parsed)
         if not actor:
             return bad(handler, "Member login required", status=401)
-        expired = f"{team_cookie_name()}=; Path={_COOKIE_PATH}; HttpOnly; SameSite=Lax; Max-Age=0"
-        j_with_cookies(handler, {"ok": True}, cookies=[expired])
+        expired = f"{team_cookie_name()}=; Path={cookie_path()}; HttpOnly; SameSite=Lax; Max-Age=0"
+        cookies = [expired]
+        cookies.extend(_legacy_root_cookie_clear_lines(team_cookie_name()))
+        j_with_cookies(handler, {"ok": True}, cookies=cookies)
         return True
 
     if path == "/api/members/active-project":
@@ -2475,8 +2600,10 @@ def handle_delete(handler, parsed) -> bool:
         actor = resolve_member_id(handler, parsed)
         if not actor:
             return bad(handler, "Member login required", status=401)
-        expired = f"{project_cookie_name()}=; Path={_COOKIE_PATH}; HttpOnly; SameSite=Lax; Max-Age=0"
-        j_with_cookies(handler, {"ok": True}, cookies=[expired])
+        expired = f"{project_cookie_name()}=; Path={cookie_path()}; HttpOnly; SameSite=Lax; Max-Age=0"
+        cookies = [expired]
+        cookies.extend(_legacy_root_cookie_clear_lines(project_cookie_name()))
+        j_with_cookies(handler, {"ok": True}, cookies=cookies)
         return True
 
     if path.startswith("/api/members/me/identities/"):
@@ -2556,10 +2683,13 @@ def _require_actor(handler, parsed, fn) -> bool:
 
 
 def _oauth_authorize_fail_redirect(handler, message: str, *, return_to: str | None = None) -> bool:
-    """Browser navigation to authorize should land on /login with an error, not JSON."""
+    """Browser navigation to authorize should land on the public login route."""
     from urllib.parse import urlencode
 
-    loc = "/login"
+    # OAuth 授权发起阶段可能在 provider 缺失、禁用或配置错误时提前失败。
+    # 这里是浏览器顶层跳转，不能依赖 HTML <base>，必须显式使用公开挂载路径，
+    # 否则子路径部署会逃逸到宿主站点的 /login。
+    loc = public_path("/login")
     params: dict[str, str] = {}
     if message:
         params["error"] = message
@@ -3547,7 +3677,11 @@ def _post_active_team(handler, parsed, actor: str, body: dict[str, Any]) -> None
             return
     finally:
         store.close()
-    j_with_cookies(handler, {"ok": True, "team_id": tid}, cookies=[_team_cookie_line(tid)])
+    from intellect_cli.members_http import team_cookie_name
+
+    cookies = _legacy_root_cookie_clear_lines(team_cookie_name())
+    cookies.append(_team_cookie_line(tid))
+    j_with_cookies(handler, {"ok": True, "team_id": tid}, cookies=cookies)
     from api.session_events import publish_session_list_changed
     publish_session_list_changed("active_team_changed")
 
@@ -3944,7 +4078,11 @@ def _post_active_project(handler, parsed, actor: str, body: dict[str, Any]) -> N
             return
     finally:
         store.close()
-    j_with_cookies(handler, {"ok": True, "project_id": pid}, cookies=[_project_cookie_line(pid)])
+    from intellect_cli.members_http import project_cookie_name
+
+    cookies = _legacy_root_cookie_clear_lines(project_cookie_name())
+    cookies.append(_project_cookie_line(pid))
+    j_with_cookies(handler, {"ok": True, "project_id": pid}, cookies=cookies)
     from api.session_events import publish_session_list_changed
     publish_session_list_changed("active_project_changed")
 

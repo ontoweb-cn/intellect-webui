@@ -1,0 +1,90 @@
+# ============================================================================
+# Intellect WebUI — 无源码运行基础镜像 (ARM64)
+# ============================================================================
+# Jenkins ARM 集群 webui 运行镜像（Dockerfile.Jenkins-arm64）的底层基础镜像。
+# 预置 Quartz SSG 离线运行环境 + 国内 apt/npm 源，使最终镜像构建时无需再拉
+# GitHub/npm，构建快且稳定。最终镜像只 COPY server.bin + team 的 plugins/tools
+# （运行时资源配置），不含任何 team/agent 源码 —— 无源码双容器架构。
+#
+# 基于 node:22-bookworm-slim（arm64, GLIBC 2.36），与编译镜像
+# Dockerfile.ci-build-arm64 产物完全匹配。
+# ============================================================================
+
+ARG NODE_BASE_IMAGE=docker.m.daocloud.io/library/node:22-bookworm-slim
+
+FROM ${NODE_BASE_IMAGE}
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+# ── 国内 apt 源（Aliyun）+ 基础运行时依赖 ───────────────────────────────
+RUN (sed -i 's|http://deb.debian.org/debian|http://mirrors.aliyun.com/debian|g; \
+             s|http://security.debian.org/debian-security|http://mirrors.aliyun.com/debian-security|g; \
+             s|http://deb.debian.org/debian-security|http://mirrors.aliyun.com/debian-security|g' \
+        /etc/apt/sources.list.d/debian.sources /etc/apt/sources.list 2>/dev/null) || true \
+    && rm -f /etc/apt/apt.conf.d/docker-clean 2>/dev/null || true \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        curl \
+        git \
+        locales \
+    && localedef -i en_US -c -f UTF-8 -A /usr/share/locale/locale.alias en_US.UTF-8 \
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/* /etc/apt/apt.conf.d/01proxy
+
+ENV LANG=en_US.utf8
+ENV LC_ALL=en_US.utf8
+ENV PYTHONUTF8=1
+
+# ── Quartz 离线运行时（预置 clone + npm ci，运行不再访问网络）───────────
+ARG QUARTZ_GIT_URL=https://github.com/jackyzha0/quartz.git
+ARG QUARTZ_GIT_REF=d25a6eabf96751ffca56f8a8139272def7a65041
+ARG NPM_CONFIG_REGISTRY=https://registry.npmmirror.com
+
+RUN mkdir -p /opt/intellect/quartz/project \
+    && cd /opt/intellect/quartz/project \
+    && git init \
+    && git remote add origin "${QUARTZ_GIT_URL}" \
+    && if git fetch --depth 1 origin "${QUARTZ_GIT_REF}"; then \
+         :; \
+       else \
+         echo "Ref ${QUARTZ_GIT_REF} unavailable; fetching default branch" \
+         && git fetch --depth 1 origin \
+         || { echo "Failed to fetch Quartz from ${QUARTZ_GIT_URL}"; exit 1; }; \
+       fi \
+    && git checkout --detach FETCH_HEAD \
+    && npm_attempt=1 \
+    && until if [ -n "${NPM_CONFIG_REGISTRY:-}" ]; then \
+         npm ci --ignore-engines --registry "${NPM_CONFIG_REGISTRY}"; \
+       else \
+         npm ci --ignore-engines; \
+       fi; do \
+         if [ "${npm_attempt}" -ge 5 ]; then \
+           echo "npm ci failed after ${npm_attempt} attempts" >&2; \
+           exit 1; \
+         fi; \
+         npm_attempt=$((npm_attempt + 1)); \
+         echo "npm ci failed, retrying attempt ${npm_attempt}/5" >&2; \
+         sleep 5; \
+       done \
+    && npm cache clean --force \
+    && rm -rf /root/.npm /opt/intellect/quartz/project/.git \
+    && node -e "require('/opt/intellect/quartz/project/quartz/bootstrap-cli.mjs')" 2>/dev/null || true \
+    && test -f /opt/intellect/quartz/project/quartz/bootstrap-cli.mjs \
+    && echo "== Quartz SSG preinstalled OK"
+
+# ── 运行用户（node 镜像自带 uid 1000 node）──────────────────────────────
+RUN groupmod --new-name intellect node \
+    && usermod --login intellect --home /home/intellect --move-home node \
+    && usermod --shell /bin/bash --append --groups users intellect \
+    && mkdir -p /app /workspace \
+    && chown -R intellect:intellect /home/intellect /app /workspace /opt/intellect/quartz \
+    && chmod 0755 /home/intellect \
+    && chmod 1777 /app /workspace
+
+ENV INTELLECT_INSTALL_PREFIX=/opt/intellect
+ENV QUARTZ_HOME=/opt/intellect/quartz
+ENV QUARTZ_OFFLINE=1
+ENV INTELLECT_BUNDLED_PLUGINS=/opt/intellect/plugins
+
+LABEL description="Intellect WebUI runtime base — ARM64, GLIBC 2.36, Quartz preinstalled (offline)"

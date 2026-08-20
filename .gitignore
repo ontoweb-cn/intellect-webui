@@ -71,6 +71,7 @@ server.exe
 server.build/
 server.dist/
 server.onefile-build/
+artifacts-*.bin
 
 # Multi-stage Docker build — staged agent source for --bundle-agent
 .build-agent-src/

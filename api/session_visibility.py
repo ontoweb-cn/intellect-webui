@@ -196,15 +196,28 @@ def _session_row_from_obj(session_or_row: Any) -> Mapping[str, Any]:
     }
 
 
+_MEMBERS_ENABLED_CACHE: dict = {}
+_MEMBERS_ENABLED_CACHE_TTL = 3.0  # seconds
+
+
 def members_enabled_without_scope() -> bool:
     """True when members are enabled but no SessionListScope is bound (deny-by-default)."""
+    import time as _time
+    now = _time.monotonic()
+    cached = _MEMBERS_ENABLED_CACHE.get("value")
+    exp = _MEMBERS_ENABLED_CACHE.get("exp")
+    if cached is not None and exp is not None and now < exp:
+        return bool(cached)
     try:
         from agent.membership import is_members_enabled
         from api.members import load_members_config
 
-        return is_members_enabled(load_members_config())
+        val = bool(is_members_enabled(load_members_config()))
     except ImportError:
-        return False
+        val = False
+    _MEMBERS_ENABLED_CACHE["value"] = val
+    _MEMBERS_ENABLED_CACHE["exp"] = now + _MEMBERS_ENABLED_CACHE_TTL
+    return val
 
 
 def _session_row_visible_with_scope(session_or_row: Any, scope) -> bool:
@@ -235,11 +248,30 @@ def filter_session_rows(rows: list[dict], scope=None) -> list[dict]:
     scope = resolve_effective_session_scope(scope)
     if scope is None:
         return [] if members_enabled_without_scope() else rows
-    return [
-        row
-        for row in rows
-        if _session_row_visible_with_scope(row, scope)
-    ]
+    if not rows:
+        return rows
+    # Batch the visibility pass: load the members config + store exactly ONCE
+    # for the whole list instead of per-row. The previous per-row path called
+    # _visibility_config_and_store() (which re-reads members config and
+    # opens/closes the store) inside a per-row list comprehension, so a
+    # ~30-row sidebar poll paid for ~30 config loads + store open/close.
+    try:
+        from agent.session_visibility import session_row_visible
+        config, store, close_store = _visibility_config_and_store()
+        try:
+            out = [
+                row
+                for row in rows
+                if session_row_visible(
+                    _session_row_from_obj(row), scope, config=config, store=store
+                )
+            ]
+        finally:
+            if close_store and store is not None:
+                store.close()
+        return out
+    except ImportError:
+        return rows
 
 
 def _visibility_config_and_store():

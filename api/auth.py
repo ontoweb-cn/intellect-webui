@@ -14,7 +14,7 @@ import tempfile
 import threading
 import time
 
-from api.config import STATE_DIR, load_settings
+from api.config import STATE_DIR, cookie_path, load_settings, public_path
 
 logger = logging.getLogger(__name__)
 
@@ -868,7 +868,10 @@ def check_auth(handler, parsed) -> bool:
         _skip_requested = _skip_env in {"1", "true", "yes"}
         if _first_run_onboarding_open() and not _skip_requested:
             handler.send_response(302)
-            handler.send_header('Location', '/')
+            # 请求进入认证层前已经剥离了 INTELLECT_BASE_PATH，因此 parsed.path
+            # 只包含内部路由。返回给浏览器的 Location 必须重新拼回公开前缀，
+            # 否则 /intellect/login 会被重定向到宿主站点根目录 /。
+            handler.send_header('Location', public_path('/'))
             handler.end_headers()
             return False
     # Public paths don't require auth
@@ -1005,28 +1008,57 @@ def _is_secure_context(handler=None) -> bool:
 
 
 def set_auth_cookie(handler, cookie_value) -> None:
-    """Set the auth cookie on the response."""
-    handler.send_header('Set-Cookie', webui_auth_cookie_line(handler, cookie_value))
+    """设置认证 Cookie，并清理切换子路径部署前遗留的根路径 Cookie。"""
+    for line in webui_auth_cookie_lines(handler, cookie_value):
+        handler.send_header('Set-Cookie', line)
 
 
 def webui_auth_cookie_line(handler, cookie_value: str) -> str:
-    """Set-Cookie line for the WebUI session cookie."""
+    """生成 WebUI 会话 Cookie，并限制在当前公开挂载路径内。"""
     cookie = http.cookies.SimpleCookie()
     cookie[COOKIE_NAME] = cookie_value
     cookie[COOKIE_NAME]['httponly'] = True
     cookie[COOKIE_NAME]['samesite'] = 'Lax'
-    cookie[COOKIE_NAME]['path'] = '/'
+    cookie[COOKIE_NAME]['path'] = cookie_path()
     cookie[COOKIE_NAME]['max-age'] = str(_resolve_session_ttl())
     if _is_secure_context(handler):
         cookie[COOKIE_NAME]['secure'] = True
     return cookie[COOKIE_NAME].OutputString()
 
 
+def webui_auth_cookie_lines(handler, cookie_value: str) -> list[str]:
+    """返回认证响应需要发送的全部 Set-Cookie 行。
+
+    从旧的根路径部署迁移到子路径时，浏览器可能同时保存 ``Path=/`` 与
+    ``Path=/intellect`` 的同名 Cookie。先让历史根 Cookie 过期，再写入当前路径
+    Cookie，可以避免服务端收到两个同名值后依赖不稳定的请求头顺序。
+    """
+    lines: list[str] = []
+    if cookie_path() != '/':
+        legacy = http.cookies.SimpleCookie()
+        legacy[COOKIE_NAME] = ''
+        legacy[COOKIE_NAME]['httponly'] = True
+        legacy[COOKIE_NAME]['path'] = '/'
+        legacy[COOKIE_NAME]['max-age'] = '0'
+        lines.append(legacy[COOKIE_NAME].OutputString())
+    lines.append(webui_auth_cookie_line(handler, cookie_value))
+    return lines
+
+
 def clear_auth_cookie(handler) -> None:
-    """Clear the auth cookie on the response."""
+    """清除与当前挂载路径对应的 WebUI 会话 Cookie。"""
     cookie = http.cookies.SimpleCookie()
     cookie[COOKIE_NAME] = ''
     cookie[COOKIE_NAME]['httponly'] = True
-    cookie[COOKIE_NAME]['path'] = '/'
+    cookie[COOKIE_NAME]['path'] = cookie_path()
     cookie[COOKIE_NAME]['max-age'] = '0'
     handler.send_header('Set-Cookie', cookie[COOKIE_NAME].OutputString())
+    if cookie_path() != '/':
+        # 退出时同时删除历史根路径 Cookie；仅删除 /intellect 无法覆盖旧版本写入的
+        # Path=/ Cookie，后者会在下次请求中继续携带并造成身份歧义。
+        legacy = http.cookies.SimpleCookie()
+        legacy[COOKIE_NAME] = ''
+        legacy[COOKIE_NAME]['httponly'] = True
+        legacy[COOKIE_NAME]['path'] = '/'
+        legacy[COOKIE_NAME]['max-age'] = '0'
+        handler.send_header('Set-Cookie', legacy[COOKIE_NAME].OutputString())

@@ -6,7 +6,7 @@ import os
 import re as _re
 import ssl
 from pathlib import Path
-from api.config import IMAGE_EXTS, MD_EXTS
+from api.config import IMAGE_EXTS, MD_EXTS, cookie_path
 
 # Treat stalled/closed HTTP clients as normal disconnects.  Long-lived SSE
 # connections often end this way when a browser tab sleeps, a phone switches
@@ -539,7 +539,32 @@ def build_profile_cookie(name: str) -> str:
     cookie = _hc.SimpleCookie()
     cookie_name = get_profile_cookie_name()
     cookie[cookie_name] = name
-    cookie[cookie_name]['path'] = '/'
+    # Profile Cookie 与认证 Cookie 必须使用相同的公开路径作用域；否则同一域名下
+    # 的其他应用可能收到 Intellect 状态，子路径页面也可能命中旧的根路径 Cookie。
+    cookie[cookie_name]['path'] = cookie_path()
     cookie[cookie_name]['httponly'] = True
     cookie[cookie_name]['samesite'] = 'Lax'
     return cookie[cookie_name].OutputString()
+
+
+def build_profile_cookie_lines(name: str) -> list[str]:
+    """返回 Profile 切换响应需要发送的全部 Set-Cookie 行。
+
+    从根路径迁移到子路径后，浏览器可能同时保存 ``Path=/`` 与
+    ``Path=/intellect`` 的同名 Cookie。HTTP Cookie 请求头不保证服务端优先
+    读取更具体路径，因此写入新 Cookie 前先让历史根路径 Cookie 过期。
+    """
+    lines: list[str] = []
+    if cookie_path() != '/':
+        import http.cookies as _hc
+
+        legacy = _hc.SimpleCookie()
+        cookie_name = get_profile_cookie_name()
+        legacy[cookie_name] = ''
+        legacy[cookie_name]['path'] = '/'
+        legacy[cookie_name]['httponly'] = True
+        legacy[cookie_name]['samesite'] = 'Lax'
+        legacy[cookie_name]['max-age'] = '0'
+        lines.append(legacy[cookie_name].OutputString())
+    lines.append(build_profile_cookie(name))
+    return lines

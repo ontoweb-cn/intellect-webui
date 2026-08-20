@@ -1,0 +1,332 @@
+# Intellect WebUI Python backend 独立部署。
+#
+# 该清单和现有 intellect-webui Remote Deployment 完全隔离：不同的 Deployment、
+# Service、PVC 和公共前缀。init 容器与主容器固定到同一个多架构 manifest
+# digest，确保配置初始化逻辑和实际运行代码不会因标签更新而产生版本漂移。
+#
+# 依赖约定：
+#   - 命名空间中已存在 intellect-config、intellect-secrets、webui-secrets；
+#   - intellect-rag Service 在 9380 端口提供现有 /intellect RAG API；
+#   - aliyun-acr-secret 已配置为杭州 ontoweb 仓库的拉取凭据；
+#   - nfs-csi StorageClass 负责本部署的全部持久化数据。
+
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: intellect-webui-py-data
+  namespace: intellect
+  labels:
+    app: intellect-webui-py
+    component: webui-python
+spec:
+  accessModes:
+    - ReadWriteMany
+  storageClassName: nfs-csi
+  resources:
+    requests:
+      storage: 10Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: intellect-webui-py
+  namespace: intellect
+  labels:
+    app: intellect-webui-py
+    component: webui-python
+    deployment-mode: python
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: intellect-webui-py
+      deployment-mode: python
+  template:
+    metadata:
+      labels:
+        app: intellect-webui-py
+        component: webui-python
+        deployment-mode: python
+    spec:
+      imagePullSecrets:
+        - name: aliyun-acr-secret
+      securityContext:
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+      initContainers:
+        - name: seed-python-config
+          image: crpi-okdl7kgk1p2exqcm.cn-hangzhou.personal.cr.aliyuncs.com/ontoweb/intellect-webui-python@sha256:2db6f5b4f11066b3c4e468f1f5de22b78291c1f4373180ecfb8a36f185a70fed
+          imagePullPolicy: Always
+          command:
+            - /bin/sh
+            - -ec
+            - |
+              # 第一次启动把现有非敏感 Team 配置复制到独立 PVC，并显式启用
+              # intellect-rag provider；后续重启保留 WebUI 产生的用户设置。
+              # 主容器通过 subPath=workspace 挂载同一 NFS PVC；先创建目录，
+              # 避免首次动态制备的空卷因 subPath 不存在而无法启动 Pod。
+              mkdir -p /home/intellect/.intellect/workspace
+              target=/home/intellect/.intellect/config.yaml
+              if [ ! -f "$target" ]; then
+                mkdir -p "$(dirname "$target")"
+                cp /config-source/config.yaml "$target"
+              fi
+              # initContainer 以 root 身份运行，不能依赖 HOME 推导数据目录；显式
+              # 指向 PVC 与镜像内 Team 源码，确保 Skill 同步器把官方 Skill 写到
+              # /home/intellect/.intellect/skills，而不是 /root/.intellect/skills。
+              INTELLECT_HOME=/home/intellect/.intellect \
+              PYTHONPATH=/opt/intellect-team \
+              /apptoo/venv/bin/python - "$target" <<'PY'
+              import pathlib
+              import sys
+              import yaml
+
+              path = pathlib.Path(sys.argv[1])
+              config = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+              rag = config.setdefault("rag", {})
+              rag["enabled"] = True
+              rag["provider"] = "intellect-rag"
+
+              # Python Agent 从 custom_providers 读取自定义 OpenAI 兼容服务。
+              # 这里只保存环境变量名，真实密钥由主容器的 Secret 环境变量注入，
+              # 从而避免把敏感信息写入 PVC、ConfigMap 或 Deployment 清单。
+              provider_name = "gpustack"
+              provider_model = "DeepSeek-V4-Flash-0731-hellobike"
+              custom_providers = config.setdefault("custom_providers", [])
+              if not isinstance(custom_providers, list):
+                  # 兼容旧配置中 custom_providers 缺失或类型异常的情况；异常值无法
+                  # 被 Team runtime 正确消费，因此恢复为受支持的列表结构。
+                  custom_providers = []
+                  config["custom_providers"] = custom_providers
+
+              # 复用已有 gpustack 条目并原位更新，既保留其他 Provider，又保证 Pod
+              # 每次启动都能幂等补齐当前集群要求的地址、密钥变量和模型。
+              provider = next(
+                  (
+                      item
+                      for item in custom_providers
+                      if isinstance(item, dict) and item.get("name") == provider_name
+                  ),
+                  None,
+              )
+              if provider is None:
+                  provider = {"name": provider_name}
+                  custom_providers.append(provider)
+              provider["base_url"] = "https://ai.wust.edu.cn/gpustack/v1"
+              provider["key_env"] = "GPUSTACK_API_KEY"
+              provider.pop("api_key", None)
+
+              # 保留管理员后来添加到 gpustack 的其他模型，只在目标模型尚不存在时
+              # 追加一次；若旧值不是列表，则转换为 runtime 支持的列表结构。
+              provider_models = provider.get("models")
+              if not isinstance(provider_models, list):
+                  provider_models = []
+                  provider["models"] = provider_models
+              if provider_model not in provider_models:
+                  provider_models.append(provider_model)
+
+              # 仅在用户尚未选择 Provider 或默认模型时写入推荐默认值，避免 Pod
+              # 重启覆盖 WebUI/PVC 中后续由用户主动调整的模型设置。
+              model = config.setdefault("model", {})
+              if not isinstance(model, dict):
+                  model = {}
+                  config["model"] = model
+              model.setdefault("provider", f"custom:{provider_name}")
+              model.setdefault("default", provider_model)
+              path.write_text(yaml.safe_dump(config, allow_unicode=True, sort_keys=False), encoding="utf-8")
+
+              # 复用 Team 自带的幂等同步器初始化官方 Skill。同步器通过
+              # .bundled_manifest 区分官方版本和用户修改，因此 Pod 重启或镜像升级
+              # 时会补充、更新未修改的内置 Skill，同时保留用户自定义内容。
+              from tools.skills_sync import sync_skills
+
+              sync_skills(quiet=True)
+              PY
+              chown -R 1000:1000 /home/intellect/.intellect
+              chmod 600 "$target"
+          securityContext:
+            runAsUser: 0
+            runAsGroup: 0
+          volumeMounts:
+            - name: webui-data
+              mountPath: /home/intellect/.intellect
+            - name: intellect-config
+              mountPath: /config-source
+              readOnly: true
+      containers:
+        - name: webui
+          image: crpi-okdl7kgk1p2exqcm.cn-hangzhou.personal.cr.aliyuncs.com/ontoweb/intellect-webui-python@sha256:2db6f5b4f11066b3c4e468f1f5de22b78291c1f4373180ecfb8a36f185a70fed
+          imagePullPolicy: Always
+          ports:
+            - name: http
+              containerPort: 9119
+              protocol: TCP
+          env:
+            # Python backend 进程内加载 run_agent.py；源码和依赖均已进入镜像。
+            - name: INTELLECT_WEBUI_AGENT_BACKEND
+              value: "python"
+            - name: INTELLECT_WEBUI_AGENT_DIR
+              value: /opt/intellect-team
+            - name: INTELLECT_WEBUI_PYTHON
+              value: /app/venv/bin/python
+
+            # 独立 WebUI 状态目录，避免和 Remote WebUI 会话文件互相覆盖。
+            - name: INTELLECT_HOME
+              value: /home/intellect/.intellect
+            - name: INTELLECT_WEBUI_STATE_DIR
+              value: /home/intellect/.intellect/webui
+            - name: INTELLECT_CONFIG_PATH
+              value: /home/intellect/.intellect/config.yaml
+            - name: INTELLECT_WEBUI_DEFAULT_WORKSPACE
+              value: /workspace
+
+            # Python WebUI 的全部浏览器路由使用 /intellect-python 前缀。
+            - name: INTELLECT_BASE_PATH
+              value: /intellect-python
+            - name: INTELLECT_WEBUI_HOST
+              value: 0.0.0.0
+            - name: INTELLECT_WEBUI_PORT
+              value: "9119"
+            - name: WANTED_UID
+              value: "1000"
+            - name: WANTED_GID
+              value: "1000"
+
+            # RAG 是独立 HTTP 服务；其现有公网/应用前缀仍是 /intellect。
+            - name: INTELLECT_RAG_SERVICE_URL
+              value: http://intellect-rag:9380/intellect
+            - name: INTELLECT_RAG_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: intellect-rag-secrets
+                  key: RAG_SERVICE_TOKEN
+                  optional: true
+            - name: INTELLECT_TENANT_ID
+              value: "00000000000000000000000000000000"
+            # RAG 的 embedding/抽取模型网关沿用当前公网 GPUStack OpenAI 兼容入口；
+            # 若集群已提供独立 intellect-llm Service，可在部署补丁中覆盖该值。
+            - name: INTELLECT_LLM_SERVICE_URL
+              value: https://ai.wust.edu.cn/gpustack/v1
+            - name: INTELLECT_LLM_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: intellect-secrets
+                  key: OPENAI_API_KEY
+                  optional: true
+            # Python Agent 的 gpustack Provider 通过 key_env 读取该变量；真实密钥
+            # 只来自专用 Secret，不能写入清单明文或持久化配置。
+            - name: GPUSTACK_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: intellect-webui-python-provider
+                  key: GPUSTACK_API_KEY
+                  optional: false
+            # 兼容现有命名空间 Secret 的可选 WebUI 密码，不在清单中落明文。
+            - name: INTELLECT_WEBUI_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: webui-secrets
+                  key: WEBUI_PASSWORD
+                  optional: true
+          volumeMounts:
+            - name: webui-data
+              mountPath: /home/intellect/.intellect
+            - name: webui-data
+              mountPath: /workspace
+              subPath: workspace
+          readinessProbe:
+            httpGet:
+              path: /intellect-python/health
+              port: http
+              scheme: HTTP
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
+          livenessProbe:
+            httpGet:
+              path: /intellect-python/health
+              port: http
+              scheme: HTTP
+            initialDelaySeconds: 45
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 3
+          startupProbe:
+            httpGet:
+              path: /intellect-python/health
+              port: http
+              scheme: HTTP
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 120
+          resources:
+            requests:
+              cpu: 500m
+              memory: 1Gi
+            limits:
+              cpu: "2"
+              memory: 4Gi
+      volumes:
+        - name: webui-data
+          persistentVolumeClaim:
+            claimName: intellect-webui-py-data
+        - name: intellect-config
+          configMap:
+            name: intellect-config
+            items:
+              - key: config.yaml
+                path: config.yaml
+      terminationGracePeriodSeconds: 30
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: intellect-webui-py
+  namespace: intellect
+  labels:
+    app: intellect-webui-py
+    component: webui-python
+spec:
+  type: NodePort
+  selector:
+    app: intellect-webui-py
+    deployment-mode: python
+  ports:
+    - name: http
+      port: 9119
+      targetPort: http
+      protocol: TCP
+      nodePort: 31097
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: intellect-webui-py
+  namespace: intellect
+  labels:
+    app: intellect-webui-py
+    component: webui-python
+  annotations:
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/proxy-http-version: "1.1"
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts:
+        - ai.wust.edu.cn
+      secretName: intellect-wust2026
+  rules:
+    - host: ai.wust.edu.cn
+      http:
+        paths:
+          - path: /intellect-python
+            pathType: Prefix
+            backend:
+              service:
+                name: intellect-webui-py
+                port:
+                  name: http

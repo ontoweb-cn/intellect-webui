@@ -1,0 +1,191 @@
+# Intellect WebUI — amd64 binary image with GLIBC 2.31 build stage
+#
+# Solves the GLIBC incompatibility: the Nuitka server.bin compiled on a modern
+# host (Ubuntu 24.04 / GLIBC 2.39) crashes on node:bookworm-slim (GLIBC 2.36)
+# with `GLIBC_2.38 not found`. This multi-stage Dockerfile compiles server.bin
+# inside python:3.12-slim-bullseye (GLIBC 2.31, system CPython — intellect-team requires >=3.12), so the produced binary runs on
+# any runtime with GLIBC >= 2.31 (Debian Bookworm, Ubuntu 20.04+).
+#
+# Scheme A (方案A): webui is a JSON-RPC over stdio CLIENT that drives the
+# separately-compiled intellect-agent binary. The agent stack is STILL bundled
+# (--bundle-agent) so the full webui API (members/projects/wiki) works.
+#
+# Build (from project root). Requires the team plugins/tools and agent-src as
+# named build contexts (Docker Desktop cannot use tar://):
+#   docker build \
+#     --build-context intellect_plugins=/abs/path/intellect-team/plugins \
+#     --build-context intellect_tools=/abs/path/intellect-team/tools \
+#     --build-context intellect_agent_src=/tmp/team-agent-src \
+#     --build-arg INTELLECT_VERSION=<ver> \
+#     -f deploy/Dockerfile.binary.glibc31 \
+#     -t intellect-webui:glibc31 . \
+#
+# NOTE: intellect_agent_src should be a slim copy of the team checkout
+# (Python packages + pyproject/setup only), NOT the full 38GB repo.
+
+ARG NODE_BASE_IMAGE=node:22-bookworm-slim@sha256:d649c27dae7ba0137b3cef5dd75baa422c08dc3d9e3fc0c23dfb172dc3cc6436
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Stage 1 — Build Nuitka server.bin with GLIBC 2.31 (bundles agent + bridge)
+# ═══════════════════════════════════════════════════════════════════════════
+FROM python:3.12-slim-bullseye AS builder
+
+LABEL stage=webui-builder-glibc31
+LABEL description="Intellect WebUI Nuitka build — GLIBC 2.31 for node:bookworm compatibility (amd64, agent bundled)"
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+# apt mirror for China + build toolchain (system Python stays GLIBC 2.31)
+RUN sed -i 's|http://deb.debian.org/debian|http://mirrors.ustc.edu.cn/debian|g' \
+        /etc/apt/sources.list 2>/dev/null || true \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends \
+        build-essential gcc g++ make patchelf python3-dev ca-certificates git curl \
+    && rm -rf /var/lib/apt/lists/* \
+    && apt-get clean \
+    && python3 --version \
+    && ldd --version | head -1
+
+# Copy webui source (respects .dockerignore) and slim bridge-enabled agent source
+COPY . /build
+WORKDIR /build
+COPY --from=intellect_agent_src / /build/intellect-team/
+
+# Install deps into the SYSTEM python (GLIBC 2.31) so Nuitka embeds a
+# GLIBC-2.31 runtime. Mirrors build.sh --onefile --bundle-agent.
+ARG PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/
+RUN pip install --no-cache-dir --index-url "$PIP_INDEX_URL" \
+        -r /build/requirements.txt \
+        "nuitka==2.8.10" cython ordered-set pyyaml cryptography "hindsight-client==0.6.1" \
+    && pip install --no-cache-dir --index-url "$PIP_INDEX_URL" \
+        "/build/intellect-team[all]" \
+    && python3 -c "import agent; import yaml; import intellect_cli; import api; import gateway" \
+    && echo "== deps installed"
+
+# Compile onefile server.bin with agent bundle (rm stale host-built binary first)
+RUN rm -f server.bin \
+    && python3 -m nuitka \
+        --onefile \
+        --include-data-dir=static=static \
+        --include-data-dir=quartz=quartz \
+        --include-package-data=agent \
+        --include-package=tools \
+        --assume-yes-for-downloads \
+        server.py \
+    && chmod +x server.bin \
+    && echo "== Build complete: $(du -h server.bin | cut -f1)"
+
+# Report GLIBC floor (info only)
+RUN strings server.bin | grep -E 'GLIBC_2\.[0-9]+' | sort -Vu || true
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Stage 2 — Runtime image (node:22-bookworm-slim, GLIBC 2.36)
+# ═══════════════════════════════════════════════════════════════════════════
+FROM ${NODE_BASE_IMAGE} AS runtime
+
+LABEL maintainer="ontoweb"
+LABEL description="Intellect WebUI — binary build (GLIBC 2.31-built server.bin, amd64, agent bundled)"
+
+ARG HTTP_PROXY
+ARG HTTPS_PROXY
+ARG NO_PROXY
+ARG QUARTZ_GIT_URL=https://github.com/jackyzha0/quartz.git
+ARG QUARTZ_GIT_REF=d25a6eabf96751ffca56f8a8139272def7a65041
+ARG QUARTZ_ARCHIVE_URL
+ARG NPM_CONFIG_REGISTRY
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN if [ "A${HTTP_PROXY:-}" != "A" ]; then \
+        printf 'Acquire::http::Proxy "%s";\n' "$HTTP_PROXY" > /etc/apt/apt.conf.d/01proxy; \
+    fi \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends \
+        ca-certificates curl git locales \
+    && localedef -i en_US -c -f UTF-8 -A /usr/share/locale/locale.alias en_US.UTF-8 \
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/* /etc/apt/apt.conf.d/01proxy
+
+ENV LANG=en_US.utf8
+ENV LC_ALL=en_US.utf8
+ENV PYTHONUTF8=1
+
+WORKDIR /apptoo
+
+# Reuse Node image UID/GID 1000 for shared-PVC compatibility
+RUN groupmod --new-name intellect node \
+    && usermod --login intellect --home /home/intellect --move-home node \
+    && usermod --shell /bin/bash --append --groups users intellect \
+    && mkdir -p /app /workspace \
+    && chown -R intellect:intellect /home/intellect /app /workspace \
+    && chmod 0755 /home/intellect \
+    && chmod 1777 /app /workspace
+
+# Offline Quartz runtime (built at image-build time)
+RUN mkdir -p /opt/intellect/quartz/project \
+    && cd /opt/intellect/quartz/project \
+    && if [ -n "${QUARTZ_ARCHIVE_URL:-}" ]; then \
+         echo "Fetching pinned Quartz archive from ${QUARTZ_ARCHIVE_URL}" \
+         && curl -fsSL --retry 5 --retry-delay 2 "${QUARTZ_ARCHIVE_URL}" \
+            | tar -xz --strip-components=1; \
+       else \
+         git init \
+         && git remote add origin "${QUARTZ_GIT_URL}" \
+         && if git fetch --depth 1 origin "${QUARTZ_GIT_REF}"; then :; else \
+              echo "Ref ${QUARTZ_GIT_REF} unavailable; fetching default branch" \
+              && git fetch --depth 1 origin \
+              || { echo "Failed to fetch Quartz"; exit 1; }; \
+            fi \
+         && git checkout --detach FETCH_HEAD; \
+       fi \
+    && npm_attempt=1 \
+    && until if [ -n "${NPM_CONFIG_REGISTRY:-}" ]; then \
+         npm ci --ignore-engines --registry "${NPM_CONFIG_REGISTRY}"; \
+       else \
+         npm ci --ignore-engines; \
+       fi; do \
+         if [ "${npm_attempt}" -ge 5 ]; then echo "npm ci failed" >&2; exit 1; fi; \
+         npm_attempt=$((npm_attempt + 1)); echo "npm ci retry ${npm_attempt}/5" >&2; sleep 5; \
+       done \
+    && npm cache clean --force \
+    && rm -rf /root/.npm /opt/intellect/quartz/project/.git \
+    && chown -R intellect:intellect /opt/intellect/quartz \
+    && chmod -R u+rwX,go+rX /opt/intellect/quartz
+
+# Binary entrypoint
+COPY deploy/docker_init_binary.bash /intellect_init.bash
+RUN chmod 555 /intellect_init.bash \
+    && touch /.within_container
+
+# GLIBC-2.31-built server.bin + static assets from the build stage
+COPY --from=builder /build/server.bin /apptoo/server.bin
+RUN chmod +x /apptoo/server.bin
+COPY --from=builder /build/static/ /apptoo/static/
+RUN chmod -R a+rX /apptoo
+
+# Bundled plugins/tools from the matching intellect-team checkout
+COPY --from=intellect_plugins / /opt/intellect/plugins/
+RUN chmod -R a+rX /opt/intellect/plugins
+COPY --from=intellect_tools / /opt/intellect/tools/
+RUN chmod -R a+rX /opt/intellect/tools
+
+# Version tag
+ARG INTELLECT_VERSION=unknown
+RUN mkdir -p /apptoo/api \
+    && echo "__version__ = '${INTELLECT_VERSION}'" > /apptoo/api/_version.py
+
+ENV INTELLECT_WEBUI_STATE_DIR=/home/intellect/.intellect/webui
+ENV INTELLECT_WEBUI_HOST=0.0.0.0
+ENV INTELLECT_WEBUI_PORT=9119
+ENV INTELLECT_BUNDLED_PLUGINS=/opt/intellect/plugins
+ENV INTELLECT_INSTALL_PREFIX=/opt/intellect
+ENV QUARTZ_HOME=/opt/intellect/quartz
+ENV QUARTZ_OFFLINE=1
+
+EXPOSE 9119
+
+HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=2 \
+  CMD sh -c 'base="${INTELLECT_BASE_PATH:-}"; [ "$base" = "/" ] && base=""; [ -z "$base" ] || { base="/${base#/}"; base="${base%/}"; }; curl -fsS "http://localhost:${INTELLECT_WEBUI_PORT:-9119}${base}/health" || exit 1'
+
+USER root
+CMD ["/intellect_init.bash"]

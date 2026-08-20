@@ -31,10 +31,23 @@ dist/
 # Binary image builds require this entrypoint from deploy/Dockerfile.binary.
 deploy/*
 !deploy/docker_init_binary.bash
+!deploy/docker/install_mold.sh
 
 # ── Dev/test files ──────────────────────────────────────────────────
 test_ontology_standalone.py
 pyproject.toml
 package-lock.json
 bootstrap.py
-quartz/
+# Quartz 的源码和 node_modules 在镜像构建阶段由 Dockerfile 的 quartz-runtime
+# 阶段生成；运行层仍需保留本仓库的 build.sh/config/layout 模板。
+quartz/*
+!quartz/build.sh
+!quartz/build.ps1
+!quartz/quartz.config.ts
+!quartz/quartz.layout.ts
+
+# ── Large build binaries (must never enter the build context) ───────────
+server.build/
+server.dist/
+artifacts-*.bin
+intellect-webui-*-linux-*

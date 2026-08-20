@@ -88,9 +88,9 @@ intellect-webui/
 ./build.sh --onefile --clean
 ```
 
-> **⚠️ arm64/aarch64 限制：** `--bundle-agent` 在 arm64/aarch64 上不受支持，会被自动忽略——编译出的二进制始终是**精简版**（仅 WebUI 核心，不含 agent）。原因：aarch64 的 `BL` 指令最多只能跳转 ±128MB，而 agent 栈（sqlalchemy/openai/intellect_cli/agent 等）经 Nuitka 编译后 `.text` 约 230MB，GNU ld 不会为内部调用插入长跳转 veneer，链接阶段直接报错 `relocation truncated to fit: R_AARCH64_CALL26`。arm64 需要完整 agent 功能时，请使用纯 pip 安装的 Docker 镜像（`Dockerfile.intranet` / `Dockerfile`），不要使用编译二进制。
+> **arm64/aarch64 说明：** 自 2026-08-16 起 `--bundle-agent` 在 arm64/aarch64 上同样支持（此前因 aarch64 `BL` 指令 ±128MB 跳转限制 + GNU ld 不插 long-branch veneer 会报 `relocation truncated to fit: R_AARCH64_CALL26` 而只做精简版）。现已改用 **mold 链接器**（自动为超范围内部调用插入 `adrp+add+br` veneer，已实测验证）解决该限制，因此 arm64 也能把 agent 编译进 server.bin。构建需在装有 mold 的编译镜像（`Dockerfile.ci-build-arm64` / `deploy/docker/build_nuitka_arm64.sh`）内进行。
 
-**`--bundle-agent` 模式的额外要求（仅 x86_64 / amd64）：**
+**`--bundle-agent` 模式的额外要求（amd64 与 arm64 一致）：**
 - `uv` 工具已安装
 - `intellect-team` 源码仓库位于 `../intellect-team`（或通过 `INTELLECT_AGENT_REPO` 指定）
 

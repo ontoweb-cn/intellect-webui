@@ -10,6 +10,10 @@
 #
 # Apply:
 #   kubectl apply -f webui-ingress.yaml
+#
+# 子路径部署：先把 ConfigMap 的 INTELLECT_BASE_PATH 改为 /intellect，再把下方
+# path 改为 /intellect。Ingress 必须原样保留该前缀，应用会在统一入口校验并
+# 剥离它；不要配置 rewrite-target，否则页面能打开但 API、OAuth 和 SSE 会错位。
 
 apiVersion: networking.k8s.io/v1
 kind: Ingress
@@ -20,7 +24,6 @@ metadata:
     app: intellect-webui
     component: webui
   annotations:
-    nginx.ingress.kubernetes.io/rewrite-target: /
     nginx.ingress.kubernetes.io/ssl-redirect: "true"
     # SSE support: HTTP/1.1 upstream (required for chunked transfer encoding),
     # disable proxy buffering, long timeouts for streaming responses.
@@ -40,6 +43,7 @@ spec:
     - host: intellect.example.com
       http:
         paths:
+          # 根路径部署保持 /；INTELLECT_BASE_PATH=/intellect 时改为 /intellect。
           - path: /
             pathType: Prefix
             backend:

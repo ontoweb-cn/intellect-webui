@@ -107,6 +107,11 @@ spec:
                 configMapKeyRef:
                   name: intellect-webui-config
                   key: WEBUI_PORT
+            - name: INTELLECT_BASE_PATH
+              valueFrom:
+                configMapKeyRef:
+                  name: intellect-webui-config
+                  key: INTELLECT_BASE_PATH
 
             # ── Optional: WebUI password ──────────────────────────────────
             # - name: INTELLECT_WEBUI_PASSWORD
@@ -136,18 +141,30 @@ spec:
               cpu: "1000m"
 
           livenessProbe:
-            httpGet:
-              path: /health
-              port: 9119
+            exec:
+              command:
+                - /bin/sh
+                - -ec
+                - >-
+                  base="${INTELLECT_BASE_PATH:-}";
+                  [ "$base" = "/" ] && base="";
+                  [ -z "$base" ] || { base="/${base#/}"; base="${base%/}"; };
+                  curl -fsS "http://127.0.0.1:9119${base}/health" >/dev/null
             initialDelaySeconds: 30
             periodSeconds: 15
             timeoutSeconds: 5
             failureThreshold: 3
 
           readinessProbe:
-            httpGet:
-              path: /health
-              port: 9119
+            exec:
+              command:
+                - /bin/sh
+                - -ec
+                - >-
+                  base="${INTELLECT_BASE_PATH:-}";
+                  [ "$base" = "/" ] && base="";
+                  [ -z "$base" ] || { base="/${base#/}"; base="${base%/}"; };
+                  curl -fsS "http://127.0.0.1:9119${base}/health" >/dev/null
             initialDelaySeconds: 10
             periodSeconds: 10
             timeoutSeconds: 5

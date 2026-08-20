@@ -78,6 +78,7 @@ services:
       - WANTED_GID=${GID:-1000}
       - INTELLECT_WEBUI_HOST=0.0.0.0
       - INTELLECT_WEBUI_PORT=9119
+      - INTELLECT_BASE_PATH=${INTELLECT_BASE_PATH:-}
       - INTELLECT_WEBUI_STATE_DIR=/home/intellect/.intellect/webui
       - INTELLECT_HOME=/home/intellect/.intellect
       # Team backends (override config when rotating secrets without editing YAML)
@@ -90,7 +91,7 @@ services:
       # - INTELLECT_WEBUI_PASSWORD=change-me
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://localhost:9119/health || exit 1"]
+      test: ["CMD-SHELL", "base=$${INTELLECT_BASE_PATH:-}; [ \"$$base\" = / ] && base=; [ -z \"$$base\" ] || { base=/$${base#/}; base=$${base%/}; }; curl -fsS http://localhost:9119$${base}/health || exit 1"]
       interval: 15s
       timeout: 5s
       start_period: 45s

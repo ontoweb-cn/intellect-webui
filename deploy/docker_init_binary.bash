@@ -87,6 +87,20 @@ if [ ! -d "$INTELLECT_WEBUI_DEFAULT_WORKSPACE" ]; then
   mkdir -p "$INTELLECT_WEBUI_DEFAULT_WORKSPACE" || error_exit "Failed to create workspace: $INTELLECT_WEBUI_DEFAULT_WORKSPACE"
 fi
 
+# Normalise the runtime environment after the privilege drop.
+# - su without '-' preserves HOME (root's HOME=/root) by default; force the
+#   intellect user's real home so Path.home()/workspace resolution works and
+#   nothing tries to write under /root (which UID 1000 cannot access).
+# - Force a UTF-8 locale so text-mode subprocess pipes (e.g. the Rust agent
+#   bridge) decode non-ASCII (Chinese/emoji) output correctly. C.UTF-8 exists
+#   on every glibc and does not need locale-gen, so it is reliable even when
+#   the inherited en_US.utf8 locale is not generated in the image.
+export HOME=/home/intellect
+export LANG=C.UTF-8
+export LC_ALL=C.UTF-8
+export PYTHONUTF8=1
+export PYTHONIOENCODING=utf-8
+
 # Run the Nuitka binary
 echo "== Starting Intellect WebUI (binary mode)"
 cd /app

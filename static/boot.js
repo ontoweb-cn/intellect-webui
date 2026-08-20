@@ -979,7 +979,9 @@ $('btnDownload').onclick=()=>{
 };
 $('btnExportJSON').onclick=()=>{
   if(!S.session)return;
-  const url=`/api/session/export?session_id=${encodeURIComponent(S.session.session_id)}`;
+  // 下载链接不会经过 api() 包装器，必须显式使用公共 URL 解析器，避免子路径部署
+  // 时浏览器把根绝对地址发送到宿主站点的 /api。
+  const url=window._resolveUrl(`/api/session/export?session_id=${encodeURIComponent(S.session.session_id)}`);
   const a=document.createElement('a');a.href=url;
   a.download=`intellect-${S.session.session_id}.json`;a.click();
 };

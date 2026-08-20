@@ -2372,15 +2372,44 @@ def _sidebar_title_is_generic_webui(title: str | None) -> bool:
     return text.startswith(prefix) and text[len(prefix):].isdigit()
 
 
+_LINEAGE_META_CACHE: dict = {}
+_LINEAGE_META_CACHE_TTL = 5.0  # seconds
+
+
 def _enrich_sidebar_lineage_metadata(sessions: list[dict]) -> None:
-    """Attach state.db compression lineage metadata used by sidebar collapse."""
-    try:
-        metadata = read_session_lineage_metadata_for_profile(
-            _resolve_state_db_profile(None),
-            {str(s.get('session_id')) for s in sessions if s.get('session_id')},
-        )
-    except Exception:
+    """Attach state.db compression lineage metadata used by sidebar collapse.
+
+    Lineage only changes when a session is compressed/uncompressed — an
+    infrequent event — so cache the result keyed by (profile, session-id set)
+    for a few seconds to avoid re-running the DB lineage query on every
+    sidebar poll. A single call does several IN-queries against the sessions
+    table plus an information_schema column probe.
+    """
+    import time as _time
+    ids = {str(s.get('session_id')) for s in sessions if s.get('session_id')}
+    if not ids:
         return
+    cache_key = (
+        str(_resolve_state_db_profile(None) or ''),
+        '|'.join(sorted(ids)),
+    )
+    now = _time.monotonic()
+    cached = _LINEAGE_META_CACHE.get(cache_key)
+    if cached is not None and (now - cached[0]) < _LINEAGE_META_CACHE_TTL:
+        metadata = cached[1]
+    else:
+        try:
+            metadata = read_session_lineage_metadata_for_profile(
+                _resolve_state_db_profile(None),
+                ids,
+            )
+        except Exception:
+            return
+        # Only cache non-trivial results or keep empty cacheable to avoid
+        # bloat; cache whatever came back under the TTL window.
+        _LINEAGE_META_CACHE[cache_key] = (now, metadata)
+        if len(_LINEAGE_META_CACHE) > 512:
+            _LINEAGE_META_CACHE.clear()
     for session in sessions:
         sid = session.get('session_id')
         if sid in metadata:
