@@ -12842,8 +12842,24 @@ def _rag_kb_identity_headers(
         parsed = urlsplit(handler.path)
         member_id = resolve_member_id(handler, parsed)
         headers: dict[str, str] = {}
-        if member_id:
-            user = member_id if member_id.startswith("mem_") else f"mem_{member_id}"
+        user = member_id if member_id else ""
+        if not user:
+            # Single-tenant deployment (members disabled) has no per-request
+            # member identity.  Fall back to the configured tenant id so the
+            # gateway/RAG can still resolve a default user for the KB proxy.
+            # rag now strips the mem_ prefix internally, so this header maps
+            # onto the tenant user row regardless of prefix.
+            members_on = False
+            try:
+                from api.members import _load_config
+                from agent.membership import is_members_enabled
+                members_on = bool(is_members_enabled(_load_config()))
+            except Exception:
+                members_on = False
+            if not members_on:
+                user = os.environ.get("INTELLECT_TENANT_ID") or ""
+        if user:
+            user = user if user.startswith("mem_") else f"mem_{user}"
             headers["X-Intellect-User"] = user
         if scope_mode == "none":
             return headers
