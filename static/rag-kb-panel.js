@@ -233,7 +233,15 @@ async function refreshRagKbDocuments(kbId) {
     const data = await api('/api/rag/kb/' + encodeURIComponent(kbId) + '/documents');
     const apiErr = _ragKbApiError(data);
     if (apiErr) throw apiErr;
-    const docs = Array.isArray(data) ? data : ((data && (data.documents || data.data)) || []);
+    // The RAG App returns {"code":0,"data":{"docs":[...]}} (documents nested
+    // under data.docs). Tolerate array, .documents and .data.data/docs shapes.
+    let docs = [];
+    if (Array.isArray(data)) docs = data;
+    else if (data && Array.isArray(data.documents)) docs = data.documents;
+    else if (data && Array.isArray(data.data)) docs = data.data;
+    else if (data && data.data && Array.isArray(data.data.docs)) docs = data.data.docs;
+    else if (data && data.data && Array.isArray(data.data.documents)) docs = data.data.documents;
+    else if (data && data.data && Array.isArray(data.data.data)) docs = data.data.data;
     if (!docs.length) {
       box.innerHTML = '<div style="padding:12px;color:var(--muted);font-size:12px">' + _ragKbT('settings_rag_kb_empty', 'No knowledge bases found.') + '</div>';
       return;
