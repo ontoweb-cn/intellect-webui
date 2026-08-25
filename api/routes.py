@@ -12712,6 +12712,22 @@ def _rag_kb_error_status(data) -> tuple[int, str] | None:
     """
     if not isinstance(data, dict):
         return None
+    # The remote gateway returns validation/proxy failures in an OpenAI-style
+    # shape: {"error": {"message": "...", "type": ...}}.  Recognize it so these
+    # never silently become an empty KB list (which would hide the catalog).
+    if "error" in data and isinstance(data["error"], dict):
+        raw = data["error"]
+        msg = str(
+            raw.get("message")
+            or raw.get("msg")
+            or raw
+            or "RAG request failed"
+        )
+        raw_code = raw.get("code")
+        err_code = 400
+        if isinstance(raw_code, int) and 400 <= raw_code < 600:
+            err_code = raw_code
+        return err_code, msg.strip()
     code = data.get("code")
     if code is None:
         return None
@@ -13001,7 +13017,7 @@ def _rag_kb_fetch_kbs(
     scope_mode: str = "none",
     scope_type: str | None = None,
     scope_id: str | None = None,
-    page_size: int = 200,
+    page_size: int = 100,
     max_pages: int = 20,
 ) -> list[dict]:
     """Fetch all pages of KBs for a single scope."""
