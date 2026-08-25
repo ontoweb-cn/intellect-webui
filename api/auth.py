@@ -5,6 +5,7 @@ or configuring a password in the Settings panel.
 """
 import hashlib
 import hmac
+import ipaddress
 import http.cookies
 import json
 import logging
@@ -557,6 +558,41 @@ def is_loopback_host(host: str) -> bool:
 
 def is_loopback_client(handler) -> bool:
     return is_loopback_host((handler.client_address or ("127.0.0.1", 0))[0])
+
+
+def _normalize_client_host(host: str) -> str:
+    """Return a quad-dotted IPv4 or bracketed/plain IPv6 host, stripped of port."""
+    raw = (host or "").strip().lower()
+    if raw.startswith("[") and raw.endswith("]"):
+        raw = raw[1:-1]
+    if ":" in raw and not raw.startswith("::"):
+        raw = raw.rsplit(":", 1)[0]
+    return raw
+
+
+def is_private_host(host: str) -> bool:
+    """True when host is a private (RFC1918/link-local/site-local) address.
+
+    Used to permit *local area network* member logins while still rejecting
+    arbitrary public/internet clients.
+    """
+    raw = _normalize_client_host(host)
+    if raw in {"localhost", "::1"}:
+        return True
+    if not raw or raw.startswith("::ffff:"):
+        raw = raw.removeprefix("::ffff:")
+    try:
+        addr = ipaddress.ip_address(raw)
+    except (ValueError, ipaddress.AddressValueError):
+        return False
+    try:
+        return addr.is_private or addr.is_link_local or addr.is_loopback
+    except Exception:
+        return addr.is_private or addr.is_loopback
+
+
+def is_private_client(handler) -> bool:
+    return is_private_host((handler.client_address or ("127.0.0.1", 0))[0])
 
 
 def _multi_user_members_enabled() -> bool:

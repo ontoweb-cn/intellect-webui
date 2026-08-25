@@ -9307,6 +9307,7 @@ def handle_post(handler, parsed) -> bool:
             create_session,
             is_auth_enabled,
             is_loopback_client,
+            is_private_client,
             webui_auth_cookie_lines,
         )
         from api.auth import _check_login_rate, _record_login_attempt
@@ -9325,16 +9326,38 @@ def handle_post(handler, parsed) -> bool:
             def is_members_enabled(_config=None) -> bool:
                 return False
 
+
         member_id_raw = str(body.get("member_id") or "").strip()
         password = body.get("password", "")
 
-        if member_id_raw and not is_loopback_client(handler):
-            return bad(handler, "Local member login is only available on localhost", status=403)
+        def _member_login_allowed(handler) -> bool:
+            """Local member login is loopback-only by default.
+
+            When ``members.allow_remote_login`` is enabled, private / LAN
+            (RFC1918/link-local) clients are also allowed to sign in as a
+            member — useful for a WebUI reachable inside a trusted intranet.
+            Public/internet addresses are still rejected.
+            """
+            if is_loopback_client(handler):
+                return True
+            try:
+                from api.members import load_members_config as _lmc
+                cfg = _lmc()
+                mcfg = cfg.get("members") if isinstance(cfg, dict) else None
+                mcfg = mcfg if isinstance(mcfg, dict) else cfg
+                if isinstance(mcfg, dict) and bool(mcfg.get("allow_remote_login")):
+                    return is_private_client(handler)
+            except Exception:
+                pass
+            return False
+
+        if member_id_raw and not _member_login_allowed(handler):
+            return bad(handler, "Local member login is only available on localhost or another private/intranet address", status=403)
 
         if not is_auth_enabled():
             if member_id_raw and agent_membership_available() and is_members_enabled(load_members_config()):
-                if not is_loopback_client(handler):
-                    return bad(handler, "Local member login is only available on localhost", status=403)
+                if not _member_login_allowed(handler):
+                    return bad(handler, "Local member login is only available on localhost or another private/intranet address", status=403)
                 display_name = member_id_raw  # field named "member_id" for backward compat
                 from api.members import _resolve_or_create_member, _store
 
@@ -9384,8 +9407,8 @@ def handle_post(handler, parsed) -> bool:
         )
         resolved_mid: str | None = None
         if members_active:
-            if not is_loopback_client(handler):
-                return bad(handler, "Local member login is only available on localhost", status=403)
+            if not _member_login_allowed(handler):
+                return bad(handler, "Local member login is only available on localhost or another private/intranet address", status=403)
             from api.members import _resolve_or_create_member, _store
 
             store = _store()
