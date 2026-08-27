@@ -9307,6 +9307,7 @@ def handle_post(handler, parsed) -> bool:
             create_session,
             is_auth_enabled,
             is_loopback_client,
+            is_private_client,
             webui_auth_cookie_lines,
         )
         from api.auth import _check_login_rate, _record_login_attempt
@@ -9325,16 +9326,38 @@ def handle_post(handler, parsed) -> bool:
             def is_members_enabled(_config=None) -> bool:
                 return False
 
+
         member_id_raw = str(body.get("member_id") or "").strip()
         password = body.get("password", "")
 
-        if member_id_raw and not is_loopback_client(handler):
-            return bad(handler, "Local member login is only available on localhost", status=403)
+        def _member_login_allowed(handler) -> bool:
+            """Local member login is loopback-only by default.
+
+            When ``members.allow_remote_login`` is enabled, private / LAN
+            (RFC1918/link-local) clients are also allowed to sign in as a
+            member — useful for a WebUI reachable inside a trusted intranet.
+            Public/internet addresses are still rejected.
+            """
+            if is_loopback_client(handler):
+                return True
+            try:
+                from api.members import load_members_config as _lmc
+                cfg = _lmc()
+                mcfg = cfg.get("members") if isinstance(cfg, dict) else None
+                mcfg = mcfg if isinstance(mcfg, dict) else cfg
+                if isinstance(mcfg, dict) and bool(mcfg.get("allow_remote_login")):
+                    return is_private_client(handler)
+            except Exception:
+                pass
+            return False
+
+        if member_id_raw and not _member_login_allowed(handler):
+            return bad(handler, "Local member login is only available on localhost or another private/intranet address", status=403)
 
         if not is_auth_enabled():
             if member_id_raw and agent_membership_available() and is_members_enabled(load_members_config()):
-                if not is_loopback_client(handler):
-                    return bad(handler, "Local member login is only available on localhost", status=403)
+                if not _member_login_allowed(handler):
+                    return bad(handler, "Local member login is only available on localhost or another private/intranet address", status=403)
                 display_name = member_id_raw  # field named "member_id" for backward compat
                 from api.members import _resolve_or_create_member, _store
 
@@ -9384,8 +9407,8 @@ def handle_post(handler, parsed) -> bool:
         )
         resolved_mid: str | None = None
         if members_active:
-            if not is_loopback_client(handler):
-                return bad(handler, "Local member login is only available on localhost", status=403)
+            if not _member_login_allowed(handler):
+                return bad(handler, "Local member login is only available on localhost or another private/intranet address", status=403)
             from api.members import _resolve_or_create_member, _store
 
             store = _store()
@@ -12689,6 +12712,22 @@ def _rag_kb_error_status(data) -> tuple[int, str] | None:
     """
     if not isinstance(data, dict):
         return None
+    # The remote gateway returns validation/proxy failures in an OpenAI-style
+    # shape: {"error": {"message": "...", "type": ...}}.  Recognize it so these
+    # never silently become an empty KB list (which would hide the catalog).
+    if "error" in data and isinstance(data["error"], dict):
+        raw = data["error"]
+        msg = str(
+            raw.get("message")
+            or raw.get("msg")
+            or raw
+            or "RAG request failed"
+        )
+        raw_code = raw.get("code")
+        err_code = 400
+        if isinstance(raw_code, int) and 400 <= raw_code < 600:
+            err_code = raw_code
+        return err_code, msg.strip()
     code = data.get("code")
     if code is None:
         return None
@@ -12842,8 +12881,24 @@ def _rag_kb_identity_headers(
         parsed = urlsplit(handler.path)
         member_id = resolve_member_id(handler, parsed)
         headers: dict[str, str] = {}
-        if member_id:
-            user = member_id if member_id.startswith("mem_") else f"mem_{member_id}"
+        user = member_id if member_id else ""
+        if not user:
+            # Single-tenant deployment (members disabled) has no per-request
+            # member identity.  Fall back to the configured tenant id so the
+            # gateway/RAG can still resolve a default user for the KB proxy.
+            # rag now strips the mem_ prefix internally, so this header maps
+            # onto the tenant user row regardless of prefix.
+            members_on = False
+            try:
+                from api.members import _load_config
+                from agent.membership import is_members_enabled
+                members_on = bool(is_members_enabled(_load_config()))
+            except Exception:
+                members_on = False
+            if not members_on:
+                user = os.environ.get("INTELLECT_TENANT_ID") or ""
+        if user:
+            user = user if user.startswith("mem_") else f"mem_{user}"
             headers["X-Intellect-User"] = user
         if scope_mode == "none":
             return headers
@@ -12962,7 +13017,7 @@ def _rag_kb_fetch_kbs(
     scope_mode: str = "none",
     scope_type: str | None = None,
     scope_id: str | None = None,
-    page_size: int = 200,
+    page_size: int = 100,
     max_pages: int = 20,
 ) -> list[dict]:
     """Fetch all pages of KBs for a single scope."""
