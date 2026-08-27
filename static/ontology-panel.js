@@ -250,6 +250,7 @@
     }
 
     container.innerHTML =
+      '<div class="ontology-subtitle-bar" id="ontologySubtitleBar"></div>' +
       '<div class="ontology-tabbar">' +
         '<button class="ontology-tab' + (_currentTab === 'classes' ? ' active' : '') + '" onclick="_ontologySwitchTab(\'classes\')">' + _esc(_t('ontology_tab_classes', 'Classes')) + '</button>' +
         '<button class="ontology-tab' + (_currentTab === 'properties' ? ' active' : '') + '" onclick="_ontologySwitchTab(\'properties\')">' + _esc(_t('ontology_tab_properties', 'Properties')) + '</button>' +
@@ -260,6 +261,7 @@
         '<div style="padding:12px;color:var(--muted);font-size:12px">' + _esc(_t('ontology_loading', 'Loading...')) + '</div>' +
       '</div>';
     await _loadNamespaces();
+    _renderSubtitle();
     _loadTabContent();
   }
 
@@ -268,6 +270,18 @@
     var base = 'http://intellect.local/kg/' + _currentScope + '/' + _currentNamespace + '/';
     if (_currentTopic) base += 'topic/' + _currentTopic + '/';
     return base;
+  }
+
+  // v3 FR-1: 渲染副标题栏（命名图名称 + 命名规范前缀）
+  function _renderSubtitle() {
+    var el = document.getElementById('ontologySubtitleBar');
+    if (!el) return;
+    var graphName = _currentScope + '/' + _currentNamespace;
+    if (_currentTopic) graphName += '/' + _currentTopic;
+    el.innerHTML = '📁 ' + _esc(graphName) +
+      ' · ' + _esc(_t('ontology_naming_prefix', '命名规范')) + ': ' +
+      '<code style="font-size:11px;background:var(--bg);padding:1px 4px;border-radius:3px">' +
+      _esc(_computeNamingPrefix()) + '</code>';
   }
 
   // ── Sidebar (catalog): graph DB status + scope/namespace/topic selectors ─
@@ -834,18 +848,20 @@
   window._ontologyOnScopeChange = function () {
     var sel = document.getElementById('ontologyScopeSelect');
     _currentScope = sel ? sel.value : 'global';
-    _loadNamespaces().then(function () { _loadTabContent(); });
+    _loadNamespaces().then(function () { _renderSubtitle(); _loadTabContent(); });
   };
 
   window._ontologyOnNsChange = function () {
     var sel = document.getElementById('ontologyNsSelect');
     _currentNamespace = sel ? sel.value : 'schema-kg';
+    _renderSubtitle();
     _loadTabContent();
   };
 
   window._ontologyOnTopicChange = function () {
     var inp = document.getElementById('ontologyTopicInput');
     _currentTopic = inp ? inp.value.trim() : '';
+    _renderSubtitle();
     _loadTabContent();
   };
 
