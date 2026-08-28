@@ -457,7 +457,28 @@ def _request_public_base(handler, parsed) -> str:
     return f"{req.url.scheme}://{_canonical_loopback_netloc(handler.headers.get('Host') or '')}".rstrip("/")
 
 
-def _provider_to_member_dict(p, *, is_ready: Optional[bool] = None) -> dict[str, Any]:
+def _preferred_locale(handler) -> str:
+    """Map a request's Accept-Language to a ``name_i18n`` key (zh-Hans default)."""
+    raw = ""
+    try:
+        raw = handler.headers.get("Accept-Language", "") if handler is not None else ""
+    except Exception:
+        raw = ""
+    for part in raw.split(","):
+        tag = part.split(";")[0].strip().lower()
+        if tag in ("zh", "zh-cn", "zh-hans", "zh-tw", "zh-hant"):
+            return "zh-Hans"
+        if tag == "en":
+            return "en"
+    return "zh-Hans"
+
+
+def _provider_to_member_dict(
+    p,
+    *,
+    is_ready: Optional[bool] = None,
+    locale: str = "zh-Hans",
+) -> dict[str, Any]:
     """Convert an OAuth provider (engine config or legacy dict) to the member-facing shape."""
     # OAuthEngine OAuthProviderConfig
     if hasattr(p, "id") and hasattr(p, "name"):
@@ -469,7 +490,7 @@ def _provider_to_member_dict(p, *, is_ready: Optional[bool] = None) -> dict[str,
             except Exception:
                 is_ready = False
         name_i18n = getattr(p, "name_i18n", None) or {}
-        display_name = name_i18n.get("zh-Hans") or p.name
+        display_name = name_i18n.get(locale) or name_i18n.get("zh-Hans") or p.name
         return {
             "id": p.id,
             "display_name": display_name,
@@ -494,7 +515,10 @@ def _provider_to_member_dict(p, *, is_ready: Optional[bool] = None) -> dict[str,
     return {
         "id": p.get("id", ""),
         "display_name": p.get("display_name", p.get("id", "")),
-        "type": p.get("type", p.get("auth_flow", "")),
+        "type": p.get("id", ""),
+        "icon": p.get("id", ""),
+        "icon_url": None,
+        "auth_flow": p.get("auth_flow", p.get("type", "")),
         "is_ready": bool(is_ready),
         "is_builtin": bool(p.get("is_builtin", False)),
     }
@@ -762,7 +786,13 @@ def _oauth_status_fields(handler, parsed, config: dict[str, Any]) -> dict[str, A
             try:
                 engine = OAuthEngine(config=config, db=store)
                 for p in engine.list_providers(usage="login", enabled_only=True):
-                    providers.append(_provider_to_member_dict(p, is_ready=provider_login_ready(p)))
+                    providers.append(
+                        _provider_to_member_dict(
+                            p,
+                            is_ready=provider_login_ready(p),
+                            locale=_preferred_locale(handler),
+                        )
+                    )
             finally:
                 store.close()
         except Exception:
@@ -770,7 +800,8 @@ def _oauth_status_fields(handler, parsed, config: dict[str, Any]) -> dict[str, A
                 from agent.members_oauth import list_enabled_providers
 
                 providers = [
-                    _provider_to_member_dict(p) for p in list_enabled_providers(config)
+                    _provider_to_member_dict(p, locale=_preferred_locale(handler))
+                    for p in list_enabled_providers(config)
                 ]
             except Exception:
                 pass
@@ -2243,14 +2274,21 @@ def handle_get(handler, parsed) -> bool:
             try:
                 engine = OAuthEngine(config=config, db=store)
                 for p in engine.list_providers(usage="login", enabled_only=True):
-                    providers.append(_provider_to_member_dict(p, is_ready=provider_login_ready(p)))
+                    providers.append(
+                        _provider_to_member_dict(
+                            p,
+                            is_ready=provider_login_ready(p),
+                            locale=_preferred_locale(handler),
+                        )
+                    )
             finally:
                 store.close()
         except Exception:
             from agent.members_oauth import list_enabled_providers
 
             providers = [
-                _provider_to_member_dict(p) for p in list_enabled_providers(config)
+                _provider_to_member_dict(p, locale=_preferred_locale(handler))
+                for p in list_enabled_providers(config)
             ]
         json_response(handler, {"providers": providers})
         return True
