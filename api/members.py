@@ -1789,15 +1789,6 @@ def _resolve_member_target(store, raw: str) -> str | None:
     return str(row["id"]) if row else None
 
 
-def _member_public(row: dict[str, Any]) -> dict[str, Any]:
-    return {
-        "id": row["id"],
-        "display_name": row.get("display_name"),
-        "status": row.get("status"),
-        "profile_role": row.get("profile_role"),
-    }
-
-
 def _get_members(handler, parsed, actor: str) -> None:
     from agent.membership import can_create_invites
 
@@ -2277,20 +2268,6 @@ def handle_get(handler, parsed) -> bool:
 
     if path == "/api/members/audit":
         return _require_actor(handler, parsed, _get_member_audit)
-
-    if path == "/api/members":
-        from agent.membership import is_members_enabled
-
-        config = _load_config()
-        if not is_members_enabled(config):
-            return bad(handler, "Members feature is disabled", status=404)
-        store = _store()
-        try:
-            rows = store.list_members()
-            json_response(handler, {"members": [_member_public(r) for r in rows]})
-        finally:
-            store.close()
-        return True
 
     if path == "/api/members/me/identities":
         return _require_actor(handler, parsed, _get_identities)
@@ -3387,7 +3364,9 @@ def _post_member_password(handler, parsed, actor: str, body: dict[str, Any]) -> 
     store = _store()
     try:
         row = store.get_member(actor)
-        if not row or row.get("status") != "active":
+        # members 表没有 status 列 —— 用 enabled 字段判断账号是否启用
+        # (与登录接口 _post_member_login 的 enabled != 1 检查保持一致)
+        if not row or row.get("enabled") != 1:
             bad(handler, "Member account is not active", status=403)
             return
         has_password = store.member_has_password(actor)
@@ -3403,11 +3382,9 @@ def _post_member_password(handler, parsed, actor: str, body: dict[str, Any]) -> 
                 _record_login_attempt(client_ip)
                 bad(handler, "Current password is incorrect", status=401)
                 return
-        store.change_member_password(
-            actor,
-            current_password=current_password if has_password else None,
-            new_password=new_password,
-        )
+        # change_member_password(member_id, new_password) 不接受 current_password
+        # （当前密码已在上方 verify_member_password 校验过）
+        store.change_member_password(actor, new_password=new_password)
     except ValueError as exc:
         bad(handler, str(exc))
         return
