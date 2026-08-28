@@ -921,6 +921,12 @@ def check_auth(handler, parsed) -> bool:
         return True
     if parsed.path.startswith('/api/members/register') or parsed.path == '/api/members/login':
         return True
+    # Localhost member-picker login: creates a member session without a prior
+    # session, so it must bypass the auth gate like /api/members/login does.
+    # The handler itself is loopback-gated (is_loopback_client), so this stays
+    # safe. Mirrors _member_public_path in api/members.py.
+    if parsed.path == '/api/members/session' and handler.command in ('POST', 'DELETE'):
+        return True
     # First-run: members enabled in config but the storage database is not yet
     # reachable (e.g. PostgreSQL not running, role not created).  bind_request_member_context
     # sets a thread-local flag when it fails to open the member store.  Treat
