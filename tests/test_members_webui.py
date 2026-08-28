@@ -768,11 +768,6 @@ def test_members_identity_link_returns_authorize_url(members_oauth_home, base_ur
     assert "github.com" in authorize_url
 
 
-@pytest.mark.xfail(
-    reason="feishu oauth2_feishu login flow not yet implemented (PR-A2); "
-    "provider listing shape (localized display_name/type/icon) still in flux",
-    strict=False,
-)
 def test_members_status_lists_feishu_oauth_provider(test_server, base_url):
     _bootstrap_config(
         "members:\n"
@@ -801,11 +796,6 @@ def test_members_status_lists_feishu_oauth_provider(test_server, base_url):
     _bootstrap_config("members:\n  enabled: false\n")
 
 
-@pytest.mark.xfail(
-    reason="feishu oauth2_feishu login flow not yet implemented (PR-A2); "
-    "provider listing shape (builtin enumeration) still in flux",
-    strict=False,
-)
 def test_members_status_lists_gitee_and_feishu_with_app_secret(test_server, base_url):
     _bootstrap_config(
         "members:\n"

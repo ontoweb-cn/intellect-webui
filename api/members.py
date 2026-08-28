@@ -468,10 +468,14 @@ def _provider_to_member_dict(p, *, is_ready: Optional[bool] = None) -> dict[str,
                 is_ready = provider_login_ready(p)
             except Exception:
                 is_ready = False
+        name_i18n = getattr(p, "name_i18n", None) or {}
+        display_name = name_i18n.get("zh-Hans") or p.name
         return {
             "id": p.id,
-            "display_name": p.name,
-            "type": p.auth_flow,
+            "display_name": display_name,
+            "type": p.id,
+            "icon": p.id,
+            "icon_url": None,
             "auth_flow": p.auth_flow,
             "scopes": p.scopes,
             "logo_svg": p.logo_svg,
