@@ -52,10 +52,14 @@ def _bootstrap_config(yaml_text: str) -> None:
 
     _ensure_agent_on_path()
     (TEST_STATE_DIR / "config.yaml").write_text(yaml_text, encoding="utf-8")
-    from agent.membership import run_bootstrap
     from intellect_cli.config import load_config
 
-    run_bootstrap(load_config())
+    cfg = load_config()
+    if not (cfg.get("members") or {}).get("enabled"):
+        return
+    from agent.membership import run_bootstrap
+
+    run_bootstrap(cfg)
 
 
 def _cookie_header(headers) -> str:
@@ -75,8 +79,10 @@ def _admin_session_cookie(base_url: str, *, password: str = "password123") -> st
 
     store = _members_store()
     try:
-        if not store.member_has_password("alice"):
-            store.set_member_password("alice", password)
+        row = store.get_member_by_login("alice")
+        alice_id = row["id"] if row else None
+        if alice_id and not store.member_has_password(alice_id):
+            store.set_member_password(alice_id, password)
     finally:
         store.close()
 
@@ -177,7 +183,8 @@ def test_login_context_multi_user(members_enabled_home, base_url):
     payload, status, _ = _request_json(base_url, "GET", "/api/auth/login-context")
     assert status == 200
     assert payload["mode"] == "multi_user"
-    assert payload["show_local_dev_form"] is True
+    # Local dev picker UI is no longer surfaced in multi-user mode.
+    assert payload["show_local_dev_form"] is False
 
 
 def test_login_context_includes_oauth_callback_uri(members_oauth_home, base_url):
@@ -189,13 +196,21 @@ def test_login_context_includes_oauth_callback_uri(members_oauth_home, base_url)
 
 
 def test_members_localhost_picker_session(members_enabled_home, base_url):
+    _ensure_agent_on_path()
+    store = _members_store()
+    try:
+        row = store.get_member_by_login("alice")
+        alice_id = row["id"]
+    finally:
+        store.close()
+
     payload, status, headers = _request_json(
         base_url, "POST", "/api/members/session", {"member_id": "alice"}
     )
     assert status == 200
-    assert payload.get("member_id") == "alice"
+    assert payload.get("member_id") == alice_id
     cookie = _cookie_header(headers)
-    assert "intellect_dashboard_member=alice" in cookie
+    assert f"intellect_member={alice_id}" in cookie
 
 
 def test_member_session_satisfies_login_context(members_enabled_home, base_url):
@@ -384,6 +399,7 @@ def test_members_approve_local_registration(members_enabled_home, base_url):
 
     approved, approve_status, _ = _request_json(
         base_url,
+        "POST",
         f"/api/members/registrations/{grace_id}/approve",
         headers={"Cookie": admin_cookie},
     )
@@ -453,6 +469,7 @@ def test_members_reject_local_registration(members_enabled_home, base_url):
 
     rejected, reject_status, _ = _request_json(
         base_url,
+        "POST",
         f"/api/members/registrations/{helen_id}/reject",
         headers={"Cookie": admin_cookie},
     )
@@ -612,16 +629,13 @@ def test_oauth_link_callback_uses_stored_redirect_uri(tmp_path, monkeypatch):
     )
     result = run_bootstrap(load_config())
     admin_id = result.admin_member_id
+    # The OAuth engine's legacy YAML overlay does not carry client_secret into
+    # the provider config, so supply it via the environment (get_provider_secret
+    # falls back to ``<PID>_OAUTH_CLIENT_SECRET``).
+    monkeypatch.setenv("GITEE_OAUTH_CLIENT_SECRET", "test-secret")
     store = _members_store()
     try:
         store.set_member_password(admin_id, "password123")
-        from agent.oauth.storage import encrypt_token
-
-        store._conn.execute(
-            "UPDATE oauth_providers SET client_secret_encrypted=? WHERE id='gitee'",
-            (encrypt_token("test-secret"),),
-        )
-        store._conn.commit()
     finally:
         store.close()
 
@@ -673,12 +687,16 @@ def test_oauth_link_callback_uses_stored_redirect_uri(tmp_path, monkeypatch):
     assert "membersSection=identities" in loc
     assert "oauth=linked" in loc
 
-    import sqlite3
-
-    db_rows = sqlite3.connect(tmp_path / "state.db").execute(
-        "SELECT member_id, provider, provider_id FROM identities"
-    ).fetchall()
-    assert (admin_id, "oauth:gitee", "gitee-user-1") in db_rows
+    store = _members_store()
+    try:
+        identities = store.list_identities(admin_id)
+        assert any(
+            i.get("provider") == "oauth:gitee"
+            and i.get("provider_id") == "gitee-user-1"
+            for i in identities
+        )
+    finally:
+        store.close()
 
 
 def test_members_status_includes_oauth_callback_uri(members_oauth_home, base_url):
@@ -811,7 +829,7 @@ def test_members_password_change_required_after_session_login(members_enabled_ho
 
     store = _members_store()
     try:
-        store.create_member("oauth_only", display_name="OAuth Only", status="active")
+        store.create_member(display_name="OAuth Only", login_name="oauth_only", platform="webui")
     finally:
         store.close()
 
@@ -931,10 +949,10 @@ def test_members_change_password_requires_current(members_enabled_home, base_url
         base_url,
         "POST",
         "/api/members/login",
-        {"member_id": "pwduser", "password": "newpassword99"},
+        {"member_id": pwd_mid, "password": "newpassword99"},
     )
     assert login_status == 200
-    assert login_ok.get("member_id") == "pwduser"
+    assert login_ok.get("member_id") == pwd_mid
 
 
 def test_oauth_canonical_redirect_localhost_host_header(test_server, base_url):

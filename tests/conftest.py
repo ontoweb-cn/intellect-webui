@@ -153,6 +153,153 @@ requires_agent_modules = pytest.mark.skipif(
     reason="intellect-team Python modules not importable (cron, skills_tool)"
 )
 
+# ── PostgreSQL test isolation ─────────────────────────────────────────────────
+# agent.membership.MembershipStore is PostgreSQL-only.  Without isolation, member
+# integration tests connect to the shared dev DB (resolve_postgresql_dsn falls
+# back to localhost:5432/intellect) and fail on stale bootstrap state — e.g. a
+# leftover "alice" that is not owner, so create_invite() returns None.  Mirror
+# the agent suite's pg_backend pattern: provision one isolated
+# intellect_test_<uuid> database per session and point INTELLECT_PG_DSN at it so
+# both the pytest process and the spawned server subprocess use it.
+
+def _pg_admin_dsn() -> str | None:
+    """DSN with CREATE DATABASE rights, used to provision the test database.
+
+    Prefers INTELLECT_TEST_PG_DSN, then derives from the REAL profile config
+    (read directly — INTELLECT_HOME is already redirected to the isolated test
+    home above, so load_config() would return the test config which has no
+    ``storage`` section).
+    """
+    env = (os.getenv("INTELLECT_TEST_PG_DSN") or "").strip()
+    if env:
+        return env
+    try:
+        import yaml
+        real_cfg = HOME / ".intellect" / "config.yaml"
+        if real_cfg.exists():
+            data = yaml.safe_load(real_cfg.read_text(encoding="utf-8")) or {}
+            dsn = ((data.get("storage") or {}).get("postgresql") or {}).get("dsn")
+            if dsn:
+                return str(dsn)
+    except Exception:
+        pass
+    return None
+
+
+def _pg_test_available() -> bool:
+    dsn = _pg_admin_dsn()
+    if not dsn:
+        return False
+    try:
+        import psycopg2
+        conn = psycopg2.connect(dsn, connect_timeout=2)
+        conn.close()
+        return True
+    except Exception:
+        return False
+
+
+def _derive_test_db_dsn(admin_dsn: str, db_name: str) -> str:
+    """Same-credentials DSN for *db_name*, derived from the admin DSN.
+
+    Returns a URL-form DSN (``postgresql://...``) so both ``psycopg2.connect``
+    and ``sqlalchemy.create_engine`` can use it.  psycopg2's ``make_dsn`` emits
+    libpq keyword form (``user=... dbname=...``) which SQLAlchemy cannot parse.
+    """
+    from sqlalchemy.engine import make_url
+
+    if "://" not in admin_dsn:
+        return admin_dsn.rsplit("/", 1)[0] + f"/{db_name}"
+    return make_url(admin_dsn).set(database=db_name).render_as_string(hide_password=False)
+
+
+_PG_AVAILABLE = _pg_test_available()
+
+
+@pytest.fixture(scope="session")
+def _pg_test_db():
+    """Provision one isolated PostgreSQL database for the whole test session.
+
+    When PostgreSQL is unavailable (or the schema can't be applied), this is a
+    no-op and member integration tests degrade to their previous behaviour.
+    """
+    if not _PG_AVAILABLE:
+        yield None
+        return
+
+    import uuid
+    import psycopg2
+
+    admin_dsn = _pg_admin_dsn()
+    test_db = f"intellect_test_{uuid.uuid4().hex[:12]}"
+    try:
+        admin_conn = psycopg2.connect(admin_dsn)
+        admin_conn.autocommit = True
+        with admin_conn.cursor() as cur:
+            cur.execute(f"CREATE DATABASE {test_db}")
+        admin_conn.close()
+    except Exception:
+        yield None
+        return
+
+    # Apply the schema so SessionDB / MembershipStore tables exist in the fresh
+    # database.  The normal deployment does this via the migration runner;
+    # mirror the agent pg_backend fixture and run the DDL + FTS migration here.
+    try:
+        if INTELLECT_AGENT and str(INTELLECT_AGENT) not in sys.path:
+            sys.path.insert(0, str(INTELLECT_AGENT))
+        from sqlalchemy import create_engine, text
+        from agent.storage.ddl_postgresql import postgresql_ddl_statements
+
+        test_dsn = _derive_test_db_dsn(admin_dsn, test_db)
+        engine = create_engine(test_dsn, pool_size=1, max_overflow=0)
+        with engine.begin() as conn:
+            for stmt in postgresql_ddl_statements():
+                conn.execute(text(stmt))
+        fts = INTELLECT_AGENT / "migrations" / "20260615000002_fts_indexes.sql"
+        if fts.exists():
+            raw = engine.raw_connection()
+            cur = raw.cursor()
+            try:
+                cur.execute(fts.read_text(encoding="utf-8"))
+                raw.commit()
+            finally:
+                cur.close()
+                raw.close()
+        engine.dispose()
+    except Exception:
+        # Schema init failed — drop the DB and run without PG isolation.
+        try:
+            admin_conn = psycopg2.connect(admin_dsn)
+            admin_conn.autocommit = True
+            with admin_conn.cursor() as cur:
+                cur.execute(f"DROP DATABASE IF EXISTS {test_db}")
+            admin_conn.close()
+        except Exception:
+            pass
+        yield None
+        return
+
+    os.environ["INTELLECT_PG_DSN"] = test_dsn
+    yield test_dsn
+
+    # Teardown: drop the isolated test database.
+    os.environ.pop("INTELLECT_PG_DSN", None)
+    try:
+        admin_conn = psycopg2.connect(admin_dsn)
+        admin_conn.autocommit = True
+        with admin_conn.cursor() as cur:
+            cur.execute(
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                "WHERE datname = %s",
+                (test_db,),
+            )
+            cur.execute(f"DROP DATABASE IF EXISTS {test_db}")
+        admin_conn.close()
+    except Exception:
+        pass
+
+
 # ── Rust agent binary discovery ────────────────────────────────────────────────
 
 _RUST_AGENT_BINARY_ENV = "RUST_AGENT_BINARY"
@@ -701,7 +848,7 @@ urllib.request.urlopen = _urlopen_via_test_server
 # ── Session-scoped test server ────────────────────────────────────────────────
 
 @pytest.fixture(scope="session", autouse=True)
-def test_server():
+def test_server(_pg_test_db):
     """
     Start an isolated test server on TEST_PORT with a clean state directory.
     Paths are discovered dynamically -- no hardcoded absolute path assumptions.
