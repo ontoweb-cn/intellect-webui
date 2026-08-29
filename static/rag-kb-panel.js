@@ -269,8 +269,12 @@ async function uploadSelectedRagKbDocument(event) {
   const fd = new FormData();
   fd.append('file', file, file.name);
   try {
+    const relPath = '/api/rag/kb/' + encodeURIComponent(kbId) + '/documents';
+    const uploadUrl = (typeof window._resolveUrl === 'function')
+      ? window._resolveUrl(relPath)
+      : new URL(relPath.replace(/^\//, ''), document.baseURI || window.location.href).href;
     const res = await fetch(
-      'api/rag/kb/' + encodeURIComponent(kbId) + '/documents',
+      uploadUrl,
       { method: 'POST', credentials: 'include', body: fd }
     );
     if (!res.ok) {
