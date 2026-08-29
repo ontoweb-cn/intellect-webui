@@ -253,7 +253,8 @@ async function refreshRagKbDocuments(kbId) {
       return '<div class="rag-document-row">'
         + '<span class="rag-document-name">' + _ragKbEsc(name) + (status ? ' <span style="color:var(--muted)">(' + _ragKbEsc(status) + ')</span>' : '') + '</span>'
         + '<button type="button" class="btn-tiny" onclick="deleteRagKbDocument('
-        + JSON.stringify(kbId) + ',' + JSON.stringify(docId) + ')">' + _ragKbEsc(_ragKbT('settings_rag_kb_delete', 'Delete')) + '</button>'
+        + JSON.stringify(kbId).replace(/"/g,'&quot;') + ',' + JSON.stringify(docId).replace(/"/g,'&quot;') + ')">'
+        + _ragKbEsc(_ragKbT('settings_rag_kb_delete', 'Delete')) + '</button>'
         + '</div>';
     }).join('');
   } catch (e) {

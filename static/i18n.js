@@ -21540,7 +21540,24 @@ function applyLocaleToDOM() {
  document.querySelectorAll('[data-i18n]').forEach(el => {
   const key = el.getAttribute('data-i18n');
   const val = t(key);
-  if (val && val !== key) el.textContent = val;
+  if (!val || val === key) return;
+  // Avoid assigning textContent on elements that contain interactive/form child
+  // nodes (e.g. <label><span data-i18n>…</span><input type="file">…</label> or a
+  // label whose text node sits next to an <input>). Blind textContent=val would
+  // strip those child nodes and break the control (RAG KB upload button).
+  const hasChildEls = Array.from(el.childNodes).some(n => n.nodeType === Node.ELEMENT_NODE);
+  if (hasChildEls) {
+    // Update the first leading text node only (keeps nested <input>/<button>).
+    for (const n of el.childNodes) {
+      if (n.nodeType === Node.TEXT_NODE && n.nodeValue && n.nodeValue.trim() !== '') {
+        n.nodeValue = val;
+        break;
+      }
+      if (n.nodeType === Node.ELEMENT_NODE) break; // stop at first element child
+    }
+    return;
+  }
+  el.textContent = val;
  });
  document.querySelectorAll('[data-i18n-title]').forEach(el => {
   const key = el.getAttribute('data-i18n-title');
