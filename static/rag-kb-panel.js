@@ -97,6 +97,7 @@ function _ragKbGroupTitle(label) {
 function renderRagKbCatalog() {
   const el = document.getElementById('ragCatalog');
   if (!el) return;
+  _ragKbSyncSidebarCreateBtn();
   if (!_ragKbCatalog) {
     el.innerHTML = '<div style="padding:12px;color:var(--muted);font-size:12px">' + _ragKbT('loading', 'Loading…') + '</div>';
     return;
@@ -133,10 +134,21 @@ function renderRagKbCatalog() {
   }
   if (!personal.length && !teams.length && !projects.length && !global.length) {
     html += '<div style="padding:12px;color:var(--muted);font-size:12px">' + _ragKbT('rag_kb_empty', 'No knowledge bases') + '</div>';
+    html += '<div style="padding:0 12px 12px"><button type="button" class="btn-tiny" onclick="createRagKbForScope(\'organization\',\'\')">' + _ragKbT('settings_rag_kb_create', 'Create KB') + '</button></div>';
   }
   html += '</div>';
   el.innerHTML = html;
   _bindRagCatalogClicks();
+}
+
+function _ragKbSyncSidebarCreateBtn() {
+  const btn = document.getElementById('ragKbCreateSidebarBtn');
+  if (!btn) return;
+  const ragWrap = document.getElementById('ragCatalogWrap');
+  const showRag = ragWrap && ragWrap.style.display !== 'none';
+  const canCreate = showRag && (!_ragKbCatalog || _ragKbCatalog.available !== false);
+  btn.style.display = canCreate ? '' : 'none';
+  btn.hidden = !canCreate;
 }
 
 async function loadRagKbCatalog(force) {
@@ -163,6 +175,7 @@ async function loadRagKbCatalog(force) {
     _ragKbCatalog = { available: false, error: e.message || String(e) };
   }
   renderRagKbCatalog();
+  _ragKbSyncSidebarCreateBtn();
 }
 
 function _hideWikiViewerStates() {
@@ -466,6 +479,10 @@ async function createRagKbForScope(scopeType, scopeId) {
     if (apiErr) throw apiErr;
     if (typeof showToast === 'function') showToast(_ragKbT('settings_rag_kb_created', 'Created'));
     await loadRagKbCatalog(true);
+    if (typeof selectFirstRagKb === 'function') {
+      selectFirstRagKb();
+      if (typeof _setKbHeaderMode === 'function') _setKbHeaderMode('rag');
+    }
   } catch (e) {
     if (typeof showToast === 'function') showToast(String(e.message || e));
   }

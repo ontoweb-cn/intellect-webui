@@ -323,6 +323,12 @@ function switchKbSidebarTab(tab) {
   const showRag = tab === 'rag';
   wikiWrap.style.display = showRag ? 'none' : '';
   ragWrap.style.display = showRag ? '' : 'none';
+  const ragCreateSidebarBtn = document.getElementById('ragKbCreateSidebarBtn');
+  if (ragCreateSidebarBtn) {
+    const canCreate = showRag && (!_ragKbCatalog || _ragKbCatalog.available !== false);
+    ragCreateSidebarBtn.style.display = canCreate ? '' : 'none';
+    ragCreateSidebarBtn.hidden = !canCreate;
+  }
   document.querySelectorAll('#kbSidebarTabs .kb-sidebar-tab').forEach(function (btn) {
     const active = btn.getAttribute('data-kb-sidebar-tab') === tab;
     btn.classList.toggle('active', active);

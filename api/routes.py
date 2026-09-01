@@ -21,6 +21,8 @@ import threading
 import time
 import uuid
 import re
+import urllib.error as _urlerr
+import urllib.request as _urlreq
 from pathlib import Path
 from contextlib import closing
 from urllib.parse import parse_qs, quote, unquote, urlsplit
@@ -13297,6 +13299,85 @@ def _kb_doc_ids_from_upload_response(payload) -> list[str]:
     ]
 
 
+def _rag_direct_base_url() -> str:
+    """Base URL for direct RAG App calls (upload bypasses the gateway).
+
+    Large multipart upload bodies would otherwise be capped by the gateway's
+    axum DefaultBodyLimit (2MB). Going straight to the RAG App keeps the
+    gateway on its default limit while RAG enforces its own 50MB upload cap.
+    """
+    return os.environ.get("INTELLECT_RAG_DIRECT_URL", "").rstrip("/") or "http://127.0.0.1:9380"
+
+
+def _rag_direct_service_token() -> str:
+    """Service token used to authenticate direct RAG calls.
+
+    Order: INTELLECT_RAG_API_KEY env, then the shared ``~/.intellect/.env``
+    (the gateway loads the same value via dotenv, so both sides always agree).
+    """
+    key = os.environ.get("INTELLECT_RAG_API_KEY", "").strip()
+    if key:
+        return key
+    try:
+        from pathlib import Path as _Path
+
+        env_file = _Path(os.environ.get("INTELLECT_HOME", str(_Path.home() / ".intellect"))) / ".env"
+        for line in env_file.read_text().splitlines():
+            line = line.strip()
+            if line.startswith("INTELLECT_RAG_API_KEY="):
+                return line.split("=", 1)[1].strip()
+    except Exception:
+        pass
+    return ""
+
+
+def _rag_direct_call(
+    method: str,
+    path: str,
+    *,
+    data: bytes | None = None,
+    content_type: str = "application/json",
+    headers: dict[str, str] | None = None,
+    timeout: float = 600.0,
+) -> tuple[dict, int | None]:
+    """Call the RAG App directly (service-token auth), bypassing the gateway.
+
+    Returns ``(payload, status)`` with ``status=None`` on HTTP 2xx, mirroring
+    :func:`_rag_kb_gateway_call_payload` so callers can chain follow-ups.
+    """
+    url = f"{_rag_direct_base_url()}{path}"
+    req_headers: dict[str, str] = {"Accept": "application/json"}
+    service_token = _rag_direct_service_token()
+    if service_token:
+        req_headers["Authorization"] = f"Bearer {service_token}"
+    if headers:
+        req_headers.update(headers)
+    if data is not None:
+        req_headers["Content-Type"] = content_type
+    req = _urlreq.Request(url, data=data, headers=req_headers, method=method)
+    try:
+        with _urlreq.urlopen(req, timeout=timeout) as resp:
+            body = resp.read().decode("utf-8", errors="replace")
+            # 2xx success sentinel (mirrors _rag_kb_gateway_call_payload):
+            # callers chain follow-up calls when status is None.
+            status = None
+    except _urlerr.HTTPError as e:
+        body = e.read().decode("utf-8", errors="replace")
+        status = e.code
+    except Exception as e:
+        logger.warning("RAG direct %s %s failed: %s", method, path, e)
+        return {"error": f"RAG direct call failed: {e}"}, 502
+    try:
+        payload = json.loads(body)
+    except Exception:
+        payload = {"error": body[:200]}
+    err = _rag_kb_error_status(payload)
+    if err is not None:
+        status, message = err
+        return {"error": message}, status
+    return payload, status
+
+
 def _handle_rag_kb_document_upload(handler, kb_id: str):
     from api.upload import parse_multipart
 
@@ -13312,9 +13393,20 @@ def _handle_rag_kb_document_upload(handler, kb_id: str):
     if "file" not in files:
         return bad(handler, "missing 'file' part")
     fields.setdefault("kb_id", kb_id)
-    path = f"/v1/rag/knowledge-bases/{quote(kb_id, safe='')}/documents"
-    payload, status = _rag_kb_gateway_call_payload(
-        handler, "POST", path, body=fields, files=files,
+    # Direct RAG call: the gateway's axum DefaultBodyLimit (2MB) caps large
+    # upload bodies; going straight to the RAG App keeps the gateway on its
+    # default limit while RAG enforces its own 50MB upload cap.
+    direct_path = f"/api/v1/datasets/{quote(kb_id, safe='')}/documents"
+    direct_headers = _rag_kb_identity_headers(handler)
+    direct_headers.setdefault(
+        "X-Intellect-Tenant",
+        os.environ.get("INTELLECT_TENANT_ID")
+        or "00000000000000000000000000000000",
+    )
+    content_type, body_bytes = _build_kb_multipart(files, fields)
+    payload, status = _rag_direct_call(
+        "POST", direct_path, data=body_bytes,
+        content_type=content_type, headers=direct_headers,
     )
     if status is not None:
         return j(handler, payload, status=status)
@@ -13324,10 +13416,12 @@ def _handle_rag_kb_document_upload(handler, kb_id: str):
     doc_ids = _kb_doc_ids_from_upload_response(payload)
     if doc_ids:
         parse_path = (
-            f"/v1/rag/knowledge-bases/{quote(kb_id, safe='')}/documents/parse"
+            f"/api/v1/datasets/{quote(kb_id, safe='')}/documents/parse"
         )
-        parse_payload, parse_status = _rag_kb_gateway_call_payload(
-            handler, "POST", parse_path, {"document_ids": doc_ids},
+        parse_payload, parse_status = _rag_direct_call(
+            "POST", parse_path,
+            data=json.dumps({"document_ids": doc_ids}).encode("utf-8"),
+            headers=direct_headers,
         )
         if parse_status is not None:
             logger.warning(
