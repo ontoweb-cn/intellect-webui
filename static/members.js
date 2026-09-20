@@ -481,17 +481,27 @@ async function membersLoadTokens() {
 
 async function membersCreateToken() {
   var label = (document.getElementById('membersTokenLabel') || {}).value || '';
-  var data = await api('/api/members/tokens', { method: 'POST', body: JSON.stringify({ label: label }) });
-  if (data.bearer) {
-    if (typeof showToast === 'function') showToast(t('members_token_created') || 'Token created (copy now): ' + data.bearer, 5000);
-    try { await copyToClipboard(data.bearer); } catch (e) { /* ignore */ }
+  try {
+    var data = await api('/api/members/tokens', { method: 'POST', body: JSON.stringify({ label: label }) });
+    if (data.bearer) {
+      if (typeof showToast === 'function') showToast(t('members_token_created') || 'Token created (copy now): ' + data.bearer, 5000);
+      try { await copyToClipboard(data.bearer); } catch (e) { /* ignore */ }
+    }
+    await membersLoadTokens();
+  } catch (e) {
+    var reason = (e && e.message) ? (': ' + e.message) : '';
+    if (typeof showToast === 'function') showToast(t('members_token_create_failed') + reason, 5000, 'error');
   }
-  await membersLoadTokens();
 }
 
 async function membersRevokeToken(tokenId) {
-  await api('/api/members/tokens/' + encodeURIComponent(tokenId), { method: 'DELETE' });
-  await membersLoadTokens();
+  try {
+    await api('/api/members/tokens/' + encodeURIComponent(tokenId), { method: 'DELETE' });
+    await membersLoadTokens();
+  } catch (e) {
+    var reason = (e && e.message) ? (': ' + e.message) : '';
+    if (typeof showToast === 'function') showToast(t('members_token_revoke_failed') + reason, 5000, 'error');
+  }
 }
 
 // ── Member management pane (invites + pending registrations) ───────────────
