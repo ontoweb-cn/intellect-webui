@@ -4540,7 +4540,7 @@ Co-authored by @bergeouss.
 - **Three-container Docker Compose reference config** — new `docker-compose.three-container.yml` adds an agent + dashboard + WebUI configuration on a shared `intellect-net` bridge, with memory/CPU limits and localhost-only port bindings by default.
 
 ### Fixed
-- **Two-container compose: gateway port now exposed** — `127.0.0.1:8642:8642` added so the gateway is reachable from the host for debugging. Explicit `command: gateway run` replaces entrypoint defaults.
+- **Two-container compose: gateway port now exposed** — `127.0.0.1:9091:9091` added so the gateway is reachable from the host for debugging. Explicit `command: gateway run` replaces entrypoint defaults.
 - **Workspace path expansion** — `${INTELLECT_WORKSPACE:-~/workspace}` uses tilde in the default value, which Docker Compose correctly expands. `docker-compose.yml` also fixed to use `${INTELLECT_WORKSPACE:-${HOME}/workspace}` instead of nesting workspace inside the intellect home dir.
 - **`INTELLECT_WEBUI_STATE_DIR` default corrected** — `webui-mvp` → `webui`, matching the current default in `config.py`. Prevents silent state directory split for new deployments.
 (PR #708)

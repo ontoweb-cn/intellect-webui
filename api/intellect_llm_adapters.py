@@ -3,7 +3,7 @@
 These are reference implementations.  Copy the relevant file to the
 target repo and set INTELLECT_LLM_SERVICE_URL to activate.
 
-    export INTELLECT_LLM_SERVICE_URL=http://gateway:8642
+    export INTELLECT_LLM_SERVICE_URL=http://gateway:9091
 
 Usage:
     # RAG

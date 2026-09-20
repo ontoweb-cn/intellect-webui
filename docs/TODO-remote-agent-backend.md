@@ -25,10 +25,10 @@
 ## P0 — Gateway 侧 HTTP 端点（intellect-team 仓库）✅ 已完成
 
 > **实施日期**: 2026-07-05  
-> **端口**: 8642（与现有 Rust API Server 统一）  
+> **端口**: 9091（与现有 Rust API Server 统一）  
 > **实现文件**: `intellect-gateway/src/platform/agent_api.rs`
 
-- [x] 在 Gateway 进程中新增 HTTP 服务端点（端口 8642）：
+- [x] 在 Gateway 进程中新增 HTTP 服务端点（端口 9091）：
   - [x] `GET /health` — 健康检查 + 能力发现（`capabilities.agent_api: true`）
   - [x] `GET /version` — 版本信息
   - [x] `POST /v1/agent/session.create` — 创建/恢复 agent 会话（含 19 个参数）
@@ -53,7 +53,7 @@
 ## P1 — 集成测试与 Docker 部署
 
 - [x] 端到端集成测试：Gateway 端点已在 intellect-team 仓库完成，WebUI 侧 P0/P1 已实现
-- [x] `docker-compose.remote.yml` — 三容器部署配置（Gateway + WebUI + PostgreSQL），端口 8642
+- [x] `docker-compose.remote.yml` — 三容器部署配置（Gateway + WebUI + PostgreSQL），端口 9091
 - [ ] `docs/remote-agent-backend.md` — 部署和配置文档
 
 ## P1 — WebUI 侧会话参数传递补全

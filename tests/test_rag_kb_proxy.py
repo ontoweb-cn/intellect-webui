@@ -468,7 +468,7 @@ def test_remote_client_raw_put_and_post_bytes():
             captured["req"] = req
             return _FakeResp()
 
-    client = RemoteAgentClient("http://gw:8642", api_token="tok", timeout=5)
+    client = RemoteAgentClient("http://gw:9091", api_token="tok", timeout=5)
     client._opener = _FakeOpener()
 
     assert client.raw_put("/v1/rag/knowledge-bases/kb-1", {"name": "x"}) == {"ok": True}

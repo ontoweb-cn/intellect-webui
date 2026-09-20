@@ -31,7 +31,7 @@
 | 变量 | 值示例 | 说明 |
 |---|---|---|
 | `INTELLECT_WEBUI_AGENT_BACKEND` | `remote` | WebUI 必须走远程网关模式 |
-| `INTELLECT_REMOTE_AGENT_URL` | `http://intellect-gateway:8642` | Gateway 地址 |
+| `INTELLECT_REMOTE_AGENT_URL` | `http://intellect-gateway:9091` | Gateway 地址 |
 | `INTELLECT_REMOTE_AGENT_TOKEN` | `imt_<token>` | Gateway Bearer token；多用户建议 member token |
 | `INTELLECT_REMOTE_AGENT_MEMBER_TOKEN` | `imt_<token>` | 可选，优先于全局 token |
 | `RAG_SERVICE_URL`（Gateway 侧） | `http://intellect-rag:9380` | Gateway → RAG，不含 `/api/v1` |
@@ -65,7 +65,7 @@
      intellect-webui:
        environment:
          INTELLECT_WEBUI_AGENT_BACKEND: remote
-         INTELLECT_REMOTE_AGENT_URL: http://intellect-gateway:8642
+         INTELLECT_REMOTE_AGENT_URL: http://intellect-gateway:9091
          INTELLECT_REMOTE_AGENT_TOKEN: ${INTELLECT_REMOTE_AGENT_TOKEN}
    ```
 
@@ -73,7 +73,7 @@
 
    ```bash
    curl -fsS http://127.0.0.1:9119/health
-   curl -fsS http://127.0.0.1:8642/health
+   curl -fsS http://127.0.0.1:9091/health
    curl -H "Authorization: Bearer $INTELLECT_RAG_API_KEY" \
         -H "X-Intellect-Tenant: $INTELLECT_TENANT_ID" \
         http://127.0.0.1:9380/api/v1/system/healthz
@@ -86,7 +86,7 @@
 ```bash
 export INTELLECT_WEBUI_DEFAULT_WORKSPACE=/tmp/intellect-verify
 export INTELLECT_WEBUI_AGENT_BACKEND=remote
-export INTELLECT_REMOTE_AGENT_URL=http://127.0.0.1:8642
+export INTELLECT_REMOTE_AGENT_URL=http://127.0.0.1:9091
 export INTELLECT_REMOTE_AGENT_TOKEN=<token>
 python server.py
 ```
@@ -279,7 +279,7 @@ RAG App 字段缺失项：
 ### 环境
 
 - WebUI：本机 `server.py`，源码为当前实施分支；
-- Gateway：本机 Python `gateway.run`（`127.0.0.1:8642`）；
+- Gateway：本机 Python `gateway.run`（`127.0.0.1:9091`）；
 - RAG：本机 `intellect-rag-app` + Docker 基础设施（MySQL/ES/MinIO/Redis/NATS）；
 - 成员：`simon`（owner），teams/projects 当前配置为禁用。
 

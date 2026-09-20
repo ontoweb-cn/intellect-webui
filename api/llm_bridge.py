@@ -15,12 +15,12 @@ def _gateway_url() -> str:
     """Shared Gateway base URL with two-tier env-var fallback.
 
     Tries INTELLECT_LLM_SERVICE_URL first, then INTELLECT_GATEWAY_URL,
-    falling back to ``http://localhost:8642``.  All Gateway consumers
+    falling back to ``http://localhost:9091``.  All Gateway consumers
     MUST use this helper so the URL is resolved consistently.
     """
     return os.environ.get(
         "INTELLECT_LLM_SERVICE_URL",
-        os.environ.get("INTELLECT_GATEWAY_URL", "http://localhost:8642"),
+        os.environ.get("INTELLECT_GATEWAY_URL", "http://localhost:9091"),
     ).rstrip("/")
 
 

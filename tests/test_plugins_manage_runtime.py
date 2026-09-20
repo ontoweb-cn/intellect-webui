@@ -20,7 +20,7 @@ def test_local_standalone_plugin_is_toggleable():
 def test_remote_plugin_toggle_is_disabled():
     with patch.dict(
         "os.environ",
-        {"INTELLECT_REMOTE_AGENT_URL": "http://intellect-gateway:8642"},
+        {"INTELLECT_REMOTE_AGENT_URL": "http://intellect-gateway:9091"},
         clear=True,
     ):
         result = plugins_manage._plugin_management_fields({"kind": "standalone"})

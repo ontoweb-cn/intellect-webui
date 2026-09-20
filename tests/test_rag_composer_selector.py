@@ -140,7 +140,7 @@ def test_aggregate_partial_retrieval_keeps_successful_source(monkeypatch):
     import api.config
     from api import routes
 
-    monkeypatch.setattr(api.config, "remote_agent_url", lambda: "http://gateway:8642")
+    monkeypatch.setattr(api.config, "remote_agent_url", lambda: "http://gateway:9091")
     monkeypatch.setattr(routes, "_rag_chat_context_items", lambda *a, **k: ["rag chunk"])
 
     def mem_down(*a, **k):
@@ -177,7 +177,7 @@ def test_chat_gateway_post_without_handler_skips_identity_headers(monkeypatch):
         def close(self):
             pass
 
-    monkeypatch.setattr(api.config, "remote_agent_url", lambda: "http://gateway:8642")
+    monkeypatch.setattr(api.config, "remote_agent_url", lambda: "http://gateway:9091")
     monkeypatch.setattr(api.config, "remote_agent_token", lambda: None)
     monkeypatch.setattr(api.remote_agent_client, "RemoteAgentClient", FakeClient)
 

@@ -9,7 +9,7 @@ Protocol: JSON-RPC over HTTP POST for synchronous calls, NDJSON streaming
 
 Usage::
 
-    client = RemoteAgentClient("http://gateway:8642")
+    client = RemoteAgentClient("http://gateway:9091")
     client.session_create(session_id="s1", model="claude-sonnet-4-6", ...)
     client.run_turn_streaming(
         session_id="s1",
@@ -124,7 +124,7 @@ class RemoteAgentClient:
     ) -> None:
         """
         Args:
-            base_url: Remote agent base URL (e.g. ``http://gateway:8642``).
+            base_url: Remote agent base URL (e.g. ``http://gateway:9091``).
             api_token: Optional Bearer token for ``Authorization`` header.
             timeout: Default timeout for synchronous calls (seconds).
             connect_timeout: TCP connection timeout (seconds).

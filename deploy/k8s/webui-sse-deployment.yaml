@@ -7,8 +7,8 @@
 #
 # Prerequisites:
 #   - intellect-team Gateway deployed and accessible at
-#     http://intellect-gateway.intellect.svc:8642
-#   - intellect-team Gateway exposes HTTP/SSE on port 8642
+#     http://intellect-gateway.intellect.svc:9091
+#   - intellect-team Gateway exposes HTTP/SSE on port 9091
 #
 # Apply:
 #   kubectl apply -f webui-sse-deployment.yaml
@@ -59,7 +59,7 @@ spec:
             # intellect-team Gateway HTTP/SSE endpoint.
             # Format: http://<service>.<namespace>.svc:<port>
             - name: INTELLECT_REMOTE_AGENT_URL
-              value: "http://intellect-gateway.intellect.svc:8642"
+              value: "http://intellect-gateway.intellect.svc:9091"
 
             # Optional bearer token for Gateway authentication
             - name: INTELLECT_REMOTE_AGENT_TOKEN
