@@ -3573,20 +3573,87 @@ def _delete_identity(handler, parsed, actor: str, provider_id: str, external_id:
         store.close()
 
 
+# ── API-token plaintext sidecar ─────────────────────────────────────────────
+# MembershipStore keeps only the SHA-256 hash of an API token, so a bearer is
+# normally unshowable once creation returns. The WebUI keeps a sidecar map
+# (token_id → raw bearer) under the state dir so the owner can view and copy
+# the token again from the tokens list. Entries are removed on revoke.
+
+
+def _api_token_plain_path():
+    from pathlib import Path
+
+    from api.intellect_home import get_state_dir
+
+    return Path(get_state_dir()) / "api_tokens.json"
+
+
+def _load_api_token_plain() -> dict:
+    try:
+        return json.loads(_api_token_plain_path().read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except Exception:
+        logger.exception("Failed reading API token sidecar")
+        return {}
+
+
+def _save_api_token_plain(mapping: dict) -> None:
+    path = _api_token_plain_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(
+        json.dumps(mapping, ensure_ascii=False, indent=2, sort_keys=True),
+        encoding="utf-8",
+    )
+    tmp.replace(path)
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+
+
+def _remember_api_token_plain(token_id: str, bearer: str) -> None:
+    mapping = _load_api_token_plain()
+    mapping[token_id] = bearer
+    _save_api_token_plain(mapping)
+
+
+def _forget_api_token_plain(token_id: str) -> None:
+    mapping = _load_api_token_plain()
+    if mapping.pop(token_id, None) is not None:
+        _save_api_token_plain(mapping)
+
+
+def _api_token_preview(raw: str) -> str:
+    """Head/tail view like ``imt_1a2b3c4d…wxyz`` so owners can recognise a token."""
+    if len(raw) <= 14:
+        return raw
+    return raw[:12] + "…" + raw[-4:]
+
+
 def _get_tokens(handler, parsed, actor: str) -> None:
     store = _store()
     try:
         tokens = store.list_api_tokens(actor)
+        plain = _load_api_token_plain()
         json_response(
             handler,
             {
                 "tokens": [
                     {
                         "id": t["id"],
-                        "label": t.get("label"),
+                        "label": t.get("name") or t.get("label"),
                         "created_at": t.get("created_at"),
-                        "revoked_at": t.get("revoked_at"),
-                        "status": "revoked" if t.get("revoked_at") else "active",
+                        "expires_at": t.get("expires_at"),
+                        "last_used_at": t.get("last_used_at"),
+                        "token_preview": (
+                            _api_token_preview(plain[t["id"]])
+                            if plain.get(t["id"])
+                            else None
+                        ),
+                        "token": plain.get(t["id"]),
+                        "status": "active",
                     }
                     for t in tokens
                 ]
@@ -3610,6 +3677,7 @@ def _post_token(handler, parsed, actor: str, body: dict[str, Any]) -> None:
             bad(handler, "Not authorized", status=403)
             return
         token_id, raw = store.create_api_token(actor, label=body.get("label") or None)
+        _remember_api_token_plain(token_id, raw)
         json_response(handler, {"token_id": token_id, "bearer": raw})
     finally:
         store.close()
@@ -3636,6 +3704,7 @@ def _delete_token(handler, parsed, actor: str, token_id: str) -> None:
         if not store.revoke_api_token(token_id):
             bad(handler, "Token already revoked", status=400)
             return
+        _forget_api_token_plain(token_id)
         json_response(handler, {"ok": True})
     finally:
         store.close()

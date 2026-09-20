@@ -446,6 +446,7 @@ async function membersUnlinkIdentity(providerId, externalId) {
 
 function renderTokensPane(content) {
   var html = '<section class="members-section"><h3 class="members-section-title">' + esc(t('members_section_tokens') || 'API Tokens') + '</h3>';
+  html += '<p class="members-hint">' + esc(t('members_token_list_hint') || 'Tokens authenticate the API as you. Click the eye icon to reveal the full token.') + '</p>';
   html += '<div class="members-token-row"><input type="text" id="membersTokenLabel" placeholder="' + esc(t('members_token_label') || 'Label') + '" class="input">';
   html += '<button type="button" class="sm-btn" id="membersCreateTokenBtn">' + esc(t('members_create_token') || 'Create token') + '</button></div>';
   html += '<div id="membersTokensList"></div></section>';
@@ -453,6 +454,86 @@ function renderTokensPane(content) {
   var btn = document.getElementById('membersCreateTokenBtn');
   if (btn) btn.onclick = function () { void membersCreateToken(); };
   void membersLoadTokens();
+}
+
+function _membersTokenIconButton(iconName, title) {
+  var b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'sm-btn members-token-icon-btn';
+  b.title = title;
+  b.setAttribute('aria-label', title);
+  b.innerHTML = li(iconName, 14);
+  return b;
+}
+
+function _membersTokenItem(tok) {
+  var item = document.createElement('li');
+  item.className = 'members-token-item';
+
+  var main = document.createElement('div');
+  main.className = 'members-token-main';
+  item.appendChild(main);
+
+  var head = document.createElement('div');
+  head.className = 'members-token-head';
+  var label = document.createElement('span');
+  label.className = 'members-token-label';
+  label.textContent = tok.label || (t('members_token_none') || '(no label)');
+  head.appendChild(label);
+  var badge = document.createElement('span');
+  badge.className = 'oauth-badge ' + (tok.status === 'active' ? 'oauth-connected' : 'oauth-disconnected');
+  badge.textContent = tok.status || 'active';
+  head.appendChild(badge);
+  main.appendChild(head);
+
+  var valueRow = document.createElement('div');
+  valueRow.className = 'members-token-value-row';
+  var code = document.createElement('code');
+  code.className = 'members-token-value';
+  var full = tok.token || '';
+  if (full) {
+    code.textContent = tok.token_preview || full;
+    valueRow.appendChild(code);
+    var revealed = false;
+    var eyeBtn = _membersTokenIconButton('eye', t('members_token_show') || 'Show');
+    eyeBtn.onclick = function () {
+      revealed = !revealed;
+      code.textContent = revealed ? full : (tok.token_preview || full);
+      eyeBtn.innerHTML = li(revealed ? 'eye-off' : 'eye', 14);
+      var title = revealed ? (t('members_token_hide') || 'Hide') : (t('members_token_show') || 'Show');
+      eyeBtn.title = title;
+      eyeBtn.setAttribute('aria-label', title);
+    };
+    valueRow.appendChild(eyeBtn);
+    var copyBtn = _membersTokenIconButton('copy', t('members_token_copy') || 'Copy');
+    copyBtn.onclick = function () { void copyToClipboard(full); };
+    valueRow.appendChild(copyBtn);
+  } else {
+    // Legacy token created before the plaintext sidecar existed — the raw
+    // bearer was only shown at creation time, so fall back to the id.
+    code.textContent = tok.id;
+    code.title = t('members_token_unavailable') || 'Full token only shown at creation time';
+    valueRow.appendChild(code);
+  }
+  if (tok.status === 'active') {
+    var revokeBtn = document.createElement('button');
+    revokeBtn.type = 'button';
+    revokeBtn.className = 'sm-btn';
+    revokeBtn.textContent = t('revoke') || 'Revoke';
+    revokeBtn.onclick = (function (tid) { return function () { void membersRevokeToken(tid); }; })(tok.id);
+    valueRow.appendChild(revokeBtn);
+  }
+  main.appendChild(valueRow);
+
+  var meta = document.createElement('div');
+  meta.className = 'members-token-meta';
+  var metaParts = [];
+  if (tok.created_at) metaParts.push((t('members_token_created_at') || 'Created') + ' ' + _formatAuditTime(tok.created_at));
+  metaParts.push((t('members_token_last_used') || 'Last used') + ' ' + (tok.last_used_at ? _formatAuditTime(tok.last_used_at) : (t('members_token_never') || 'never')));
+  meta.textContent = metaParts.join(' · ');
+  main.appendChild(meta);
+
+  return item;
 }
 
 async function membersLoadTokens() {
@@ -465,28 +546,31 @@ async function membersLoadTokens() {
     host.innerHTML = '<ul class="members-token-list"></ul>';
     var ul = host.querySelector('ul');
     for (var i = 0; i < tokens.length; i++) {
-      var tok = tokens[i];
-      var li = document.createElement('li'); li.className = 'members-token-item';
-      li.innerHTML = '<code>' + esc(tok.id) + '</code> ' + esc(tok.label || '') + ' <span class="oauth-badge ' + (tok.status === 'active' ? 'oauth-connected' : 'oauth-disconnected') + '">' + esc(tok.status) + '</span>';
-      if (tok.status === 'active') {
-        var btn = document.createElement('button'); btn.type = 'button'; btn.className = 'sm-btn';
-        btn.textContent = t('revoke') || 'Revoke';
-        btn.onclick = (function (tid) { return function () { void membersRevokeToken(tid); }; })(tok.id);
-        li.appendChild(btn);
-      }
-      ul.appendChild(li);
+      ul.appendChild(_membersTokenItem(tokens[i]));
     }
   } catch (e) { host.innerHTML = '<p class="members-error">' + esc(e.message) + '</p>'; }
 }
 
 async function membersCreateToken() {
-  var label = (document.getElementById('membersTokenLabel') || {}).value || '';
+  var labelInput = document.getElementById('membersTokenLabel');
+  var label = labelInput && labelInput.value ? labelInput.value.trim() : '';
   try {
     var data = await api('/api/members/tokens', { method: 'POST', body: JSON.stringify({ label: label }) });
     if (data.bearer) {
-      if (typeof showToast === 'function') showToast(t('members_token_created') || 'Token created (copy now): ' + data.bearer, 5000);
-      try { await copyToClipboard(data.bearer); } catch (e) { /* ignore */ }
+      var copied = typeof showConfirmDialog === 'function'
+        ? await showConfirmDialog({
+            title: (t('members_token_created_title') || 'Token created'),
+            message: data.bearer + '\n\n' + (t('members_token_created_hint') || 'Anyone with this token can access the API as you. Copy it somewhere safe.'),
+            confirmLabel: (t('copy_and_close') || 'Copy & Close'),
+            cancelLabel: (t('close') || 'Close'),
+            danger: false, focusCancel: false
+          })
+        : false;
+      if (copied) {
+        try { await copyToClipboard(data.bearer); } catch (e) { /* ignore */ }
+      }
     }
+    if (labelInput) labelInput.value = '';
     await membersLoadTokens();
   } catch (e) {
     var reason = (e && e.message) ? (': ' + e.message) : '';

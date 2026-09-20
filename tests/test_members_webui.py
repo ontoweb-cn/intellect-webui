@@ -931,12 +931,29 @@ def test_member_can_create_and_revoke_own_api_token(members_enabled_home, base_u
     assert create_status == 200
     assert str(created.get("bearer") or "").startswith("imt_")
     token_id = created.get("token_id")
+    bearer = created.get("bearer")
 
     listed, list_status, _ = _request_json(
         base_url, "GET", "/api/members/tokens", headers={"Cookie": cookie},
     )
     assert list_status == 200
     assert token_id in [t.get("id") for t in listed.get("tokens", [])]
+
+    # The list must surface the human-readable label and the raw bearer so the
+    # owner can view/copy the token again after creation (WebUI plaintext
+    # sidecar — the membership store itself only keeps the SHA-256 hash).
+    row = next(t for t in listed.get("tokens", []) if t.get("id") == token_id)
+    assert row.get("label") == "cli"
+    assert row.get("token") == bearer
+    assert str(row.get("token_preview")).endswith(bearer[-4:])
+    assert row.get("status") == "active"
+
+    from tests.conftest import TEST_STATE_DIR
+
+    sidecars = list(TEST_STATE_DIR.rglob("api_tokens.json"))
+    assert sidecars, "plaintext sidecar file not written"
+    sidecar = json.loads(sidecars[0].read_text(encoding="utf-8"))
+    assert sidecar.get(token_id) == bearer
 
     _, revoke_status, _ = _request_json(
         base_url,
@@ -950,6 +967,9 @@ def test_member_can_create_and_revoke_own_api_token(members_enabled_home, base_u
         base_url, "GET", "/api/members/tokens", headers={"Cookie": cookie},
     )
     assert token_id not in [t.get("id") for t in listed2.get("tokens", [])]
+
+    sidecar2 = json.loads(sidecars[0].read_text(encoding="utf-8"))
+    assert token_id not in sidecar2
 
 
 def test_members_change_password_requires_current(members_enabled_home, base_url):
