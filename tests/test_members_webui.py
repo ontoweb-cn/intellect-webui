@@ -876,6 +876,64 @@ def test_members_password_change_required_after_session_login(members_enabled_ho
     assert isinstance(tokens.get("tokens"), list)
 
 
+def test_member_can_create_and_revoke_own_api_token(members_enabled_home, base_url):
+    _ensure_agent_on_path()
+    from agent.membership import MembershipStore
+
+    tok_mid = _fresh_hex_id()
+    store = _members_store()
+    try:
+        code = store.create_invite(_owner_member_id(store), reserved_member_id=tok_mid)
+        store.register_from_invite(
+            code,
+            display_name="Token Member",
+            password="password123",
+        )
+        row = store.get_member(tok_mid)
+        assert row and row.get("role") == "member"
+    finally:
+        store.close()
+
+    _, status, headers = _request_json(
+        base_url,
+        "POST",
+        "/api/members/login",
+        {"member_id": tok_mid, "password": "password123"},
+    )
+    assert status == 200
+    cookie = _cookie_header(headers)
+
+    created, create_status, _ = _request_json(
+        base_url,
+        "POST",
+        "/api/members/tokens",
+        {"label": "cli"},
+        headers={"Cookie": cookie},
+    )
+    assert create_status == 200
+    assert str(created.get("bearer") or "").startswith("imt_")
+    token_id = created.get("token_id")
+
+    listed, list_status, _ = _request_json(
+        base_url, "GET", "/api/members/tokens", headers={"Cookie": cookie},
+    )
+    assert list_status == 200
+    assert token_id in [t.get("id") for t in listed.get("tokens", [])]
+
+    _, revoke_status, _ = _request_json(
+        base_url,
+        "DELETE",
+        f"/api/members/tokens/{token_id}",
+        headers={"Cookie": cookie},
+    )
+    assert revoke_status == 200
+
+    listed2, _, _ = _request_json(
+        base_url, "GET", "/api/members/tokens", headers={"Cookie": cookie},
+    )
+    assert token_id not in [t.get("id") for t in listed2.get("tokens", [])]
+
+
 def test_members_change_password_requires_current(members_enabled_home, base_url):
     _ensure_agent_on_path()
     from agent.membership import MembershipStore
