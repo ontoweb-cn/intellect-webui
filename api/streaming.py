@@ -3865,6 +3865,9 @@ def _run_agent_streaming_rust(
     streaming_done = threading.Event()
     # Collect the raw message.complete event for session persistence.
     _completed: dict = {}
+    # Last backend error text (from "error" events), so the persisted error
+    # marker can carry the real cause instead of a generic placeholder.
+    _backend_error: list = [""]
 
     try:
         mc = _build_member_context(member_id, member_team_id, member_project_id)
@@ -3997,6 +4000,8 @@ def _run_agent_streaming_rust(
                             "RustAgentBridge: failed to build done event "
                             "for stream=%s", stream_id,
                         )
+            if raw_event.get("type") == "error":
+                _backend_error[0] = str(raw_event.get("message") or "")
             # Non-complete events: forward via SSE
             sse = _to_sse_event(raw_event)
             logger.debug(
@@ -4142,9 +4147,16 @@ def _run_agent_streaming_rust(
                         # streaming completed but no message.complete reached
                         # (e.g. second LLM call returned error after tools).
                         # Save an error marker so the session shows feedback.
+                        # Append the backend's own error text when captured
+                        # (e.g. "budget exhausted: 90 iterations reached") —
+                        # otherwise the real cause only lives in the journal.
+                        _content = ("**Rust agent error.**\n\n"
+                                    "The backend encountered an error after executing tools.")
+                        if _backend_error[0]:
+                            _content += f"\n\n> Backend error: {_backend_error[0]}"
                         s.messages.append({
                             "role": "assistant",
-                            "content": "**Rust agent error.**\n\nThe backend encountered an error after executing tools.",
+                            "content": _content,
                             "_error": True,
                         })
                     s.save()
@@ -4317,6 +4329,9 @@ def _run_agent_streaming_python_binary(
 
     streaming_done = threading.Event()
     _completed: dict = {}
+    # Last backend error text (from "error" events), so the persisted error
+    # marker can carry the real cause instead of a generic placeholder.
+    _backend_error: list = [""]
 
     try:
         mc = _build_member_context(member_id, member_team_id, member_project_id)
@@ -4416,6 +4431,8 @@ def _run_agent_streaming_python_binary(
                             "PythonAgentBridge: failed to build done event "
                             "for stream=%s", stream_id,
                         )
+            if raw_event.get("type") == "error":
+                _backend_error[0] = str(raw_event.get("message") or "")
             sse = _to_sse_event(raw_event)
             logger.debug(
                 "PythonAgentBridge: SSE event type=%s -> queue=%s",
@@ -4543,9 +4560,13 @@ def _run_agent_streaming_python_binary(
                                 {"role": "assistant", "content": assistant_text}
                             )
                     else:
+                        _content = ("**Python agent error.**\n\n"
+                                    "The backend encountered an error after executing tools.")
+                        if _backend_error[0]:
+                            _content += f"\n\n> Backend error: {_backend_error[0]}"
                         s.messages.append({
                             "role": "assistant",
-                            "content": "**Python agent error.**\n\nThe backend encountered an error after executing tools.",
+                            "content": _content,
                             "_error": True,
                         })
                     s.save()
