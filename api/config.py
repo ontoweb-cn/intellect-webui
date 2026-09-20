@@ -135,9 +135,17 @@ def remote_agent_url() -> str | None:
 
 
 def remote_agent_token() -> str | None:
-    """Return the configured remote agent Bearer token, or ``None``."""
+    """Return the configured remote agent Bearer token, or ``None``.
+
+    Falls back to ``API_SERVER_KEY`` — the gateway validates Bearer tokens
+    against exactly that value, so a single-``.env`` local setup defines the
+    secret once.  An explicit ``INTELLECT_REMOTE_AGENT_TOKEN`` (e.g. a
+    separately injected K8s Secret) still wins.
+    """
     raw = os.environ.get("INTELLECT_REMOTE_AGENT_TOKEN", "").strip()
-    return raw or None
+    if raw:
+        return raw
+    return os.environ.get("API_SERVER_KEY", "").strip() or None
 
 
 def remote_agent_member_token() -> str | None:
