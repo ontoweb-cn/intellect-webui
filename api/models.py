@@ -575,6 +575,10 @@ class Session:
             ]
         else:
             self.knowledge_base_ids = []
+        # PR-5(D1):显式检索 scope('auto'|'tenant'|'team'|'project')。
+        # 空串/None = 缺省(auto);随 knowledge_base_ids 一起持久化。
+        raw_rag_scope = kwargs.get('rag_scope')
+        self.rag_scope = str(raw_rag_scope).strip() if raw_rag_scope else ''
         raw_message_count = kwargs.get('message_count')
         parsed_message_count = None
         if raw_message_count is not None:
@@ -658,7 +662,7 @@ class Session:
             'parent_session_id',
             'worktree_path', 'worktree_branch', 'worktree_repo_root', 'worktree_created_at',
             'is_cli_session', 'source_tag', 'raw_source', 'session_source', 'source_label', 'read_only',
-            'enabled_toolsets', 'composer_draft', 'knowledge_base_ids',
+            'enabled_toolsets', 'composer_draft', 'knowledge_base_ids', 'rag_scope',
         ]
         meta = {k: getattr(self, k, None) for k in METADATA_FIELDS}
         meta['message_count'] = len(self.messages or [])

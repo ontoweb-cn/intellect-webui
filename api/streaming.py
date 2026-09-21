@@ -3879,15 +3879,19 @@ def _run_agent_streaming_rust(
         }
         if mc is not None:
             create_params["member_context"] = mc
-        if knowledge_base_ids is not None:
-            rag_service_url, rag_api_key, rag_tenant_id = _resolve_rag_service_credentials()
-            create_params["rag"] = {
-                "enabled": True,
-                "knowledge_base_ids": list(knowledge_base_ids),
-                "service_url": rag_service_url,
-                "api_key": rag_api_key,
-                "tenant_id": rag_tenant_id,
-            }
+        # PR-5(D1):恒发 rag 对象(与 remote 路径一致);直连凭据仅在
+        # 配置可用时携带,Rust 侧有自己的凭据解析链兜底。
+        rag_scope = _resolve_session_rag_scope(session_id, ephemeral)
+        rag_service_url, rag_api_key, rag_tenant_id = _resolve_rag_service_credentials()
+        create_params["rag"] = {
+            "enabled": True,
+            "knowledge_base_ids": list(knowledge_base_ids or []),
+            "service_url": rag_service_url,
+            "api_key": rag_api_key,
+            "tenant_id": rag_tenant_id,
+        }
+        if rag_scope:
+            create_params["rag"]["scope"] = rag_scope
 
         # Pass resolved credentials to the Rust `session.create` handler.
         # This takes highest priority in Rust's credential resolution chain
@@ -4876,11 +4880,15 @@ def _run_agent_streaming_remote(
         }
         if mc is not None:
             create_params["member_context"] = mc
-        if knowledge_base_ids is not None:
-            create_params["rag"] = {
-                "enabled": True,
-                "knowledge_base_ids": list(knowledge_base_ids),
-            }
+        # PR-5(D1)/评审F2:恒发 rag 对象——webui 的 RAG 恒开(无总开关),
+        # 不再依赖调用方传 None 的缺省链;scope 取会话持久化的显式选择。
+        rag_scope = _resolve_session_rag_scope(session_id, ephemeral)
+        create_params["rag"] = {
+            "enabled": True,
+            "knowledge_base_ids": list(knowledge_base_ids or []),
+        }
+        if rag_scope:
+            create_params["rag"]["scope"] = rag_scope
 
         # Pass previous-turn history so multi-turn context survives.
         if not ephemeral:
@@ -5438,27 +5446,43 @@ _RETRIEVAL_CONTEXT_LOCK = threading.Lock()
 _RETRIEVAL_CACHE_TTL = 30.0
 
 
-def _retrieval_cache_key(session_id, workspace, kb_ids) -> tuple:
-    """Return the M1 prefetch cache key for a session + KB selection."""
+def _resolve_session_rag_scope(session_id, ephemeral=False) -> str:
+    """PR-5(D1):读取会话持久化的显式检索 scope(空 = 缺省 auto)。
+
+    以会话记录为单一事实源,避免 rag_scope 在
+    chat/start → streaming → 各 backend 函数之间的长链路透传。
+    """
+    if ephemeral or not session_id:
+        return ""
+    try:
+        from api.models import get_session as _get_session
+        return str(getattr(_get_session(session_id), "rag_scope", "") or "")
+    except Exception:
+        return ""
+
+
+def _retrieval_cache_key(session_id, workspace, kb_ids, scope: str = "") -> tuple:
+    """Return the M1 prefetch cache key for a session + KB selection + scope."""
     return (
         str(session_id or ""),
         str(workspace or ""),
         tuple(sorted({str(x) for x in (kb_ids or [])})),
+        str(scope or ""),
     )
 
 
-def _get_cached_chat_context(session_id, workspace, kb_ids):
-    """Return ``(context, rag_count, mem_count)`` from the M1 cache or None."""
-    key = _retrieval_cache_key(session_id, workspace, kb_ids)
+def _get_cached_chat_context(session_id, workspace, kb_ids, scope: str = ""):
+    """Return ``(context, rag_count, mem_count, kb_ids)`` from the M1 cache or None."""
+    key = _retrieval_cache_key(session_id, workspace, kb_ids, scope)
     with _RETRIEVAL_CONTEXT_LOCK:
         entry = _RETRIEVAL_CONTEXT_CACHE.get(key)
         if not entry:
             return None
-        ts, context, rag_count, mem_count = entry
+        ts, context, rag_count, mem_count, cached_kb_ids = entry
         if time.monotonic() - ts > _RETRIEVAL_CACHE_TTL:
             _RETRIEVAL_CONTEXT_CACHE.pop(key, None)
             return None
-        return context, rag_count, mem_count
+        return context, rag_count, mem_count, cached_kb_ids
 
 
 def _store_cached_chat_context(
@@ -5468,9 +5492,11 @@ def _store_cached_chat_context(
     context: str,
     rag_count,
     mem_count,
+    scope: str = "",
+    hit_kb_ids=None,
 ) -> None:
     """Store a completed retrieval in the M1 cache for the next turn."""
-    key = _retrieval_cache_key(session_id, workspace, kb_ids)
+    key = _retrieval_cache_key(session_id, workspace, kb_ids, scope)
     with _RETRIEVAL_CONTEXT_LOCK:
         now = time.monotonic()
         if len(_RETRIEVAL_CONTEXT_CACHE) >= 64:
@@ -5487,6 +5513,7 @@ def _store_cached_chat_context(
             context,
             int(rag_count or 0),
             int(mem_count or 0),
+            list(hit_kb_ids or []),
         )
 
 
@@ -5551,17 +5578,19 @@ def _prepare_chat_context_async(
         _write_to_queue(q, event)
 
     started = time.monotonic()
+    rag_scope = _resolve_session_rag_scope(session_id)
     _emit({
         "state": "start",
         "sources": ["rag", "mem"],
     })
     try:
         from api.routes import _aggregate_chat_context_with_stats
-        context, rag_count, mem_count = _aggregate_chat_context_with_stats(
+        context, rag_count, mem_count, rag_kb_ids = _aggregate_chat_context_with_stats(
             None,
             message,
             kb_ids,
             identity_headers=identity_headers,
+            scope=rag_scope or None,
         )
         if kb_ids:
             try:
@@ -5585,12 +5614,17 @@ def _prepare_chat_context_async(
             context,
             rag_count,
             mem_count,
+            scope=rag_scope,
+            hit_kb_ids=rag_kb_ids,
         )
         _emit({
             "state": "done",
             "rag_chunks": int(rag_count or 0),
             "mem_items": int(mem_count or 0),
             "duration_ms": int((time.monotonic() - started) * 1000),
+            # PR-5(D2):命中的知识库归因(由引擎 dataset_aggs 回传),
+            # 前端用 catalog 做 id→名称映射后展示。
+            "kb_ids": list(rag_kb_ids or []),
         })
         return context
     except Exception as exc:
@@ -5656,10 +5690,11 @@ def _run_agent_streaming(
         and remote_agent_url()
     ):
         cached = _get_cached_chat_context(
-            session_id, workspace, knowledge_base_ids
+            session_id, workspace, knowledge_base_ids,
+            scope=_resolve_session_rag_scope(session_id, ephemeral),
         )
         if cached is not None:
-            extra_context, _cached_rag, _cached_mem = cached
+            extra_context, _cached_rag, _cached_mem, _cached_kb_ids = cached
             try:
                 _write_to_queue(q, {
                     "type": "retrieval",
@@ -5668,6 +5703,8 @@ def _run_agent_streaming(
                     "stream_id": stream_id,
                     "rag_chunks": int(_cached_rag or 0),
                     "mem_items": int(_cached_mem or 0),
+                    # PR-5(D2) review follow-up:命中归因在缓存命中时同样回传。
+                    "kb_ids": list(_cached_kb_ids or []),
                 })
             except Exception:
                 logger.debug("Failed to emit retrieval cache_hit event", exc_info=True)

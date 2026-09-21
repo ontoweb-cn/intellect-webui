@@ -330,16 +330,25 @@ def test_kb_stats_proxies_get(fake_gateway):
     assert fake_gateway.calls[0][1] == "/v1/rag/knowledge-bases/kb-1/stats"
 
 
-def test_upload_proxies_multipart(fake_gateway):
+def test_upload_proxies_direct_multipart(monkeypatch):
+    """PR-5 review fix: upload 走直连 RAG(_rag_direct_call),不再经网关。
+    旧用例还在断言网关 POST_BYTES 转发,且会真打本地 9380 导致 401。"""
+    calls = []
+
+    def _fake_direct(method, path, data=None, content_type=None, headers=None):
+        calls.append((method, path, data, content_type))
+        return {"code": 0, "data": {}}, None
+
+    monkeypatch.setattr(routes, "_rag_direct_call", _fake_direct)
     content_type, payload = _multipart_body(
         "notes.txt", b"hello", {"kb_id": "kb-1"},
     )
     handler = _FakeHandler(payload, headers={"Content-Type": content_type})
     routes._handle_rag_kb_document_upload(handler, "kb-1")
     assert handler.status == 200
-    method, path, data, ct = fake_gateway.calls[0]
-    assert method == "POST_BYTES"
-    assert path == "/v1/rag/knowledge-bases/kb-1/documents"
+    method, path, data, ct = calls[0]
+    assert method == "POST"
+    assert path == "/api/v1/datasets/kb-1/documents"
     assert b"notes.txt" in data
     assert "multipart/form-data; boundary=" in ct
     assert b'name="kb_id"' in data
@@ -355,54 +364,40 @@ def test_upload_requires_file(fake_gateway):
 
 
 def test_upload_auto_triggers_parse(monkeypatch):
-    class _UploadParseGateway:
-        def __init__(self):
-            self.calls = []
-            self.header_calls = []
+    """PR-5 review fix:直连 RAG 契约 —— 上传成功后自动触发 parse。"""
+    calls = []
 
-        def raw_post_bytes(self, path, data, content_type, extra_headers=None):
-            self.calls.append(("POST_BYTES", path, None, content_type))
-            self.header_calls.append(dict(extra_headers or {}))
-            return {"code": 0, "data": [{"id": "doc-1", "name": "x"}]}
+    def _fake_direct(method, path, data=None, content_type=None, headers=None):
+        calls.append((method, path, data))
+        if path.endswith("/documents"):
+            return {"code": 0, "data": [{"id": "doc-1", "name": "x"}]}, None
+        return {"code": 0, "data": {"started": True}}, None
 
-        def raw_post(self, path, body=None, extra_headers=None):
-            self.calls.append(("POST", path, body, None))
-            self.header_calls.append(dict(extra_headers or {}))
-            return {"code": 0, "data": {"started": True}}
-
-    gw = _UploadParseGateway()
-    monkeypatch.setattr(routes, "_rag_kb_gateway_client", lambda: gw)
+    monkeypatch.setattr(routes, "_rag_direct_call", _fake_direct)
     content_type, payload = _multipart_body(
         "notes.txt", b"hello", {"kb_id": "kb-1"},
     )
     handler = _FakeHandler(payload, headers={"Content-Type": content_type})
     routes._handle_rag_kb_document_upload(handler, "kb-1")
     assert handler.status == 200
-    assert gw.calls[0][0] == "POST_BYTES"
-    assert gw.calls[1] == (
+    assert calls[0][0] == "POST"
+    assert calls[0][1] == "/api/v1/datasets/kb-1/documents"
+    assert calls[1] == (
         "POST",
-        "/v1/rag/knowledge-bases/kb-1/documents/parse",
-        {"document_ids": ["doc-1"]},
-        None,
+        "/api/v1/datasets/kb-1/documents/parse",
+        json.dumps({"document_ids": ["doc-1"]}).encode("utf-8"),
     )
     assert handler.json_body()["parse_triggered"] is True
 
 
 def test_upload_parse_failure_returns_warning(monkeypatch):
-    class _ParseFailGateway:
-        def __init__(self):
-            self.calls = []
+    """PR-5 review fix:parse 失败降级为 parse_warning,不影响上传成功。"""
+    def _fake_direct(method, path, data=None, content_type=None, headers=None):
+        if path.endswith("/documents"):
+            return {"code": 0, "data": [{"id": "doc-1", "name": "x"}]}, None
+        return {"code": 101, "message": "queue unavailable"}, 500
 
-        def raw_post_bytes(self, path, data, content_type, extra_headers=None):
-            self.calls.append(("POST_BYTES", path))
-            return {"code": 0, "data": [{"id": "doc-1", "name": "x"}]}
-
-        def raw_post(self, path, body=None, extra_headers=None):
-            self.calls.append(("POST", path))
-            return {"code": 101, "message": "queue unavailable"}
-
-    gw = _ParseFailGateway()
-    monkeypatch.setattr(routes, "_rag_kb_gateway_client", lambda: gw)
+    monkeypatch.setattr(routes, "_rag_direct_call", _fake_direct)
     content_type, payload = _multipart_body(
         "notes.txt", b"hello", {"kb_id": "kb-1"},
     )

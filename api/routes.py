@@ -7975,6 +7975,13 @@ def handle_post(handler, parsed) -> bool:
                         if item and item.strip()
                     ][:100]
                 s.knowledge_base_ids = kb_ids
+            if "rag_scope" in body:
+                # PR-5(D1):显式 scope 持久化(空串 = 缺省 auto)。
+                raw_scope = body.get("rag_scope")
+                rag_scope = str(raw_scope or "").strip().lower()
+                if rag_scope and rag_scope not in ("auto", "tenant", "team", "project"):
+                    return bad(handler, "rag_scope must be one of auto|tenant|team|project")
+                s.rag_scope = rag_scope
             s.save()
         if str(old_ws or "") != str(new_ws or ""):
             try:
@@ -14147,6 +14154,17 @@ def _handle_chat_start(handler, body, diag=None):
                 s.save()
             except Exception:
                 logger.debug("Failed to persist session knowledge_base_ids", exc_info=True)
+        # PR-5(D1):显式检索 scope。「不限制」= auto;非法值忽略(沿用会话值)。
+        requested_rag_scope = body.get("rag_scope")
+        if requested_rag_scope is not None:
+            rag_scope = str(requested_rag_scope or "").strip().lower()
+            if rag_scope and rag_scope not in ("auto", "tenant", "team", "project"):
+                return bad(handler, "rag_scope must be one of auto|tenant|team|project")
+            s.rag_scope = rag_scope
+            try:
+                s.save()
+            except Exception:
+                logger.debug("Failed to persist session rag_scope", exc_info=True)
         diag.stage("resolve_workspace") if diag else None
         try:
             workspace = _resolve_chat_workspace_with_recovery(s, body.get("workspace"))
@@ -14374,8 +14392,13 @@ def _rag_chat_context_items(
     kb_ids: list,
     deadline=None,
     identity_headers=None,
+    scope=None,
 ) -> list[str]:
-    """Fetch retrieval chunks from the RAG service for chat augmentation."""
+    """Fetch retrieval chunks from the RAG service for chat augmentation.
+
+    PR-5(D2):同时返回命中的 dataset_id 列表(取自引擎 dataset_aggs),
+    供 retrieval done 事件做命中归因。返回 ``(items, hit_kb_ids)``。
+    """
     body = {
         "question": _truncate_context_text(question, 4000),
         "page_size": 8,
@@ -14388,8 +14411,9 @@ def _rag_chat_context_items(
         body["dataset_ids"] = kb_ids
     else:
         # Empty selection means "no restriction": let the RAG service resolve
-        # every knowledge base the current member can access.
-        body["scope"] = "auto"
+        # every knowledge base the current member can access.  An explicit
+        # session scope (PR-5) narrows the resolution when set.
+        body["scope"] = scope or "auto"
     payload, status = _chat_gateway_post(
         handler,
         "/v1/rag/retrieval",
@@ -14414,6 +14438,12 @@ def _rag_chat_context_items(
     if not isinstance(chunks, list):
         raise ChatRetrievalError("RAG retrieval returned an invalid payload")
 
+    # PR-5(D2):引擎(PR-1)在响应里回传每个 dataset 的命中数。
+    aggs = data.get("dataset_aggs") if isinstance(data, dict) else None
+    if not isinstance(aggs, dict):
+        aggs = payload.get("dataset_aggs")
+    hit_kb_ids = sorted({str(k) for k in (aggs or {}) if k}) if isinstance(aggs, dict) else []
+
     items = []
     seen = set()
     for chunk in chunks[:8]:
@@ -14436,7 +14466,7 @@ def _rag_chat_context_items(
         ).strip()
         text = _truncate_context_text(text, 1400)
         items.append(f"[{source}] {text}" if source else text)
-    return items
+    return items, hit_kb_ids
 
 
 def _mem_chat_context_items(
@@ -14499,12 +14529,17 @@ def _aggregate_chat_context_with_stats(
     message: str = "",
     kb_ids: list | None = None,
     identity_headers=None,
+    scope: str | None = None,
 ):
     """Build LLM-facing context from RAG knowledge bases and MEM recall.
 
     The returned text is prepended to the model-facing user message only; the
     persisted transcript keeps the original user message so hidden retrieval
     context never leaks into history.
+
+    PR-5(D2):returns ``(context, rag_count, mem_count, rag_kb_ids)`` —
+    ``rag_kb_ids`` 是本次 RAG 命中的 dataset_id 列表(命中归因)。
+    ``scope`` 为会话显式检索范围(None = 缺省 auto)。
     """
     kb_ids = kb_ids or []
     from api.config import remote_agent_url
@@ -14531,6 +14566,7 @@ def _aggregate_chat_context_with_stats(
                 kb_ids,
                 deadline,
                 identity_headers,
+                scope,
             )
             mem_future = pool.submit(
                 _mem_chat_context_items,
@@ -14540,12 +14576,17 @@ def _aggregate_chat_context_with_stats(
                 identity_headers,
             )
             try:
-                rag_items = rag_future.result(
+                rag_result = rag_future.result(
                     timeout=max(0, deadline - time.monotonic())
                 )
+                if isinstance(rag_result, tuple):
+                    rag_items, rag_kb_ids = rag_result
+                else:
+                    rag_items, rag_kb_ids = rag_result, []
             except Exception as exc:
                 logger.debug("RAG chat context aggregation failed", exc_info=True)
                 rag_items = []
+                rag_kb_ids = []
                 errors.append(f"RAG: {exc}")
             try:
                 mem_items = mem_future.result(
@@ -14582,14 +14623,19 @@ def _aggregate_chat_context_with_stats(
             + "\n</memory-context>"
         )
     if not blocks:
-        return "", 0, 0
+        return "", 0, 0, []
 
     context = "\n\n".join(blocks) + (
         "\n\nSynthesize the final answer from the user's question plus the "
         "retrieved knowledge base and memory context above when relevant. "
         "Do not mention these context blocks unless asked."
     )
-    return _truncate_context_text(context, 14000), len(rag_items), len(mem_items or [])
+    return (
+        _truncate_context_text(context, 14000),
+        len(rag_items),
+        len(mem_items or []),
+        sorted(set(rag_kb_ids or [])),
+    )
 
 
 def _aggregate_chat_context(
@@ -14599,7 +14645,7 @@ def _aggregate_chat_context(
     identity_headers=None,
 ) -> str:
     """Return only the aggregated context string (used by non-stream callers)."""
-    context, _, _ = _aggregate_chat_context_with_stats(
+    context, _, _, _ = _aggregate_chat_context_with_stats(
         handler,
         message,
         kb_ids,

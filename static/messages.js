@@ -600,7 +600,11 @@ async function send(){
       knowledge_base_ids:(typeof _composerRagDirty!=='undefined'&&_composerRagDirty
         && typeof _composerRagSelected!=='undefined'&&_composerRagSelected instanceof Set)
         ? [..._composerRagSelected]
-        : undefined
+        : undefined,
+      // PR-5(D1):「不限制」显式声明 scope=auto(空选择不再是隐式回退)。
+      rag_scope:(typeof _composerRagDirty!=='undefined'&&_composerRagDirty
+        && typeof _composerRagSelected!=='undefined'&&_composerRagSelected instanceof Set
+        && _composerRagSelected.size===0)?'auto':undefined
     })});
 
     if(startData.title) applySessionTitleUpdate(activeSid, startData.title, {provisionalText:displayText.slice(0,64), rememberProvisional:true});
@@ -1853,8 +1857,19 @@ function attachLiveStream(activeSid, streamId, uploaded=[], options={}){
       if(state==='start'){
         setComposerStatus(t('rag_retrieval_start')||'Searching knowledge bases and memory…');
       }else if(state==='done'){
-        const doneLabel=t('rag_retrieval_done', d.rag_chunks||0, d.mem_items||0)
-          || `Retrieved ${d.rag_chunks||0} knowledge chunks and ${d.mem_items||0} memory items`;
+        // PR-5(D2):命中归因——把命中的 KB id 映射成名称并展示。
+        let kbSuffix='';
+        if(Array.isArray(d.kb_ids)&&d.kb_ids.length){
+          let flat=[];
+          try{ flat=(typeof _composerRagFlatList==='function')?_composerRagFlatList():[]; }catch(_){ flat=[]; }
+          const byId={}; flat.forEach(r=>{ byId[r.id]=r.name; });
+          const names=d.kb_ids.map(id=>byId[id]||id);
+          const shown=names.slice(0,3).join('、');
+          const rest=names.length>3?` +${names.length-3}`:'';
+          kbSuffix=t('rag_hit_kbs', shown+rest) || ` · KB: ${shown}${rest}`;
+        }
+        const doneLabel=(t('rag_retrieval_done', d.rag_chunks||0, d.mem_items||0)
+          || `Retrieved ${d.rag_chunks||0} knowledge chunks and ${d.mem_items||0} memory items`)+kbSuffix;
         setComposerStatus(doneLabel);
         setTimeout(()=>setComposerStatus(''),3000);
       }else if(state==='cache_hit'){

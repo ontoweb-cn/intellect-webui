@@ -4683,7 +4683,11 @@ function renderComposerRagDropdownInto(dd) {
     allOpt = document.createElement('div');
     allOpt.className = 'rag-opt' + (_composerRagSelected.size === 0 ? ' selected' : '');
     const allChecked = _composerRagSelected.size === 0 ? ' checked' : '';
-    allOpt.innerHTML = `<input type="checkbox"${allChecked} tabindex="-1" aria-hidden="true"><span class="rag-opt-copy"><span class="rag-opt-name">${esc(_composerRagT('rag_kb_all', 'No restriction (all knowledge bases)'))}</span></span>`;
+    // PR-5(D3):回显 auto scope 的实际覆盖面——「不限制」= 全部 N 个可见知识库。
+    const allCount = rows.length;
+    const allName = _composerRagT('rag_kb_all', 'No restriction (all knowledge bases)')
+      + (allCount ? ` (${allCount})` : '');
+    allOpt.innerHTML = `<input type="checkbox"${allChecked} tabindex="-1" aria-hidden="true"><span class="rag-opt-copy"><span class="rag-opt-name">${esc(allName)}</span></span>`;
     allOpt.onclick = (e) => {
       e.stopPropagation();
       if (e.target && e.target.matches && e.target.matches('input[type="checkbox"]')) {
@@ -4770,12 +4774,16 @@ function renderComposerRagDropdownInto(dd) {
 
 async function _sendComposerRagPersist(seq, sid, ids) {
   try {
+    const body = {
+      session_id: sid,
+      knowledge_base_ids: ids
+    };
+    // PR-5(D1):清空选择(「不限制」)时显式声明 scope=auto——
+    // 空选择在新契约下不再等价于隐式全量回退。
+    if (!ids.length) body.rag_scope = 'auto';
     const data = await api('/api/session/update', {
       method: 'POST',
-      body: JSON.stringify({
-        session_id: sid,
-        knowledge_base_ids: ids
-      })
+      body: JSON.stringify(body)
     });
     if (seq !== _composerRagPersistSeq) return; // stale out-of-order response
     if (data && data.session && S.session && S.session.session_id === sid) {
@@ -4784,6 +4792,9 @@ async function _sendComposerRagPersist(seq, sid, ids) {
       S.session.knowledge_base_ids = Array.isArray(data.session.knowledge_base_ids)
         ? data.session.knowledge_base_ids
         : ids;
+      if (typeof data.session.rag_scope === 'string') {
+        S.session.rag_scope = data.session.rag_scope;
+      }
       _composerRagDirty = false;
       _composerRagSessionId = sid;
       syncRagKbDisplays();
