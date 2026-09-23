@@ -3642,6 +3642,38 @@ def _evict_lru_bridge(cache: dict, lock, max_size: int) -> None:
         break  # only evict one
 
 
+def _evict_session_bridges(cache, lock, session_id) -> int:
+    """Stop and drop every cached bridge belonging to *session_id*.
+
+    Returns the number of bridges stopped.
+
+    A bridge outlives an abandoned turn: its reader thread stays blocked in
+    ``readline()`` on the shared stdout pipe until the subprocess exits.  If
+    the next turn reuses that bridge, two reader threads race for the same
+    lines and each delivers whatever it grabbed to its own ``on_event`` — so
+    events land in the wrong run journal (observed: two turns' journals
+    sharing tool ids, one holding the other's final answer).  Killing the
+    subprocess is what makes the stale reader exit (stdout EOF), so a bridge
+    that outlived its turn must never be reused.
+
+    The cache and lock are passed in rather than read from module globals so
+    callers can use the handles they already resolved (and tests can inject
+    a fake cache).
+    """
+    stopped = 0
+    with lock:
+        for key in list(cache.keys()):
+            if key.startswith(str(session_id) + ":"):
+                old = cache.pop(key, None)
+                if old is not None:
+                    stopped += 1
+                    try:
+                        old.stop()
+                    except Exception:
+                        pass
+    return stopped
+
+
 def cleanup_rust_bridge(session_id: str) -> None:
     """Stop and remove persistent Rust bridges for a session.
 
@@ -3649,15 +3681,7 @@ def cleanup_rust_bridge(session_id: str) -> None:
     entries whose key starts with the given session_id (handles
     model-switch entries).
     """
-    with _RUST_BRIDGE_LOCK:
-        for key in list(_RUST_BRIDGE_CACHE.keys()):
-            if key.startswith(session_id + ":"):
-                old = _RUST_BRIDGE_CACHE.pop(key, None)
-                if old is not None:
-                    try:
-                        old.stop()
-                    except Exception:
-                        pass
+    _evict_session_bridges(_RUST_BRIDGE_CACHE, _RUST_BRIDGE_LOCK, session_id)
 
 
 def _resolve_rag_service_credentials() -> tuple[str, str, str]:
@@ -3710,15 +3734,111 @@ def _python_bridge_init_cache():
 
 def cleanup_python_bridge(session_id: str) -> None:
     """Stop and remove persistent Python-agent bridges for a session."""
-    with _PYTHON_BRIDGE_LOCK:
-        for key in list(_PYTHON_BRIDGE_CACHE.keys()):
-            if key.startswith(session_id + ":"):
-                old = _PYTHON_BRIDGE_CACHE.pop(key, None)
-                if old is not None:
-                    try:
-                        old.stop()
-                    except Exception:
-                        pass
+    _evict_session_bridges(_PYTHON_BRIDGE_CACHE, _PYTHON_BRIDGE_LOCK, session_id)
+
+
+# ── Timed-out turn recovery ────────────────────────────────────────────
+# A stalled stream used to end with a bare "backend did not respond" marker,
+# discarding everything the turn had already produced.  In observed runs the
+# run journal held thousands of streamed tokens and tool cards by that point
+# — and in at least one case a *complete* answer that the backend emitted
+# moments after the WebUI gave up.  So salvage the visible output first, then
+# label the turn with the timeout reason plus the evidence needed to tell
+# "backend hung" apart from "backend is still working, it is just silent".
+_TIMEOUT_CAUSE_HINTS = {
+    'idle': (
+        'The backend emitted no events for the whole idle window. Long '
+        'silences here are expected while the model composes large '
+        'tool-call arguments or reasons internally, because those deltas '
+        'are not forwarded as stream events.'
+    ),
+    'total': (
+        'The turn hit the absolute wall-clock cap and was abandoned even '
+        'though events were still arriving.'
+    ),
+}
+
+
+def _salvage_partial_output_for_timeout(session, stream_id) -> bool:
+    """Append journaled visible output for a timed-out stream. Best effort.
+
+    Reuses the same run-journal recovery path used for interrupted turns, so
+    recovered rows are tagged ``_recovered_from_run_journal`` and carry the
+    stream id they came from.
+    """
+    if session is None or not stream_id:
+        return False
+    try:
+        from api.models import _append_journaled_partial_output
+        # dedupe_existing mirrors the lazy-retry path: if a repair pass already
+        # materialized these rows, reuse them instead of appending a duplicate
+        # copy of the partial output.
+        return bool(_append_journaled_partial_output(
+            session, stream_id, dedupe_existing=True,
+        ))
+    except Exception:
+        logger.debug(
+            "Timeout salvage failed for stream %s", stream_id, exc_info=True,
+        )
+        return False
+
+
+def _timeout_marker_content(
+    *,
+    agent_label: str,
+    reason: str,
+    salvaged: bool,
+    last_event_type: str,
+    last_event_age,
+    elapsed_total,
+    backend_alive,
+) -> str:
+    """Build the assistant marker for a timed-out turn.
+
+    Keeps the original headline and reason sentence intact (frontends and
+    logs key off them) and appends the diagnostics that make the timeout
+    actionable.
+    """
+    parts = [
+        f"**{agent_label} timed out.**\n\n",
+        f"The backend did not respond within the time limit ({reason}).",
+    ]
+    if salvaged:
+        parts.append(
+            "\n\nThe output above was recovered from the run journal — it is "
+            "everything this turn had streamed before the timeout, so it may "
+            "be incomplete."
+        )
+    hint = _TIMEOUT_CAUSE_HINTS.get(
+        'total' if 'wall-clock' in reason else 'idle',
+    )
+    if hint:
+        parts.append(f"\n\n{hint}")
+
+    details = []
+    if last_event_type:
+        if isinstance(last_event_age, (int, float)):
+            details.append(
+                f"last event was `{last_event_type}` {last_event_age:.0f}s ago"
+            )
+        else:
+            details.append(f"last event was `{last_event_type}`")
+    else:
+        details.append("no events arrived at all for this turn")
+    if isinstance(elapsed_total, (int, float)):
+        details.append(f"turn had been running {elapsed_total:.0f}s")
+    details.append(
+        "backend process is still running"
+        if backend_alive
+        else "backend process is no longer running"
+    )
+    parts.append("\n\nDiagnostics: " + "; ".join(details) + ".")
+    if backend_alive:
+        parts.append(
+            " The turn was cancelled, but a silent backend can still be "
+            "working — re-running the request may duplicate its side effects."
+        )
+    return "".join(parts)
 
 
 def _run_agent_streaming_rust(
@@ -3956,6 +4076,9 @@ def _run_agent_streaming_rust(
         # event from the Rust side.  The total wall-clock is also
         # capped to prevent runaway loops.
         _last_event_time = [time.time()]  # mutable so on_event can write
+        # Last event kind, so a timeout can say what the run was doing
+        # instead of only how long it had been quiet.
+        _last_event_kind = [""]
         # Read idle timeout from config, with bounded fallback.
         # Mirrors _clarify_timeout_seconds() pattern.
         # 0 or negative disables the idle timeout (only total cap applies).
@@ -3973,6 +4096,7 @@ def _run_agent_streaming_rust(
             _sys.stderr.flush()
             # Bump the liveness deadline on every event
             _last_event_time[0] = time.time()
+            _last_event_kind[0] = str(raw_event.get("type") or "")
             if raw_event.get("type") == "message.complete":
                 _completed["raw"] = raw_event
                 # Build done event matching Python path format (L6323):
@@ -4095,11 +4219,35 @@ def _run_agent_streaming_rust(
                 "RustAgentBridge: run_turn timed out for stream=%s: %s",
                 stream_id, _timeout_reason,
             )
+            # Capture liveness *before* we tear the bridge down: whether the
+            # backend was still alive when we gave up is what tells the user
+            # this turn may have had side effects.  After the eviction below
+            # the process is dead by our own hand, and reporting that as
+            # "no longer running" would read like it crashed on its own.
+            _backend_alive_at_timeout = bridge.is_running
             # Cancel the Rust-side streaming so it doesn't keep running.
             try:
                 bridge.cancel_streaming(session_id)
             except Exception:
                 logger.debug("RustAgentBridge: cancel_streaming failed for %s", stream_id, exc_info=True)
+            # Cancel is best-effort (a backend busy inside a long tool call
+            # may not notice for a long time), and this bridge is now
+            # poisoned: its reader thread is still blocked in readline() on
+            # the shared stdout pipe.  Reusing it next turn would let two
+            # readers race and cross-write events into each other's run
+            # journals, so drop it and force a fresh process instead.
+            try:
+                _evict_session_bridges(_bridge_cache, _RUST_BRIDGE_LOCK, session_id)
+            except Exception:
+                logger.debug(
+                    "RustAgentBridge: bridge eviction failed for %s",
+                    session_id, exc_info=True,
+                )
+            # Salvage whatever this turn already streamed, so the partial
+            # output is shown before the timeout marker instead of being lost.
+            _salvaged = False
+            if not ephemeral and s is not None:
+                _salvaged = _salvage_partial_output_for_timeout(s, stream_id)
             # Persist error marker so the session shows a failure message
             if not ephemeral and s is not None:
                 try:
@@ -4107,12 +4255,17 @@ def _run_agent_streaming_rust(
                     s.active_stream_id = None
                     s.messages.append({
                         "role": "assistant",
-                        "content": (
-                            f"**Rust agent timed out.**\n\n"
-                            f"The backend did not respond within the time limit "
-                            f"({_timeout_reason})."
+                        "content": _timeout_marker_content(
+                            agent_label="Rust agent",
+                            reason=_timeout_reason,
+                            salvaged=_salvaged,
+                            last_event_type=_last_event_kind[0],
+                            last_event_age=time.time() - _last_event_time[0],
+                            elapsed_total=time.time() - _start_time,
+                            backend_alive=_backend_alive_at_timeout,
                         ),
                         "_error": True,
+                        "type": "timeout",
                     })
                     s.save()
                     display = list(s.messages)
@@ -4174,13 +4327,7 @@ def _run_agent_streaming_rust(
     except Exception as e:
         logger.exception("RustAgentBridge: run_turn failed for stream=%s", stream_id)
         # Unrecoverable error — clean up bridge so next turn gets a fresh one
-        with _RUST_BRIDGE_LOCK:
-            for key in list(_RUST_BRIDGE_CACHE.keys()):
-                if key.startswith(session_id + ":"):
-                    old = _RUST_BRIDGE_CACHE.pop(key, None)
-                    if old is not None:
-                        try: old.stop()
-                        except Exception: pass
+        _evict_session_bridges(_bridge_cache, _RUST_BRIDGE_LOCK, session_id)
         if not ephemeral and 's' in locals() and s is not None:
             try:
                 from api.helpers import redact_session_data
@@ -4393,6 +4540,7 @@ def _run_agent_streaming_python_binary(
             run_turn_params["member_context"] = mc
 
         _last_event_time = [time.time()]
+        _last_event_kind = [""]
         try:
             from api.config import get_config
             _IDLE_TIMEOUT = int(get_config().get("agent", {}).get(
@@ -4406,6 +4554,7 @@ def _run_agent_streaming_python_binary(
             _sys.stderr.write(f"[pybin-stream] on_event type={raw_event.get('type')} sess={session_id[:12]}\n")
             _sys.stderr.flush()
             _last_event_time[0] = time.time()
+            _last_event_kind[0] = str(raw_event.get("type") or "")
             if raw_event.get("type") == "message.complete":
                 _completed["raw"] = raw_event
                 if s is not None:
@@ -4516,22 +4665,45 @@ def _run_agent_streaming_python_binary(
                 "PythonAgentBridge: run_turn timed out for stream=%s: %s",
                 stream_id, _timeout_reason,
             )
+            # Capture liveness before teardown (see the Rust path above):
+            # "still running when we gave up" is what warns about side effects.
+            _backend_alive_at_timeout = bridge.is_running
             try:
                 bridge.cancel_streaming(session_id)
             except Exception:
                 logger.debug("PythonAgentBridge: cancel_streaming failed for %s", stream_id, exc_info=True)
+            # See the Rust path: a timed-out bridge must not be reused, or
+            # the stale reader races the next turn's reader on the shared
+            # stdout pipe and cross-writes events between run journals.
+            try:
+                _evict_session_bridges(_bridge_cache, _PYB_LOCK, session_id)
+            except Exception:
+                logger.debug(
+                    "PythonAgentBridge: bridge eviction failed for %s",
+                    session_id, exc_info=True,
+                )
+            # Salvage whatever this turn already streamed, so the partial
+            # output is shown before the timeout marker instead of being lost.
+            _salvaged = False
+            if not ephemeral and s is not None:
+                _salvaged = _salvage_partial_output_for_timeout(s, stream_id)
             if not ephemeral and s is not None:
                 try:
                     from api.helpers import redact_session_data
                     s.active_stream_id = None
                     s.messages.append({
                         "role": "assistant",
-                        "content": (
-                            f"**Python agent timed out.**\n\n"
-                            f"The backend did not respond within the time limit "
-                            f"({_timeout_reason})."
+                        "content": _timeout_marker_content(
+                            agent_label="Python agent",
+                            reason=_timeout_reason,
+                            salvaged=_salvaged,
+                            last_event_type=_last_event_kind[0],
+                            last_event_age=time.time() - _last_event_time[0],
+                            elapsed_total=time.time() - _start_time,
+                            backend_alive=_backend_alive_at_timeout,
                         ),
                         "_error": True,
+                        "type": "timeout",
                     })
                     s.save()
                     display = list(s.messages)
@@ -4582,13 +4754,7 @@ def _run_agent_streaming_python_binary(
             _put("stream_end", {"type": "stream_end"})
     except Exception as e:
         logger.exception("PythonAgentBridge: run_turn failed for stream=%s", stream_id)
-        with _PYB_LOCK:
-            for key in list(_PYTHON_BRIDGE_CACHE.keys()):
-                if key.startswith(session_id + ":"):
-                    old = _PYTHON_BRIDGE_CACHE.pop(key, None)
-                    if old is not None:
-                        try: old.stop()
-                        except Exception: pass
+        _evict_session_bridges(_bridge_cache, _PYB_LOCK, session_id)
         if not ephemeral and 's' in locals() and s is not None:
             try:
                 from api.helpers import redact_session_data
