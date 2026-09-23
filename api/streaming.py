@@ -4129,7 +4129,9 @@ def _run_agent_streaming_rust(
                             "for stream=%s", stream_id,
                         )
             if raw_event.get("type") == "error":
-                _backend_error[0] = str(raw_event.get("message") or "")
+                # 评审 P2-5:该文本会持久化进 session 文件,而
+                # redact_session_data 只作用于响应层 —— 落盘前先脱敏。
+                _backend_error[0] = _redact_text(str(raw_event.get("message") or ""))
             # Non-complete events: forward via SSE
             sse = _to_sse_event(raw_event)
             logger.debug(
@@ -4585,7 +4587,9 @@ def _run_agent_streaming_python_binary(
                             "for stream=%s", stream_id,
                         )
             if raw_event.get("type") == "error":
-                _backend_error[0] = str(raw_event.get("message") or "")
+                # 评审 P2-5:该文本会持久化进 session 文件,而
+                # redact_session_data 只作用于响应层 —— 落盘前先脱敏。
+                _backend_error[0] = _redact_text(str(raw_event.get("message") or ""))
             sse = _to_sse_event(raw_event)
             logger.debug(
                 "PythonAgentBridge: SSE event type=%s -> queue=%s",
