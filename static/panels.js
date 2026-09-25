@@ -4676,16 +4676,14 @@ function renderComposerRagDropdownInto(dd) {
 
   function renderList() {
     listContainer.innerHTML = '';
-    if (unavailable) {
-      listContainer.appendChild(errorEl);
-      return;
-    }
+    // P3:「不限制」行不依赖 catalog,故障态(unavailable)下也必须渲染——
+    // 它是默认态指示器,且清空选择只需 session_id,不依赖 RAG 服务。
     allOpt = document.createElement('div');
     allOpt.className = 'rag-opt' + (_composerRagSelected.size === 0 ? ' selected' : '');
     const allChecked = _composerRagSelected.size === 0 ? ' checked' : '';
     // PR-5(D3):回显 auto scope 的实际覆盖面——「不限制」= 全部 N 个可见知识库。
     const allCount = rows.length;
-    const allName = _composerRagT('rag_kb_all', 'No restriction (all knowledge bases)')
+    const allName = _composerRagT('rag_kb_all', 'No restriction (my accessible knowledge bases)')
       + (allCount ? ` (${allCount})` : '');
     allOpt.innerHTML = `<input type="checkbox"${allChecked} tabindex="-1" aria-hidden="true"><span class="rag-opt-copy"><span class="rag-opt-name">${esc(allName)}</span></span>`;
     allOpt.onclick = (e) => {
@@ -4701,6 +4699,10 @@ function renderComposerRagDropdownInto(dd) {
       persistComposerRagSelection();
     };
     listContainer.appendChild(allOpt);
+    if (unavailable) {
+      listContainer.appendChild(errorEl);
+      return;
+    }
     let lastGroup = null;
     rows.forEach(row => {
       if (row.group !== lastGroup) {
@@ -4789,9 +4791,22 @@ async function _sendComposerRagPersist(seq, sid, ids) {
     if (data && data.session && S.session && S.session.session_id === sid) {
       // Only refresh the KB selection; never replace S.messages so live
       // streamed partials are not clobbered by an update snapshot.
-      S.session.knowledge_base_ids = Array.isArray(data.session.knowledge_base_ids)
+      const applied = Array.isArray(data.session.knowledge_base_ids)
         ? data.session.knowledge_base_ids
         : ids;
+      // P3:服务端 knowledge_base_ids 上限 100,截断静默丢选择——
+      // 对比发送/落库数量,不一致即提示(响应收敛后选集以服务端为准)。
+      if (applied.length < ids.length && typeof showToast === 'function') {
+        showToast(
+          _composerRagT(
+            'rag_kb_truncated',
+            `Selection truncated to ${applied.length} knowledge bases (max 100)`
+          ).replace('{0}', applied.length),
+          5000,
+          'warning'
+        );
+      }
+      S.session.knowledge_base_ids = applied;
       if (typeof data.session.rag_scope === 'string') {
         S.session.rag_scope = data.session.rag_scope;
       }

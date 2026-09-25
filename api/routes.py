@@ -7976,7 +7976,8 @@ def handle_post(handler, parsed) -> bool:
                     ][:100]
                 s.knowledge_base_ids = kb_ids
             if "rag_scope" in body:
-                # PR-5(D1):显式 scope 持久化(空串 = 缺省 auto)。
+                # PR-5(D1):显式 scope 持久化(空串 = 缺省 auto);
+                # 非法非空值 → 400(与 chat/start 同口径)。
                 raw_scope = body.get("rag_scope")
                 rag_scope = str(raw_scope or "").strip().lower()
                 if rag_scope and rag_scope not in ("auto", "tenant", "team", "project"):
@@ -13527,6 +13528,12 @@ def _handle_btw(handler, body):
     # Copy conversation history for context (agent reads from messages)
     ephemeral.messages = list(s.messages or [])
     ephemeral.title = f"btw: {question[:60]}"
+    # 方案B(评审报告 §8.4):继承父会话的知识库选择与检索范围——旁问与主会话
+    # 同一知识范围。rag_scope 拷进临时记录后,`_resolve_session_rag_scope` 读
+    # 记录即可(不再对 ephemeral 短路),create_params 才会写 scope 键;否则
+    # rust 直连 kb=[]+scope=None 退化 no-op,「跟随」失效一半。
+    ephemeral.knowledge_base_ids = list(getattr(s, 'knowledge_base_ids', None) or [])
+    ephemeral.rag_scope = str(getattr(s, 'rag_scope', '') or '')
     ephemeral.save()
     stream_id = uuid.uuid4().hex
     ephemeral.active_stream_id = stream_id
@@ -13540,7 +13547,9 @@ def _handle_btw(handler, body):
         target=_run_agent_streaming,
         args=(ephemeral.session_id, question, s.model, s.workspace, stream_id, None),
         kwargs={"ephemeral": True, "model_provider": model_provider,
-                "member_id": getattr(ephemeral, 'member_id', None)},
+                "member_id": getattr(ephemeral, 'member_id', None),
+                # agent 腿按 PR-3 消费(kb 非空即检索,与父会话同经济学)
+                "knowledge_base_ids": ephemeral.knowledge_base_ids},
         daemon=True,
     )
     thr.start()
@@ -14154,7 +14163,8 @@ def _handle_chat_start(handler, body, diag=None):
                 s.save()
             except Exception:
                 logger.debug("Failed to persist session knowledge_base_ids", exc_info=True)
-        # PR-5(D1):显式检索 scope。「不限制」= auto;非法值忽略(沿用会话值)。
+        # PR-5(D1):显式检索 scope。「不限制」= auto;空值清空(回缺省 auto);
+        # 非法非空值 → 400 拒绝整个请求(与 /api/session/update 同口径)。
         requested_rag_scope = body.get("rag_scope")
         if requested_rag_scope is not None:
             rag_scope = str(requested_rag_scope or "").strip().lower()
@@ -14397,7 +14407,9 @@ def _rag_chat_context_items(
     """Fetch retrieval chunks from the RAG service for chat augmentation.
 
     PR-5(D2):同时返回命中的 dataset_id 列表(取自引擎 dataset_aggs),
-    供 retrieval done 事件做命中归因。返回 ``(items, hit_kb_ids)``。
+    供 retrieval done 事件做命中归因。返回 ``(items, hit_kb_ids, denied_kb_ids)``。
+    P3:denied_kb_ids 为显式勾选但引擎侧越权剔除的 id(chunk_api PR-1 回传),
+    透传到检索状态行,避免"勾了 3 个只检了 2 个"静默缩窄。
     """
     body = {
         "question": _truncate_context_text(question, 4000),
@@ -14444,6 +14456,12 @@ def _rag_chat_context_items(
         aggs = payload.get("dataset_aggs")
     hit_kb_ids = sorted({str(k) for k in (aggs or {}) if k}) if isinstance(aggs, dict) else []
 
+    # P3:显式 ids 被引擎越权剔除的回显(chunk_api PR-1 denied_dataset_ids)。
+    denied = data.get("denied_dataset_ids") if isinstance(data, dict) else None
+    if not isinstance(denied, list):
+        denied = payload.get("denied_dataset_ids")
+    denied_kb_ids = sorted({str(k) for k in denied if k}) if isinstance(denied, list) else []
+
     items = []
     seen = set()
     for chunk in chunks[:8]:
@@ -14466,7 +14484,7 @@ def _rag_chat_context_items(
         ).strip()
         text = _truncate_context_text(text, 1400)
         items.append(f"[{source}] {text}" if source else text)
-    return items, hit_kb_ids
+    return items, hit_kb_ids, denied_kb_ids
 
 
 def _mem_chat_context_items(
@@ -14580,13 +14598,16 @@ def _aggregate_chat_context_with_stats(
                     timeout=max(0, deadline - time.monotonic())
                 )
                 if isinstance(rag_result, tuple):
-                    rag_items, rag_kb_ids = rag_result
+                    rag_items, rag_kb_ids = rag_result[0], rag_result[1]
+                    # 兼容旧二元组 monkeypatch;新三元组携带 denied 回显。
+                    rag_denied = list(rag_result[2]) if len(rag_result) > 2 else []
                 else:
-                    rag_items, rag_kb_ids = rag_result, []
+                    rag_items, rag_kb_ids, rag_denied = rag_result, [], []
             except Exception as exc:
                 logger.debug("RAG chat context aggregation failed", exc_info=True)
                 rag_items = []
                 rag_kb_ids = []
+                rag_denied = []
                 errors.append(f"RAG: {exc}")
             try:
                 mem_items = mem_future.result(
@@ -14608,6 +14629,7 @@ def _aggregate_chat_context_with_stats(
     else:
         rag_items = []
         mem_items = []
+        rag_denied = []
 
     blocks = []
     if rag_items:
@@ -14623,7 +14645,8 @@ def _aggregate_chat_context_with_stats(
             + "\n</memory-context>"
         )
     if not blocks:
-        return "", 0, 0, []
+        # denied 回显即使 context 为空也要上抛——"全部被剔除"正是静默缩窄场景。
+        return "", 0, 0, [], sorted(set(rag_denied))
 
     context = "\n\n".join(blocks) + (
         "\n\nSynthesize the final answer from the user's question plus the "
@@ -14635,6 +14658,7 @@ def _aggregate_chat_context_with_stats(
         len(rag_items),
         len(mem_items or []),
         sorted(set(rag_kb_ids or [])),
+        sorted(set(rag_denied)),
     )
 
 
@@ -14645,7 +14669,7 @@ def _aggregate_chat_context(
     identity_headers=None,
 ) -> str:
     """Return only the aggregated context string (used by non-stream callers)."""
-    context, _, _, _ = _aggregate_chat_context_with_stats(
+    context, _, _, _, _ = _aggregate_chat_context_with_stats(
         handler,
         message,
         kb_ids,

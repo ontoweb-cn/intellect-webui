@@ -4001,7 +4001,7 @@ def _run_agent_streaming_rust(
             create_params["member_context"] = mc
         # PR-5(D1):恒发 rag 对象(与 remote 路径一致);直连凭据仅在
         # 配置可用时携带,Rust 侧有自己的凭据解析链兜底。
-        rag_scope = _resolve_session_rag_scope(session_id, ephemeral)
+        rag_scope = _resolve_session_rag_scope(session_id)
         rag_service_url, rag_api_key, rag_tenant_id = _resolve_rag_service_credentials()
         create_params["rag"] = {
             "enabled": True,
@@ -5052,7 +5052,7 @@ def _run_agent_streaming_remote(
             create_params["member_context"] = mc
         # PR-5(D1)/评审F2:恒发 rag 对象——webui 的 RAG 恒开(无总开关),
         # 不再依赖调用方传 None 的缺省链;scope 取会话持久化的显式选择。
-        rag_scope = _resolve_session_rag_scope(session_id, ephemeral)
+        rag_scope = _resolve_session_rag_scope(session_id)
         create_params["rag"] = {
             "enabled": True,
             "knowledge_base_ids": list(knowledge_base_ids or []),
@@ -5616,13 +5616,17 @@ _RETRIEVAL_CONTEXT_LOCK = threading.Lock()
 _RETRIEVAL_CACHE_TTL = 30.0
 
 
-def _resolve_session_rag_scope(session_id, ephemeral=False) -> str:
+def _resolve_session_rag_scope(session_id) -> str:
     """PR-5(D1):读取会话持久化的显式检索 scope(空 = 缺省 auto)。
 
     以会话记录为单一事实源,避免 rag_scope 在
     chat/start → streaming → 各 backend 函数之间的长链路透传。
+    /btw 临时会话创建时已拷贝父会话的 rag_scope(方案B,评审报告 §8.4),
+    故不再对 ephemeral 短路——读记录对持久/临时会话语义一致,且是 agent 腿
+    scope 跟随父选择的前提(create_params 的 `if rag_scope:` 写入依赖真实值,
+    短路会让 rust 直连在 kb=[]+scope=None 下退化 no-op,「跟随」失效)。
     """
-    if ephemeral or not session_id:
+    if not session_id:
         return ""
     try:
         from api.models import get_session as _get_session
@@ -5755,7 +5759,7 @@ def _prepare_chat_context_async(
     })
     try:
         from api.routes import _aggregate_chat_context_with_stats
-        context, rag_count, mem_count, rag_kb_ids = _aggregate_chat_context_with_stats(
+        context, rag_count, mem_count, rag_kb_ids, denied_kb_ids = _aggregate_chat_context_with_stats(
             None,
             message,
             kb_ids,
@@ -5795,6 +5799,8 @@ def _prepare_chat_context_async(
             # PR-5(D2):命中的知识库归因(由引擎 dataset_aggs 回传),
             # 前端用 catalog 做 id→名称映射后展示。
             "kb_ids": list(rag_kb_ids or []),
+            # P3:显式勾选但被引擎越权剔除的 id,前端提示"已跳过 N 个"。
+            "denied_kb_ids": list(denied_kb_ids or []),
         })
         return context
     except Exception as exc:
@@ -5856,12 +5862,17 @@ def _run_agent_streaming(
     from api.config import remote_agent_url
     if (
         knowledge_base_ids is not None
+        # 方案B(评审报告 §8.4):ephemeral(/btw)是一次性会话——M1 只服务下
+        # 一轮,结果随会话丢弃(缓存键里的 ephemeral sid 永远等不到第二轮),
+        # 且 btw 未带 retrieval_identity_headers;旁问的知识注入由 agent 腿
+        # (继承的 kb/scope)完成,这里显式排除避免徒增一次引擎查询。
+        and not ephemeral
         and not extra_context
         and remote_agent_url()
     ):
         cached = _get_cached_chat_context(
             session_id, workspace, knowledge_base_ids,
-            scope=_resolve_session_rag_scope(session_id, ephemeral),
+            scope=_resolve_session_rag_scope(session_id),
         )
         if cached is not None:
             extra_context, _cached_rag, _cached_mem, _cached_kb_ids = cached

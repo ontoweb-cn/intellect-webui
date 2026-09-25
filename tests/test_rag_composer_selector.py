@@ -175,8 +175,9 @@ def test_session_update_rejects_non_string_kb_ids(cleanup_test_sessions, member_
 def test_streaming_prefetch_is_non_blocking_and_all_kbs_default():
     streaming = (REPO / "api" / "streaming.py").read_text(encoding="utf-8")
 
-    # The "No restriction (all knowledge bases)" option is an empty selection;
-    # it must still trigger retrieval (scope=auto) instead of silently no-oping.
+    # The "No restriction (my accessible knowledge bases)" option is an empty
+    # selection; it must still trigger retrieval (scope=auto) instead of
+    # silently no-oping.
     assert "knowledge_base_ids is not None" in streaming
     assert "not extra_context" in streaming
     assert "knowledge_base_ids and not extra_context" not in streaming
@@ -195,7 +196,8 @@ def test_aggregate_partial_retrieval_keeps_successful_source(monkeypatch):
     from api import routes
 
     monkeypatch.setattr(api.config, "remote_agent_url", lambda: "http://gateway:9091")
-    # PR-5(D2):_rag_chat_context_items 返回 (items, hit_kb_ids) 二元组。
+    # PR-5(D2):_rag_chat_context_items 返回 (items, hit_kb_ids) 二元组;
+    # P3 扩展为三元组后仍须兼容旧二元组(本 monkeypatch 即旧形态)。
     monkeypatch.setattr(
         routes, "_rag_chat_context_items", lambda *a, **k: (["rag chunk"], ["kb-1"])
     )
@@ -205,7 +207,7 @@ def test_aggregate_partial_retrieval_keeps_successful_source(monkeypatch):
 
     monkeypatch.setattr(routes, "_mem_chat_context_items", mem_down)
 
-    context, rag_count, mem_count, rag_kb_ids = routes._aggregate_chat_context_with_stats(
+    context, rag_count, mem_count, rag_kb_ids, denied_kb_ids = routes._aggregate_chat_context_with_stats(
         None,
         "hello",
         [],
@@ -215,6 +217,7 @@ def test_aggregate_partial_retrieval_keeps_successful_source(monkeypatch):
     assert rag_count == 1
     assert mem_count == 0
     assert rag_kb_ids == ["kb-1"]
+    assert denied_kb_ids == []
 
 
 def test_chat_gateway_post_without_handler_skips_identity_headers(monkeypatch):
@@ -319,3 +322,215 @@ def test_retrieval_done_event_carries_hit_kb_ids():
     assert "dataset_aggs" in routes
     # 缓存 key 纳入 scope(F7)
     assert "def _retrieval_cache_key(session_id, workspace, kb_ids, scope" in streaming
+
+
+def test_rag_chat_context_items_returns_denied_ids():
+    """P3:引擎 denied_dataset_ids 回显须透传,不再被 BFF 静默丢弃。"""
+    from unittest.mock import patch
+
+    import api.routes as routes
+
+    payload = {
+        "code": 0,
+        "data": {
+            "chunks": [{"content": "kept chunk", "dataset_name": "kb-ok"}],
+            "dataset_aggs": {"kb-ok": 2},
+            "denied_dataset_ids": ["kb-gone", "kb-gone"],
+        },
+    }
+    with patch.object(routes, "_chat_gateway_post", return_value=(payload, None)):
+        items, hit_kb_ids, denied_kb_ids = routes._rag_chat_context_items(
+            object(), "question", ["kb-ok", "kb-gone"]
+        )
+    assert any("kept chunk" in it for it in items)
+    assert hit_kb_ids == ["kb-ok"]
+    # 服务端回显去重后的被剔除 id
+    assert denied_kb_ids == ["kb-gone"]
+
+
+def test_rag_chat_context_items_denied_absent_is_empty():
+    """denied_dataset_ids 缺省(如 scope 路径)时返回空列表而非报错。"""
+    from unittest.mock import patch
+
+    import api.routes as routes
+
+    payload = {"code": 0, "data": {"chunks": [], "dataset_aggs": {}}}
+    with patch.object(routes, "_chat_gateway_post", return_value=(payload, None)):
+        items, hit_kb_ids, denied_kb_ids = routes._rag_chat_context_items(
+            object(), "question", []
+        )
+    assert items == []
+    assert hit_kb_ids == []
+    assert denied_kb_ids == []
+
+
+def test_aggregate_passes_denied_through_even_without_context(monkeypatch):
+    """P3:全部被剔除(context 为空)时 denied 也必须上抛——静默缩窄场景本身。"""
+    import api.config
+    from api import routes
+
+    monkeypatch.setattr(api.config, "remote_agent_url", lambda: "http://gateway:9091")
+    monkeypatch.setattr(
+        routes,
+        "_rag_chat_context_items",
+        lambda *a, **k: ([], [], ["kb-gone"]),
+    )
+    monkeypatch.setattr(
+        routes, "_mem_chat_context_items", lambda *a, **k: []
+    )
+
+    context, rag_count, mem_count, rag_kb_ids, denied_kb_ids = (
+        routes._aggregate_chat_context_with_stats(
+            None,
+            "hello",
+            ["kb-gone"],
+            identity_headers={},
+        )
+    )
+    assert context == ""
+    assert denied_kb_ids == ["kb-gone"]
+
+
+def test_retrieval_error_event_surfaces_server_detail():
+    """P2-1:前端 error 分支须透传服务端 d.error,不再只显示通用文案。"""
+    messages = (REPO / "static" / "messages.js").read_text(encoding="utf-8")
+    assert "errDetail" in messages
+    assert "String(d.error||'')" in messages
+    # 透传后 toast/status 用合并文案,而非丢弃 detail
+    assert "errShown" in messages
+
+
+def test_retrieval_done_event_carries_denied_kb_ids():
+    """P3:retrieval done 事件带 denied_kb_ids,前端拼接跳过提示。"""
+    streaming = (REPO / "api" / "streaming.py").read_text(encoding="utf-8")
+    routes = (REPO / "api" / "routes.py").read_text(encoding="utf-8")
+    messages = (REPO / "static" / "messages.js").read_text(encoding="utf-8")
+    i18n = (REPO / "static" / "i18n.js").read_text(encoding="utf-8")
+
+    assert '"denied_kb_ids": list(denied_kb_ids or [])' in streaming
+    assert "denied_kb_ids" in routes
+    assert "deniedSuffix" in messages
+    assert "rag_denied_kbs" in i18n
+
+
+def test_rag_scope_comment_matches_reject_behavior():
+    """P3:注释与实现一致——非法非空值 400 拒绝(而非"忽略")。"""
+    routes = (REPO / "api" / "routes.py").read_text(encoding="utf-8")
+    # 两处注释均声明 400 口径
+    assert routes.count("非法非空值 → 400") == 2
+    # 实现仍是两处 400
+    assert routes.count('"rag_scope must be one of auto|tenant|team|project"') == 2
+    # 不再宣称"非法值忽略"
+    assert "非法值忽略" not in routes
+
+
+def test_rag_kb_all_wording_claims_accessible_not_all():
+    """P3:文案从"全部知识库"改为"我的可见知识库",对齐 auto≠all 语义。"""
+    i18n = (REPO / "static" / "i18n.js").read_text(encoding="utf-8")
+    panels = (REPO / "static" / "panels.js").read_text(encoding="utf-8")
+
+    assert "不限制（我的可见知识库）" in i18n
+    assert "No restriction (my accessible knowledge bases)" in i18n
+    assert "不限制（全部知识库）" not in i18n
+    assert "No restriction (all knowledge bases)" not in i18n
+    # panels.js 的 _composerRagT 兜底文案同步
+    assert "No restriction (my accessible knowledge bases)" in panels
+
+
+def test_rag_dropdown_keeps_all_option_when_catalog_unavailable():
+    """P3:RAG 故障态下「不限制」行仍渲染——它是默认态指示器。"""
+    panels = (REPO / "static" / "panels.js").read_text(encoding="utf-8")
+
+    # 第一个 renderList 是 composer RAG 下拉的(4980 行还有个 workspace 的)。
+    start = panels.index("function renderList()")
+    end = panels.index("searchInput.addEventListener", start)
+    render_list = panels[start:end]
+    all_opt_append = render_list.index("listContainer.appendChild(allOpt)")
+    unavailable_branch = render_list.index("if (unavailable)")
+    # 「不限制」行的创建/追加必须早于 unavailable 提前返回
+    assert all_opt_append < unavailable_branch
+    # 故障分支在 allOpt 之后仍追加错误行并返回
+    assert "listContainer.appendChild(errorEl)" in render_list[unavailable_branch:]
+
+
+def test_session_update_truncates_kb_ids_at_100(cleanup_test_sessions, member_cookie):
+    """P3:服务端 100 上限的行为契约——前端依赖此回执数触发截断提示。"""
+    data, _ = _post("/api/session/new", {}, cookie=member_cookie)
+    sid = data["session"]["session_id"]
+    cleanup_test_sessions.append(sid)
+
+    many = [f"kb-{i}" for i in range(150)]
+    result, status = _post("/api/session/update", {
+        "session_id": sid,
+        "knowledge_base_ids": many,
+    }, cookie=member_cookie)
+    assert status == 200, result
+    assert len(result["session"]["knowledge_base_ids"]) == 100
+    # 首 100 保序截断
+    assert result["session"]["knowledge_base_ids"][0] == "kb-0"
+    assert result["session"]["knowledge_base_ids"][-1] == "kb-99"
+
+
+def test_frontend_detects_kb_truncation_via_persist_echo():
+    """P3:前端持久化响应回来后对比 发送数/落库数,不一致即提示。"""
+    panels = (REPO / "static" / "panels.js").read_text(encoding="utf-8")
+    i18n = (REPO / "static" / "i18n.js").read_text(encoding="utf-8")
+
+    assert "applied.length < ids.length" in panels
+    assert "rag_kb_truncated" in panels
+    assert "rag_kb_truncated" in i18n
+
+
+# ── 方案B:/btw 继承父会话知识库选择(评审报告 §8.4) ──────────────────
+
+
+def test_btw_ephemeral_inherits_parent_kb_selection():
+    """方案B①:_handle_btw 拷贝父 kb/rag_scope 并把 kb 传入 agent 腿。"""
+    routes = (REPO / "api" / "routes.py").read_text(encoding="utf-8")
+    btw_src = routes[routes.index("def _handle_btw("):routes.index("def _handle_background(")]
+
+    assert "ephemeral.knowledge_base_ids = list(getattr(s, 'knowledge_base_ids', None) or [])" in btw_src
+    assert "ephemeral.rag_scope = str(getattr(s, 'rag_scope', '') or '')" in btw_src
+    # agent 腿按 PR-3 消费继承值(kb 非空即检索,与父会话同经济学)
+    assert '"knowledge_base_ids": ephemeral.knowledge_base_ids' in btw_src
+    # 拷贝必须先于首次 save()(两者都在 METADATA_FIELDS,不落盘则读记录拿不到)
+    assert btw_src.index("ephemeral.rag_scope = str(") < btw_src.index("ephemeral.save()")
+
+
+def test_resolve_session_rag_scope_reads_record_for_all_sessions():
+    """方案B②:去掉 ephemeral 短路——短路会吃掉继承的 scope,
+    使 create_params 缺 scope 键 → rust 直连 kb=[]+scope=None 退化 no-op。"""
+    import inspect
+    import unittest.mock as mock
+
+    import api.models
+    import api.streaming
+
+    src = (REPO / "api" / "streaming.py").read_text(encoding="utf-8")
+    assert "if ephemeral or not session_id" not in src
+    assert (
+        "ephemeral"
+        not in inspect.signature(api.streaming._resolve_session_rag_scope).parameters
+    )
+
+    # behavioral:持久/临时会话同一路径,记录值原样返回
+    class _S:
+        rag_scope = "team"
+
+    with mock.patch.object(api.models, "get_session", lambda _sid: _S()):
+        assert api.streaming._resolve_session_rag_scope("sid-x") == "team"
+    # 空 sid 仍短路;读失败回 ''(异常路径不变)
+    assert api.streaming._resolve_session_rag_scope("") == ""
+
+
+def test_m1_gate_excludes_ephemeral_sessions():
+    """方案B③:M1 对 ephemeral 关闭——一次性会话的缓存没有消费者(第二轮
+    永远不来),预取是徒增的一次引擎查询;旁问知识注入由 agent 腿完成。"""
+    streaming = (REPO / "api" / "streaming.py").read_text(encoding="utf-8")
+
+    marker = "from api.config import remote_agent_url\n"
+    idx = streaming.index(marker)
+    gate = streaming[idx:idx + 400]
+    assert "knowledge_base_ids is not None" in gate
+    assert "and not ephemeral" in gate
+    assert "and remote_agent_url()" in gate

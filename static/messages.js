@@ -1868,8 +1868,13 @@ function attachLiveStream(activeSid, streamId, uploaded=[], options={}){
           const rest=names.length>3?` +${names.length-3}`:'';
           kbSuffix=t('rag_hit_kbs', shown+rest) || ` · KB: ${shown}${rest}`;
         }
+        // P3:显式勾选但被引擎越权剔除的 id——提示"已跳过 N 个",不再静默缩窄。
+        let deniedSuffix='';
+        if(Array.isArray(d.denied_kb_ids)&&d.denied_kb_ids.length){
+          deniedSuffix=t('rag_denied_kbs', d.denied_kb_ids.length) || ` · skipped ${d.denied_kb_ids.length} inaccessible`;
+        }
         const doneLabel=(t('rag_retrieval_done', d.rag_chunks||0, d.mem_items||0)
-          || `Retrieved ${d.rag_chunks||0} knowledge chunks and ${d.mem_items||0} memory items`)+kbSuffix;
+          || `Retrieved ${d.rag_chunks||0} knowledge chunks and ${d.mem_items||0} memory items`)+kbSuffix+deniedSuffix;
         setComposerStatus(doneLabel);
         setTimeout(()=>setComposerStatus(''),3000);
       }else if(state==='cache_hit'){
@@ -1879,8 +1884,12 @@ function attachLiveStream(activeSid, streamId, uploaded=[], options={}){
         setTimeout(()=>setComposerStatus(''),3000);
       }else if(state==='error'){
         const errLabel=t('rag_retrieval_error')||'Knowledge retrieval unavailable; continuing without it';
-        setComposerStatus(errLabel);
-        if(typeof showToast==='function') showToast(errLabel,3600,'warning');
+        // P2-1: 透传服务端 error 字段(streaming.py 已发送,此前被丢弃)——
+        // 「无可访问知识库」「embedding 异构」「网关故障」需可区分。
+        const errDetail=String(d.error||'').trim().slice(0,300);
+        const errShown=errLabel+(errDetail?` — ${errDetail}`:'');
+        setComposerStatus(errShown);
+        if(typeof showToast==='function') showToast(errShown,5000,'warning');
         setTimeout(()=>setComposerStatus(''),4000);
       }
     });
