@@ -1,0 +1,188 @@
+# Compiled two-image runtime stack for Intellect.
+#
+# This file is a runtime example only; it does not build either image.
+# Build images in their own repositories first, then run:
+#
+#   docker compose -f docker/compiled/docker-compose.compiled.yml up -d
+#
+# Default image tags are release-style names.  For local verification, override:
+#
+#   INTELLECT_AGENT_IMAGE=intellect-agent:compiled-self-contained-mirror \
+#   INTELLECT_WEBUI_IMAGE=intellect-webui:compiled-local \
+#   docker compose -f docker/compiled/docker-compose.compiled.yml up -d
+
+services:
+  postgres:
+    image: ${POSTGRES_IMAGE:-postgres:16-alpine}
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-intellect}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-intellect}
+      POSTGRES_DB: ${POSTGRES_DB:-intellect}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-intellect} -d $${POSTGRES_DB:-intellect}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+    restart: unless-stopped
+    networks:
+      - intellect-compiled-net
+
+  redis:
+    image: ${REDIS_IMAGE:-redis:7-alpine}
+    command: ["redis-server", "--save", "60", "1", "--loglevel", "warning"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+    restart: unless-stopped
+    networks:
+      - intellect-compiled-net
+
+  postgres-init:
+    image: ${INTELLECT_AGENT_IMAGE:-intellect-agent:compiled}
+    entrypoint: ["/opt/intellect/.venv/bin/python", "/docker-init/init_postgres.py"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      # Runtime helper mounted from this compose directory. It is not baked
+      # into either final runtime image.
+      - ./init_postgres.py:/docker-init/init_postgres.py:ro
+    environment:
+      PYTHONPATH: /opt/intellect
+      INTELLECT_PG_DSN: "postgresql://${POSTGRES_USER:-intellect}:${POSTGRES_PASSWORD:-intellect}@postgres:5432/${POSTGRES_DB:-intellect}${INTELLECT_PG_DSN_QUERY:-}"
+    restart: "no"
+    networks:
+      - intellect-compiled-net
+
+  intellect-agent:
+    image: ${INTELLECT_AGENT_IMAGE:-intellect-agent:compiled}
+    command:
+      - sh
+      - -lc
+      - |
+        set -e
+        # Persist the compose runtime settings into the shared INTELLECT_HOME
+        # before the gateway starts.  Output is suppressed so secrets in DSNs do
+        # not appear in container logs.
+        /opt/intellect/.venv/bin/intellect config set storage.backend postgresql >/dev/null
+        /opt/intellect/.venv/bin/intellect config set storage.postgresql.dsn "$$INTELLECT_PG_DSN" >/dev/null
+        /opt/intellect/.venv/bin/intellect config set cache.backend redis >/dev/null
+        /opt/intellect/.venv/bin/intellect config set cache.redis.url "$$INTELLECT_REDIS_URL" >/dev/null
+        /opt/intellect/.venv/bin/intellect config set events.backend redis >/dev/null
+        /opt/intellect/.venv/bin/intellect config set events.redis.url "$$INTELLECT_REDIS_URL" >/dev/null
+        /opt/intellect/.venv/bin/intellect config set kanban.storage unified >/dev/null
+        exec /opt/intellect/.venv/bin/intellect gateway run
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      postgres-init:
+        condition: service_completed_successfully
+      # Keep application code paths unchanged, but let WebUI finish its
+      # original startup/schema check before Gateway opens long-lived session
+      # reads.  The WebUI DSN below also bounds any later original per-request
+      # DDL compatibility wait without changing WebUI or Agent runtime code.
+      intellect-webui:
+        condition: service_healthy
+    ports:
+      # Gateway service port (bound to localhost by default for safer demos).
+      # The OpenAI-compatible API server remains opt-in via upstream gateway
+      # configuration; this compose preserves that default.
+      - "127.0.0.1:${INTELLECT_GATEWAY_PORT:-8642}:8642"
+    volumes:
+      # Shared Agent/WebUI state.  The compiled Agent image uses /opt/data.
+      - intellect-home:/opt/data
+      - workspace:/workspace
+    environment:
+      INTELLECT_HOME: /opt/data
+      INTELLECT_PG_DSN: "postgresql://${POSTGRES_USER:-intellect}:${POSTGRES_PASSWORD:-intellect}@postgres:5432/${POSTGRES_DB:-intellect}${INTELLECT_PG_DSN_QUERY:-}"
+      INTELLECT_CACHE_BACKEND: redis
+      INTELLECT_EVENTS_BACKEND: redis
+      INTELLECT_REDIS_URL: redis://redis:6379/0
+      # The current Gateway code reads the historical lowercase-prefix env var.
+      # Keep the dispatcher off by default in this compose until the unified
+      # PostgreSQL kanban migration is explicitly run.
+      intellect_KANBAN_DISPATCH_IN_GATEWAY: ${intellect_KANBAN_DISPATCH_IN_GATEWAY:-false}
+      GATEWAY_ALLOW_ALL_USERS: ${GATEWAY_ALLOW_ALL_USERS:-false}
+      INTELLECT_WEBUI_DEFAULT_WORKSPACE: /workspace
+      GRAPHITI_FALKORDB_HOST: ${GRAPHITI_FALKORDB_HOST:-}
+      GRAPHITI_FALKORDB_PORT: ${GRAPHITI_FALKORDB_PORT:-6379}
+    healthcheck:
+      test: ["CMD-SHELL", "pgrep -u intellect -f '/opt/intellect/.venv/bin/python[^ ]* /opt/intellect/.venv/bin/intellect gateway run' >/dev/null"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 180s
+    restart: unless-stopped
+    networks:
+      - intellect-compiled-net
+
+  intellect-webui:
+    image: ${INTELLECT_WEBUI_IMAGE:-intellect-webui:compiled}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      postgres-init:
+        condition: service_completed_successfully
+    ports:
+      # WebUI.  Bound to localhost by default; remove 127.0.0.1 for remote use.
+      - "127.0.0.1:${INTELLECT_WEBUI_PORT:-9119}:9119"
+    volumes:
+      # Same named volume as the Agent container, mounted where WebUI expects it.
+      - intellect-home:/home/intellectwebui/.intellect
+      - workspace:/workspace
+    environment:
+      # Match the compiled Agent runtime user.  This avoids ownership churn on
+      # the shared named volume.  Override if using bind-mounted host paths.
+      WANTED_UID: ${WANTED_UID:-10000}
+      WANTED_GID: ${WANTED_GID:-10000}
+      INTELLECT_HOME: /home/intellectwebui/.intellect
+      INTELLECT_WEBUI_AGENT_DIR: /opt/intellect
+      INTELLECT_WEBUI_HOST: 0.0.0.0
+      INTELLECT_WEBUI_PORT: 9119
+      INTELLECT_WEBUI_STATE_DIR: /home/intellectwebui/.intellect/webui
+      INTELLECT_WEBUI_DEFAULT_WORKSPACE: /workspace
+      PYTHONPATH: /app:/opt/intellect
+      # The WebUI can still instantiate the original SessionDB path on some
+      # API requests.  Gateway's handoff watcher keeps a read transaction open
+      # briefly between polling ticks; adding a PostgreSQL lock timeout only to
+      # the WebUI connection prevents those idempotent DDL compatibility checks
+      # from waiting forever behind Gateway reads.  Override with
+      # INTELLECT_WEBUI_PG_DSN_QUERY= to disable, or set another libpq query.
+      INTELLECT_PG_DSN: "postgresql://${POSTGRES_USER:-intellect}:${POSTGRES_PASSWORD:-intellect}@postgres:5432/${POSTGRES_DB:-intellect}${INTELLECT_WEBUI_PG_DSN_QUERY-?options=-c%20lock_timeout%3D2000}"
+      INTELLECT_CACHE_BACKEND: redis
+      INTELLECT_EVENTS_BACKEND: redis
+      INTELLECT_REDIS_URL: redis://redis:6379/0
+      INTELLECT_WEBUI_WORKERS: ${INTELLECT_WEBUI_WORKERS:-1}
+      # Optional remote-access gate.  Set in .env for non-local deployments.
+      INTELLECT_WEBUI_PASSWORD: ${INTELLECT_WEBUI_PASSWORD:-}
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:9119/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 120s
+    restart: unless-stopped
+    networks:
+      - intellect-compiled-net
+
+networks:
+  intellect-compiled-net:
+    driver: bridge
+
+volumes:
+  intellect-home:
+  postgres-data:
+  redis-data:
+  workspace:
