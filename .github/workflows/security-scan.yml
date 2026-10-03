@@ -31,9 +31,15 @@ jobs:
       # then failed on the missing file (pre-existing breakage, fixed here).
       - run: pip install bandit[toml] bandit-sarif-formatter
       # Informational full report (all severities) uploaded as SARIF.
+      # continue-on-error: this private repo has NOT enabled GitHub Advanced
+      # Security, so code-scanning ingest is rejected ("Advanced Security must
+      # be enabled...") — an org-level plan decision. The SARIF upload is
+      # informational; the MEDIUM+ gate below is the actual enforcement, and
+      # the upload starts working automatically once GHAS is enabled.
       - name: bandit SARIF report
         run: bandit -c pyproject.toml -r api server.py bootstrap.py mcp_server.py -f sarif -o bandit-results.sarif || true
       - if: always() && hashFiles('bandit-results.sarif') != ''
+        continue-on-error: true
         uses: github/codeql-action/upload-sarif@v3
         with:
           sarif_file: bandit-results.sarif
