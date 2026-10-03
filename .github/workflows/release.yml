@@ -107,6 +107,39 @@ jobs:
             type=match,pattern=v(\d+\.\d+(?:\.\d+)?),group=1
             type=raw,value=latest
 
+      # ── Docker image leg: intellect-team source as a BuildKit named context ──
+      # The Dockerfile does `COPY --from=intellect_team` (a *named build
+      # context*, see Dockerfile:182), but this workflow never passed
+      # `build-contexts` — BuildKit therefore treated `intellect_team` as an
+      # image name and failed pulling docker.io/library/intellect_team:latest.
+      # This latent bug surfaced on the first-ever tag-triggered run (v0.7.0).
+      #
+      # The team repo is private, so a read token must be provisioned as the
+      # ONTOWEB_TEAM_TOKEN repo secret. Tag names are kept in sync between the
+      # two repos (this release process's whole premise), so `ref` below checks
+      # out the agent source at the *same* tag being released.
+      - name: Require ONTOWEB_TEAM_TOKEN (cross-repo read of intellect-team)
+        env:
+          TEAM_TOKEN: ${{ secrets.ONTOWEB_TEAM_TOKEN }}
+        run: |
+          if [ -z "$TEAM_TOKEN" ]; then
+            echo "::error::Missing repo secret ONTOWEB_TEAM_TOKEN (read access to ontoweb-cn/intellect-team). Add it under Settings → Secrets and variables → Actions, then re-run this workflow."
+            exit 1
+          fi
+
+      - name: Checkout intellect-team source (Docker build context)
+        uses: actions/checkout@v4
+        with:
+          repository: ontoweb-cn/intellect-team
+          ref: ${{ github.ref_name }}
+          token: ${{ secrets.ONTOWEB_TEAM_TOKEN }}
+          path: .agent-src
+
+      - name: Stage agent build context
+        # Mirror scripts/build-image.sh: no git metadata inside the context.
+        # .env and other untracked files never exist in a fresh checkout.
+        run: rm -rf .agent-src/.git
+
       - name: Build and push Docker image
         uses: docker/build-push-action@v6
         with:
@@ -116,5 +149,6 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: INTELLECT_VERSION=${{ github.ref_name }}
+          build-contexts: intellect_team=./.agent-src
           cache-from: type=gha
           cache-to: type=gha,mode=max
