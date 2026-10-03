@@ -24,4 +24,14 @@ paths = [
     '''tests/.*''',
     '''__pycache__/.*''',
     '''default-home/.*''',
+    # Vendored third-party bundles (xterm history, js-yaml, katex) — upstream
+    # code, not our secrets; generic-api-key trips on minified internals.
+    '''static/vendor/.*''',
+]
+regexes = [
+    # MINIMAX OAuth client ID — deliberately embedded public identifier
+    # (installed-app OAuth flow ships it in the binary; the *secret* is not
+    # here). gitleaks allowlist regexes match the SECRET value, so anchor on
+    # the concrete client-ID constant's value.
+    '''78257093-7e40-4613-99e0-527b14b39113''',
 ]
