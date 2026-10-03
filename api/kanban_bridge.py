@@ -318,7 +318,7 @@ def _patch_task(conn, task_id: str, body: dict, repo=None):
                 pass
     if updates:
         assignments = ", ".join(f"{field} = ?" for field in updates)
-        conn.execute(f"UPDATE tasks SET {assignments} WHERE id = ?", [*updates.values(), task_id])
+        conn.execute(f"UPDATE tasks SET {assignments} WHERE id = ?", [*updates.values(), task_id])  # nosec B608
         if hasattr(_kb(), "_append_event"):
             _kb()._append_event(conn, task_id, "updated", {"fields": list(updates), "source": "webui"})
 

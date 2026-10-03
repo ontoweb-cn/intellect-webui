@@ -1,0 +1,27 @@
+title = "intellect-webui gitleaks configuration"
+
+# Keep every built-in rule (GitHub PATs, AWS keys, private keys, ...) and
+# layer project-specific rules + allowlists on top. (Remediation review P2-5.)
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "intellect-member-token"
+description = "Intellect WebUI member/gateway API bearer token (imt_ prefix)"
+regex = '''imt_[A-Za-z0-9_\-]{16,}'''
+keywords = ["imt_"]
+
+[[rules]]
+id = "intellect-webui-session-sig"
+description = "WebUI signed session/csrf hex signature (64 lowercase hex chars after sig= or token=)"
+regex = '''(?:token|sig|signature)=([0-9a-f]{64})'''
+keywords = ["token=", "sig="]
+
+[allowlist]
+description = "Test fixtures intentionally contain fake tokens; never-real example shapes in docs"
+paths = [
+    '''tests/.*''',
+    '''__pycache__/.*''',
+    '''default-home/.*''',
+]

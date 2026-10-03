@@ -2,6 +2,7 @@
 Intellect Web UI -- HTTP helper functions.
 """
 import json as _json
+import logging
 import os
 import re as _re
 import ssl
@@ -29,17 +30,27 @@ def require(body: dict, *fields) -> None:
 
 
 def bad(handler, msg, status: int=400):
-    """Return a clean JSON error response."""
-    return j(handler, {'error': msg}, status=status)
+    """Return a clean JSON error response.
+
+    Error text is a *terminal* payload — clients never write it back — so it is
+    safe to credential-redact here (remediation P1-1b).  Read-modify-write
+    payloads must NOT be redacted; see the red line in :func:`j`.
+    """
+    return j(handler, {'error': _redact_text(str(msg))}, status=status)
 
 
 def _sanitize_error(e: Exception) -> str:
-    """Strip filesystem paths from exception messages before returning to client."""
+    """Strip filesystem paths and credentials from exception text.
+
+    Exception messages routinely embed URLs/headers (P1-1b); path-stripping
+    alone missed those, so the credential pass runs too.  Safe for terminal
+    error payloads — never applied to read-modify-write bodies.
+    """
     import re
     msg = str(e)
     # Remove absolute paths (Unix and Windows)
     msg = re.sub(r'(?:(?:/[a-zA-Z0-9_.-]+)+|(?:[A-Z]:\\[^\s]+))', '<path>', msg)
-    return msg
+    return _redact_text(msg)
 
 
 def safe_resolve(root: Path, requested: str) -> Path:
@@ -102,6 +113,14 @@ def j(handler, payload, status: int=200, extra_headers: dict=None) -> None:
 
     *extra_headers*: optional dict of additional headers to include
     (e.g., {'Set-Cookie': '...'}).  Headers are sent before end_headers().
+
+    SECURITY RED LINE (remediation review P1-1c): do **not** add blanket
+    credential redaction to this function.  Many payloads are read-modify-write
+    round trips — ``GET /api/file`` → ``/api/file/save``, settings GET→POST,
+    ``tenant_config`` edits — and redacting them would corrupt workspace files
+    and tenant config on the next write-back (data loss, not protection).
+    Terminal surfaces (``bad()``/``_sanitize_error``, log records) redact at
+    their own exit; display-only fields redact at their field level.
     """
     body = _json.dumps(payload, ensure_ascii=False, indent=2).encode('utf-8')
     handler.send_response(status)
@@ -231,6 +250,11 @@ def _build_redact_fn():
         r"|hsk-[A-Za-z0-9]{10,}"          # Hindsight API key
         r"|mem0_[A-Za-z0-9]{10,}"         # Mem0 Platform API key
         r"|brv_[A-Za-z0-9]{10,}"          # ByteRover API key
+        # Telegram bot token as it appears inside a request URL
+        # (https://api.telegram.org/bot<id>:<secret>/...) — the P1-1b leak
+        # path. Without this, the fallback redactor missed it whenever the
+        # intellect-team package was absent and only our patterns ran.
+        r"|\d{8,}:[A-Za-z0-9_-]{30,}"
         r")(?![A-Za-z0-9_-])"
     )
     _AUTH_HDR_RE = _re.compile(r"(Authorization:\s*Bearer\s+)(\S+)", _re.IGNORECASE)
@@ -436,6 +460,62 @@ def redact_session_data(session_dict: dict) -> dict:
     if 'tool_calls' in result:
         result['tool_calls'] = _redact_value(result['tool_calls'], _enabled=_enabled)
     return result
+
+
+# ── P1-1a: log-side credential redaction ──────────────────────────────────────
+# The OSS "clear-text-logging" class (58 error-level findings) is a *logging*
+# problem, not an API-response problem.  This filter scrubs every log record
+# in the WebUI process at the sink, so no call site has to remember to redact.
+# It is deliberately independent of the ``api_redact_enabled`` toggle: log
+# files are a hard boundary (the setting governs API response display).
+
+_LOG_REDACTION_INSTALLED = False
+
+
+class CredentialRedactionFilter(logging.Filter):
+    """Redact credentials from log record messages and formatted exceptions.
+
+    Runs at the *handler* sink (attached to root handlers + lastResort), so
+    records from every logger in the process are covered — a filter on a
+    parent logger would miss records logged by descendant loggers.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            msg = record.getMessage()
+            if _might_contain_sensitive_text(msg):
+                record.msg = _redact_fn_cached(msg)
+                record.args = None
+            # Exception tracebacks embed the original exception message (e.g.
+            # a URL with a bot token). Pre-format so the formatter reuses our
+            # redacted text instead of re-deriving it from exc_info.
+            if record.exc_info and not record.exc_text:
+                import traceback
+                text = "".join(traceback.format_exception(*record.exc_info))
+                if _might_contain_sensitive_text(text):
+                    record.exc_text = _redact_fn_cached(text)
+                    record.exc_info = None
+        except Exception:
+            # Redaction must never break logging.
+            pass
+        return True
+
+
+def install_log_redaction() -> None:
+    """Attach CredentialRedactionFilter to every root log sink (idempotent).
+
+    Called at server/mcp entry points; safe to call repeatedly (e.g. after a
+    later ``basicConfig`` adds handlers — re-calling picks up new handlers).
+    """
+    global _LOG_REDACTION_INSTALLED
+    root = logging.getLogger()
+    handlers = list(root.handlers)
+    if logging.lastResort is not None and logging.lastResort not in handlers:
+        handlers.append(logging.lastResort)
+    for h in handlers:
+        if not any(isinstance(f, CredentialRedactionFilter) for f in h.filters):
+            h.addFilter(CredentialRedactionFilter())
+    _LOG_REDACTION_INSTALLED = True
 
 
 def drain_body(handler) -> None:

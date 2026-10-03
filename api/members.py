@@ -2721,6 +2721,11 @@ def _oauth_authorize_fail_redirect(handler, message: str, *, return_to: str | No
 
 
 def _handle_oauth_authorize(handler, parsed) -> bool:
+    # P1-4: loose pre-auth limiter (default 30/min per proxy-aware IP) —
+    # authorize kicks off IdP redirects and state/PKCE work per call.
+    from api.auth import preauth_rate_limited
+    if preauth_rate_limited(handler, "oauth-authorize"):
+        return bad(handler, "Too many requests. Try again in a minute.", status=429)
     from agent.members_oauth import (
         create_oauth_state,
         generate_pkce_pair,
@@ -2805,6 +2810,12 @@ def _handle_oauth_authorize(handler, parsed) -> bool:
 
 
 def _handle_oauth_callback(handler, parsed) -> bool:
+    # P1-4: loose pre-auth limiter — the callback consumes state/PKCE and
+    # performs token exchange; keep the ceiling generous so a team-wide
+    # simultaneous login burst behind one NAT never trips it.
+    from api.auth import preauth_rate_limited
+    if preauth_rate_limited(handler, "oauth-callback"):
+        return bad(handler, "Too many requests. Try again in a minute.", status=429)
     from agent.members_oauth import (
         OAuthMemberNotLinkedError,
         get_oauth_config,
@@ -3327,7 +3338,10 @@ def _post_member_login(handler, body: dict[str, Any]) -> bool:
         return bad(handler, "Missing member id")
     if not password:
         return bad(handler, "Missing password")
-    client_ip = handler.client_address[0]
+    # N2/P1-4: proxy-aware IP — raw client_address collapses every member
+    # behind an ingress into one 5/60s bucket (whole-office lockout).
+    from api.auth import client_ip_for_rate_limit as _rl_ip
+    client_ip = _rl_ip(handler)
     if not _check_login_rate(client_ip):
         return bad(handler, "Too many attempts. Try again in a minute.", status=429)
     store = _store()
@@ -3416,7 +3430,10 @@ def _post_member_password(handler, parsed, actor: str, body: dict[str, Any]) -> 
             if not current_password:
                 bad(handler, "Current password is required")
                 return
-            client_ip = handler.client_address[0]
+            # Authenticated endpoint (P1-4): key the attempt limiter on the
+            # member id — correct behind proxies/NAT and cannot be rotated
+            # by spoofing X-Forwarded-For (the session already proves who).
+            client_ip = f"member:{actor}"
             if not _check_login_rate(client_ip):
                 bad(handler, "Too many attempts. Try again in a minute.", status=429)
                 return

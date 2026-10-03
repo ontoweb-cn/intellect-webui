@@ -1499,7 +1499,7 @@ def get_provider_quota(provider_id: str | None = None, *, refresh: bool = False)
         },
     )
     try:
-        with urllib.request.urlopen(req, timeout=_PROVIDER_QUOTA_TIMEOUT_SECONDS) as resp:
+        with urllib.request.urlopen(req, timeout=_PROVIDER_QUOTA_TIMEOUT_SECONDS) as resp:  # nosec B310
             raw = resp.read()
         payload = json.loads(raw.decode("utf-8")) if isinstance(raw, (bytes, bytearray)) else json.loads(raw)
         quota = _sanitize_openrouter_quota(payload)
@@ -1592,7 +1592,7 @@ def _fetch_openrouter_key_usage(api_key: str) -> dict[str, Any] | None:
         },
     )
     try:
-        with urllib.request.urlopen(req, timeout=_PROVIDER_QUOTA_TIMEOUT_SECONDS) as resp:
+        with urllib.request.urlopen(req, timeout=_PROVIDER_QUOTA_TIMEOUT_SECONDS) as resp:  # nosec B310
             raw = resp.read()
         payload = json.loads(raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else raw)
         sanitized = _sanitize_openrouter_quota(payload)

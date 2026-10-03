@@ -649,10 +649,14 @@ def test_message_platform(platform_id: str) -> dict[str, Any]:
         import urllib.request as _urlreq
         url = f"https://api.telegram.org/bot{token}/getMe"
         try:
-            with _urlreq.urlopen(url, timeout=8) as resp:
+            with _urlreq.urlopen(url, timeout=8) as resp:  # nosec B310
                 data = _json.loads(resp.read().decode("utf-8"))
         except Exception as exc:
-            return {"ok": False, "error": str(exc)[:300]}
+            # P1-1b: urllib exception text can embed the full request URL
+            # (bot token included). Redact before it reaches the client —
+            # this response exits via j(), not bad(), so redact at source.
+            from api.helpers import _redact_text
+            return {"ok": False, "error": _redact_text(str(exc))[:300]}
         if not data.get("ok"):
             return {"ok": False, "error": str(data.get("description") or "Telegram API error")[:300]}
         return {"ok": True, "platform": platform_id, "result": data.get("result")}

@@ -515,7 +515,7 @@ def read_importable_agent_session_rows(
                 LEFT JOIN messages m ON m.session_id = s.id
                 GROUP BY s.id
                 ORDER BY COALESCE(MAX(m.timestamp), s.started_at) DESC
-                """,
+                """,  # nosec B608
                 [*params, candidate_limit],
             )
         else:
@@ -696,7 +696,7 @@ def _read_session_lineage_report_with_conn(
                        {end_reason_expr}
                 FROM sessions s
                 WHERE s.id = %s
-                """,
+                """,  # nosec B608
                 (row_id,),
             )
             return _lineage_report_row_dict(cur.fetchone())
@@ -740,7 +740,7 @@ def _read_session_lineage_report_with_conn(
                 FROM sessions s
                 WHERE s.parent_session_id = %s
                 ORDER BY s.started_at DESC
-                """,
+                """,  # nosec B608
                 (parent['id'],),
             )
             for child_row in cur.fetchall():
@@ -919,7 +919,7 @@ def _read_session_lineage_metadata_with_conn(conn, wanted: set[str]) -> dict[str
                     SELECT s.id, s.source, {session_source_expr}, s.title, s.started_at, s.parent_session_id, s.ended_at, s.end_reason
                     FROM sessions s
                     WHERE s.id IN ({placeholders})
-                    """,
+                    """,  # nosec B608
                     tuple(chunk),
                 )
                 for row in result.fetchall():

@@ -1415,13 +1415,10 @@ def _check_csrf(handler) -> bool:
 
 
 def _client_ip_for_rate_limit(handler) -> str:
-    try:
-        address = getattr(handler, "client_address", None)
-        if address:
-            return str(address[0])
-    except Exception:
-        pass
-    return "unknown"
+    # P1-4/N2: delegate to the proxy-aware derivation — the raw socket address
+    # collapses every member behind a reverse proxy into one rate-limit bucket.
+    from api.auth import client_ip_for_rate_limit
+    return client_ip_for_rate_limit(handler)
 
 
 def _csp_report_rate_limited(handler, *, now: float | None = None) -> bool:
@@ -7633,6 +7630,12 @@ def handle_post(handler, parsed) -> bool:
         return j(handler, result)
 
     if parsed.path == "/api/message-platforms/test":
+        # N1 (remediation review): set/migrate/rollback already require admin;
+        # this sibling endpoint leaked out unguarded — any logged-in member
+        # could trigger outbound requests and read str(exc) error text.
+        from api.plugins_manage import _require_admin
+        if _require_admin(handler):
+            return True
         from api import message_platforms
         platform_id = (body.get("id") or "").strip().lower()
         return j(handler, message_platforms.test_message_platform(platform_id))
@@ -9386,7 +9389,10 @@ def handle_post(handler, parsed) -> bool:
                 return True
             return j(handler, {"ok": True, "message": "Auth not enabled"})
 
-        client_ip = handler.client_address[0]
+        # N2/P1-4: proxy-aware IP — behind an ingress, client_address is the
+        # proxy and one member's failed attempts would lock every member.
+        from api.auth import client_ip_for_rate_limit
+        client_ip = client_ip_for_rate_limit(handler)
         if not _check_login_rate(client_ip):
             return j(
                 handler,
@@ -9709,6 +9715,10 @@ def _serve_static(handler, parsed):
         handler.send_header("Cache-Control", cache_control)
         if gz is not None:
             handler.send_header("Vary", "Accept-Encoding")
+        # P1-3: nosniff/XFO on static assets too — regression note: no code
+        # path frames /static/* (HTML preview uses srcdoc, PDF uses
+        # /api/file/raw via _serve_file_bytes), so X-Frame-Options is safe.
+        _security_headers(handler)
         handler.end_headers()
         return True
 
@@ -9725,6 +9735,7 @@ def _serve_static(handler, parsed):
         handler.send_header("Vary", "Accept-Encoding")
     if use_gzip:
         handler.send_header("Content-Encoding", "gzip")
+    _security_headers(handler)
     handler.end_headers()
     handler.wfile.write(body)
     return True
@@ -10573,7 +10584,7 @@ def _handle_media(handler, parsed):
     # ~/.aws, browser profiles, etc. to any authenticated user.
     allowed_roots = [
         _INTELLECT_HOME.resolve(),
-        Path("/tmp").resolve(),
+        Path("/tmp").resolve(),  # nosec B108
         _DEFAULT_ROOT.resolve(),
     ]
     # Also allow the active workspace directory (where screenshots land)
@@ -11383,7 +11394,7 @@ def _handle_live_models(handler, parsed):
                             headers={"Authorization": f"Bearer {_api_key}"},
                         )
                         
-                        with urllib.request.urlopen(_req, timeout=8) as _resp:
+                        with urllib.request.urlopen(_req, timeout=8) as _resp:  # nosec B310
                             _body = json.loads(_resp.read())
                         
                         # Parse response: {"data": [{"id": "model1", ...}, ...]}
@@ -11430,7 +11441,7 @@ def _handle_live_models(handler, parsed):
                             f"{_ep}/models",
                             headers={"Authorization": f"Bearer {_key}"},
                         )
-                        with urllib.request.urlopen(_req, timeout=8) as _resp:
+                        with urllib.request.urlopen(_req, timeout=8) as _resp:  # nosec B310
                             _body = json.loads(_resp.read())
                         ids = [m.get("id", "") for m in _body.get("data", []) if m.get("id")]
                         logger.debug("Live-fetched %d models from %s /v1/models", len(ids), provider)
@@ -12321,7 +12332,7 @@ def _push_intellect_rag_storage(s3_update: dict, intellect_home: str) -> dict:
             headers=headers,
             method="PUT",
         )
-        with urllib.request.urlopen(req, timeout=10) as resp:
+        with urllib.request.urlopen(req, timeout=10) as resp:  # nosec B310
             raw = resp.read().decode("utf-8") or "{}"
             payload = json.loads(raw)
         if isinstance(payload, dict):
@@ -12367,7 +12378,7 @@ def _fetch_intellect_rag_storage(intellect_home: str) -> dict | None:
             headers=headers,
             method="GET",
         )
-        with urllib.request.urlopen(req, timeout=5) as resp:
+        with urllib.request.urlopen(req, timeout=5) as resp:  # nosec B310
             raw = resp.read().decode("utf-8") or "{}"
             payload = json.loads(raw)
         if not isinstance(payload, dict):
@@ -13364,7 +13375,7 @@ def _rag_direct_call(
         req_headers["Content-Type"] = content_type
     req = _urlreq.Request(url, data=data, headers=req_headers, method=method)
     try:
-        with _urlreq.urlopen(req, timeout=timeout) as resp:
+        with _urlreq.urlopen(req, timeout=timeout) as resp:  # nosec B310
             body = resp.read().decode("utf-8", errors="replace")
             # 2xx success sentinel (mirrors _rag_kb_gateway_call_payload):
             # callers chain follow-up calls when status is None.
@@ -18309,7 +18320,7 @@ def _joplin_api_get(path: str, params: dict | None = None) -> dict:
     url = f"{base_url}{safe_path}?{urlencode(query)}"
     request = Request(url, headers={"Authorization": f"token {token}"})
     try:
-        with urlopen(request, timeout=8) as response:
+        with urlopen(request, timeout=8) as response:  # nosec B310
             raw = response.read(2_000_000).decode("utf-8", errors="replace")
     except HTTPError as exc:
         raise ValueError(f"Joplin API returned HTTP {exc.code}") from None

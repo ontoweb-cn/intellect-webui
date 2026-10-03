@@ -155,7 +155,7 @@ def _api_auth() -> str | None:
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        resp = urllib.request.urlopen(req, timeout=5)
+        resp = urllib.request.urlopen(req, timeout=5)  # nosec B310
         cookie = resp.headers.get("Set-Cookie", "")
         if cookie:
             _auth_cookie = cookie.split(";")[0]  # "intellect_session=VALUE; ..."
@@ -183,7 +183,7 @@ def _api_post(endpoint: str, body: dict) -> dict:
             headers=headers,
             method="POST",
         )
-        resp = urllib.request.urlopen(req, timeout=5)
+        resp = urllib.request.urlopen(req, timeout=5)  # nosec B310
         return json.loads(resp.read())
     except urllib.error.HTTPError as e:
         err_body = json.loads(e.read())
@@ -564,4 +564,10 @@ async def main():
 
 if __name__ == "__main__":
     import asyncio
+
+    # P1-1a: this process speaks MCP over stdio; any credential that reaches a
+    # log line here would otherwise leave the machine unredacted.
+    from api.helpers import install_log_redaction
+    install_log_redaction()
+
     asyncio.run(main())

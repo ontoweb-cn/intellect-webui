@@ -673,6 +673,11 @@ def _ensure_pg_schema_once() -> bool:
 
 def main() -> None:
     from api.config import print_startup_config, verify_intellect_imports, _INTELLECT_FOUND, agent_backend
+    from api.helpers import install_log_redaction
+
+    # P1-1a: scrub credentials from every log record before it reaches any
+    # handler. Must run before startup logging (config print, recovery, HA).
+    install_log_redaction()
 
     print_startup_config()
 

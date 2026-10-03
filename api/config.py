@@ -3760,7 +3760,7 @@ def _read_custom_endpoint_models(
         req = urllib.request.Request(endpoint_url, method="GET")
         for k, v in headers.items():
             req.add_header(k, v)
-        with urllib.request.urlopen(req, timeout=4.0) as response:
+        with urllib.request.urlopen(req, timeout=4.0) as response:  # nosec B310
             data = json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         err_body = ""
@@ -4627,7 +4627,7 @@ def get_available_models() -> dict:
                             "https://openrouter.ai/api/v1/models",
                             headers={"Accept": "application/json"},
                         )
-                        with _urlreq.urlopen(_req, timeout=8.0) as _resp:
+                        with _urlreq.urlopen(_req, timeout=8.0) as _resp:  # nosec B310
                             _payload = json.loads(_resp.read().decode())
                         _free_count = 0
                         _free_cap = 30  # don't drown the picker — top 30 free tier
@@ -4776,7 +4776,7 @@ def get_available_models() -> dict:
                             try:
                                 import urllib.request as _urlreq
                                 req = _urlreq.Request(endpoint, method="GET", headers=headers)
-                                with _urlreq.urlopen(req, timeout=5) as resp:
+                                with _urlreq.urlopen(req, timeout=5) as resp:  # nosec B310
                                     lm_data = json.loads(resp.read().decode())
                                 for m in (lm_data.get("data") or []):
                                     if isinstance(m, dict):

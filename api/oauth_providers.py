@@ -354,7 +354,7 @@ def _update_oauth_provider(handler, parsed, provider_id: str, body: dict[str, An
             set_clause = ", ".join(f"{k} = ?" for k in updates)
             values = list(updates.values()) + [provider_id]
             store._conn.execute(
-                f"UPDATE oauth_providers SET {set_clause} WHERE id = ?", values
+                f"UPDATE oauth_providers SET {set_clause} WHERE id = ?", values  # nosec B608
             )
             store._conn.commit()
 

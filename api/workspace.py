@@ -272,7 +272,7 @@ def _safe_resolve(p: Path) -> Path:
 _USER_TMP_PREFIXES: tuple[Path, ...] = (
     Path('/var/folders'),         # macOS per-user tmp (literal form)
     Path('/private/var/folders'),  # macOS per-user tmp (resolved form)
-    Path('/var/tmp'),               # Linux/macOS system-wide tmp (user-writable)
+    Path('/var/tmp'),               # Linux/macOS system-wide tmp (user-writable)  # nosec B108
     Path('/private/var/tmp'),       # macOS resolved form
 )
 

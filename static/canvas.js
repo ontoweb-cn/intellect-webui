@@ -74,13 +74,38 @@ async function _canvasSave() {
   }
 }
 
+// P1-2a (remediation review): canvas content is profile-scoped — shared by
+// every member using this profile — so a stored payload here is a
+// cross-member XSS vector. renderMd already allowlists tags, but CodeQL
+// cannot prove it (OSS alert js/xss-through-dom on this exact line) and the
+// 570-line pipeline must not be modified for all message rendering just to
+// satisfy one sink. Scrub the *rendered output* locally instead: strip
+// executable elements and inline handlers while keeping markdown layout
+// (headings, lists, code blocks, images, links) intact.
+function _canvasSanitize(html) {
+  const tpl = document.createElement('template');
+  tpl.innerHTML = html;
+  tpl.content.querySelectorAll('script, iframe, object, embed, base, form').forEach(n => n.remove());
+  tpl.content.querySelectorAll('*').forEach(el => {
+    for (const attr of Array.from(el.attributes)) {
+      const name = attr.name.toLowerCase();
+      // inline event handlers (onerror=..., onclick=...)
+      if (name.startsWith('on')) el.removeAttribute(attr.name);
+      // javascript:/vbscript: URLs in navigation slots
+      else if ((name === 'href' || name === 'src' || name === 'xlink:href') &&
+               /^\s*(javascript|vbscript):/i.test(attr.value)) el.removeAttribute(attr.name);
+    }
+  });
+  return tpl.innerHTML;
+}
+
 function _canvasUpdatePreview() {
   const preview = document.getElementById('canvasPreview');
   const ta = document.getElementById('canvasEditor');
   if (!preview || !ta) return;
   const md = ta.value || '';
   if (typeof renderMd === 'function') {
-    preview.innerHTML = renderMd(md);
+    preview.innerHTML = _canvasSanitize(renderMd(md));
   } else {
     preview.textContent = md;
   }

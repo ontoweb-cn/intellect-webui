@@ -240,6 +240,130 @@ def _record_login_attempt(ip: str) -> None:
         _save_login_attempts(_login_attempts)
 
 
+# ── P1-4 / N2 (remediation review): proxy-aware client IP + loose pre-auth ──
+# Rate limits keyed on the raw socket address collapse every member behind a
+# reverse proxy into ONE bucket (one member's 5 failed logins lock the whole
+# office for 60s). Derive the key from X-Forwarded-For only when the direct
+# peer is a trusted reverse proxy, and take the LAST hop — the entry our own
+# proxy appended — which the original client cannot spoof.
+
+_TRUSTED_PROXIES: tuple = ()
+
+
+def _trusted_proxy_env() -> tuple:
+    """Parse INTELLECT_WEBUI_TRUSTED_PROXIES (comma IPs/CIDRs); () = default."""
+    global _TRUSTED_PROXIES
+    raw = os.getenv("INTELLECT_WEBUI_TRUSTED_PROXIES", "")
+    if not raw:
+        return ()
+    if _TRUSTED_PROXIES and getattr(_trusted_proxy_env, "_raw", None) == raw:
+        return _TRUSTED_PROXIES
+    nets = []
+    for part in raw.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            nets.append(ipaddress.ip_network(part, strict=False))
+        except ValueError:
+            logger.warning("Ignoring invalid trusted proxy entry: %r", part)
+    _trusted_proxy_env._raw = raw  # type: ignore[attr-defined]
+    _TRUSTED_PROXIES = tuple(nets)  # type: ignore[misc]
+    return _TRUSTED_PROXIES
+
+
+def _is_trusted_proxy_peer(peer: str) -> bool:
+    """True when *peer* may set X-Forwarded-For for us.
+
+    Default (no env configured): loopback + RFC1918 + link-local + ULA —
+    the classic nginx/Caddy-on-same-host, docker-bridge and K8s-ingress
+    shapes. Deliberately NOT ``is_private``: since CPython 3.12.4 that also
+    matches CGNAT (100.64/10) and documentation ranges, and a client behind
+    carrier-grade NAT could then rotate XFF entries to roam between
+    rate-limit buckets. Set INTELLECT_WEBUI_TRUSTED_PROXIES to an explicit
+    IP/CIDR list to tighten further or extend beyond these ranges.
+    """
+    if not peer:
+        return False
+    configured = _trusted_proxy_env()
+    try:
+        addr = ipaddress.ip_address(peer.strip())
+    except ValueError:
+        return False
+    if configured:
+        return any(addr in net for net in configured)
+    return any(addr in net for net in _DEFAULT_TRUSTED_PROXY_NETS)
+
+
+_DEFAULT_TRUSTED_PROXY_NETS = tuple(
+    ipaddress.ip_network(n) for n in (
+        "127.0.0.0/8", "::1/128",
+        "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",   # RFC1918
+        "169.254.0.0/16", "fe80::/10",                     # link-local
+        "fc00::/7",                                        # IPv6 ULA
+    )
+)
+
+
+def client_ip_for_rate_limit(handler) -> str:
+    """Rate-limit key for *handler*: real client IP behind a trusted proxy.
+
+    - Direct (untrusted) peer: the socket address — XFF from the public
+      internet is ignored, so a remote attacker cannot rotate keys to
+      exhaust or bypass the limiter.
+    - Trusted proxy peer: the LAST X-Forwarded-For hop (what our proxy saw),
+      falling back to X-Real-IP then the peer. Using the last hop instead of
+      the first means the pre-proxy client cannot spoof a fresh bucket.
+    """
+    try:
+        peer = str((handler.client_address or ("", 0))[0])
+    except Exception:
+        return "unknown"
+    if not _is_trusted_proxy_peer(peer):
+        return peer or "unknown"
+    # Defensive: test doubles and exotic handlers may lack .headers.
+    headers = getattr(handler, "headers", None)
+    get = headers.get if headers is not None else lambda *_a, **_k: None
+    xff = (get("X-Forwarded-For") or "").strip()
+    if xff:
+        last = xff.split(",")[-1].strip()
+        if last:
+            return last
+    xri = (get("X-Real-IP") or "").strip()
+    return xri or peer or "unknown"
+
+
+_PREAUTH_LIMITS: dict = {}
+_PREAUTH_LIMITS_LOCK = threading.Lock()
+
+
+def preauth_rate_limited(handler, bucket: str, limit: int = 30,
+                         window: float = 60.0, now: float | None = None) -> bool:
+    """Loose sliding-window limiter for unauthenticated endpoints, keyed on
+    (proxy-aware client IP, bucket).
+
+    Deliberately generous (default 30/min per IP per endpoint): team members
+    behind one office NAT must not trip each other, while scripted
+    enumeration/brute-force still hits the ceiling. Login endpoints keep the
+    stricter dedicated 5/60s attempt limiter above.
+    """
+    key = f"{bucket}|{client_ip_for_rate_limit(handler)}"
+    now = time.time() if now is None else now
+    with _PREAUTH_LIMITS_LOCK:
+        stamps = [t for t in _PREAUTH_LIMITS.get(key, []) if now - t < window]
+        if len(stamps) >= limit:
+            _PREAUTH_LIMITS[key] = stamps
+            return True
+        stamps.append(now)
+        _PREAUTH_LIMITS[key] = stamps
+        # Bound memory: opportunistically drop expired buckets when large.
+        if len(_PREAUTH_LIMITS) > 4096:
+            cutoff = now - window
+            for k in [k for k, v in _PREAUTH_LIMITS.items() if v and v[-1] < cutoff]:
+                _PREAUTH_LIMITS.pop(k, None)
+        return False
+
+
 def _load_key(filename: str) -> bytes:
     """Load a 32-byte key from STATE_DIR, generating and persisting one if missing."""
     key_file = STATE_DIR / filename

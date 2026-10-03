@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+### Security
+
+- **Security remediation batch (open-source alert review)** — Implemented the revised checklist from [`intellect-agent-security-alerts-remediation-plan-review.md`](plans/intellect-agent-security-alerts-remediation-plan-review.md) (ten items, all landed 2026-10-03):
+  - **Log-side credential redaction** — `CredentialRedactionFilter` scrubs messages *and* exception text at every root log sink; installed at `server.py` and `mcp_server.py` entry points (OSS class: 58 clear-text-logging findings, WebUI-process share).
+  - **Terminal error surfaces redact** — `bad()`/`_sanitize_error()` now run the credential pass; the Telegram platform-test error path (exits via `j()`, not `bad()`) redacts at source; fallback redactor gained the `bot<id>:<secret>` URL shape.
+  - **`POST /api/message-platforms/test` now requires admin** (was reachable by any logged-in member — review finding N1).
+  - **Frontend XSS point fixes** — `_canvasSanitize()` for the shared-profile canvas preview (kept `renderMd` untouched); `_wikiEsc` fallback escapes when `ui.js` hasn't loaded; new `_jsAttr` escaper (backslash-first) applied to 9 inline-onclick interpolation sinks in `panels.js`/`plugins-manage.js`; global `esc()` deliberately unchanged (review P1-2c).
+  - **Static assets now carry security headers** (`nosniff`/`X-Frame-Options`/CSP) from `_serve_static` (P1-3).
+  - **Proxy-aware rate-limit keys** — `client_ip_for_rate_limit()` trusts `X-Forwarded-For` only from loopback/RFC1918/link-local/ULA peers (or explicit `INTELLECT_WEBUI_TRUSTED_PROXIES`), takes the *last* hop, and the password-change limiter keys on `member:{actor}`; OAuth authorize/callback get a loose 30/min pre-auth limiter (P1-4 + review finding N2: whole-office lockout behind an ingress).
+  - **CI gates flipped from report-only to blocking** — bandit `-ll` (MEDIUM+) without `|| true`, pip-audit audits `requirements.txt` directly and can fail, new `.gitleaks.toml` (default rules + `imt_` token rule + tests/ allowlist); the 27 audited legacy MEDIUM findings carry justified `# nosec` annotations (P2-5).
+  - Deliberately **not** done per review: no blanket `j()` payload redaction (round-trip data corruption), no `esc()` backslash change, CSP nonce migration stays in Backlog (422 inline handlers), `.env` token encryption is a cross-repo item with intellect-agent.
+
 ### Added
 
 - **i18n: 10-language full parity** — 3,555 missing OAuth/members/audit/wiki translation keys filled across all non-English locales; English fallback values ensure no raw key names appear in the UI. New `scripts/patch_i18n_parity.py` for reproducible parity checks.

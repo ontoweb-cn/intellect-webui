@@ -157,6 +157,14 @@ function _setCompressionSessionLock(sid){
   window._compressionLockSid=sid||null;
 }
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+// P1-2c (remediation review): for values interpolated into a single-quoted
+// JS string inside an HTML attribute (onclick="f('${...}')"), esc() alone is
+// insufficient — the browser HTML-decodes the attribute before running the
+// JS, so &#39; comes back as ' and a backslash in the input can escape the
+// closing quote. Escape backslash/newlines/quote FIRST (order matters:
+// backslashes must be doubled before any \' is inserted), then esc() for the
+// HTML layer. Mirrors the upstream intellect-agent _jsAttr helper.
+const _jsAttr=s=>esc(String(s??'').replace(/\\/g,'\\\\').replace(/\n/g,'\\n').replace(/\r/g,'\\r').replace(/'/g,"\\'"));
 function _matchBacktickFenceLine(line){
   const m=String(line||'').match(/^[ ]{0,3}(`{3,})([^`]*)$/);
   if(!m) return null;

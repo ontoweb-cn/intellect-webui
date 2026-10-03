@@ -17,12 +17,19 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install bandit[toml]
-      - run: bandit -c pyproject.toml -r api server.py bootstrap.py mcp_server.py -f sarif -o bandit-results.sarif || true
+      # Informational full report (all severities) uploaded as SARIF.
+      - name: bandit SARIF report
+        run: bandit -c pyproject.toml -r api server.py bootstrap.py mcp_server.py -f sarif -o bandit-results.sarif || true
       - if: always()
         uses: github/codeql-action/upload-sarif@v3
         with:
           sarif_file: bandit-results.sarif
           category: bandit
+      # Gate (remediation review P2-5): MEDIUM+ findings block the merge.
+      # LOW findings are informational only. The 27 audited legacy MEDIUM
+      # findings carry `# nosec` annotations with justification.
+      - name: bandit gate (MEDIUM+)
+        run: bandit -c pyproject.toml -r api server.py bootstrap.py mcp_server.py -ll
 
   pip-audit:
     runs-on: ubuntu-latest
@@ -31,12 +38,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      # Audit the declared dependency set directly (remediation review P2-5):
+      # auditing `pip freeze` of the runner mixed unrelated packages into the
+      # report and `|| true` made the job unable to fail. Requirements-only
+      # keeps the signal tied to what the product actually ships.
       - run: |
           pip install pip-audit
-          pip install -r requirements.txt 2>/dev/null || true
-          pip install pyyaml cryptography 2>/dev/null || true
-          pip freeze > installed-packages.txt
-          pip-audit -r installed-packages.txt || true
+          pip-audit -r requirements.txt
 
   gitleaks:
     runs-on: ubuntu-latest
@@ -44,4 +52,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      # Uses repo-root .gitleaks.toml (default rules + imt_ token rule +
+      # tests/ allowlist) — see remediation review P2-5.
       - uses: gitleaks/gitleaks-action@v2

@@ -410,7 +410,7 @@
       .map((p) => _renderTreeLeaf(p))
       .join('');
     return `<div class="plugins-tree-node">
-      <div class="plugins-tree-row${isActive ? ' active' : ''}" onclick="onTreeNodeClick(event, '${esc(node.path)}')">
+      <div class="plugins-tree-row${isActive ? ' active' : ''}" onclick="onTreeNodeClick(event, '${_jsAttr(node.path)}')">
         ${toggleSvg}
         ${folderSvg}
         <span class="plugins-tree-label">${esc(node.name)}</span>
@@ -428,7 +428,7 @@
     const badges = [];
     if (enabled || providerActive) badges.push(`<span class="plugins-tree-leaf-badge">on</span>`);
     if (p.error && p.status === 'failed') badges.push(`<span class="plugins-tree-leaf-badge">!</span>`);
-    return `<div class="plugins-tree-leaf${isActive ? ' active' : ''}" onclick="selectPlugin('${esc(key)}'); event.stopPropagation();">
+    return `<div class="plugins-tree-leaf${isActive ? ' active' : ''}" onclick="selectPlugin('${_jsAttr(key)}'); event.stopPropagation();">
       <svg class="plugins-tree-leaf-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
       <span class="plugins-tree-leaf-label">${esc(p.name || key)}</span>
       <span class="plugins-tree-leaf-badges">${badges.join('')}</span>
@@ -514,17 +514,17 @@
              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
              ${esc(_tt('plugins_configure_provider', 'Configure Provider'))}
            </button>`
-        : `<button class="plugin-main-action-btn ${enabled ? '' : 'primary'}" onclick="togglePlugin('${esc(key)}')">
+        : `<button class="plugin-main-action-btn ${enabled ? '' : 'primary'}" onclick="togglePlugin('${_jsAttr(key)}')">
              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${enabled ? '<path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/>' : '<polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>'}</svg>
              ${enabled ? esc(_tt('plugins_disable', 'Disable')) : esc(_tt('plugins_enable', 'Enable'))}
            </button>`;
       actionsEl.innerHTML = `
         ${toggleBtn}
-        <button class="plugin-main-action-btn" onclick="reloadPlugin('${esc(key)}')">
+        <button class="plugin-main-action-btn" onclick="reloadPlugin('${_jsAttr(key)}')">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
           ${esc(_tt('plugins_reload', 'Reload'))}
         </button>${isBundled ? '' : `
-        <button class="plugin-main-action-btn danger" onclick="uninstallPlugin('${esc(key)}')">
+        <button class="plugin-main-action-btn danger" onclick="uninstallPlugin('${_jsAttr(key)}')">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
           ${esc(_tt('plugins_uninstall', 'Uninstall'))}
         </button>`}`;
@@ -706,7 +706,7 @@
                    data-field="${esc(name)}" data-plugin-key="${esc(key)}"
                    data-max-size-mb="${esc(prop.max_size_mb || 5)}">
             <button type="button" class="config-file-clear" data-field="${esc(name)}"
-                    onclick="clearPluginFileField('${esc(name)}')">×</button>
+                    onclick="clearPluginFileField('${_jsAttr(name)}')">×</button>
           </div>`;
         } else {
           const inputType = (prop.type === 'number') ? 'number'
@@ -777,7 +777,7 @@
         <div class="plugin-main-config-form" id="pluginConfigForm">${fieldsHtml}</div>
         <div class="plugin-main-config-actions">
           <button onclick="resetPluginConfig()" class="plugin-main-action-btn">${esc(_tt('plugins_config_reset', 'Reset'))}</button>
-          <button onclick="savePluginConfig('${esc(key)}')" class="plugin-main-action-btn primary">${esc(_tt('plugins_config_save', 'Save'))}</button>
+          <button onclick="savePluginConfig('${_jsAttr(key)}')" class="plugin-main-action-btn primary">${esc(_tt('plugins_config_save', 'Save'))}</button>
         </div>`;
       el.dataset.loaded = '1';
 

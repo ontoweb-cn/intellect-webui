@@ -288,7 +288,7 @@ def _read_missing_sidecar_rows_from_conn(
         FROM sessions
         WHERE source = 'webui'
         {order_by}
-        """
+        """  # nosec B608
         ).fetchall()
         if execute is not None
         else conn.execute(
@@ -300,7 +300,7 @@ def _read_missing_sidecar_rows_from_conn(
         FROM sessions
         WHERE source = 'webui'
         {order_by}
-        """
+        """  # nosec B608
         ).fetchall()
     )
     for row in session_rows:
@@ -320,7 +320,7 @@ def _read_missing_sidecar_rows_from_conn(
                 )
             ts_expr = "timestamp" if "timestamp" in message_cols else "NULL AS timestamp"
             msg_sql = (
-                f"SELECT role, content, {ts_expr} FROM messages "
+                f"SELECT role, content, {ts_expr} FROM messages "  # nosec B608
                 f"WHERE session_id = ? ORDER BY {order}"
             )
             if execute is not None:

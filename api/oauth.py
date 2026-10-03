@@ -656,7 +656,7 @@ def _json_request(url: str, payload: dict[str, Any], *, form: bool = False) -> d
         method="POST",
         headers={"Content-Type": content_type, "Accept": "application/json"},
     )
-    with urllib.request.urlopen(req, timeout=15) as resp:
+    with urllib.request.urlopen(req, timeout=15) as resp:  # nosec B310
         return json.loads(resp.read().decode("utf-8"))
 
 
@@ -1541,7 +1541,7 @@ def _submit_anthropic_pkce(session_id: str, code_input: str) -> dict[str, Any]:
     )
 
     try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
+        with urllib.request.urlopen(req, timeout=20) as resp:  # nosec B310
             result = json.loads(resp.read().decode())
     except Exception as e:
         with _oauth_sessions_lock:

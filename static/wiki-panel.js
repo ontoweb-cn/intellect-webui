@@ -9,7 +9,14 @@ function _wikiT(key, fallback) {
 }
 
 function _wikiEsc(s) {
-  return typeof esc === 'function' ? esc(s) : String(s || '');
+  // P1-2b: the previous fallback returned the raw string when ui.js had not
+  // loaded yet — exception text then reached innerHTML unescaped
+  // (OSS alert js/xss-through-exception, wiki-panel.js). Keep the fallback
+  // but escape in it too, so this function is safe regardless of load order.
+  if (typeof esc === 'function') return esc(s);
+  return String(s ?? '').replace(/[&<>"']/g, c => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  }[c]));
 }
 
 function _wikiVaultAbsUrl(relativeUrl) {
