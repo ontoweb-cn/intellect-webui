@@ -8,11 +8,13 @@ on:
   schedule:
     - cron: '0 9 * * 1'
 
-# upload-sarif requires security-events: write; without this explicit grant the
-# default GITHUB_TOKEN is read-only for it and the upload fails with
-# "Resource not accessible by integration" (pre-existing red CI, fixed here).
+# upload-sarif requires security-events: write (SARIF ingest) and actions: read
+# (workflow-run lookup for alert fingerprinting); without these explicit grants
+# the default GITHUB_TOKEN fails with "Resource not accessible by integration"
+# (pre-existing red CI, fixed here).
 permissions:
   contents: read
+  actions: read
   security-events: write
 
 jobs:
