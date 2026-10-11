@@ -1282,7 +1282,29 @@
   .messages.session-nav-enabled .scroll-to-bottom-btn{width:auto;min-width:32px;border-radius:999px;font-size:12px;font-weight:600;gap:5px;padding:0 11px;}
   .messages.session-nav-enabled .scroll-to-bottom-btn:hover{transform:translateY(-1px);}
   .messages.session-nav-enabled .session-jump-btn__text{display:inline;}
+  /* ── Turn navigator: one tick per user question in the left gutter ─────── */
+  .turn-nav{position:absolute;left:8px;top:16px;bottom:16px;width:36px;z-index:8;display:flex;flex-direction:column;pointer-events:none;}
+  .turn-nav[hidden]{display:none!important;}
+  .turn-nav--gutter-hidden,.turn-nav--gutter-hidden .turn-nav-track{visibility:hidden;pointer-events:none;}
+  .turn-nav-track{position:relative;pointer-events:auto;display:flex;flex-direction:column;justify-content:flex-start;align-items:stretch;width:100%;max-height:62vh;margin:auto 0;overflow-y:auto;overscroll-behavior:contain;}
+  .turn-nav-tick{display:flex;align-items:center;justify-content:flex-end;width:100%;height:22px;flex:0 0 22px;padding:0;border:0;background:transparent;cursor:pointer;}
+  .turn-nav--dense .turn-nav-tick{height:16px;flex-basis:16px;}
+  .turn-nav--denser .turn-nav-tick{height:12px;flex-basis:12px;}
+  .turn-nav-mark{display:block;width:14px;height:2px;border-radius:1px;background:var(--border2);}
+  .turn-nav-tick[aria-current="true"] .turn-nav-mark{width:22px;background:var(--text);}
+  .turn-nav-tick:hover .turn-nav-mark,.turn-nav-tick:focus-visible .turn-nav-mark{background:var(--text);}
+  .turn-nav-tick:focus-visible{outline:none;}
+  .turn-nav-earlier{flex:0 0 auto;height:22px;margin-bottom:4px;padding:0;border:0;background:transparent;color:var(--muted);font-size:10px;font-weight:600;cursor:pointer;text-align:right;}
+  .turn-nav-earlier:hover,.turn-nav-earlier:focus-visible{color:var(--text);}
+  .turn-nav-card{position:absolute;left:40px;width:220px;padding:8px 10px;border:1px solid var(--border2);border-radius:10px;background:var(--surface);box-shadow:0 8px 24px rgba(0,0,0,.18);pointer-events:none;z-index:1;}
+  .turn-nav-card[hidden]{display:none!important;}
+  .turn-nav-card-title{font-size:12px;font-weight:600;color:var(--text);line-height:1.35;}
+  .turn-nav-card-reply{margin-top:4px;font-size:11px;color:var(--muted);line-height:1.4;}
+  @media (max-width:600px){.turn-nav{display:none;}}
   .messages-inner{margin:0 auto;width:100%;padding:20px 24px 32px;display:flex;flex-direction:column;}
+  /* Intermediate cap so the turn navigator's 52px left gutter (and saner line
+     lengths) exist from ~1200px viewports, not only ≥1400px. */
+  @media(min-width:1200px){.messages-inner{max-width:1000px;}}
   @media(min-width:1400px){.messages-inner{max-width:1100px;}}
   @media(min-width:1800px){.messages-inner{max-width:1200px;}}
   .msg-row{padding:10px 0;}
@@ -1447,6 +1469,8 @@
   .suggestion-grid{display:flex;flex-direction:column;gap:8px;margin-top:12px;width:100%;max-width:380px;}
   .suggestion{padding:12px 14px;background:var(--input-bg);border:1px solid var(--border);border-radius:10px;font-size:13px;color:var(--muted);cursor:pointer;transition:all .15s;text-align:left;}
   .suggestion:hover{background:var(--accent-bg);color:var(--text);border-color:var(--accent-bg);transform:translateX(2px);}
+  .suggestion-refresh{margin-top:2px;padding:4px 0;border:0;background:transparent;color:var(--muted);font-size:12px;cursor:pointer;text-align:left;display:flex;align-items:center;gap:5px;}
+  .suggestion-refresh:hover{color:var(--text);}
   /* ── Composer ── */
   .composer-wrap{padding:12px 20px 16px;background:var(--bg);flex-shrink:0;}
   .composer-box{max-width:clamp(780px,60vw,1100px);margin:0 auto;background:linear-gradient(var(--input-bg),var(--input-bg)),var(--bg);border:1px solid var(--border2);border-radius:16px;display:flex;flex-direction:column;transition:border-color .2s,box-shadow .2s;position:relative;z-index:2;}
@@ -1470,6 +1494,12 @@
     .attach-thumb:hover{filter:brightness(1.05);transform:scale(1.04);}
   }
   textarea#msg{width:100%;background:transparent;border:none;outline:none;color:var(--text);font-size:16px;line-height:1.65;padding:12px 16px 6px;resize:none;min-height:44px;max-height:200px;font-family:inherit;}
+  /* ── Ask Hint: ghost suggestion over the empty composer (P2) ── */
+  .ask-hint-overlay{position:absolute;left:30px;right:30px;bottom:46px;display:flex;align-items:center;gap:8px;color:var(--muted);font-size:14px;line-height:1.65;pointer-events:none;z-index:1;overflow:hidden;white-space:nowrap;}
+  .ask-hint-overlay[hidden]{display:none!important;}
+  .ask-hint-overlay #askHintText{overflow:hidden;text-overflow:ellipsis;}
+  .ask-hint-key{flex:0 0 auto;padding:0 6px;border:1px solid var(--border2);border-bottom-width:2px;border-radius:5px;font-size:10px;font-weight:600;color:var(--muted);background:var(--code-bg);}
+  .ask-hint-tab-label{flex:0 0 auto;font-size:11px;color:var(--muted);opacity:.8;}
   textarea#msg::placeholder{color:var(--muted);}
   .composer-footer{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:6px 10px 10px;position:relative;container-type:inline-size;container-name:composer-footer;}
   .composer-left{display:flex;align-items:center;gap:4px;min-width:0;flex:1;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;}
@@ -3836,6 +3866,8 @@ main.main.showing-plugins > #mainPlugins{display:flex;}
 @media (max-width: 600px) {
   .msg-question-jump-btn { display: none; }
 }
+/* Ride the session_navigation switch: hidden when the rail and pills are off. */
+.messages:not(.session-nav-enabled) .msg-question-jump-btn { display: none; }
 .msg-foot-with-usage {
   justify-content: flex-start;
   gap: 8px;

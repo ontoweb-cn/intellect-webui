@@ -23,7 +23,12 @@ def test_assistant_footer_gets_completed_turn_question_jump_button():
 def test_question_jump_expands_windowed_history_and_highlights_question():
     assert "_messageRenderWindowSize=Math.max(_currentMessageRenderWindowSize(),_messageRenderableMessageCount())" in UI_JS
     assert "renderMessages({ preserveScroll:true })" in UI_JS
-    assert "row.scrollIntoView({block:'center',behavior:'smooth'})" in UI_JS
+    # Instant write (turn navigator contract): never scrollIntoView, which
+    # fought the scroll-pin state machine during streaming. See
+    # docs/plans/2026-10-04-webui-turn-navigator.md §4.4. The function-body
+    # level "no scrollIntoView" check lives in test_turn_navigator_contract.py.
+    assert "container.scrollTop=scrollTopForTurn(container.scrollTop,rowTop)" in UI_JS
+    assert "_scrollPinned=false" in UI_JS
     assert "_highlightQuestionRow(row)" in UI_JS
     assert "msg-question-highlight" in UI_JS
 

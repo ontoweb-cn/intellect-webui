@@ -1,6 +1,6 @@
 # intellect-webui 开发计划索引
 
-> 最后更新: 2026-06-08（**Editions** 用户文档 + `docker-compose.team.yml`；性能优化待开发计划入索引）
+> 最后更新: 2026-10-04（提问导航设计方案入索引）
 
 **产品 Edition（Community / Team）**：[`../editions.md`](../editions.md) · 跨仓库架构 [agent `webui-editions-community-vs-team.md`](../../intellect-team/docs/plans/webui-editions-community-vs-team.md)
 
@@ -55,6 +55,7 @@
 | `session-member-isolation-plan.md` | 多用户会话隔离加固（A–E + E.6；E.1 暂缓） | ✅ 已落地 |
 | `groovy-jingling-perlis.md` | Obsidian LLM WIKI 多租户隔离 & Quartz-Vault 分站生成 | 🔄 Phase 1–2 ✅ / Phase 3 调度 ✅ / static 迁移待做 |
 | `insights-scoped-analytics.md` | Insights 按个人 / 团队·项目 / Profile / 来源（CLI·Gateway）分层统计 | 📋 设计稿 |
+| [`2026-10-04-webui-turn-navigator.md`](2026-10-04-webui-turn-navigator.md) | WebUI 提问导航：P0 提问刻度轨（对齐开源版 v0.7.0 Turn Navigator）+ P1 LLM 首屏建议 + P2 Ask Hint | ✅ P0/P1/P2 已实施（46+27 新测试；人工 QA 待跑） |
 | `wiki-vault-browser-panel.md` | Wiki Rail 入口 + 侧栏作用域目录 + 主区 Vault 浏览与构建进度 | ✅ P1 已实现 |
 | `llm-wiki-scoped-path.md` | 多租户路径隔离 + Global Wiki RBAC + Skill 更新；**✅ 已批准**，待联合 PR | ✅ 已批准 |
 | `llm-wiki-global-contribution.md` | 个人 wiki → Global **审核合并**（Contributions API + admin 收件箱 + `wiki_merge`） | 📋 设计稿 M1/P2 |

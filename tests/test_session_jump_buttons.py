@@ -24,11 +24,14 @@ def _function_body(src: str, signature: str) -> str:
     raise AssertionError(f"function body not found: {signature}")
 
 
-def test_session_jump_buttons_are_opt_in_and_keep_existing_bottom_button():
-    assert '"session_jump_buttons": False' in CONFIG_PY
-    assert '"session_jump_buttons"' in CONFIG_PY
+def test_session_navigation_is_on_by_default_and_settings_still_apply():
+    # Default flipped to on 2026-10-04 with the turn navigator (the rail rides
+    # the same switch); users who explicitly saved false keep it via settings.
+    assert '"session_jump_buttons": True' in CONFIG_PY
+    assert '"session_jump_buttons": False' not in CONFIG_PY
     assert "window._sessionJumpButtonsEnabled=!!s.session_jump_buttons" in BOOT_JS
-    assert "window._sessionJumpButtonsEnabled=false" in BOOT_JS
+    # Offline/fallback path mirrors the default.
+    assert "window._sessionJumpButtonsEnabled=true" in BOOT_JS
     assert "session_jump_buttons: !!($('settingsSessionJumpButtons')||{}).checked" in PANELS_JS
 
     scroll_listener = UI_JS[UI_JS.index("el.addEventListener('scroll'") : UI_JS.index("})();", UI_JS.index("el.addEventListener('scroll'"))]
@@ -64,14 +67,19 @@ def test_session_jump_buttons_match_pill_layout_without_regressing_default_arrow
     assert "classList.toggle('session-nav-enabled',_isSessionJumpButtonsEnabled())" in UI_JS
 
 
+def test_question_jump_buttons_hide_when_navigation_disabled():
+    # Found in browser QA (2026-10-04): the jump buttons ignored the setting.
+    assert ".messages:not(.session-nav-enabled) .msg-question-jump-btn { display: none; }" in STYLE_CSS
+
+
 def test_session_jump_buttons_are_i18n_localized_in_text_tooltip_and_aria():
     english_literals = {
         "session_jump_start": "Start",
         "session_jump_start_label": "Jump to beginning of session",
         "session_jump_end": "End",
         "session_jump_end_label": "Jump to end of session",
-        "settings_label_session_jump_buttons": "Show session jump buttons",
-        "settings_desc_session_jump_buttons": "Show floating Start and End buttons while reading long session histories.",
+        "settings_label_session_jump_buttons": "Show session navigation",
+        "settings_desc_session_jump_buttons": "Show the question rail, floating Start and End buttons, and jump-to-question links while reading long session histories.",
     }
     for key in english_literals:
         assert I18N_JS.count(f"{key}:") >= 8, f"missing locale entries for {key}"

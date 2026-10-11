@@ -5331,7 +5331,7 @@ _SETTINGS_DEFAULTS = {
     "theme": "dark",  # light | dark | system
     "skin": "default",  # accent color skin: default | ares | mono | slate | poseidon | sisyphus | charizard | sienna | catppuccin
     "font_size": "default",  # small | default | large | xlarge
-    "session_jump_buttons": False,  # show Start/End transcript jump pills
+    "session_jump_buttons": True,  # show the question rail, Start/End jump pills, jump-to-question links
     "session_endless_scroll": False,  # auto-load older transcript pages while scrolling upward
     "language": "en",  # UI locale code; must match a key in static/i18n.js LOCALES
     "bot_name": os.getenv(

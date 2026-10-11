@@ -32,11 +32,39 @@ class LlmServiceBridge:
         token = os.environ.get("INTELLECT_LLM_API_KEY", "")
         self.client = LlmClient(base_url=url, api_key=token)
 
+    @staticmethod
+    def _coerce_messages(messages):
+        """intellect_llm.client calls ``.to_dict()`` on each message, so it
+        only accepts ChatMessage objects. Callers across this repo (streaming,
+        suggestions, ask-hint) naturally hold plain OpenAI-shaped dicts —
+        coerce them here so both shapes work (found via Track-B QA)."""
+        if not messages:
+            return messages
+        try:
+            from intellect_llm import ChatMessage
+        except Exception:
+            return messages
+        out = []
+        for m in messages:
+            if isinstance(m, ChatMessage):
+                out.append(m)
+            elif isinstance(m, dict):
+                try:
+                    out.append(ChatMessage(
+                        role=str(m.get("role") or "user"),
+                        content=m.get("content"),
+                    ))
+                except Exception:
+                    out.append(m)
+            else:
+                out.append(m)
+        return out
+
     async def chat(self, messages, model=None, **kwargs):
-        return await self.client.chat(messages, model=model, **kwargs)
+        return await self.client.chat(self._coerce_messages(messages), model=model, **kwargs)
 
     async def chat_stream(self, messages, model=None, **kwargs):
-        async for chunk in self.client.chat_stream(messages, model=model, **kwargs):
+        async for chunk in self.client.chat_stream(self._coerce_messages(messages), model=model, **kwargs):
             yield chunk
 
     def get_models(self):

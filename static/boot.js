@@ -1274,9 +1274,107 @@ $('msg').addEventListener('paste',e=>{
   addFiles(files);
   setStatus(t('image_pasted')+files.map(f=>f.name).join(', '));
 });
-document.querySelectorAll('.suggestion').forEach(btn=>{
-  btn.onclick=()=>{$('msg').value=btn.dataset.msg;send();};
-});
+function _bindSuggestionClicks(){
+  document.querySelectorAll('.suggestion').forEach(btn=>{
+    btn.onclick=()=>{$('msg').value=btn.dataset.msg;send();};
+  });
+}
+_bindSuggestionClicks();
+
+/* ── LLM starter suggestions (P1) — replaces the hardcoded cards when the
+   backend has a batch; any failure keeps the static fallback above. ─────── */
+function _renderStarterSuggestions(list){
+  const grid=document.querySelector('#emptyState .suggestion-grid');
+  if(!grid||!Array.isArray(list)||!list.length) return false;
+  const frag=document.createDocumentFragment();
+  for(const item of list){
+    if(!item||!item.prompt) continue;
+    const btn=document.createElement('button');
+    btn.type='button';
+    btn.className='suggestion suggestion--llm';
+    btn.dataset.msg=String(item.prompt);
+    const span=document.createElement('span');
+    span.textContent=String(item.label||item.prompt);
+    btn.appendChild(span);
+    frag.appendChild(btn);
+  }
+  if(!frag.childNodes.length) return false;
+  const ref=document.createElement('button');
+  ref.type='button';
+  ref.className='suggestion-refresh';
+  ref.textContent=t('suggest_refresh');
+  ref.onclick=()=>{_refreshStarterSuggestions();};
+  frag.appendChild(ref);
+  grid.replaceChildren(frag);
+  _bindSuggestionClicks();
+  return true;
+}
+async function _fetchStarterSuggestionsOnce(){
+  try{
+    const res=await api('/api/suggestions');
+    if(res&&Array.isArray(res.suggestions)&&res.suggestions.length){
+      _renderStarterSuggestions(res.suggestions);
+    }
+  }catch(e){/* static fallback stays */}
+}
+async function _refreshStarterSuggestions(){
+  try{ await api('/api/suggestions/refresh',{method:'POST',body:JSON.stringify({})}); }
+  catch(e){/* poll anyway */}
+  for(let i=0;i<4;i++){
+    await new Promise(r=>setTimeout(r,3500));
+    try{
+      const res=await api('/api/suggestions');
+      if(res&&Array.isArray(res.suggestions)&&res.suggestions.length){
+        _renderStarterSuggestions(res.suggestions);
+        return;
+      }
+    }catch(e){/* keep polling */}
+  }
+}
+_fetchStarterSuggestionsOnce();
+
+/* ── Ask Hint (P2): LLM ghost suggestion in the empty composer ───────────── */
+let _askHintText='';
+let _askHintAttemptedSid='';
+function _hideAskHint(){
+  const ov=$('askHintOverlay');
+  if(ov) ov.hidden=true;
+}
+function _showAskHint(text){
+  _askHintText=text;
+  const ov=$('askHintOverlay'), el=$('askHintText');
+  if(!ov||!el) return;
+  el.textContent=text;
+  ov.hidden=false;
+}
+function _maybeFetchAskHint(force){
+  const sid=S.session&&S.session.session_id;
+  if(!sid||!S.messages||S.messages.length<2){ _hideAskHint(); return; }
+  if(S.activeStreamId||INFLIGHT[sid]){ _hideAskHint(); return; }
+  const input=$('msg');
+  if(input&&input.value.trim()){ _hideAskHint(); return; }
+  if(!force&&_askHintAttemptedSid===sid) return;
+  _askHintAttemptedSid=sid;
+  api(`/api/session/ask-hint?session_id=${encodeURIComponent(sid)}`).then(res=>{
+    const hint=(res&&typeof res.hint==='string')?res.hint:'';
+    const stillSame=S.session&&S.session.session_id===sid&&!S.activeStreamId;
+    const input2=$('msg');
+    if(hint&&stillSame&&input2&&!input2.value.trim()) _showAskHint(hint);
+  }).catch(()=>{});
+}
+const _msgInput=$('msg');
+if(_msgInput){
+  _msgInput.addEventListener('input',()=>{ if(_msgInput.value.trim()) _hideAskHint(); });
+  _msgInput.addEventListener('keydown',e=>{
+    if(e.key!=='Tab'||e.shiftKey||e.metaKey||e.ctrlKey||e.altKey) return;
+    const ov=$('askHintOverlay');
+    if(!ov||ov.hidden||!_askHintText) return;
+    e.preventDefault();
+    _msgInput.value=_askHintText;
+    _hideAskHint();
+    _msgInput.dispatchEvent(new Event('input',{bubbles:true}));
+  });
+}
 
 function applyEmptyStateSuggestionPref(){
   if(!$('emptyState')) return;
@@ -1656,7 +1754,7 @@ function applyBotName(){
     window._whatsNewSummaryEnabled=false;
     window._showThinking=true;
     window._simplifiedToolCalling=true;
-    window._sessionJumpButtonsEnabled=false;
+    window._sessionJumpButtonsEnabled=true;
     window._sidebarDensity='compact';
     window._busyInputMode='queue';
     window._sessionEndlessScrollEnabled=false;
