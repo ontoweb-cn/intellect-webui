@@ -261,7 +261,19 @@ cd intellect-webui && pytest tests/test_session_member_scope.py -q
 
 ---
 
-## Other troubleshooting
+## Mic button dimmed / "Voice input needs HTTPS" toast (voice input over plain HTTP)
+
+**Symptom.** The composer mic button is visible but dimmed; tapping it toasts "Voice input needs HTTPS — open this page via HTTPS or localhost" (needs HTTPS before voice input can be used). Or: clicking the mic immediately fails with that same message after a first "speech recognition" attempt.
+
+**Why.** Browsers only expose microphone capture in a **secure context**. Over plain HTTP served to a non-localhost address, `navigator.mediaDevices` (MediaRecorder fallback) and — on iOS Safari — `SpeechRecognition` do not exist at all, and desktop Chrome's SpeechRecognition fails with `network`/`not-allowed`. Self-hosted LAN/Tailscale access over `http://<lan-ip>:9119` is exactly this case, so the WebUI keeps the button visible and explains itself instead of silently hiding it.
+
+**Fix** (pick one)
+
+1. **Open the UI on `localhost`** — `http://localhost:9119` on the same machine is a secure context; dictation works as-is.
+2. **Tailscale Serve** (easiest for phones; flags below need Tailscale ≥ 1.40 — the `serve` CLI changed shape several times, check `tailscale serve --help` if it errors): `tailscale serve --bg --https=443 http://localhost:9119`, then open `https://<your-host>.<tailnet>.ts.net`.
+3. **Reverse proxy with TLS** — put nginx/Caddy in front and proxy to `127.0.0.1:9119` (the WebUI is a plain HTTP server; TLS terminates at the proxy).
+
+**When to file a bug.** If the button is dimmed while the address bar shows `https://` or `localhost`, or the toast appears in a secure context, the `window.isSecureContext` gating in `static/boot.js` is misfiring — include the URL scheme and browser version.
 
 This document grows over time. If a recurring failure mode isn't covered here yet, add it via PR. The format for each entry: **Symptom → Why → Diagnostic commands → Fix → When to file a bug**.
 

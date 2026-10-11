@@ -146,19 +146,21 @@ def test_585_get_available_models_calls_reload_config():
 # ── #590: transcription spinner already present ───────────────────────────────
 
 def test_590_transcribing_status_shown_before_fetch():
-    """boot.js: setComposerStatus('Transcribing…') must fire before the fetch call."""
+    """boot.js: setComposerStatus(t('mic_transcribing')) must fire before the fetch call."""
     transcribe_fn_start = BOOT_JS.find("async function _transcribeBlob(")
     assert transcribe_fn_start != -1, "_transcribeBlob not found in boot.js"
     fn_body = BOOT_JS[transcribe_fn_start:transcribe_fn_start + 600]
-    status_pos = fn_body.find("setComposerStatus('Transcribing")
+    status_pos = fn_body.find("setComposerStatus(t('mic_transcribing'))")
     fetch_pos  = fn_body.find("await fetch(")
     assert status_pos != -1, (
-        "setComposerStatus('Transcribing…') must be called before the fetch in _transcribeBlob"
+        "setComposerStatus(t('mic_transcribing')) must be called before the "
+        "fetch in _transcribeBlob — status text must stay on i18n, the "
+        "hardcoded 'Transcribing…' literal was removed."
     )
     assert fetch_pos != -1, "await fetch not found in _transcribeBlob"
     assert status_pos < fetch_pos, (
-        "setComposerStatus('Transcribing…') must appear before 'await fetch' "
-        "so the UI shows a spinner immediately on stop (#590)"
+        "setComposerStatus(t('mic_transcribing')) must appear before "
+        "'await fetch' so the UI shows a spinner immediately on stop (#590)"
     )
 
 

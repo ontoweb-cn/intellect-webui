@@ -171,7 +171,7 @@ class TestComposerVoiceButtonI18n:
 class TestVoiceModePreferenceGate:
     """boot.js must hide btnVoiceMode by default, surface it via Preferences."""
 
-    LOCALES = ("en", "fr", "it", "ja", "ru", "es", "de", "zh", "zh-Hant", "pt", "ko")
+    LOCALES = ("en", "fr", "it", "ja", "ru", "es", "de", "zh", "zh-Hant", "pt", "ko", "tr")
 
     def test_voice_mode_pref_is_localstorage_backed(self):
         """The pref reads from localStorage key 'intellect-voice-mode-button'."""
@@ -279,3 +279,167 @@ class TestAudioLinesIconRegistered:
         src = _src("icons.js")
         assert "'audio-lines'" in src, \
             "audio-lines must be registered in LI_PATHS for li('audio-lines') reuse."
+
+
+class TestVoiceAvailabilityAndI18nStatus:
+    """Voice input availability hint + i18n status text.
+
+    Two review findings (2026-10-11):
+
+    1. The dictation status label was hardcoded 'Listening' (boot.js, and
+       again as static text in index.html) — it ignored the locale even
+       though the voice-mode bar already had a fully translated key
+       (voice_listening) for the exact same string.
+    2. On non-secure origins (plain HTTP — the normal way a self-hosted
+       WebUI is reached on a phone over LAN/Tailscale) both SpeechRecognition
+       and getUserMedia vanish, and the mic button silently disappeared
+       with no explanation. A disabled button + tooltip/toast must tell the
+       user HTTPS is required instead.
+    """
+
+    def test_no_hardcoded_listening_string_in_boot(self):
+        """boot.js must not hardcode 'Listening' — status text is i18n'd."""
+        src = _src("boot.js")
+        assert "'Listening'" not in src, (
+            "boot.js hardcodes 'Listening' — the recording status label must "
+            "come from t('voice_listening') so it follows the locale."
+        )
+
+    def test_mic_status_label_wrapped_in_i18n_span(self):
+        """index.html #micStatus text must be a data-i18n span, not a bare
+        English text node — applyLocaleToDOM() then translates it at load
+        and on every locale switch."""
+        html = _src("index.html")
+        m = re.search(r'id="micStatus"[^>]*>.*?</div>', html, re.DOTALL)
+        assert m, "#micStatus element not found"
+        assert 'data-i18n="voice_listening"' in m.group(0), (
+            "#micStatus label must be <span data-i18n=\"voice_listening\">…</span> "
+            "— a bare 'Listening…' text node stays English in every locale."
+        )
+        # English fallback text stays in source for pre-i18n page load
+        # (and keeps tests/test_sprint20.py's 'Listening' assertion true).
+        assert 'Listening' in m.group(0)
+
+    def test_mic_status_selector_tracks_i18n_span(self):
+        """boot.js must query the dedicated .mic-status-text span inside
+        #micStatus — the original '.status-text' selector matched nothing
+        (dead code), and a bare '[data-i18n]' lookup would silently grab the
+        wrong element if a second translatable node is ever added there."""
+        src = _src("boot.js")
+        assert "status.querySelector('.mic-status-text')" in src, (
+            "boot.js must look up the label via the dedicated .mic-status-text class."
+        )
+        assert "querySelector('.status-text')" not in src, (
+            "Stale '.status-text' selector still in boot.js — that element "
+            "does not exist inside #micStatus, the update was dead code."
+        )
+        html = _src("index.html")
+        m = re.search(r'id="micStatus"[^>]*>.*?</div>', html, re.DOTALL)
+        assert m and 'class="mic-status-text" data-i18n="voice_listening"' in m.group(0), (
+            "#micStatus label span must carry the mic-status-text class "
+            "boot.js queries, paired with the voice_listening i18n key."
+        )
+
+    def test_transcribe_status_strings_use_i18n(self):
+        """'Transcribing…' and the 'Transcription failed' fallback must go
+        through t() like every other user-facing voice string."""
+        src = _src("boot.js")
+        assert "t('mic_transcribing')" in src
+        assert "t('mic_transcribe_failed')" in src
+        assert "'Transcribing" not in src, (
+            "Hardcoded 'Transcribing…' literal back in boot.js — use "
+            "t('mic_transcribing') so the spinner text follows the locale."
+        )
+
+    def test_secure_context_i18n_keys_exist_en_zh_hant(self):
+        """The three new keys ship in en + zh + zh-Hant (repo convention: new
+        keys go en/zh; zh-Hant gets them too because it is a separate locale
+        block whose fallback is English, not simplified Chinese)."""
+        src = _src("i18n.js")
+        for key in ("mic_need_secure_context", "mic_transcribing", "mic_transcribe_failed"):
+            count = len(re.findall(rf'\b{re.escape(key)}\s*:', src))
+            assert count == 3, (
+                f"i18n key {key!r} appears {count} times — expected exactly 3 "
+                f"(en + zh + zh-Hant blocks); other locales fall back to "
+                f"English via t()."
+            )
+
+    def test_insecure_sr_failure_names_https_cause(self):
+        """Chrome desktop exposes SpeechRecognition even on plain HTTP, so the
+        availability gate never fires there — the failure surfaces later as
+        SR 'network'/'not-allowed'/'service-not-allowed' and then the
+        persisted MediaRecorder fallback dead-end. Both surfaces must name
+        the HTTPS requirement instead of a generic network error, or the user
+        chases a network problem that isn't there."""
+        src = _src("boot.js")
+        # (?<!_) so the anchor cannot match voice-mode's _recognition.onerror
+        # further down — file order alone is too fragile a guarantee.
+        onerror = re.search(r"(?<!_)recognition\.onerror=\(event\)=>\{.*?\n    \};", src, re.DOTALL)
+        assert onerror, "recognition.onerror handler not found"
+        body = onerror.group(0)
+        assert "(event.error==='network'||event.error==='not-allowed'||event.error==='service-not-allowed')" in body, (
+            "recognition.onerror must treat network/not-allowed/"
+            "service-not-allowed as the secure-context-restriction set."
+        )
+        assert "!window.isSecureContext&&_ctxBlocked" in body, (
+            "Insecure-origin SR failures must surface the "
+            "mic_need_secure_context message, not a generic network error."
+        )
+        assert "t('mic_need_secure_context')" in body
+        dead_end = re.search(
+            r"if\(!_canRecordAudio\)\{\n      _isRecording=false;\n      showToast\((.*?)\);", src
+        )
+        assert dead_end, "MediaRecorder fallback dead-end branch not found"
+        assert "window.isSecureContext?t('mic_network'):t('mic_need_secure_context')" == dead_end.group(1), (
+            "The persisted-fallback dead-end must show the HTTPS cause on "
+            "insecure origins, not the generic 'Speech recognition unavailable.'"
+        )
+
+    def test_non_secure_context_keeps_mic_button_with_explanation(self):
+        """When no voice API exists AND the origin is insecure, the mic button
+        must stay visible (disabled, with tooltip + toast explanation) — not
+        silently vanish. Secure-context browsers without the APIs still hide
+        it (genuinely unsupported)."""
+        src = _src("boot.js")
+        gate = re.search(
+            r"if\(!SpeechRecognition&&!_canRecordAudio\)\{.*?\n  \}\n\n", src, re.DOTALL
+        )
+        assert gate, "voice availability gate block not found in boot.js"
+        body = gate.group(0)
+        assert "window.isSecureContext" in body, (
+            "The unsupported-API branch must distinguish insecure origins — "
+            "plain-HTTP LAN users need the explanation, not a missing button."
+        )
+        assert "btn.style.display=''" in body, (
+            "Insecure origin: the button must stay visible, not vanish."
+        )
+        assert "btn.disabled=true" not in body, (
+            "Do NOT set .disabled: a disabled control fires no click event and "
+            "CSS tooltips need hover — a phone on plain HTTP (the exact "
+            "audience) could never learn why the mic is gone."
+        )
+        assert "aria-disabled" in body, (
+            "Use aria-disabled so assistive tech announces the unavailable "
+            "state while the tap still triggers the explanatory toast."
+        )
+        assert "addEventListener('click'" in body, (
+            "Tapping the unavailable mic must toast the HTTPS explanation."
+        )
+        assert "mic_need_secure_context" in body, (
+            "Insecure origin: tooltip/toast must carry the "
+            "mic_need_secure_context message."
+        )
+        assert "data-i18n-title','mic_need_secure_context'" in body, (
+            "Bind data-i18n-title so applyLocaleToDOM() re-translates the "
+            "tooltip on locale switch (btnMic statically ships the "
+            "voice_dictate key, which no longer applies once disabled)."
+        )
+
+    def test_disabled_mic_button_has_css_state(self):
+        """style.css must dim the aria-disabled mic button so the affordance
+        reads as unavailable rather than broken."""
+        css = _src("style.css")
+        assert '.mic-btn[aria-disabled="true"]' in css, (
+            ".mic-btn[aria-disabled=\"true\"] rule missing — an unavailable "
+            "button with normal styling looks clickable."
+        )

@@ -21,6 +21,7 @@
 
 ### Fixed
 
+- **Voice input: HTTPS availability hint + i18n'd status text** — On insecure origins (plain-HTTP LAN/Tailscale access, the common self-hosted phone scenario) the mic button no longer silently vanishes: it stays visible, dimmed via `aria-disabled`, and tap/tooltip/toast explain that HTTPS is required (`mic_need_secure_context`, en/zh/zh-Hant). SpeechRecognition failures on insecure origins (`network`/`not-allowed`) and the persisted MediaRecorder dead-end now name the HTTPS cause instead of a generic network error. Also: the recording status label was hardcoded English (the boot.js updater targeted a nonexistent `.status-text` node — dead code); it now goes through i18n (`voice_listening`), as do the 'Transcribing…' spinner and the 'Transcription failed' fallback. Troubleshooting entry under `docs/troubleshooting.md`.
 - **OAuth login bypass** — `is_auth_enabled()` now considers `_multi_user_members_enabled()` so that OAuth-secured deployments require login even without a WebUI password set.
 - **`test_login_locale_parity.py` regex** — Fixed `_i18n_locale_block()` indentation pattern so locale block extraction works with the current file format. All 31 i18n tests pass.
 - **Docker static asset 404** — Production image no longer sets `INTELLECT_WEBUI_STATIC_DIR=webui`; the shell page references `/static/*` and the bundled tree stays under `static/`.

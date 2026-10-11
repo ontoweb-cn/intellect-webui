@@ -452,16 +452,32 @@ $('btnAttach').onclick=e=>{if(e&&e.preventDefault)e.preventDefault();$('fileInpu
 (function(){
   const SpeechRecognition=window.SpeechRecognition||window.webkitSpeechRecognition;
   const _canRecordAudio=!!(navigator.mediaDevices&&navigator.mediaDevices.getUserMedia&&window.MediaRecorder);
-  if(!SpeechRecognition&&!_canRecordAudio) return; // Browser unsupported — mic button stays hidden
+  const btn=$('btnMic');
+  const status=$('micStatus');
+  const ta=$('msg');
+  if(!SpeechRecognition&&!_canRecordAudio){
+    // Mic capture requires a secure context: on plain HTTP both APIs vanish
+    // (iOS Safari hides SpeechRecognition, every browser hides getUserMedia).
+    // Self-hosted LAN access is a first-class setup — keep the button visible
+    // but disabled and explain why, instead of letting it silently disappear.
+    if(btn&&!window.isSecureContext){
+      btn.style.display='';
+      // aria-disabled, not .disabled: a disabled control fires no click and
+      // the CSS tooltip needs hover — a phone on plain HTTP (the exact
+      // audience here) would get a dimmed button and no way to learn why.
+      btn.setAttribute('aria-disabled','true');
+      btn.setAttribute('data-i18n-title','mic_need_secure_context');
+      _setButtonTooltip(btn,t('mic_need_secure_context'));
+      btn.addEventListener('click',()=>showToast(t('mic_need_secure_context')));
+    }
+    return; // Secure context but browser genuinely lacks the APIs — stay hidden
+  }
 
   // Persist SR failure across reloads (e.g. Tailscale/network error)
   const _micForceMediaRecorderKey='mic_force_mediarecorder';
   let _forceMediaRecorder=!SpeechRecognition||localStorage.getItem(_micForceMediaRecorderKey)==='1';
 
-  const btn=$('btnMic');
-  const status=$('micStatus');
-  const ta=$('msg');
-  const statusText=status?status.querySelector('.status-text'):null;
+  const statusText=status?status.querySelector('.mic-status-text'):null;
   btn.style.display=''; // Show button — browser supports speech recognition or recording fallback
 
   let recognition=(!_forceMediaRecorder&&SpeechRecognition)?new SpeechRecognition():null;
@@ -479,7 +495,7 @@ $('btnAttach').onclick=e=>{if(e&&e.preventDefault)e.preventDefault();$('fileInpu
     // pressing the button will do (#1488).
     _setButtonTooltip(btn, on ? (typeof _rawAudioMode!=='undefined'&&_rawAudioMode ? t('voice_recording_active') : t('voice_dictate_active')) : t('voice_dictate'));
     status.style.display=on?'':'none';
-    if(statusText) statusText.textContent=on?'Listening':'Listening';
+    if(statusText) statusText.textContent=t('voice_listening');
     if(!on){ _finalText=''; _prefix=''; }
   }
 
@@ -502,11 +518,11 @@ $('btnAttach').onclick=e=>{if(e&&e.preventDefault)e.preventDefault();$('fileInpu
     const ext=(blob.type&&blob.type.includes('ogg'))?'ogg':'webm';
     const form=new FormData();
     form.append('file',new File([blob],`voice-input.${ext}`,{type:blob.type||`audio/${ext}`}));
-    setComposerStatus('Transcribing…');
+    setComposerStatus(t('mic_transcribing'));
     try{
       const res=await fetch('api/transcribe',{method:'POST',body:form});
       const data=await res.json().catch(()=>({}));
-      if(!res.ok) throw new Error(data.error||'Transcription failed');
+      if(!res.ok) throw new Error(data.error||t('mic_transcribe_failed'));
       _commitTranscript(data.transcript||'');
     }catch(err){
       window._micPendingSend=false;
@@ -576,8 +592,11 @@ $('btnAttach').onclick=e=>{if(e&&e.preventDefault)e.preventDefault();$('fileInpu
       _setRecording(false);
       window._micPendingSend=false;
       _isRecording=false;
-      if(event.error==='network'||event.error==='not-allowed'){
-        // Persist SR failure: next reload will skip SpeechRecognition
+      // These three errors are how the secure-context restriction surfaces
+      // (plain HTTP: desktop Chrome 'network'/'not-allowed', Android also
+      // 'service-not-allowed') — persist the fallback and name the real cause.
+      const _ctxBlocked=(event.error==='network'||event.error==='not-allowed'||event.error==='service-not-allowed');
+      if(_ctxBlocked){
         localStorage.setItem(_micForceMediaRecorderKey,'1');
         _forceMediaRecorder=true;
         recognition=null;
@@ -587,7 +606,9 @@ $('btnAttach').onclick=e=>{if(e&&e.preventDefault)e.preventDefault();$('fileInpu
         'no-speech':t('mic_no_speech'),
         'network':t('mic_network'),
       };
-      showToast(msgs[event.error]||t('mic_error')+event.error);
+      showToast(!window.isSecureContext&&_ctxBlocked
+        ?t('mic_need_secure_context')
+        :(msgs[event.error]||t('mic_error')+event.error));
     };
   }
 
@@ -612,7 +633,7 @@ $('btnAttach').onclick=e=>{if(e&&e.preventDefault)e.preventDefault();$('fileInpu
     }
     if(!_canRecordAudio){
       _isRecording=false;
-      showToast(t('mic_network'));
+      showToast(window.isSecureContext?t('mic_network'):t('mic_need_secure_context'));
       return;
     }
     try{
