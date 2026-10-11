@@ -579,6 +579,11 @@ class Session:
         # 空串/None = 缺省(auto);随 knowledge_base_ids 一起持久化。
         raw_rag_scope = kwargs.get('rag_scope')
         self.rag_scope = str(raw_rag_scope).strip() if raw_rag_scope else ''
+        # Remote-worker routing: when set, chat turns in this session are
+        # submitted as kanban tasks for that worker (remote_worker_bridge).
+        # Empty string = local execution (default).
+        raw_remote_worker = kwargs.get('remote_worker')
+        self.remote_worker = str(raw_remote_worker or '').strip()
         raw_message_count = kwargs.get('message_count')
         parsed_message_count = None
         if raw_message_count is not None:
@@ -663,6 +668,7 @@ class Session:
             'worktree_path', 'worktree_branch', 'worktree_repo_root', 'worktree_created_at',
             'is_cli_session', 'source_tag', 'raw_source', 'session_source', 'source_label', 'read_only',
             'enabled_toolsets', 'composer_draft', 'knowledge_base_ids', 'rag_scope',
+            'remote_worker',
         ]
         meta = {k: getattr(self, k, None) for k in METADATA_FIELDS}
         meta['message_count'] = len(self.messages or [])
@@ -881,6 +887,7 @@ class Session:
             'enabled_toolsets': self.enabled_toolsets,
             'composer_draft': self.composer_draft if isinstance(self.composer_draft, dict) else {},
             'knowledge_base_ids': list(self.knowledge_base_ids or []),
+            'remote_worker': self.remote_worker or '',
             'is_streaming': _is_streaming_session(
                 self.active_stream_id, active_stream_ids
             ) if include_runtime else False,

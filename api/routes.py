@@ -6182,7 +6182,24 @@ def handle_get(handler, parsed) -> bool:
             settings["agent_version"] = AGENT_VERSION
         except Exception:
             pass
+        # Remote-worker choices for the composer selector (empty = hidden).
+        try:
+            from api.remote_worker_bridge import remote_workers as _rw
+            settings["remote_workers"] = _rw()
+        except Exception:
+            settings["remote_workers"] = []
         return j(handler, settings)
+
+    if parsed.path == "/api/remote-worker/check":
+        # Connectivity preflight for the composer worker selector: can the
+        # BFF reach the gateway kanban API at all?
+        try:
+            from api.remote_worker_bridge import check_board_reachable
+
+            ok, err = check_board_reachable()
+            return j(handler, {"ok": ok, "error": err})
+        except Exception as e:
+            return j(handler, {"ok": False, "error": str(e)})
 
     if parsed.path == "/api/reasoning":
         # Current reasoning config (shared source of truth with the CLI —
@@ -6597,6 +6614,18 @@ def handle_get(handler, parsed) -> bool:
             return bad(handler, "Missing session_id")
         from api.background import get_results
         return j(handler, {"results": get_results(sid)})
+
+    if parsed.path == "/api/session/ask-hint":
+        query = parse_qs(parsed.query)
+        sid = query.get("session_id", [""])[0]
+        from api import ask_hint as ask_hint_api
+
+        return j(handler, ask_hint_api.get_ask_hint(sid))
+
+    if parsed.path == "/api/suggestions":
+        from api import suggestions as suggestions_api
+
+        return j(handler, suggestions_api.get_suggestions())
 
     if parsed.path == "/api/sessions":
         diag = RequestDiagnostics.maybe_start("GET", parsed.path, logger=logger)
@@ -7403,6 +7432,11 @@ def handle_post(handler, parsed) -> bool:
         if result is False:
             return _kanban_unknown_endpoint(handler, parsed, "POST")
         return True
+    if parsed.path == "/api/suggestions/refresh":
+        from api import suggestions as suggestions_api
+
+        return j(handler, suggestions_api.refresh_suggestions())
+
     if parsed.path == "/api/session/new":
         try:
             workspace = str(resolve_trusted_workspace(body.get("workspace"))) if body.get("workspace") else None
@@ -7986,6 +8020,16 @@ def handle_post(handler, parsed) -> bool:
                 if rag_scope and rag_scope not in ("auto", "tenant", "team", "project"):
                     return bad(handler, "rag_scope must be one of auto|tenant|team|project")
                 s.rag_scope = rag_scope
+            if "remote_worker" in body:
+                # Remote-worker routing (empty string = clear → local execution).
+                # Only workers from INTELLECT_REMOTE_WORKERS may be selected.
+                raw_worker = str(body.get("remote_worker") or "").strip()
+                if raw_worker:
+                    from api.remote_worker_bridge import remote_workers
+
+                    if raw_worker not in remote_workers():
+                        return bad(handler, f"unknown remote_worker: {raw_worker}")
+                s.remote_worker = raw_worker
             s.save()
         if str(old_ws or "") != str(new_ws or ""):
             try:

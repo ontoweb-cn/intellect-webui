@@ -1285,6 +1285,78 @@ function syncModelChip(){
   if(mobileAction) mobileAction.classList.toggle('active',!!(dd&&dd.classList.contains('open')));
 }
 
+// ── Remote-worker selector (composer) ──────────────────────────────────
+// Session-level execution target: local agent (default) or a configured
+// remote worker (INTELLECT_REMOTE_WORKERS). Routed sessions submit chat
+// turns as kanban tasks via the gateway; the intranet team_bridge worker
+// executes them. See api/remote_worker_bridge.py.
+async function populateWorkerDropdown(){
+  const wrap=$('composerWorkerWrap'), sel=$('workerSelect');
+  if(!wrap||!sel) return;
+  let workers=[];
+  try{
+    const res=await fetch(new URL('api/settings',document.baseURI||location.href).href,{credentials:'include'});
+    if(res.ok){
+      const data=await res.json();
+      workers=Array.isArray(data.remote_workers)?data.remote_workers:[];
+    }
+  }catch(_e){}
+  Array.from(sel.querySelectorAll('option[data-worker]')).forEach(o=>o.remove());
+  for(const w of workers){
+    const opt=document.createElement('option');
+    opt.value=w; opt.textContent=w; opt.dataset.worker='1';
+    sel.appendChild(opt);
+  }
+  wrap.style.display=workers.length?'':'none';
+  syncWorkerUI();
+}
+
+function syncWorkerUI(){
+  const wrap=$('composerWorkerWrap'), sel=$('workerSelect'), badge=$('workerBadge');
+  if(!wrap||!sel) return;
+  const routed=String((S.session&&S.session.remote_worker)||'').trim();
+  if(routed&&![...sel.options].some(o=>o.value===routed)){
+    // session routed to a worker the settings list no longer has — keep it visible
+    const o=document.createElement('option');
+    o.value=routed; o.textContent=routed; o.dataset.worker='1';
+    sel.appendChild(o);
+  }
+  sel.value=routed||'';
+  if(badge) badge.hidden=!routed;
+}
+
+async function onWorkerSelectChange(){
+  const sel=$('workerSelect');
+  if(!sel||!S.session) return;
+  const worker=sel.value||'';
+  if(worker){
+    // preflight: the gateway kanban API must be reachable before we route
+    let ok=false, err='';
+    try{
+      const res=await fetch(new URL('api/remote-worker/check',document.baseURI||location.href).href,{credentials:'include'});
+      const data=await res.json();
+      ok=!!data.ok; err=String(data.error||'');
+    }catch(_e){ err='network error'; }
+    if(!ok){
+      if(typeof showToast==='function') showToast(t('worker_unreachable',err),4000,'error');
+      sel.value=(S.session&&S.session.remote_worker)||'';
+      return;
+    }
+  }
+  try{
+    await api('/api/session/update',{method:'POST',body:JSON.stringify({
+      session_id:S.session.session_id, remote_worker:worker,
+    })});
+    S.session.remote_worker=worker;
+    syncWorkerUI();
+    if(typeof showToast==='function'){
+      showToast(worker?t('worker_routed_toast',worker):t('worker_local_toast'), 3500);
+    }
+  }catch(e){
+    if(typeof showToast==='function') showToast(t('worker_save_failed'),3000,'error');
+  }
+}
+
 function _positionModelDropdown(){
   const dd=$('composerModelDropdown');
   const chip=$('composerModelChip');

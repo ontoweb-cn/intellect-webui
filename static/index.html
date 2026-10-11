@@ -804,6 +804,12 @@
               </optgroup>
             </select>
             </div>
+            <div class="composer-worker-wrap" id="composerWorkerWrap" style="display:none">
+              <select id="workerSelect" class="composer-worker-select" data-i18n-aria-label="worker_local" title="Execution target: local agent or remote worker" aria-label="Execution target">
+                <option value="" data-i18n="worker_local">Local</option>
+              </select>
+              <span class="composer-worker-badge" id="workerBadge" hidden data-i18n-title="worker_badge_title" title="Routed to remote worker — model and attachment settings do not apply">⇄</span>
+            </div>
             <button class="provider-quota-chip" id="providerQuotaChip" type="button" title="Provider quota" onclick="switchPanel('settings');switchSettingsSection('providers')" hidden>
               <span class="provider-quota-chip-dot" aria-hidden="true"></span>
               <span class="provider-quota-chip-label" id="providerQuotaChipLabel"></span>

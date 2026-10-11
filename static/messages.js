@@ -507,6 +507,14 @@ async function send(){
   // setComposerStatus('') is only called in setBusy(false), not setBusy(true).
   setComposerStatus('');
 
+  // Remote-worker routed sessions are text-only in v1: the backend would
+  // reject attachments after the turn started — fail fast here instead.
+  if(uploaded.length&&S.session&&S.session.remote_worker){
+    if(typeof showToast==='function') showToast(t('worker_attachment_blocked'),4000,'error');
+    _sendInProgressSid=null;
+    return;
+  }
+
   const uploadedNames=uploaded.map(u=>u.name||u);
   const uploadedPaths=uploaded.map(u=>u&&u.path?u.path:(u&&u.name?u.name:(u&&u.filename?u.filename:u)));
   let msgText=text;

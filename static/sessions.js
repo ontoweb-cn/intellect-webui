@@ -662,6 +662,7 @@ async function newSession(flash, options={}){
     const data=await api('/api/session/new',{method:'POST',body:JSON.stringify(reqBody)});
     S.session=data.session;S.messages=data.session.messages||[];
     S.lastUsage={...(data.session.last_usage||{})};
+    if(typeof syncWorkerUI==='function') syncWorkerUI();
     if(flash)S.session._flash=true;
     setSavedWebuiSessionId(S.session.session_id);
     _setActiveSessionUrl(S.session.session_id);
@@ -799,6 +800,7 @@ async function loadSession(sid, options={}){
   S.session=data.session;
   S.session._modelResolutionDeferred=true;
   S.lastUsage={...(data.session.last_usage||{})};
+  if(typeof syncWorkerUI==='function') syncWorkerUI();
   // Reset scroll-direction tracker on session switch so the new chat's
   // first scroll doesn't compare against the previous chat's scrollTop
   // and false-trigger an unpin (#1731 follow-up — Opus stage-302 SHOULD-FIX).

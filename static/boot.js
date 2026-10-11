@@ -1073,6 +1073,7 @@ $('modelSelect').onchange=async()=>{
     if(warn&&typeof showToast==='function') showToast(warn,4000);
   }
 };
+$('workerSelect').onchange=()=>{ if(typeof onWorkerSelectChange==='function') onWorkerSelectChange(); };
 $('msg').addEventListener('input',()=>{
   autoResize();
   updateSendBtn();
@@ -1698,6 +1699,7 @@ function applyBotName(){
   // session restore) can re-hydrate the catalog without duplicating the
   // error-handling + label-contract dance.
   const _hydrateBootModelDropdown=()=>populateModelDropdown({preferProfileDefaultOnFreshBoot:true}).then(()=>{
+    if(typeof populateWorkerDropdown==='function') populateWorkerDropdown();
     // Prefer the active session's model over localStorage so the composer
     // chip always reflects the conversation you're actually viewing. Fall
     // back to the persisted model state for a fresh page with no session.

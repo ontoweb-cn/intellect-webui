@@ -4898,6 +4898,238 @@ def _run_agent_streaming_llm_service(
     _LLM_SERVICE_POOL.submit(_consume)
 
 
+_REMOTE_WORKER_POLL_INTERVAL = 2.0
+_REMOTE_WORKER_QUEUE_NOTICE_AFTER = 10.0
+_REMOTE_WORKER_TOKEN_CHUNK = 400
+_REMOTE_WORKER_TOKEN_DELAY = 0.015
+
+
+def _run_agent_streaming_remote_worker(
+    session_id,
+    msg_text,
+    model,
+    workspace,
+    stream_id,
+    q,
+    attachments=None,
+    *,
+    ephemeral=False,
+    member_id=None,
+    member_team_id=None,
+    member_project_id=None,
+    extra_context="",
+    worker=None,
+):
+    """Run the turn on a remote Intellect worker via the kanban bridge.
+
+    The turn is submitted as a kanban task (board + assignee = worker) on
+    the upstream gateway; an intranet ``team_bridge`` gateway claims and
+    executes it with its local agent. The WebUI streams progress cards and
+    then the task result as a token replay — same SSE contract as the
+    other backends, so the frontend needs no changes.
+
+    v1 scope: text-only (attachments/knowledge bases are rejected with a
+    clear error); the remote worker's model/toolset config applies — the
+    session's model/provider settings do not travel with the task.
+    """
+    from api import remote_worker_bridge as rwb
+
+    try:
+        run_journal = RunJournalWriter(session_id, stream_id)
+    except Exception:
+        logger.debug(
+            "Failed to initialize run journal for stream %s", stream_id,
+            exc_info=True,
+        )
+        run_journal = None
+
+    def _put(event_name: str, data: dict) -> None:
+        if run_journal is not None:
+            try:
+                journaled = run_journal.append_sse_event(event_name, data)
+                event_id = (
+                    (journaled or {}).get("event_id")
+                    if isinstance(journaled, dict)
+                    else None
+                )
+                if event_id:
+                    STREAM_LAST_EVENT_ID[stream_id] = event_id
+            except Exception:
+                logger.debug(
+                    "Failed to append run journal event %s for stream %s",
+                    event_name, stream_id, exc_info=True,
+                )
+        if "type" not in data:
+            data = dict(data, type=event_name)
+        _write_to_queue(q, data)
+
+    def _persist_and_finish(assistant_content: str, *, is_error: bool = False) -> None:
+        """Persist the turn and emit the terminal done/stream_end events."""
+        try:
+            from api.models import get_session as _get_session
+
+            s = _get_session(session_id)
+            s.active_stream_id = None
+            entry: dict = {"role": "assistant", "content": assistant_content}
+            if is_error:
+                entry["_error"] = True
+            s.messages.append(entry)
+            s.save()
+            display = list(s.messages)
+            raw_session = s.compact() | {"messages": display}
+            _put("done", {
+                "session": redact_session_data(raw_session),
+                "usage": {},
+            })
+        except Exception:
+            logger.exception(
+                "remote-worker turn persistence failed for %s", session_id,
+            )
+            _put("done", {"type": "done", "text": ""})
+        _put("stream_end", {"type": "stream_end"})
+
+    def _fail_user_visible(message: str) -> None:
+        _put("error", {"message": message})
+        _persist_and_finish(f"**Remote worker error.**\n\n{message}", is_error=True)
+
+    # ── v1 scope guard: text-only ──────────────────────────────────────
+    if attachments:
+        _fail_user_visible(
+            "远程 worker 会话暂不支持附件 — 请移除附件后重试，或切回本地执行。"
+        )
+        STREAM_LAST_EVENT_ID.pop(stream_id, None)
+        return
+
+    _msg_for_model = (extra_context + "\n\n" if extra_context else "") + msg_text
+
+    # ── Persist the user message BEFORE the task leaves this host ──────
+    # (same ordering rationale as the rust backend: the session-recovery
+    # replay must not see a run journal without the user turn).
+    try:
+        from api.models import get_session as _get_session
+
+        s = _get_session(session_id)
+        pending = getattr(s, "pending_user_message", None)
+        content_to_persist = pending or msg_text
+        already = any(
+            isinstance(m, dict) and m.get("role") == "user"
+            and m.get("content") == content_to_persist
+            for m in s.messages[-8:]
+        )
+        if not already:
+            s.messages.append({"role": "user", "content": content_to_persist})
+        s.pending_user_message = None
+        s.pending_attachments = []
+        s.pending_started_at = None
+        s.save()
+    except Exception:
+        logger.exception(
+            "remote-worker user-message persistence failed for %s", session_id,
+        )
+
+    # ── Submit the kanban task ─────────────────────────────────────────
+    try:
+        task = rwb.create_chat_task(
+            session_id=session_id,
+            message=_msg_for_model,
+            worker=worker,
+            member_id=member_id,
+            team_id=member_team_id,
+            project_id=member_project_id,
+        )
+    except Exception as e:
+        logger.error("remote-worker task creation failed: %s", e)
+        _fail_user_visible(f"任务提交失败：{e}")
+        STREAM_LAST_EVENT_ID.pop(stream_id, None)
+        return
+
+    task_id = task["task_id"]
+    tid = f"rw-{task_id}"
+    _put("tool", {
+        "name": "remote_worker",
+        "preview": f"任务已提交给内网 worker「{worker}」，等待认领…",
+        "tid": tid,
+    })
+
+    # ── Poll until the worker completes the task ───────────────────────
+    started_at = time.time()
+    deadline = started_at + 1800.0 + 60.0
+    poll_member = dict(
+        member_id=member_id, team_id=member_team_id, project_id=member_project_id,
+    )
+    saw_running = False
+    queue_notice_sent = False
+    last_error = ""
+    result_text = ""
+    terminal_status = ""
+
+    while time.time() < deadline:
+        time.sleep(_REMOTE_WORKER_POLL_INTERVAL)
+        if STREAMS.get(stream_id) is None:
+            # client went away; the task keeps running remotely and its
+            # result remains queryable on the board
+            STREAM_LAST_EVENT_ID.pop(stream_id, None)
+            return
+        try:
+            t = rwb.get_task(task_id, **poll_member)
+        except Exception as e:
+            last_error = str(e)
+            continue
+        if not t:
+            continue
+        status = str(t.get("status") or "")
+        if status == "running":
+            if not saw_running:
+                saw_running = True
+                _put("tool_progress", {
+                    "tool": "remote_worker",
+                    "preview": "内网 worker 已认领，执行中…",
+                })
+            continue
+        if status == "ready" and saw_running:
+            # claim expired / worker crashed and the board reclaimed it
+            last_error = "内网 worker 的认领已过期（任务被回收），请重试"
+            break
+        if status in ("blocked",):
+            last_error = (
+                "内网 worker 将任务标记为 blocked："
+                f"{str(t.get('last_failure_error') or '未知原因')[:300]}"
+            )
+            terminal_status = status
+            break
+        if status == "done":
+            result_text = str(t.get("result") or "")
+            terminal_status = "done"
+            break
+        if status == "ready" and not saw_running and not queue_notice_sent:
+            if time.time() - started_at > _REMOTE_WORKER_QUEUE_NOTICE_AFTER:
+                queue_notice_sent = True
+                _put("tool_progress", {
+                    "tool": "remote_worker",
+                    "preview": "仍在排队等待内网 worker 认领…",
+                })
+
+    if terminal_status != "done":
+        _put("tool_complete", {"name": "remote_worker", "tid": tid, "ok": False})
+        _fail_user_visible(last_error or "远程 worker 执行超时（30 分钟），任务仍在看板上可查")
+        STREAM_LAST_EVENT_ID.pop(stream_id, None)
+        return
+
+    _put("tool_complete", {"name": "remote_worker", "tid": tid, "ok": True})
+
+    # ── Stream the result as tokens (typewriter) ────────────────────────
+    text = result_text or (
+        "（内网 worker 已完成任务，但未返回结果文本。）"
+    )
+    for i in range(0, len(text), _REMOTE_WORKER_TOKEN_CHUNK):
+        _put("token", {"text": text[i:i + _REMOTE_WORKER_TOKEN_CHUNK]})
+        if _REMOTE_WORKER_TOKEN_DELAY:
+            time.sleep(_REMOTE_WORKER_TOKEN_DELAY)
+
+    _persist_and_finish(text)
+    STREAM_LAST_EVENT_ID.pop(stream_id, None)
+
+
 def _run_agent_streaming_remote(
     session_id,
     msg_text,
@@ -5903,6 +6135,41 @@ def _run_agent_streaming(
     # Route to Rust or remote backend when configured.
     # Early return avoids the ~1800 lines of Python AIAgent setup below.
     from api.config import agent_backend
+
+    # ── Remote-worker routing (session.remote_worker) ────────────────────
+    # An explicitly routed session always goes to its worker, regardless
+    # of the deployment's agent_backend — the worker executes on its own
+    # gateway with its own model config.
+    if not ephemeral:
+        _routed_worker = ""
+        try:
+            from api.models import get_session as _get_session_rw
+
+            _rw_session = _get_session_rw(session_id, metadata_only=True)
+            _routed_worker = (
+                str(getattr(_rw_session, "remote_worker", "") or "").strip()
+            )
+        except Exception:
+            logger.debug(
+                "remote-worker routing lookup failed for %s", session_id,
+                exc_info=True,
+            )
+        if _routed_worker:
+            _run_agent_streaming_remote_worker(
+                session_id=session_id,
+                msg_text=msg_text,
+                model=model,
+                workspace=workspace,
+                stream_id=stream_id,
+                q=q,
+                attachments=attachments,
+                member_id=member_id,
+                member_team_id=member_team_id,
+                member_project_id=member_project_id,
+                extra_context=extra_context,
+                worker=_routed_worker,
+            )
+            return
 
     _ab = agent_backend()
     if _ab == "rust":

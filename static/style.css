@@ -1575,6 +1575,12 @@
   .composer-model-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
   .composer-model-icon,.composer-model-chevron{display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;line-height:1;}
   .composer-model-select{position:absolute!important;left:-9999px!important;width:1px!important;height:1px!important;opacity:0!important;pointer-events:none!important;}
+  /* Remote-worker selector: always visible (unlike the visually-hidden
+     model select it sits beside), compact chip look. */
+  .composer-worker-wrap{display:inline-flex;align-items:center;gap:6px;}
+  .composer-worker-select{height:34px;max-width:170px;padding:6px 10px;border:1px solid var(--border2);border-radius:999px;background:var(--hover-bg);color:var(--text);font-size:11px;font-weight:650;line-height:1;cursor:pointer;}
+  .composer-worker-badge{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:999px;background:rgba(56,189,248,.14);color:#38bdf8;font-size:12px;font-weight:700;}
+  .composer-worker-badge[hidden]{display:none!important;}
   .provider-quota-chip{display:inline-flex;align-items:center;gap:6px;height:34px;max-width:150px;padding:7px 10px;border:1px solid var(--border2);border-radius:999px;background:rgba(34,197,94,.10);color:var(--text);font-size:11px;font-weight:650;line-height:1;white-space:nowrap;cursor:pointer;transition:background .12s,border-color .12s,color .12s;}
   .provider-quota-chip[hidden]{display:none!important;}
   .provider-quota-chip:hover{background:rgba(34,197,94,.16);border-color:rgba(34,197,94,.35);}
