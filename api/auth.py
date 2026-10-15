@@ -562,6 +562,11 @@ def verify_password(plain: str) -> bool:
     expected = get_password_hash()
     if not expected:
         return False
+    # save_settings() strips whitespace when hashing (_set_password) — strip
+    # here too, or a password set/pasted with leading/trailing whitespace can
+    # never be typed back the way it was stored.
+    if isinstance(plain, str):
+        plain = plain.strip()
     # Fast path: current PBKDF2 key
     if hmac.compare_digest(_hash_password(plain), expected):
         return True

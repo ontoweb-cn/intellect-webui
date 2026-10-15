@@ -288,6 +288,17 @@ class TestPasswordCacheInvalidation(unittest.TestCase):
         auth._invalidate_password_hash_cache()
         self.assertTrue(auth.verify_password("pw"))
 
+    def test_verify_strips_whitespace_symmetric_with_set_path(self):
+        """save_settings hashes the STRIPPED password (_set_password) — verify
+        must strip symmetrically, or a password set/pasted with leading or
+        trailing whitespace can never be typed back the way it was stored
+        (reported as 'changed password, new password cannot log in')."""
+        config.save_settings({"_set_password": "  padded-secret  "})
+        self.assertTrue(auth.verify_password("padded-secret"))
+        self.assertTrue(auth.verify_password("  padded-secret  "),
+                        "the exact string the user typed must also match")
+        self.assertFalse(auth.verify_password("padded-secret-extra"))
+
 
 if __name__ == "__main__":
     unittest.main()

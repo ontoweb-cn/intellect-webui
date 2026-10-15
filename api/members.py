@@ -956,6 +956,35 @@ def _member_password_fields(store, member_id: str) -> dict[str, Any]:
     }
 
 
+def _member_lock_payload(store, member_id: str) -> Optional[dict[str, Any]]:
+    """Return a 423 error payload when the member is under login-failure
+    lockout, else None.
+
+    verify_member_password() collapses "locked" and "wrong password" into a
+    single False, which made a locked account reject the CORRECT new password
+    after a change while the API kept claiming invalid credentials. Callers
+    check this right after a failed verify so the response tells the user the
+    truth (locked, with the remaining seconds) instead of lying.
+    """
+    try:
+        failed, locked_until = store.get_member_lock_status(member_id)
+    except Exception:
+        return None
+    if not failed or not locked_until:
+        return None
+    remaining = int(locked_until - time.time())
+    if remaining <= 0:
+        return None
+    return {
+        "error": (
+            "Account temporarily locked after repeated failed logins. "
+            f"Try again in {remaining} seconds."
+        ),
+        "error_code": "account_locked",
+        "retry_after_seconds": remaining,
+    }
+
+
 def _password_setup_allowed_path(path: str, method: str) -> bool:
     if path == "/api/members/status" and method == "GET":
         return True
@@ -3381,6 +3410,9 @@ def _post_member_login(handler, body: dict[str, Any]) -> bool:
             return True
         if not store.verify_member_password(mid, password):
             _record_login_attempt(client_ip)
+            lock = _member_lock_payload(store, mid)
+            if lock:
+                return json_response(handler, lock, status=423)
             return bad(handler, "Invalid member id or password", status=401)
     finally:
         store.close()
@@ -3439,6 +3471,14 @@ def _post_member_password(handler, parsed, actor: str, body: dict[str, Any]) -> 
                 return
             if not store.verify_member_password(actor, current_password):
                 _record_login_attempt(client_ip)
+                # A failed current-password attempt also counts toward the
+                # login-failure lockout — surface the lock instead of
+                # "Current password is incorrect" so the user stops retrying
+                # (each retry extends the lock).
+                lock = _member_lock_payload(store, actor)
+                if lock:
+                    json_response(handler, lock, status=423)
+                    return
                 bad(handler, "Current password is incorrect", status=401)
                 return
         # change_member_password(member_id, new_password) 不接受 current_password

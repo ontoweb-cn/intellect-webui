@@ -9370,6 +9370,7 @@ def handle_post(handler, parsed) -> bool:
         from api.auth import _check_login_rate, _record_login_attempt
         from api.helpers import j_with_cookies
         from api.members import (
+            _member_lock_payload,
             agent_membership_available,
             load_members_config,
             member_session_cookie_lines,
@@ -9486,6 +9487,9 @@ def handle_post(handler, parsed) -> bool:
                 resolved_mid = row["id"]
                 if not store.verify_member_password(resolved_mid, password):
                     _record_login_attempt(client_ip)
+                    lock = _member_lock_payload(store, resolved_mid)
+                    if lock:
+                        return j(handler, lock, status=423)
                     return bad(handler, "Invalid member or password", 401)
             except ValueError as exc:
                 return bad(handler, str(exc), 400)

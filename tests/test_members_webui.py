@@ -1033,6 +1033,92 @@ def test_members_change_password_requires_current(members_enabled_home, base_url
     assert login_ok.get("member_id") == pwd_mid
 
 
+def test_locked_member_reports_lock_not_invalid_credentials(members_enabled_home, base_url):
+    """Regression: a locked account rejected the CORRECT password with
+    "Invalid member id or password" — the exact 'changed my password and the
+    new one cannot log in' report. Lockout must surface as 423
+    account_locked (with retry_after_seconds) on both the login and the
+    change-password endpoints, and a rejected change must not touch the hash.
+
+    The lock is created directly at store level so the test consumes no
+    shared per-IP login-rate-limit budget.
+    """
+    import uuid
+
+    _ensure_agent_on_path()
+    from agent.membership import MembershipStore
+
+    display = f"LockRepro{uuid.uuid4().hex[:6]}"
+    store = _members_store()
+    try:
+        code = store.create_invite(_owner_member_id(store))
+        mid = store.register_from_invite(
+            code, display_name=display, password="password123",
+        )
+        hash_before = store.get_member(mid)["password_hash"]
+    finally:
+        store.close()
+
+    store = _members_store()
+    try:
+        for _ in range(5):
+            store.verify_member_password(mid, "wrong-guess")
+        failed, locked_until = store.get_member_lock_status(mid)
+    finally:
+        store.close()
+    assert failed >= 5
+    assert locked_until is not None
+
+    # Login with the CORRECT password while locked → 423 account_locked.
+    payload, status, _ = _request_json(
+        base_url,
+        "POST",
+        "/api/members/login",
+        {"member_id": mid, "password": "password123"},
+    )
+    assert status == 423, (
+        f"locked account with correct password must return 423, got {status}: {payload}"
+    )
+    assert payload.get("error_code") == "account_locked"
+    assert payload.get("retry_after_seconds", 0) > 0
+
+    # Change-password with the correct CURRENT password while locked → 423
+    # (each failed verify would otherwise silently extend the lock).
+    # NOTE: /api/members/session resolves by display_name and auto-creates
+    # missing members — pass the display name, not the hex id.
+    _, sess_status, sess_headers = _request_json(
+        base_url,
+        "POST",
+        "/api/members/session",
+        {"member_id": display},
+    )
+    assert sess_status == 200
+    cookie = _cookie_header(sess_headers)
+
+    payload2, ch_status, _ = _request_json(
+        base_url,
+        "POST",
+        "/api/members/me/password",
+        {
+            "current_password": "password123",
+            "new_password": "newpassword99",
+            "new_password_confirm": "newpassword99",
+        },
+        headers={"Cookie": cookie},
+    )
+    assert ch_status == 423, (
+        f"locked change-password attempt must return 423, got {ch_status}: {payload2}"
+    )
+    assert payload2.get("error_code") == "account_locked"
+
+    # A 423-rejected change must not modify the stored hash.
+    store = _members_store()
+    try:
+        assert store.get_member(mid)["password_hash"] == hash_before
+    finally:
+        store.close()
+
+
 def test_oauth_canonical_redirect_localhost_host_header(test_server, base_url):
     """localhost and 127.0.0.1 are different origins — redirect GET to callback host."""
     from urllib.parse import urlparse
