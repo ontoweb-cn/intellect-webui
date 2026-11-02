@@ -37,6 +37,17 @@ NUITKA_VERSION="${NUITKA_VERSION:-2.8.10}"
 HINDSIGHT_CLIENT_VERSION="${HINDSIGHT_CLIENT_VERSION:-0.6.1}"
 NUITKA_JOBS="${NUITKA_JOBS:-$(nproc 2>/dev/null || echo 2)}"
 NUITKA_LTO="${NUITKA_LTO:-no}"
+# Nuitka 的低内存模式会隐含单个 C 编译任务，优先保证完整 agent bundle 能在配额内编译。
+# 如需在其他更大构建环境恢复原策略，可显式设置 NUITKA_LOW_MEMORY=0。
+NUITKA_LOW_MEMORY="${NUITKA_LOW_MEMORY:-1}"
+nuitka_memory_options=()
+if [ "$NUITKA_LOW_MEMORY" = "1" ]; then
+    NUITKA_JOBS=1
+    nuitka_memory_options+=(--low-memory)
+elif [ "$NUITKA_LOW_MEMORY" != "0" ]; then
+    echo "ERROR: NUITKA_LOW_MEMORY must be 0 or 1" >&2
+    exit 1
+fi
 
 cd "$SRC"
 export PATH="/usr/local/bin:/usr/bin:/bin"
@@ -69,6 +80,7 @@ python3 -c "import agent; import yaml; import intellect_cli; import api; import 
 # Compile onefile server.bin with agent bundle (rm stale host-built binary first).
 rm -f "$OUT/server.bin"
 python3 -m nuitka \
+    "${nuitka_memory_options[@]}" \
     --onefile \
     --include-data-dir=static=static \
     --include-data-dir=quartz=quartz \

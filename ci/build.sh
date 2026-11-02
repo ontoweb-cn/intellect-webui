@@ -47,8 +47,29 @@ container_name="webui-ci-$TARGET_ARCH-$BUILD_NUMBER-$RANDOM"
 cleanup() {
     status=$?
     trap - EXIT
+    if [ "$status" -ne 0 ]; then
+        # 编译失败或流水线取消时先保留容器状态，区分内部编译错误和外层 DinD 重启。
+        # 状态不含环境变量及凭据；诊断命令失败也不能覆盖最初的构建退出码。
+        printf 'WebUI 编译失败，退出码=%s；编译容器状态：\n' "$status" >&2
+        docker inspect --format 'status={{.State.Status}} oomKilled={{.State.OOMKilled}} exitCode={{.State.ExitCode}} error={{.State.Error}}' \
+            "$container_name" >&2 2>/dev/null || true
+        # 先停止剩余编译进程，再尽力保存中间产物；下次同架构构建可继续利用 SCons 缓存。
+        # 缓存不是发布产物，保存失败仅输出提示，最终仍按原始失败状态退出。
+        docker kill "$container_name" >/dev/null 2>&1 || true
+        # 先复制到独立目录，只有完整复制成功才替换正式缓存；中途取消不能污染下次恢复内容。
+        cache_snapshot="$cache_dir/.failed-cache-$BUILD_NUMBER-$$"
+        if mkdir -p "$cache_snapshot" &&
+            docker cp "$container_name:/build/server.build" "$cache_snapshot/" 2>/dev/null &&
+            rm -rf -- "$cache_dir/server.build" &&
+            mv "$cache_snapshot/server.build" "$cache_dir/server.build"; then
+            printf '已保存失败构建的 server.build 缓存。\n' >&2
+        else
+            printf '本次没有可保存的 server.build 缓存。\n' >&2
+        fi
+        rm -rf -- "$cache_snapshot" || true
+    fi
     docker rm -f "$container_name" >/dev/null 2>&1 || true
-    rm -rf -- "$scratch"
+    rm -rf -- "$scratch" || true
     exit "$status"
 }
 trap cleanup EXIT
@@ -79,10 +100,11 @@ printf 'WebUI 提交：%s；Team 提交：%s；架构：%s\n' "$webui_sha" "$TEA
 
 # 编译容器不挂载任何 socket、宿主目录或凭据。现有脚本安装 SYSTEM Python 包，
 # 因而沿用镜像默认 root；源码、缓存与产物只通过 tar/docker cp 显式交换。
-# 两个编译进程匹配 2 CPU/6 GiB 限额，避免 nproc 误读宿主核数后耗尽 DinD 8 GiB。
+# 编译容器限 4 CPU/24 GiB，平台需在外层 DinD 配额中为 daemon 和缓存另外留出余量。
+# Nuitka 启用低内存模式并固定单个 C 编译任务，避免读取宿主核数后开启过多进程。
 docker pull "$builder_image"
 test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$builder_image")" = "linux/$TARGET_ARCH"
-docker run -d --name "$container_name" --cpus=2 --memory=6g --pids-limit=1024 \
+docker run -d --name "$container_name" --cpus=4 --memory=24g --pids-limit=1024 \
     --workdir /build "$builder_image" sleep infinity >/dev/null
 
 # 只复制构建所需的版本库内容，排除 Git、流水线临时目录、口令临时目录和历史生成物。
@@ -96,7 +118,7 @@ tar -C "$team_dir" --exclude=.git --exclude=.venv --exclude=.env --exclude='.env
 if test -d "$cache_dir/server.build"; then
     docker cp "$cache_dir/server.build" "$container_name:/build/"
 fi
-docker exec -e NUITKA_JOBS=2 -e NUITKA_LTO=no \
+docker exec -e NUITKA_JOBS=1 -e NUITKA_LOW_MEMORY=1 -e NUITKA_LTO=no \
     -e SRC=/build -e OUT=/build -e TEAM=/build/team \
     "$container_name" bash "/build/$compile_script"
 
