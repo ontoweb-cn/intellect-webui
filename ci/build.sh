@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+# WebUI 无源码发布：同一份脚本由公共库分别调度到 ARM64、AMD64 原生 Agent。
+# 本脚本只编译和构建本地镜像，认证、推送、架构校验和索引合并由公共库负责。
+set -euo pipefail
+set +x
+
+# 平台必须提供主镜像地址与统一解析的 Team 提交，禁止两个架构各自追踪移动的 main。
+test -n "$REGISTRY"
+test -n "$IMAGE_REPOSITORY"
+test -n "$IMAGE_REF"
+test -n "$IMAGE_VERSION"
+test -n "$GIT_USER"
+test -n "$GIT_TOKEN"
+[[ "$TEAM_SOURCE_SHA" =~ ^[0-9a-fA-F]{40}$ ]] || {
+    printf 'TEAM_SOURCE_SHA 必须是平台统一解析的完整提交号。\n' >&2
+    exit 1
+}
+case "$TARGET_ARCH" in
+    arm64)
+        builder_image=hub.wust.edu.cn/intellect/intellect-webui-ci-build-arm64@sha256:2d9a434ef2882f65c70fba22c1d5406f5e391168f46c41f5c38c47b1855157de
+        runtime_image=hub.wust.edu.cn/intellect/intellect-webui-runtime-arm64-24@sha256:0e74fa994112d6443a462433f3ec1becd6ce870f74aa57545baac759795d3648
+        compile_script=deploy/docker/build_nuitka_arm64.sh
+        ;;
+    amd64)
+        # 此镜像服务允许匿名读取以下两个镜像，使用固定摘要避免 latest 漂移。
+        builder_image=hub.wust.edu.cn/intellect/intellect-webui-ci-build-amd64@sha256:5a09afe810ffc3143b3e256616f964e663469b80e253eeebc1c4f2239e9cd323
+        runtime_image=hub.wust.edu.cn/intellect/intellect-webui-runtime-amd64-24@sha256:a1f68a28c30c2acce9dca664c2ffbcc1f6c963698980b47e9d68978d281e3627
+        compile_script=deploy/docker/build_nuitka_glibc31.sh
+        ;;
+    *)
+        printf '不支持的 TARGET_ARCH。\n' >&2
+        exit 1
+        ;;
+esac
+test "$IMAGE_REF" = "$IMAGE_REPOSITORY:$IMAGE_VERSION-$TARGET_ARCH"
+webui_sha=$(git rev-parse HEAD)
+[[ "$webui_sha" =~ ^[0-9a-f]{40}$ ]]
+test -f "$compile_script"
+test -f "Dockerfile.Jenkins-$TARGET_ARCH"
+test -d static
+
+# 缓存位于 Agent 的工作卷上，避开公共库每次清空的 Job workspace；两种架构互不混用。
+cache_dir="/home/jenkins/agent/ci-cache/webui/$TARGET_ARCH"
+mkdir -p "$cache_dir" .multi-arch-ci
+scratch=$(mktemp -d "$PWD/.multi-arch-ci/webui-build.XXXXXX")
+container_name="webui-ci-$TARGET_ARCH-$BUILD_NUMBER-$RANDOM"
+cleanup() {
+    status=$?
+    trap - EXIT
+    docker rm -f "$container_name" >/dev/null 2>&1 || true
+    rm -rf -- "$scratch"
+    exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# Git 口令仅经临时 askpass 的环境读取，不放入 URL、命令参数、文件或 Docker 上下文。
+askpass="$scratch/git-askpass.sh"
+cat > "$askpass" <<'ASKPASS'
+#!/bin/sh
+case "$1" in
+    *sername*) printf '%s\n' "$GIT_USER" ;;
+    *) printf '%s\n' "$GIT_TOKEN" ;;
+esac
+ASKPASS
+chmod 700 "$askpass"
+export GIT_ASKPASS="$askpass" GIT_TERMINAL_PROMPT=0 GIT_TRACE=0 GIT_CURL_VERBOSE=0
+team_dir="$scratch/team"
+git init -q "$team_dir"
+git -C "$team_dir" remote add origin https://gitee.com/wustbd/intellect-team.git
+git -c credential.helper= -C "$team_dir" fetch --quiet --depth 1 origin "$TEAM_SOURCE_SHA"
+git -C "$team_dir" checkout --quiet --detach FETCH_HEAD
+test "$(git -C "$team_dir" rev-parse HEAD)" = "$TEAM_SOURCE_SHA"
+rm -f -- "$askpass"
+unset GIT_ASKPASS
+printf 'WebUI 提交：%s；Team 提交：%s；架构：%s\n' "$webui_sha" "$TEAM_SOURCE_SHA" "$TARGET_ARCH"
+
+# 编译容器不挂载任何 socket、宿主目录或凭据。现有脚本安装 SYSTEM Python 包，
+# 因而沿用镜像默认 root；源码、缓存与产物只通过 tar/docker cp 显式交换。
+# 两个编译进程匹配 2 CPU/6 GiB 限额，避免 nproc 误读宿主核数后耗尽 DinD 8 GiB。
+docker pull "$builder_image"
+test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$builder_image")" = "linux/$TARGET_ARCH"
+docker run -d --name "$container_name" --cpus=2 --memory=6g --pids-limit=1024 \
+    --workdir /build "$builder_image" sleep infinity >/dev/null
+
+# 只复制构建所需的版本库内容，排除 Git、流水线临时目录、口令临时目录和历史生成物。
+tar --exclude=.git --exclude=.multi-arch-ci --exclude=.venv --exclude=.env \
+    --exclude='.env.*' --exclude=server.build --exclude=server.dist \
+    --exclude=server.onefile-build --exclude=server.bin \
+    -cf - . | docker exec -i "$container_name" bash -c 'cd /build && tar -xf -'
+tar -C "$team_dir" --exclude=.git --exclude=.venv --exclude=.env --exclude='.env.*' \
+    -cf - . | docker exec -i "$container_name" bash -c 'mkdir -p /build/team && tar -xf - -C /build/team'
+
+if test -d "$cache_dir/server.build"; then
+    docker cp "$cache_dir/server.build" "$container_name:/build/"
+fi
+docker exec -e NUITKA_JOBS=2 -e NUITKA_LTO=no \
+    -e SRC=/build -e OUT=/build -e TEAM=/build/team \
+    "$container_name" bash "/build/$compile_script"
+
+# docker cp 在本地按 CLI 调用用户创建文件，避免 root 编译产物留在 UID 1000 的 NFS 工作区。
+context="$scratch/runtime"
+mkdir -p "$context/deploy" "$context/intellect_plugins" "$context/intellect_tools"
+docker cp "$container_name:/build/server.bin" "$context/server.bin"
+test -s "$context/server.bin"
+docker cp "$container_name:/build/server.build" "$cache_dir/" || {
+    printf '警告：编译缓存保存失败，本次仍使用已成功生成的产物。\n' >&2
+}
+cp -a static "$context/static"
+cp deploy/docker_init_binary.bash "$context/deploy/"
+cp "Dockerfile.Jenkins-$TARGET_ARCH" "$context/Dockerfile"
+if test -d "$team_dir/plugins"; then cp -a "$team_dir/plugins/." "$context/intellect_plugins/"; fi
+if test -d "$team_dir/tools"; then cp -a "$team_dir/tools/." "$context/intellect_tools/"; fi
+
+# 显式覆盖旧 Dockerfile 的运行基底域名，保留无源码 server.bin/静态资源发布方式。
+docker build --pull \
+    --build-arg "RUNTIME_BASE_IMAGE=$runtime_image" \
+    --build-arg "INTELLECT_VERSION=$webui_sha" \
+    -t "$IMAGE_REF" "$context"
+printf '%s\n' "$IMAGE_REPOSITORY" > ci-images.txt
