@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# uv 桩 — 记录参数并伪造导出产物；调用形状由 STUB_LOG 断言。
+set -u
+log() { printf '%s\n' "uv $*" >> "${STUB_LOG:?STUB_LOG required}"; }
+out=""
+prev=""
+for a in "$@"; do
+  case "$prev" in
+    -o) out="$a"; prev=""; continue ;;
+  esac
+  case "$a" in -o) prev="-o"; continue ;; esac
+done
+log "$*"
+if [ -n "$out" ]; then mkdir -p "$(dirname "$out")"; printf 'stub-pkg==1.0.0\n' > "$out"; fi
+exit 0

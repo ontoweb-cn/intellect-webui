@@ -3,6 +3,12 @@
 # 本脚本只编译和构建本地镜像，认证、推送、架构校验和索引合并由公共库负责。
 set -euo pipefail
 set +x
+# 测试/本地仿真钩子（生产默认不变，见 docs/ci-dual-arch.md）：
+#   WEBUI_CI_CACHE_ROOT             缓存根（默认 /home/jenkins/agent/ci-cache/webui）
+#   TEAM_REPO_URL                   team 附加仓地址（默认 gitee）
+#   WEBUI_CI_ALLOW_ANY_WORKSPACE=1  跳过 workspace PVC 守卫（本地仿真用）
+cache_root="${WEBUI_CI_CACHE_ROOT:-/home/jenkins/agent/ci-cache/webui}"
+team_repo_url="${TEAM_REPO_URL:-https://gitee.com/wustbd/intellect-team.git}"
 
 # 平台必须提供主镜像地址与统一解析的 Team 提交，禁止两个架构各自追踪移动的 main。
 test -n "$REGISTRY"
@@ -15,6 +21,24 @@ test -n "$GIT_TOKEN"
     printf 'TEAM_SOURCE_SHA 必须是平台统一解析的完整提交号。\n' >&2
     exit 1
 }
+
+# P1-1: team 提交瞬态锁——发布窗口（打 tag → 发版构建完成）内强制一致，缺失即跳过
+# （日常 main 构建不受影响）。锁的生命周期见 docs/ci-dual-arch.md §5。
+lock_file="ci/team-source.lock"
+if [ -f "$lock_file" ]; then
+    locked_sha="$(sed -n 's/^TEAM_SOURCE_SHA=//p' "$lock_file" | head -n1)"
+    [ ${#locked_sha} -eq 40 ] || {
+        printf '发布锁格式非法：%s 中 TEAM_SOURCE_SHA 必须是 40 位提交号。\n' "$lock_file" >&2
+        exit 1
+    }
+    [ "$locked_sha" = "$TEAM_SOURCE_SHA" ] || {
+        printf '存在未消费的发布锁 %s：team main 已前进（锁=%s 解析=%s）。\n' \
+            "$lock_file" "$locked_sha" "$TEAM_SOURCE_SHA" >&2
+        printf '若发版已完成请删除该锁；否则请等待发布窗口结束或重新锁定。\n' >&2
+        exit 1
+    }
+    printf '发布锁校验通过：TEAM_SOURCE_SHA 与 %s 一致。\n' "$lock_file"
+fi
 case "$TARGET_ARCH" in
     arm64)
         builder_image=hub.wust.edu.cn/intellect/intellect-webui-ci-build-arm64@sha256:2d9a434ef2882f65c70fba22c1d5406f5e391168f46c41f5c38c47b1855157de
@@ -32,15 +56,30 @@ case "$TARGET_ARCH" in
         exit 1
         ;;
 esac
+
+# P2-3: workspace 守卫（对齐 team 同链路）——拒绝在与独立 Docker 共享的 Agent PVC 之外猜测卷挂载。
+workspace="$(pwd -P)"
+if [ "${WEBUI_CI_ALLOW_ANY_WORKSPACE:-0}" != "1" ]; then
+    case "$workspace" in
+        /home/jenkins/agent/workspace/*) ;;
+        *) printf '工作区不在与独立 Docker 共享的 Agent PVC 中（%s），拒绝猜测卷挂载。\n' "$workspace" >&2; exit 1 ;;
+    esac
+fi
+
 test "$IMAGE_REF" = "$IMAGE_REPOSITORY:$IMAGE_VERSION-$TARGET_ARCH"
 webui_sha=$(git rev-parse HEAD)
 [[ "$webui_sha" =~ ^[0-9a-f]{40}$ ]]
 test -f "$compile_script"
 test -f "Dockerfile.Jenkins-$TARGET_ARCH"
 test -d static
+# P2-3: quartz 缺失前置检查——Nuitka --include-data-dir=quartz=quartz 依赖它，晚失败不如早失败。
+test -d quartz || {
+    printf 'quartz/ 目录缺失：编译脚本 --include-data-dir=quartz=quartz 需要它。\n' >&2
+    exit 1
+}
 
 # 缓存位于 Agent 的工作卷上，避开公共库每次清空的 Job workspace；两种架构互不混用。
-cache_dir="/home/jenkins/agent/ci-cache/webui/$TARGET_ARCH"
+cache_dir="$cache_root/$TARGET_ARCH"
 mkdir -p "$cache_dir" .multi-arch-ci
 scratch=$(mktemp -d "$PWD/.multi-arch-ci/webui-build.XXXXXX")
 container_name="webui-ci-$TARGET_ARCH-$BUILD_NUMBER-$RANDOM"
@@ -90,7 +129,7 @@ chmod 700 "$askpass"
 export GIT_ASKPASS="$askpass" GIT_TERMINAL_PROMPT=0 GIT_TRACE=0 GIT_CURL_VERBOSE=0
 team_dir="$scratch/team"
 git init -q "$team_dir"
-git -C "$team_dir" remote add origin https://gitee.com/wustbd/intellect-team.git
+git -C "$team_dir" remote add origin "$team_repo_url"
 git -c credential.helper= -C "$team_dir" fetch --quiet --depth 1 origin "$TEAM_SOURCE_SHA"
 git -C "$team_dir" checkout --quiet --detach FETCH_HEAD
 test "$(git -C "$team_dir" rev-parse HEAD)" = "$TEAM_SOURCE_SHA"
@@ -104,13 +143,23 @@ printf 'WebUI 提交：%s；Team 提交：%s；架构：%s\n' "$webui_sha" "$TEA
 # Nuitka 启用低内存模式并固定单个 C 编译任务，避免读取宿主核数后开启过多进程。
 docker pull "$builder_image"
 test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$builder_image")" = "linux/$TARGET_ARCH"
+# P2-3: runtime 基底预拉 + 架构校验（对称于 builder）——失败前移到编译之前，省 40 分钟。
+docker pull "$runtime_image"
+runtime_arch="$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$runtime_image")"
+test "$runtime_arch" = "linux/$TARGET_ARCH" || {
+    printf 'runtime 基底架构不符：%s（期望 linux/%s）——摘要回填错误或镜像源串架构。\n' \
+        "$runtime_arch" "$TARGET_ARCH" >&2
+    exit 1
+}
 docker run -d --name "$container_name" --cpus=4 --memory=24g --pids-limit=1024 \
     --workdir /build "$builder_image" sleep infinity >/dev/null
 
-# 只复制构建所需的版本库内容，排除 Git、流水线临时目录、口令临时目录和历史生成物。
+# 只复制构建所需的版本库内容，排除 Git、流水线临时目录、口令临时目录、
+# 历史生成物与本地杂物（node_modules、日志）。
 tar --exclude=.git --exclude=.multi-arch-ci --exclude=.venv --exclude=.env \
     --exclude='.env.*' --exclude=server.build --exclude=server.dist \
     --exclude=server.onefile-build --exclude=server.bin \
+    --exclude=node_modules --exclude='*.log' \
     -cf - . | docker exec -i "$container_name" bash -c 'cd /build && tar -xf -'
 tar -C "$team_dir" --exclude=.git --exclude=.venv --exclude=.env --exclude='.env.*' \
     -cf - . | docker exec -i "$container_name" bash -c 'mkdir -p /build/team && tar -xf - -C /build/team'
@@ -137,8 +186,18 @@ if test -d "$team_dir/plugins"; then cp -a "$team_dir/plugins/." "$context/intel
 if test -d "$team_dir/tools"; then cp -a "$team_dir/tools/." "$context/intellect_tools/"; fi
 
 # 显式覆盖旧 Dockerfile 的运行基底域名，保留无源码 server.bin/静态资源发布方式。
+# P1-1: 双版本戳 + OCI labels——配套审计一条命令（docs/ci-dual-arch.md §5）。
 docker build --pull \
     --build-arg "RUNTIME_BASE_IMAGE=$runtime_image" \
     --build-arg "INTELLECT_VERSION=$webui_sha" \
+    --build-arg "TEAM_SOURCE_SHA=$TEAM_SOURCE_SHA" \
+    --label "org.opencontainers.image.revision=$webui_sha" \
+    --label "ai.intellect.team-source-sha=$TEAM_SOURCE_SHA" \
+    --label "ai.intellect.runtime-base=$runtime_image" \
     -t "$IMAGE_REF" "$context"
+
+# P0-3: 镜像级验收（对齐 team 同链路）——断言在镜像内执行；本地仿真走 IMAGE_ROOT。
+docker run --rm --entrypoint /bin/sh -e EXPECTED_SHA="$webui_sha" \
+    "$IMAGE_REF" -ec "$(cat ci/image-checks.sh)"
+
 printf '%s\n' "$IMAGE_REPOSITORY" > ci-images.txt

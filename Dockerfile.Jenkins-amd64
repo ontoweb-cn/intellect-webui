@@ -41,10 +41,12 @@ RUN chmod -R a+rX /opt/intellect/tools
 COPY deploy/docker_init_binary.bash /intellect_init.bash
 RUN chmod 555 /intellect_init.bash && touch /.within_container
 
-# ── 版本标记 ──────────────────────────────────────────────────────────────
+# ── 版本标记（P1-1 双版本戳：webui 提交 + 内嵌 team 提交，配套审计一条命令）──
 ARG INTELLECT_VERSION=unknown
+ARG TEAM_SOURCE_SHA=unknown
 RUN mkdir -p /apptoo/api \
-    && echo "__version__ = '${INTELLECT_VERSION}'" > /apptoo/api/_version.py
+    && echo "__version__ = '${INTELLECT_VERSION}'" > /apptoo/api/_version.py \
+    && echo "__team_source_sha__ = '${TEAM_SOURCE_SHA}'" > /apptoo/api/_team_source.py
 
 # ── 运行时配置（与无源码双容器一致）───────────────────────────────────────
 ENV INTELLECT_WEBUI_STATE_DIR=/home/intellect/.intellect/webui

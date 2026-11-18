@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# docker 桩 — 仅记录调用并伪造输出；断言脚本用真实 /bin/sh 执行。
+# 环境约定：STUB_LOG（调用日志）、STUB_BUILD_DIR（伪容器 /build）、
+# STUB_IMAGE_ROOT（镜像断言的伪根目录）、STUB_RUNTIME_INSPECT（强制 inspect 输出）、
+# STUB_BUILDER_INSPECT（同上，针对 builder）。未识别的调用 exit 127 以便测试发现。
+set -u
+log() { printf '%s\n' "$*" >> "${STUB_LOG:?STUB_LOG required}"; }
+cmd="$1"; shift
+case "$cmd" in
+  pull)    log "pull $*"; exit 0 ;;
+  kill|rm) log "$cmd $*"; exit 0 ;;
+  image)
+            # docker image inspect --format '...' <ref>：按镜像名分流，末参数为 ref
+            ref=""
+            for a in "$@"; do ref="$a"; done
+            out="linux/arm64"
+            case "$ref" in
+              *amd64*) out="linux/amd64" ;;
+            esac
+            case "$ref" in
+              *ci-build*)  [ -n "${STUB_BUILDER_INSPECT:-}" ] && out="$STUB_BUILDER_INSPECT" ;;
+              *runtime*)   [ -n "${STUB_RUNTIME_INSPECT:-}" ] && out="$STUB_RUNTIME_INSPECT" ;;
+            esac
+            log "image inspect $ref -> $out"
+            printf '%s\n' "$out"; exit 0 ;;
+  run)
+            if [ "${1:-}" = "-d" ]; then
+                log "run -d $*"
+                echo "stub-container-id"
+                exit 0
+            fi
+            # 镜像断言：docker run --rm --entrypoint /bin/sh -e K=V... <ref> -ec <script>
+            envs=(); script=""; mode="other"
+            prev=""
+            for a in "$@"; do
+                case "$prev" in
+                  -e) envs+=("$a"); prev=""; continue ;;
+                esac
+                case "$a" in
+                  -e) prev="-e"; continue ;;
+                  -ec) mode="assert"; continue ;;
+                esac
+                [ "$mode" = "assert" ] && script="$a"
+            done
+            if [ "$mode" = "assert" ]; then
+                log "run assert envs=${envs[*]}"
+                for e in "${envs[@]}"; do export "$e"; done
+                # 全链路仿真：按构建上下文合成伪镜像根（server.bin/static/team plugins/tools）
+                if [ -z "${IMAGE_ROOT:-}" ] && [ -n "${STUB_BUILD_DIR:-}" ]; then
+                    root="$STUB_BUILD_DIR/imgroot"
+                    rm -rf "$root"
+                    mkdir -p "$root/apptoo/api" "$root/opt/intellect"
+                    cp "$STUB_BUILD_DIR/build/server.bin" "$root/apptoo/server.bin" 2>/dev/null || true
+                    printf "__version__ = '%s'\n" "${EXPECTED_SHA:-unknown}" > "$root/apptoo/api/_version.py"
+                    cp -r "$STUB_BUILD_DIR/build/static" "$root/apptoo/static" 2>/dev/null || true
+                    cp -r "$STUB_BUILD_DIR/build/team/plugins" "$root/opt/intellect/plugins" 2>/dev/null || true
+                    cp -r "$STUB_BUILD_DIR/build/team/tools" "$root/opt/intellect/tools" 2>/dev/null || true
+                    export IMAGE_ROOT="$root"
+                fi
+                /bin/sh -ec "$script"
+                exit $?
+            fi
+            log "run(other) $*"; exit 0 ;;
+  exec)
+            # 解析 -e K=V...；识别三类调用：tar 解入、编译脚本（伪造产物）、其他
+            declare -a envs=(); args=()
+            prev=""
+            for a in "$@"; do
+                case "$prev" in -e) envs+=("$a"); prev=""; continue ;; esac
+                case "$a" in -e) prev="-e"; continue ;; esac
+                args+=("$a")
+            done
+            joined="${args[*]}"
+            log "exec envs=${envs[*]} args=${args[*]}"
+            case "$joined" in
+              *tar\ -xf*)
+                  dest="${STUB_BUILD_DIR:?}/build"
+                  case "$joined" in *-C\ /build/team*) dest="$dest/team" ;; esac
+                  mkdir -p "$dest"
+                  tar -xf - -C "$dest"
+                  exit $? ;;
+              *build_nuitka_*.sh)
+                  b="${STUB_BUILD_DIR:?}/build"
+                  cp /bin/sh "$b/server.bin"
+                  mkdir -p "$b/server.build"
+                  echo done > "$b/server.build/.cache-complete"
+                  exit 0 ;;
+              *) exit 0 ;;
+            esac ;;
+  cp)
+            # docker cp <cid>:/build/<path> <dest>
+            src="$1"; dest="$2"
+            rel="${src#*/build/}"
+            case "$rel" in
+              server.build) cp -r "${STUB_BUILD_DIR:?}/build/server.build" "$dest" ;;
+              *) cp "${STUB_BUILD_DIR:?}/build/$rel" "$dest" ;;
+            esac
+            log "cp $src -> $dest"
+            exit $? ;;
+  build)
+            log "build $*"; exit 0 ;;
+  *)
+            log "UNHANDLED $cmd $*"; exit 127 ;;
+esac

@@ -50,6 +50,19 @@ export LDFLAGS="${LDFLAGS:-} -B/usr/local/libexec/mold"
 # bookworm 系统 Python 是 PEP-668 externally managed；允许 pip 安装。
 export PIP_BREAK_SYSTEM_PACKAGES=1
 
+# P0-2: 把 team 的 uv.lock 导出为 pip 约束——双架构对同一 team 提交用同一份锁解析，
+# 消除同日期标签下两架构传递依赖漂移。缺 uv（基底镜像未轮换）= 影子模式：警告继续。
+constraints_args=()
+if command -v uv >/dev/null 2>&1; then
+    bash "$SRC/ci/export-team-constraints.sh" || exit 1
+    if [ -f "$OUT/team-constraints.txt" ]; then
+        constraints_args=(-c "$OUT/team-constraints.txt")
+        echo "== 依赖约束已启用：$OUT/team-constraints.txt"
+    fi
+else
+    echo "WARNING: P0-2 影子模式：builder 未预装 uv，本次构建未施加依赖约束（基底轮换后自动生效，见 docs/ci-dual-arch.md §6）。" >&2
+fi
+
 echo "== Python: $(python3 --version 2>&1) ($(command -v python3))"
 echo "== gcc:    $(gcc --version 2>/dev/null | head -1)"
 echo "== glibc:  $(ldd --version | head -1)"
@@ -58,23 +71,27 @@ echo "== arch:   $(uname -m)"
 echo "== team:   $TEAM (exists: $([ -f "$TEAM/pyproject.toml" ] && echo yes || echo no))"
 
 echo "== Installing webui deps + build tools into SYSTEM python (GLIBC 2.36) ..."
-pip3 install --no-cache-dir --index-url "$PIP_INDEX" \
+pip3 install --no-cache-dir --index-url "$PIP_INDEX" ${constraints_args[@]+"${constraints_args[@]}"} \
     -r "$SRC/requirements.txt" \
     "nuitka==${NUITKA_VERSION}" cython ordered-set pyyaml cryptography \
     "hindsight-client==${HINDSIGHT_CLIENT_VERSION}"
 
 if [ -f "$TEAM/pyproject.toml" ]; then
     echo "== Installing intellect-team[all] (bundled agent stack) ..."
-    pip3 install --no-cache-dir --index-url "$PIP_INDEX" \
+    pip3 install --no-cache-dir --index-url "$PIP_INDEX" ${constraints_args[@]+"${constraints_args[@]}"} \
         "$TEAM[all]"
 else
     echo "ERROR: intellect-team not found at $TEAM — required for --bundle-agent" >&2
     exit 1
 fi
 
-# 编译前 sanity：agent/intellect_cli 应可导入（bundle 模式）。
-python3 -c "import agent; import yaml; import intellect_cli; import api; import gateway" || \
-    { echo "WARNING: import sanity check failed (non-fatal, continuing)"; }
+# P0-1: 编译前 sanity：agent/intellect_cli 应可导入（bundle 模式）。
+# 导入失败必须阻断编译——缺 agent 能力的 server.bin 到部署期才暴露为时已晚。
+if ! python3 -c "import agent; import yaml; import intellect_cli; import api; import gateway" 2>/dev/null; then
+    echo "ERROR: bundle 导入自检失败：agent/intellect_cli/gateway 不可导入。" >&2
+    echo "       排查：上方 pip 是否成功安装 intellect-team[all]；PYTHONPATH=$PYTHONPATH" >&2
+    exit 1
+fi
 
 # Compile onefile server.bin with agent bundle (mold resolves aarch64 BL range).
 rm -f "$OUT/server.bin"
@@ -98,5 +115,10 @@ if [ ! -f "$OUT/server.bin" ]; then
     exit 1
 fi
 chmod +x "$OUT/server.bin"
+# P0-3: 产物 ELF 架构断言——防缓存串架构/错误 builder 生效（mold 产物为 AArch64）。
+if ! readelf -h "$OUT/server.bin" 2>/dev/null | grep -Eq 'Machine:[[:space:]]+AArch64'; then
+    echo "ERROR: server.bin ELF 架构非 AArch64（缓存串架构或 builder 镜像错误？）" >&2
+    exit 1
+fi
 echo ""
 echo "=== WebUI server.bin ready (ARM64 bundle, GLIBC-2.36, mold+LTO=${NUITKA_LTO}): $(du -h "$OUT/server.bin" | cut -f1) ==="

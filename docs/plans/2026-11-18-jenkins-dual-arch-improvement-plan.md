@@ -136,7 +136,9 @@ team 提交。tag 与构建之间 team main 前进 → 镜像内嵌了未发布�
     T-1 仍保留在 team 侧（归因更早），此处是第二道兜底。
   - `--no-dev`：team 的开发依赖不混入生产约束。
 - 之后所有 `pip install` 统一加 `-c /build/team-constraints.txt`，requirements.txt
-  按 AGENTS.md 政策补上限（`pyyaml>=6.0,<7`、`cryptography>=42,<46`）。
+  按 AGENTS.md 政策补上限（`pyyaml>=6.0,<7`、`cryptography>=42,<47`——上限经
+  2026-11-18 实测锁值修正：锁钉 cryptography==46.0.7，原拟 `<46` 会与约束文件冲突，
+  见测试报告 F-1）。
 - 前置条件：builder 镜像（arm64/amd64 两份）需预装 uv → 必须走一次基底镜像重建
   与摘要回填，即 **P1-2 的轮换 SOP 需先于本项或同批完成**（见 §四 依赖关系修订）。
 - 已知局限（接受）：`--no-hashes` 导出只锁版本不锁哈希，供应链校验弱于 team 仓
