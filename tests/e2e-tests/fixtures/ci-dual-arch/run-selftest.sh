@@ -214,6 +214,10 @@ sb="$TMP/g-703"; make_ws "$sb"
 run_build "$sb" STUB_RUNTIME_INSPECT=linux/amd64
 [ "$(cat "$sb/exit")" != 0 ] && grep -qE 'runtime|运行基底' "$sb/out.log" && p=1 || p=0
 check TC-CI-703 "runtime 基底架构不匹配拒绝（含提示）" 1 "$p"
+sb="$TMP/g-705"; make_ws "$sb"
+run_build "$sb" STUB_PROBE_FAIL=1
+[ "$(cat "$sb/exit")" != 0 ] && grep -q '空挂' "$sb/out.log" && p=1 || p=0
+check TC-CI-705 "bind mount 空挂探测拒绝（含提示）" 1 "$p"
 sb="$TMP/g-704"; make_ws "$sb"
 ( cd "$sb/ws" && PATH="$FIX/stubs:$PATH" WEBUI_CI_ALLOW_ANY_WORKSPACE= \
     STUB_LOG="$sb/stub.log" STUB_BUILD_DIR="$sb/buildout" STUB_IMAGE_ROOT="$sb/imgroot" \

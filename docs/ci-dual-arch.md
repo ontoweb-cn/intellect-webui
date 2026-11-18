@@ -29,6 +29,11 @@ gitee main push / Poll H/5
 | `GIT_USER` / `GIT_TOKEN` | team 附加仓拉取凭据（askpass 通道，不进 URL/上下文） | 非空 |
 | `TEAM_SOURCE_SHA` | 公共库统一解析的 team main 提交 | 40 位十六进制 + 与 `ci/team-source.lock` 比对（见 §5） |
 
+workspace 白名单（对齐 team 18f5c4e8）：arm64 节点 remoteFS 为
+`/home/jenkins/agent/workspace/*`，amd64 为 `/home/jenkins/agent-local/workspace/*`，
+二者均接受；白名单后紧跟只读 bind-mount 探测（`test -f /probe/ci/build.sh`），
+Docker 侧看不到工作区（空挂）时构建即拒。
+
 凭据与杂物隔离（ci/build.sh tar 排除清单）：`.git`、`.env`/`.env.*`、`.venv`、
 `server.build`/`server.dist`/`server.bin` 等历史产物不进编译容器；编译容器不挂载
 任何宿主目录/socket，源码与产物仅经 tar/docker cp 显式交换。

@@ -57,11 +57,13 @@ case "$TARGET_ARCH" in
         ;;
 esac
 
-# P2-3: workspace 守卫（对齐 team 同链路）——拒绝在与独立 Docker 共享的 Agent PVC 之外猜测卷挂载。
+# P2-3: workspace 守卫（对齐 team 18f5c4e8）——两个 agent 的 remoteFS 命名不同：
+# arm64 为 agent/workspace，amd64 为 agent-local/workspace，白名单同时接受；
+# 能否真正挂载由 docker 侧探测判定，不靠猜。本地/沙箱用 ALLOW_ANY_WORKSPACE 放行。
 workspace="$(pwd -P)"
 if [ "${WEBUI_CI_ALLOW_ANY_WORKSPACE:-0}" != "1" ]; then
     case "$workspace" in
-        /home/jenkins/agent/workspace/*) ;;
+        /home/jenkins/agent/workspace/*|/home/jenkins/agent-local/workspace/*) ;;
         *) printf '工作区不在与独立 Docker 共享的 Agent PVC 中（%s），拒绝猜测卷挂载。\n' "$workspace" >&2; exit 1 ;;
     esac
 fi
@@ -143,6 +145,13 @@ printf 'WebUI 提交：%s；Team 提交：%s；架构：%s\n' "$webui_sha" "$TEA
 # Nuitka 启用低内存模式并固定单个 C 编译任务，避免读取宿主核数后开启过多进程。
 docker pull "$builder_image"
 test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$builder_image")" = "linux/$TARGET_ARCH"
+# 对齐 team 18f5c4e8：路径白名单只证明命名约定，真正的判据是 Docker 侧能否看到工作区；
+# 工作区与 daemon 不同文件系统时 bind mount 会静默空挂，先做一次只读探测。
+docker run --rm --mount "type=bind,source=$workspace,target=/probe" "$builder_image" \
+    /bin/sh -ec 'test -f /probe/ci/build.sh' || {
+    printf 'Docker 侧看不到工作区（bind mount 空挂）：%s\n' "$workspace" >&2
+    exit 1
+}
 # P2-3: runtime 基底预拉 + 架构校验（对称于 builder）——失败前移到编译之前，省 40 分钟。
 docker pull "$runtime_image"
 runtime_arch="$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$runtime_image")"

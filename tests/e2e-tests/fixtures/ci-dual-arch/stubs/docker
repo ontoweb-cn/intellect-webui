@@ -43,6 +43,14 @@ case "$cmd" in
                 [ "$mode" = "assert" ] && script="$a"
             done
             if [ "$mode" = "assert" ]; then
+                # bind-mount 可见性探测（对齐 team 18f5c4e8）：仿真工作区可见；
+                # STUB_PROBE_FAIL=1 时模拟空挂失败。
+                case "$script" in
+                  */probe/ci/build.sh*)
+                      log "run probe ($([ "${STUB_PROBE_FAIL:-0}" = 1 ] && echo FAIL || echo ok))"
+                      [ "${STUB_PROBE_FAIL:-0}" = 1 ] && exit 1
+                      exit 0 ;;
+                esac
                 log "run assert envs=${envs[*]}"
                 for e in "${envs[@]}"; do export "$e"; done
                 # 全链路仿真：按构建上下文合成伪镜像根（server.bin/static/team plugins/tools）
