@@ -9,6 +9,7 @@ cmd="$1"; shift
 case "$cmd" in
   pull)    log "pull $*"; exit 0 ;;
   kill|rm) log "$cmd $*"; exit 0 ;;
+  inspect) log "inspect $*"; exit 0 ;;
   image)
             # docker image inspect --format '...' <ref>：按镜像名分流，末参数为 ref
             ref=""
@@ -51,8 +52,8 @@ case "$cmd" in
                       [ "${STUB_PROBE_FAIL:-0}" = 1 ] && exit 1
                       exit 0 ;;
                 esac
-                log "run assert envs=${envs[*]}"
-                for e in "${envs[@]}"; do export "$e"; done
+                log "run assert envs=${envs[*]:-}"
+                for e in ${envs[*]:-}; do export "$e"; done
                 # 全链路仿真：按构建上下文合成伪镜像根（server.bin/static/team plugins/tools）
                 if [ -z "${IMAGE_ROOT:-}" ] && [ -n "${STUB_BUILD_DIR:-}" ]; then
                     root="$STUB_BUILD_DIR/imgroot"
@@ -78,8 +79,8 @@ case "$cmd" in
                 case "$a" in -e) prev="-e"; continue ;; esac
                 args+=("$a")
             done
-            joined="${args[*]}"
-            log "exec envs=${envs[*]} args=${args[*]}"
+            joined="${args[*]:-}"
+            log "exec envs=${envs[*]:-} args=${args[*]:-}"
             case "$joined" in
               *tar\ -xf*)
                   dest="${STUB_BUILD_DIR:?}/build"

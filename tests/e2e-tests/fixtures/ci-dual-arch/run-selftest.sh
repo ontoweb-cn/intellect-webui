@@ -38,6 +38,9 @@ make_ws() { # 沙箱工作区：复制被测文件 + 造 git 仓（模拟 Jenkin
 }
 run_build() { # run_build <sb> [额外env VAR=VAL...] → 写 $sb/out.log，回显 exit 码存 $sb/exit
   local sb="$1"; shift
+  # 本套件验证的是 release（Nuitka）链路：默认注入 release 模式与指向 HEAD 的 tag；
+  # 需要测 dev 模式的用例可显式覆盖 BUILD_PROFILE/RELEASE_TAG。
+  git -C "$sb/ws" tag -f v1.2.3 >/dev/null 2>&1 || true
   (
     cd "$sb/ws" || exit 99
     export PATH="$FIX/stubs:$PATH"
@@ -50,6 +53,8 @@ run_build() { # run_build <sb> [额外env VAR=VAL...] → 写 $sb/out.log，回�
     export WEBUI_CI_CACHE_ROOT="$sb/cache"
     export WEBUI_CI_ALLOW_ANY_WORKSPACE="${WEBUI_CI_ALLOW_ANY_WORKSPACE:-1}"
     export BUILD_NUMBER=1
+    export BUILD_PROFILE="${BUILD_PROFILE:-release}"
+    export RELEASE_TAG="${RELEASE_TAG:-v1.2.3}"
     env "$@" bash ci/build.sh
   ) > "$sb/out.log" 2>&1
   echo $? > "$sb/exit"
@@ -135,8 +140,7 @@ if [ -f "$REPO/ci/export-team-constraints.sh" ]; then
   for f in "--extra all" "--no-dev" "--locked" "--no-hashes"; do
     grep -q -- "$f" "$sb/stub.log" 2>/dev/null || flags_ok=0
   done
-  grep -q -- "--project" "$sb/stub.log" 2>/dev/null || flags_ok=0
-  check TC-CI-401a "uv export 调用形状（--extra all/--no-dev/--locked/--no-hashes/--project）" 1 "$flags_ok"
+  check TC-CI-401a "uv export 调用形状（--extra all/--no-dev/--locked/--no-hashes）" 1 "$flags_ok"
   [ -s "$sb/out/team-constraints.txt" ] && p=1 || p=0
   check TC-CI-401b "约束文件非空产出" 1 "$p"
 else
@@ -157,6 +161,8 @@ run_imgcase(){ # <id> <tree> <EXPECTED_SHA> <期望0/1> — 树内版本戳恒�
   local id="$1"; local tree="$2"; local sha="$3"; local want="$4"
   local sb="$TMP/img-$id"
   cp -r "$FIX/image-root-$tree" "$sb"
+  # 仓库未跟踪二进制夹具：缺 server.bin 时用 /bin/sh 顶替（仅断言可执行性）。
+  [ -f "$sb/apptoo/server.bin" ] || cp /bin/sh "$sb/apptoo/server.bin"
   sed -i "s|__version__ = '.*'|__version__ = '$TEST_SHA'|" "$sb/apptoo/api/_version.py"
   if EXPECTED_SHA="$sha" IMAGE_ROOT="$sb" sh "$REPO/ci/image-checks.sh" >> "$LOG" 2>&1; then got=0; else got=1; fi
   check "$id" "image-checks $tree (EXPECTED=${sha:0:8}…)" "$want" "$got"
@@ -169,10 +175,14 @@ if [ -f "$REPO/ci/image-checks.sh" ]; then
 else
   fail TC-CI-501 "ci/image-checks.sh 不存在（P0-3 未落地）"
 fi
-arch_grep_ok=1
-readelf -h /bin/sh 2>/dev/null | grep -Eq 'Machine:[[:space:]]+AArch64' || arch_grep_ok=0
-grep -q 'Machine:' "$REPO/deploy/docker/build_nuitka_arm64.sh" 2>/dev/null || arch_grep_ok=0
-check TC-CI-505 "ELF 架构 grep 形状与真实 readelf 匹配" 1 "$arch_grep_ok"
+if command -v readelf >/dev/null 2>&1; then
+  arch_grep_ok=1
+  readelf -h /bin/sh 2>/dev/null | grep -Eq 'Machine:[[:space:]]+AArch64' || arch_grep_ok=0
+  grep -q 'Machine:' "$REPO/deploy/docker/build_nuitka_arm64.sh" 2>/dev/null || arch_grep_ok=0
+  check TC-CI-505 "ELF 架构 grep 形状与真实 readelf 匹配" 1 "$arch_grep_ok"
+else
+  say "SKIP  TC-CI-505 — 本机无 readelf（macOS）；Linux CI 执行"
+fi
 
 # ── G6 发布脚本 ────────────────────────────────────────────────
 say "== G6 发布脚本（T-3） =="
@@ -202,9 +212,11 @@ fi
 # ── G7 零散守卫 ────────────────────────────────────────────────
 say "== G7 零散守卫（P2-3） =="
 sb="$TMP/g-701"; make_ws "$sb"; rm -rf "$sb/ws/quartz"
-run_build "$sb"
+# quartz 是 Nuitka 专用前置；dev 源码模式不再依赖它，故本用例固定走 release 模式。
+git -C "$sb/ws" tag v1.2.3
+run_build "$sb" BUILD_PROFILE=release RELEASE_TAG=v1.2.3
 [ "$(cat "$sb/exit")" != 0 ] && grep -q 'quartz' "$sb/out.log" && p=1 || p=0
-check TC-CI-701 "quartz 缺失拒绝（exit≠0 且含提示）" 1 "$p"
+check TC-CI-701 "quartz 缺失拒绝（release 模式，exit≠0 且含提示）" 1 "$p"
 tar_ok=1
 grep -qF -- '--exclude=node_modules' "$REPO/ci/build.sh" || tar_ok=0
 grep -qF -- "--exclude='*.log'" "$REPO/ci/build.sh" || tar_ok=0

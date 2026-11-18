@@ -1,0 +1,32 @@
+== G1 静态门禁 ==
+FAIL  TC-SRC-101 — bash -n 零错误（期望=1 实际=0）
+FAIL  TC-SRC-102 — 源码 Dockerfile 存在且用源码入口（期望=1 实际=0）
+PASS  TC-SRC-103 — 凭据不落盘（无 set -x）
+== G2 模式判定 ==
+FAIL  TC-SRC-201 — 默认模式放行（期望=1 实际=0）
+FAIL  TC-SRC-201a — 默认即 dev（无 ci-build 拉取）（期望=0 实际=1）
+FAIL  TC-SRC-203 — 非法模式拒绝且提示（期望=1 实际=0）
+FAIL  TC-SRC-204 — release 缺 tag 拒绝（期望=1 实际=0）
+PASS  TC-SRC-205 — tag 格式坏拒绝
+FAIL  TC-SRC-206 — tag 不指向 HEAD 拒绝（期望=1 实际=0）
+== G3 dev 源码路径 ==
+FAIL  TC-SRC-301 — 不拉编译器镜像（期望=0 实际=1）
+PASS  TC-SRC-302 — 不执行 Nuitka
+FAIL  TC-SRC-303 — 使用源码 Dockerfile（期望=1 实际=0）
+FAIL  TC-SRC-304 — 产出 ci-images.txt（期望=1 实际=0）
+FAIL  TC-SRC-305 — 源码模式 label（期望=1 实际=0）
+== G4 release 回归 ==
+FAIL  TC-SRC-401 — release 正常放行（期望=1 实际=0）
+PASS  TC-SRC-401a — release 拉编译器镜像
+FAIL  TC-SRC-401b — release 执行 Nuitka（期望=1 实际=0）
+FAIL  TC-SRC-401c — release 用二进制 Dockerfile（期望=1 实际=0）
+PASS  TC-SRC-402 — release 保留缓存语义
+FAIL  TC-SRC-403 — 二进制模式 label（期望=1 实际=0）
+== G5 源码镜像断言 ==
+FAIL  TC-SRC-501 — ci/image-checks-source.sh 不存在
+== G6 任务入口 ==
+FAIL  TC-SRC-601 — main 任务显式 dev（期望=1 实际=0）
+PASS  TC-SRC-602 — 手册含回滚口径
+== 汇总 ==
+PASS=6 FAIL=17
+失败用例: TC-SRC-101 TC-SRC-102 TC-SRC-201 TC-SRC-201a TC-SRC-203 TC-SRC-204 TC-SRC-206 TC-SRC-301 TC-SRC-303 TC-SRC-304 TC-SRC-305 TC-SRC-401 TC-SRC-401b TC-SRC-401c TC-SRC-403 TC-SRC-501 TC-SRC-601

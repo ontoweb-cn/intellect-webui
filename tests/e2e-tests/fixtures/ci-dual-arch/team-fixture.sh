@@ -13,6 +13,9 @@ printf 'fixture team repo\n' > "$TEAM_CLONE/README.md"
 mkdir -p "$TEAM_CLONE/plugins/p1" "$TEAM_CLONE/tools"
 printf 'plugin-yaml\n' > "$TEAM_CLONE/plugins/p1/plugin.yaml"
 printf '# tool\n' > "$TEAM_CLONE/tools/tool.py"
+# P0-2 约束导出前置：脚本要求 pyproject.toml + uv.lock 存在（uv 由桩接）。
+printf '[project]\nname = "intellect-team"\nversion = "0.0.0"\n' > "$TEAM_CLONE/pyproject.toml"
+printf 'version = 1\n' > "$TEAM_CLONE/uv.lock"
 git -C "$TEAM_CLONE" add -A
 git -C "$TEAM_CLONE" commit -qm "fixture seed"
 git -C "$TEAM_CLONE" remote add origin "$TEAM_BARE"
