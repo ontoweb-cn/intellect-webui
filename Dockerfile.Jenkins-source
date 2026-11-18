@@ -1,0 +1,81 @@
+# ============================================================================
+# Intellect WebUI — 源码运行镜像（dev 模式）
+# ============================================================================
+# 由 ci/build.sh 在 BUILD_PROFILE=dev 时构建：不做 Nuitka，镜像内保留 Python
+# 源码 + venv + static + team plugins/tools，入口为 docker_init.bash（python server.py）。
+#
+# 与 Dockerfile.Jenkins-<arch>（release / 无源码二进制）的区别：
+#   * 不 COPY server.bin，改 COPY 源码；
+#   * 依赖在镜像构建期安装到 /apptoo/venv；
+#   * team 源码以 intellect_team/ 参与安装（[all]），供进程内 Python 后端使用。
+#
+# 构建上下文由 ci/build.sh 组装：仓库源码 + static/ + opt/intellect/{plugins,tools}
+# + intellect_team/ + 本文件。
+# ============================================================================
+
+ARG RUNTIME_BASE_IMAGE=harbor.test.wust.edu.cn/intellect/intellect-webui-runtime-amd64-24:latest
+FROM ${RUNTIME_BASE_IMAGE}
+
+WORKDIR /apptoo
+COPY . /apptoo
+
+# runtime 基底是无解释器的二进制运行层，源码模式需补 Python 3.12 + venv + rsync
+# （docker_init.bash 用 rsync 把 /apptoo seed 到 /app）。
+# Ubuntu 24.04 自带 3.12；venv 隔离后不污染系统包（PEP-668 不触发）。
+# apt 包版本随基底摘要浮动；实际版本记录在 /apptoo/.apt-baseline.txt，
+# 需要完全复现时按 docs/ci-dual-arch.md §4 轮换 dev 基底镜像。
+ARG PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/
+RUN set -eux; \
+    apt-get update; \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        python3 python3-venv rsync; \
+    rm -rf /var/lib/apt/lists/*
+
+RUN set -eux; \
+    python3 -m venv /apptoo/venv; \
+    constraints=""; \
+    if [ -f /apptoo/team-constraints.txt ]; then \
+        constraints="-c /apptoo/team-constraints.txt"; \
+        echo "P0-2 依赖约束：$(grep -c '==' /apptoo/team-constraints.txt) 条"; \
+    else \
+        echo "WARNING: P0-2 影子模式：未生成约束文件，本次未施加依赖约束"; \
+    fi; \
+    /apptoo/venv/bin/pip install --no-cache-dir --progress-bar off --index-url "$PIP_INDEX_URL" $constraints -r /apptoo/requirements.txt; \
+    /apptoo/venv/bin/pip install --no-cache-dir --progress-bar off --index-url "$PIP_INDEX_URL" $constraints "/apptoo/intellect_team[all]"; \
+    rm -f /apptoo/team-constraints.txt; \
+    rm -rf /apptoo/intellect_team; \
+    dpkg-query -W -f='${Package}=${Version}\n' python3 python3-venv rsync > /apptoo/.apt-baseline.txt; \
+    touch /apptoo/venv/.deps_installed; \
+    chmod -R a+rX /apptoo
+
+# team 的 plugins/tools 是运行时扩展资源，放在固定路径供 INTELLECT_BUNDLED_PLUGINS 使用。
+COPY opt/intellect /opt/intellect
+RUN chmod -R a+rX /opt/intellect
+
+ARG INTELLECT_VERSION=unknown
+ARG TEAM_SOURCE_SHA=unknown
+RUN mkdir -p /apptoo/api \
+    && printf "__version__ = '%s'\n__team_source_sha__ = '%s'\n" \
+        "$INTELLECT_VERSION" "$TEAM_SOURCE_SHA" > /apptoo/api/_version.py
+
+COPY docker_init.bash /intellect_init.bash
+RUN chmod 555 /intellect_init.bash && touch /.within_container
+
+ENV INTELLECT_WEBUI_STATE_DIR=/home/intellect/.intellect/webui \
+    INTELLECT_WEBUI_HOST=0.0.0.0 \
+    INTELLECT_WEBUI_PORT=9119 \
+    INTELLECT_WEBUI_DEFAULT_WORKSPACE=/workspace \
+    INTELLECT_WEBUI_AGENT_BACKEND=python \
+    INTELLECT_WEBUI_AGENT_DIR=/opt/data/intellect-agent \
+    INTELLECT_BUNDLED_PLUGINS=/opt/intellect/plugins \
+    INTELLECT_INSTALL_PREFIX=/opt/intellect \
+    QUARTZ_HOME=/opt/intellect/quartz \
+    QUARTZ_OFFLINE=1
+
+EXPOSE 9119
+
+HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=2 \
+  CMD sh -c 'base="${INTELLECT_BASE_PATH:-}"; [ "$base" = "/" ] && base=""; [ -z "$base" ] || { base="/${base#/}"; base="${base%/}"; }; curl -fsS "http://localhost:${INTELLECT_WEBUI_PORT:-9119}${base}/health" || exit 1'
+
+USER root
+CMD ["/intellect_init.bash"]

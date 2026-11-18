@@ -18,8 +18,12 @@ TEAM="${TEAM:?TEAM required}"
 OUT="${OUT:?OUT required}"
 [ -f "$TEAM/pyproject.toml" ] || { echo "ERROR: $TEAM 缺 pyproject.toml" >&2; exit 1; }
 [ -f "$TEAM/uv.lock" ] || { echo "ERROR: $TEAM 缺 uv.lock（锁不在仓内？）" >&2; exit 1; }
-
-uv export --project "$TEAM" --extra all --no-dev --locked --no-hashes \
-    -o "$OUT/team-constraints.txt"
+[ -d "$OUT" ] || { echo "ERROR: 输出目录不存在：$OUT" >&2; exit 1; }
+# 在 team 目录内执行：避免 uv 向上发现外层（webui）pyproject/workspace 而解析错项目。
+out_abs="$(cd "$OUT" && pwd)"
+(
+    cd "$TEAM"
+    uv export --extra all --no-dev --locked --no-hashes -o "$out_abs/team-constraints.txt"
+)
 [ -s "$OUT/team-constraints.txt" ] || { echo "ERROR: 约束文件为空" >&2; exit 1; }
 echo "依赖约束：$(grep -c '==' "$OUT/team-constraints.txt") 条 → $OUT/team-constraints.txt"

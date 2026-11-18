@@ -28,6 +28,8 @@ gitee main push / Poll H/5
 | `REGISTRY` / `IMAGE_REPOSITORY` / `IMAGE_VERSION` / `IMAGE_REF` | 发布目标 | `IMAGE_REF == $IMAGE_REPOSITORY:$IMAGE_VERSION-$TARGET_ARCH` |
 | `GIT_USER` / `GIT_TOKEN` | team 附加仓拉取凭据（askpass 通道，不进 URL/上下文） | 非空 |
 | `TEAM_SOURCE_SHA` | 公共库统一解析的 team main 提交 | 40 位十六进制 + 与 `ci/team-source.lock` 比对（见 §5） |
+| `BUILD_PROFILE` | `dev`（默认）/ `release` | 白名单；默认 dev（见 §9） |
+| `RELEASE_TAG` | release 模式的 `vX.Y.Z` | 格式校验 + `git tag --points-at HEAD` 必须命中 |
 
 workspace 白名单（对齐 team 18f5c4e8）：arm64 节点 remoteFS 为
 `/home/jenkins/agent/workspace/*`，amd64 为 `/home/jenkins/agent-local/workspace/*`，
@@ -101,8 +103,9 @@ bash ci/tag-release.sh vX.Y.Z     # 一条命令完成：写锁 → 打 tag → 
 构建期把 team 的 `uv.lock` 导出为约束文件，pip 全部安装走 `-c`：
 
 ```
-uv export --project "$TEAM" --extra all --no-dev --locked --no-hashes -o /build/team-constraints.txt
+cd "$TEAM" && uv export --extra all --no-dev --locked --no-hashes -o "$OUT/team-constraints.txt"
 ```
+（必须在 team 目录内执行：避免 uv 向上发现外层 pyproject/workspace 而解析错项目。）
 
 - `--extra all`：精确对应 `TEAM[all]`（勿用 `--all-extras`，会拖入 termux-all）；
 - `--locked`：lock 与 pyproject 不同步时**构建失败**（失败早于坏镜像；team 侧 CI 校验
@@ -112,6 +115,7 @@ uv export --project "$TEAM" --extra all --no-dev --locked --no-hashes -o /build/
 **影子模式判定**：编译器镜像缺 uv 时，构建日志出现
 `P0-2 影子模式：builder 未预装 uv，本次构建未施加依赖约束（基底轮换后自动生效）`
 警告且继续——此时依赖仍为实时解析。完成 §4 轮换装入 uv 后警告消失即生效。
+dev 源码镜像为**尽力而为**：宿主 uv 缺失或版本与锁不兼容时只告警并跳过约束，不阻断日常构建；release 仍要求约束必须生效。
 真实数据基线：team 锁导出 293 条约束（2026-11-18，`--locked` 绿）。
 
 ## 7. 超时调参（D-2：保留参数，零仓库改动）
@@ -129,3 +133,25 @@ uv export --project "$TEAM" --extra all --no-dev --locked --no-hashes -o /build/
 - 真实双架构构建（运维，Jenkins 侧）：触发 `intellect-multi-arch/webui` 任务
   → 两架构腿全绿 → Harbor 出现当日 `YYYYMMDD` 统一标签 → 抽一个镜像
   `docker inspect` 读双 sha label 与 `source-locks.json` 对账。
+
+## 9. 构建模式（dev 源码 / release Nuitka）
+
+方案与取舍见 `docs/plans/2026-11-18-ci-source-vs-nuitka-build-modes.md`，
+面向发布人员的口径见 `docs/ci-build-modes-manual.md`。
+
+| 模式 | 注入方式 | 产物 | 入口 |
+|---|---|---|---|
+| `dev`（默认） | `Jenkinsfile` 的 `withEnv(['BUILD_PROFILE=dev'])` | 源码镜像（`Dockerfile.Jenkins-source`），无 `server.bin` | `docker_init.bash` → `python server.py` |
+| `release` | tag 任务注入 `BUILD_PROFILE=release` + `RELEASE_TAG=vX.Y.Z` | 现有 Nuitka onefile 镜像 | `deploy/docker_init_binary.bash` |
+
+- `dev`：不拉编译器镜像、不执行 `build_nuitka_*.sh`、不读写 `server.build`；
+  镜像 OCI label `ai.intellect.build-profile=source`。
+- `release`：先校验 `RELEASE_TAG` 形如 `vX.Y.Z` 且 `git tag --points-at HEAD` 命中，
+  之后流程与改造前一致；label `ai.intellect.build-profile=binary` +
+  `ai.intellect.release-tag`。
+- `dev` 模式的 team 依赖以源码 `[all]` 安装进 venv（供进程内 Python 后端），
+  对应 team 侧 `--rust-only` 的 dev 交付形态。
+- 镜像断言：源码模式用 `ci/image-checks-source.sh`（要求无 `server.bin`）；
+  二进制模式继续用 `ci/image-checks.sh`。
+- 复跑口令：`bash tests/e2e-tests/fixtures/ci-source-mode/run-selftest.sh`。
+

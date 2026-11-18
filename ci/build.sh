@@ -57,6 +57,30 @@ case "$TARGET_ARCH" in
         ;;
 esac
 
+# ── 构建模式（方案 2026-11-18-ci-source-vs-nuitka-build-modes）──────────────
+# dev     ：默认。不做 Nuitka，直接产出源码镜像（分钟级，供开发/测试环境）。
+# release ：仅由 tag vX.Y.Z 触发；保留原有 Nuitka onefile 流程（发版交付）。
+# 模式由 Jenkinsfile 的 environment 注入，脚本不猜测。
+BUILD_PROFILE="${BUILD_PROFILE:-dev}"
+RELEASE_TAG="${RELEASE_TAG:-}"
+case "$BUILD_PROFILE" in
+    dev|release) ;;
+    *)
+        printf 'BUILD_PROFILE 非法：%s（仅支持 dev|release）。\n' "$BUILD_PROFILE" >&2
+        exit 1
+        ;;
+esac
+if [ "$BUILD_PROFILE" = "release" ]; then
+    [ -n "$RELEASE_TAG" ] || {
+        printf 'release 模式缺少 RELEASE_TAG（期望 vX.Y.Z）。\n' >&2
+        exit 1
+    }
+    [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+        printf 'RELEASE_TAG 格式非法：%s（期望 vX.Y.Z）。\n' "$RELEASE_TAG" >&2
+        exit 1
+    }
+fi
+
 # P2-3: workspace 守卫（对齐 team 18f5c4e8）——两个 agent 的 remoteFS 命名不同：
 # arm64 为 agent/workspace，amd64 为 agent-local/workspace，白名单同时接受；
 # 能否真正挂载由 docker 侧探测判定，不靠猜。本地/沙箱用 ALLOW_ANY_WORKSPACE 放行。
@@ -71,18 +95,34 @@ fi
 test "$IMAGE_REF" = "$IMAGE_REPOSITORY:$IMAGE_VERSION-$TARGET_ARCH"
 webui_sha=$(git rev-parse HEAD)
 [[ "$webui_sha" =~ ^[0-9a-f]{40}$ ]]
-test -f "$compile_script"
-test -f "Dockerfile.Jenkins-$TARGET_ARCH"
 test -d static
-# P2-3: quartz 缺失前置检查——Nuitka --include-data-dir=quartz=quartz 依赖它，晚失败不如早失败。
-test -d quartz || {
-    printf 'quartz/ 目录缺失：编译脚本 --include-data-dir=quartz=quartz 需要它。\n' >&2
-    exit 1
-}
+if [ "$BUILD_PROFILE" = "release" ]; then
+    # tag 必须指向本次检出提交，防止用 tag 名构建错提交。
+    if ! git tag --points-at HEAD 2>/dev/null | grep -qx "$RELEASE_TAG"; then
+        printf 'RELEASE_TAG %s 未指向当前提交 %s。\n' "$RELEASE_TAG" "$webui_sha" >&2
+        exit 1
+    fi
+    test -f "$compile_script"
+    test -f "Dockerfile.Jenkins-$TARGET_ARCH"
+    # P2-3: quartz 缺失前置检查——Nuitka --include-data-dir=quartz=quartz 依赖它，晚失败不如早失败。
+    test -d quartz || {
+        printf 'quartz/ 目录缺失：编译脚本 --include-data-dir=quartz=quartz 需要它。\n' >&2
+        exit 1
+    }
+else
+    test -f "Dockerfile.Jenkins-source" || {
+        printf '源码模式缺少 Dockerfile.Jenkins-source。\n' >&2
+        exit 1
+    }
+    test -f "ci/image-checks-source.sh" || {
+        printf '源码模式缺少 ci/image-checks-source.sh。\n' >&2
+        exit 1
+    }
+fi
 
-# 缓存位于 Agent 的工作卷上，避开公共库每次清空的 Job workspace；两种架构互不混用。
-cache_dir="$cache_root/$TARGET_ARCH"
-mkdir -p "$cache_dir" .multi-arch-ci
+# 缓存仅 release（Nuitka SCons 增量）使用；dev 源码模式不触碰 Agent 缓存。
+cache_dir=""
+mkdir -p .multi-arch-ci
 scratch=$(mktemp -d "$PWD/.multi-arch-ci/webui-build.XXXXXX")
 container_name="webui-ci-$TARGET_ARCH-$BUILD_NUMBER-$RANDOM"
 cleanup() {
@@ -97,17 +137,19 @@ cleanup() {
         # 先停止剩余编译进程，再尽力保存中间产物；下次同架构构建可继续利用 SCons 缓存。
         # 缓存不是发布产物，保存失败仅输出提示，最终仍按原始失败状态退出。
         docker kill "$container_name" >/dev/null 2>&1 || true
-        # 先复制到独立目录，只有完整复制成功才替换正式缓存；中途取消不能污染下次恢复内容。
-        cache_snapshot="$cache_dir/.failed-cache-$BUILD_NUMBER-$$"
-        if mkdir -p "$cache_snapshot" &&
-            docker cp "$container_name:/build/server.build" "$cache_snapshot/" 2>/dev/null &&
-            rm -rf -- "$cache_dir/server.build" &&
-            mv "$cache_snapshot/server.build" "$cache_dir/server.build"; then
-            printf '已保存失败构建的 server.build 缓存。\n' >&2
-        else
-            printf '本次没有可保存的 server.build 缓存。\n' >&2
+        if [ -n "$cache_dir" ]; then
+            # 先复制到独立目录，只有完整复制成功才替换正式缓存；中途取消不能污染下次恢复内容。
+            cache_snapshot="$cache_dir/.failed-cache-$BUILD_NUMBER-$$"
+            if mkdir -p "$cache_snapshot" &&
+                docker cp "$container_name:/build/server.build" "$cache_snapshot/" 2>/dev/null &&
+                rm -rf -- "$cache_dir/server.build" &&
+                mv "$cache_snapshot/server.build" "$cache_dir/server.build"; then
+                printf '已保存失败构建的 server.build 缓存。\n' >&2
+            else
+                printf '本次没有可保存的 server.build 缓存。\n' >&2
+            fi
+            rm -rf -- "$cache_snapshot" || true
         fi
-        rm -rf -- "$cache_snapshot" || true
     fi
     docker rm -f "$container_name" >/dev/null 2>&1 || true
     rm -rf -- "$scratch" || true
@@ -139,10 +181,50 @@ rm -f -- "$askpass"
 unset GIT_ASKPASS
 printf 'WebUI 提交：%s；Team 提交：%s；架构：%s\n' "$webui_sha" "$TEAM_SOURCE_SHA" "$TARGET_ARCH"
 
+# ── dev：源码镜像（无 Nuitka）────────────────────────────────────────────
+# 上下文经 tar 组装：排除 Git/凭据/历史产物；team 源码随镜像安装（[all]），
+# 供进程内 Python 后端使用（与 team --rust-only 的 dev 交付配套）。
+if [ "$BUILD_PROFILE" = "dev" ]; then
+    context="$scratch/source"
+    mkdir -p "$context/deploy" "$context/opt/intellect/plugins" "$context/opt/intellect/tools" "$context/intellect_team"
+    tar --exclude=.git --exclude=.multi-arch-ci --exclude=.venv --exclude=.env \
+        --exclude='.env.*' --exclude=server.bin --exclude=server.build --exclude=server.dist \
+        --exclude=server.onefile-build --exclude=node_modules --exclude='*.log' \
+        -cf - . | tar -C "$context" -xf -
+    if [ -d "$team_dir/plugins" ]; then cp -a "$team_dir/plugins/." "$context/opt/intellect/plugins/"; fi
+    if [ -d "$team_dir/tools" ]; then cp -a "$team_dir/tools/." "$context/opt/intellect/tools/"; fi
+    tar -C "$team_dir" --exclude=.git --exclude=.venv --exclude=.env --exclude='.env.*' \
+        -cf - . | tar -C "$context/intellect_team" -xf -
+    # P0-2: 与 release 同源依赖约束——team uv.lock 导出后随上下文交给 pip -c。
+    # dev 为尽力而为：宿主 uv 缺失或版本与锁不兼容时只告警，不阻断日常构建
+    # （release 仍由编译脚本内的致命校验保证约束必须生效）。
+    if ! TEAM="$context/intellect_team" OUT="$context" bash ci/export-team-constraints.sh; then
+        printf 'WARNING: dev 依赖约束导出失败（uv 版本与 team 锁不兼容？），本次不施加约束继续构建。\n' >&2
+        rm -f "$context/team-constraints.txt"
+    fi
+    mkdir -p "$context/api"
+    printf "__version__ = '%s'\n__team_source_sha__ = '%s'\n" "$webui_sha" "$TEAM_SOURCE_SHA" \
+        > "$context/api/_version.py"
+    IMAGE_ROOT="$context" EXPECTED_SHA="$webui_sha" sh ci/image-checks-source.sh
+    docker build --pull \
+        --build-arg "RUNTIME_BASE_IMAGE=$runtime_image" \
+        --build-arg "INTELLECT_VERSION=$webui_sha" \
+        --build-arg "TEAM_SOURCE_SHA=$TEAM_SOURCE_SHA" \
+        --label "org.opencontainers.image.revision=$webui_sha" \
+        --label "ai.intellect.team-source-sha=$TEAM_SOURCE_SHA" \
+        --label "ai.intellect.build-profile=source" \
+        -f "$context/Dockerfile.Jenkins-source" \
+        -t "$IMAGE_REF" "$context"
+    printf '%s\n' "$IMAGE_REPOSITORY" > ci-images.txt
+    exit 0
+fi
+
 # 编译容器不挂载任何 socket、宿主目录或凭据。现有脚本安装 SYSTEM Python 包，
 # 因而沿用镜像默认 root；源码、缓存与产物只通过 tar/docker cp 显式交换。
 # 编译容器限 4 CPU/24 GiB，平台需在外层 DinD 配额中为 daemon 和缓存另外留出余量。
 # Nuitka 启用低内存模式并固定单个 C 编译任务，避免读取宿主核数后开启过多进程。
+cache_dir="$cache_root/$TARGET_ARCH"
+mkdir -p "$cache_dir"
 docker pull "$builder_image"
 test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$builder_image")" = "linux/$TARGET_ARCH"
 # 对齐 team 18f5c4e8：路径白名单只证明命名约定，真正的判据是 Docker 侧能否看到工作区；
@@ -200,6 +282,8 @@ docker build --pull \
     --build-arg "RUNTIME_BASE_IMAGE=$runtime_image" \
     --build-arg "INTELLECT_VERSION=$webui_sha" \
     --build-arg "TEAM_SOURCE_SHA=$TEAM_SOURCE_SHA" \
+    --label "ai.intellect.build-profile=binary" \
+    --label "ai.intellect.release-tag=$RELEASE_TAG" \
     --label "org.opencontainers.image.revision=$webui_sha" \
     --label "ai.intellect.team-source-sha=$TEAM_SOURCE_SHA" \
     --label "ai.intellect.runtime-base=$runtime_image" \

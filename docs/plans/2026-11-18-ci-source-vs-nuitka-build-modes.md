@@ -158,3 +158,48 @@ esac
 1. **Phase 1（仓库内）**：webui 增加 `BUILD_PROFILE` 与源码镜像路径，main job 使用 `Jenkinsfile` 的 dev 模式；此阶段 tag 仍人工处理。
 2. **Phase 2（平台）**：Managed File 支持 tag，新建 `intellect-webui-release` job，打通 `vX.Y.Z`。
 3. **Phase 3（team 配套）**：team main 切 `--rust-only`，确认 dev 的 webui 使用进程内 agent 后端。
+
+## 附录 A：Phase 2 实施包（平台侧）
+
+### A1 Managed File `multi-arch-ci` 最小改动
+
+1. 任务 SCM 分支规格为 `refs/...` 时：
+   - `git check-ref-format --branch "$CI_BRANCH"` 改为 `git check-ref-format "refs/tags/..."` 形式校验（或对 `refs/` 前缀跳过 branch 校验）；
+   - 检出时 `branches: [[name: branch]]` 原样使用，不再拼 `*/`。
+2. tag 构建的版本：当 `branch` 匹配 `refs/tags/vX.Y.Z` 时，`IMAGE_VERSION = X.Y.Z`；日期标签仅保留在报告/OCI label。
+3. 上述逻辑仅在分支规格以 `refs/` 开头时生效，`*/main` 路径零行为变化。
+
+### A2 新建任务 `intellect-webui-release`
+
+| 配置项 | 值 |
+|---|---|
+| Pipeline script from SCM | `https://gitee.com/wustbd/intellect-webui.git` |
+| 分支规格 | `refs/tags/v*` |
+| Script Path | `Jenkinsfile.release`（已落库） |
+| 轮询 | **关闭**（Suppress automatic SCM triggering），由 tag push webhook 或手动触发 |
+| 参数 | `MULTI_ARCH_TIMEOUT_MINUTES=720`（可选） |
+
+`Jenkinsfile.release` 用 `git describe --tags --exact-match HEAD` 取 tag 并校验 `vX.Y.Z`，通过后注入 `BUILD_PROFILE=release`、`RELEASE_TAG`。
+
+### A3 激活与验收
+
+1. 保存 Managed File 后执行 **Reload Configuration from Disk**（或重启控制器）；
+2. 推送测试 tag（如 `v0.0.1-rc1`，验证后删除）→ release job 触发；
+3. 验收：双架构 manifest 合并为 `0.0.1-rc1`；镜像 OCI label `ai.intellect.build-profile=binary`、`ai.intellect.release-tag=v0.0.1-rc1`。
+
+> 当前受限：本机无 Jenkins 管理凭据，无法执行 Reload；Managed File 与应用改动尚未应用到控制器，需管理员操作（或授权重启控制器）。
+
+## 附录 B：Phase 3 实施前置（team `--rust-only`）
+
+实测阻塞（2026-11-19）：
+
+- `scripts/build-release.sh --rust-only` 仍产包，但 **不生成** `share/python_tool_server_shim`（脚本 225-227 行按 BUILD_PYTHON 条件生成），包内也没有 `bin/intellect-agent`（Nuitka 产物）。
+- 团队镜像定义强依赖上述产物：`Dockerfile.Jenkins-arm64:82-86` COPY `intellect-agent`；`Dockerfile.gateway.Jenkins-arm64:86` COPY `python_tool_server_shim`。
+- 因此直接切 `--rust-only` 会让 `intellect-python` 与 `intellect-gateway` 两个镜像构建失败。
+
+结论：Phase 3 需先补 dev 源码镜像（team 版），二选一：
+
+- **B1（推荐）**：新增 `Dockerfile.Jenkins-source`（团队版）：python 镜像改为 `pip install <team 源码>[all]` 的源码运行形态；gateway 的 shim 改为调用源码/直接指向 Rust tool-server。
+- **B2**：dev 仍构建完整包（Rust+Nuitka），仅缩短 tag 之外的等待收益有限。
+
+在 B1 落地前，team `ci/build.sh` **不切换** `--rust-only`，避免主流水线失败；webui dev 侧的进程内 Python 后端已由源码镜像满足。

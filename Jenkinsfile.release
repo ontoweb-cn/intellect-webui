@@ -1,0 +1,31 @@
+// 发版任务入口（tag 触发）：与 Jenkinsfile 同构，差异仅为模式与版本来源。
+// 前置：Jenkins 任务 SCM 分支规格为 refs/tags/v*，Script Path=Jenkinsfile.release。
+// 平台侧需先应用 multi-arch-ci 的 tag 支持（见
+// docs/plans/2026-11-18-ci-source-vs-nuitka-build-modes.md 附录 A）。
+def ci
+def common
+stage('读取 Jenkins 公共流水线') {
+    node('ci-metadata || arm64') {
+        configFileProvider([configFile(fileId: 'multi-arch-ci',
+                targetLocation: '.multi-arch-ci/public-pipeline.groovy', replaceTokens: false)]) {
+            ci = load '.multi-arch-ci/public-pipeline.groovy'
+            archiveArtifacts(artifacts: '.multi-arch-ci/public-pipeline.groovy', fingerprint: true)
+        }
+    }
+}
+
+// tag 由检出提交精确匹配得到；必须在 node + SCM 检出内执行（顶层 sh 缺 FilePath 上下文）。
+def releaseTag = ''
+node('ci-metadata || arm64') {
+    checkout scm
+    common = load 'deploy/jenkins/common-call.groovy'
+    releaseTag = sh(returnStdout: true,
+        script: 'git describe --tags --exact-match HEAD 2>/dev/null || true').trim()
+}
+if (!(releaseTag ==~ /v[0-9]+\.[0-9]+\.[0-9]+/)) {
+    error("release 构建需要检出 tag vX.Y.Z，当前提交无匹配 tag：${releaseTag}")
+}
+
+withEnv(["BUILD_PROFILE=release", "RELEASE_TAG=${releaseTag}"]) {
+    ci.call(common)
+}
