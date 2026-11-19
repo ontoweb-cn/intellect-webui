@@ -16,6 +16,13 @@ stage('读取 Jenkins 公共流水线') {
 
 // 日常 main 只产出源码镜像（无 Nuitka）；发版二进制由 tag vX.Y.Z 的 release 任务
 // 注入 BUILD_PROFILE=release（方案 2026-11-18-ci-source-vs-nuitka-build-modes）。
-withEnv(['BUILD_PROFILE=dev']) {
+// GIT_CONFIG_*：与 team 入口一致，克隆大仓/并行克隆时强制 HTTP/1.1，规避 Gitee
+// 或代理的 HTTP/2 连接中断（fetch-pack: unexpected disconnect）。
+withEnv([
+    'BUILD_PROFILE=dev',
+    'GIT_CONFIG_COUNT=1',
+    'GIT_CONFIG_KEY_0=http.version',
+    'GIT_CONFIG_VALUE_0=HTTP/1.1'
+]) {
     ci.call(common)
 }

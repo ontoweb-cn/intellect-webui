@@ -26,6 +26,10 @@ if (!(releaseTag ==~ /v[0-9]+\.[0-9]+\.[0-9]+/)) {
     error("release 构建需要检出 tag vX.Y.Z，当前提交无匹配 tag：${releaseTag}")
 }
 
-withEnv(["BUILD_PROFILE=release", "RELEASE_TAG=${releaseTag}"]) {
+// GIT_CONFIG_*：与日常入口一致，强制 HTTP/1.1，规避 Gitee/代理的 HTTP/2 连接中断。
+withEnv(["BUILD_PROFILE=release", "RELEASE_TAG=${releaseTag}",
+         'GIT_CONFIG_COUNT=1',
+         'GIT_CONFIG_KEY_0=http.version',
+         'GIT_CONFIG_VALUE_0=HTTP/1.1']) {
     ci.call(common)
 }
