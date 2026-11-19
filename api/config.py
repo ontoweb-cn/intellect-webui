@@ -560,6 +560,18 @@ _cfg_mtime: float = 0.0  # last known mtime of config.yaml; 0 = never loaded
 _cfg_path: Path | None = None  # active config.yaml path for the disk-loaded cache
 _cfg_fingerprint: str | None = None  # serialized snapshot from the last disk load
 
+# 模型磁盘缓存路径与清理函数必须定义在模块级 reload_config() 之前：
+# 配置文件存在但内容为空（_cfg_cache 为空）时，导入期会二次 reload，
+# 若此时函数尚未定义会抛 NameError，进程直接退出（CrashLoop）。
+_models_cache_path = STATE_DIR / "models_cache.json"
+
+
+def _delete_models_cache_on_disk() -> None:
+    try:
+        os.unlink(str(_models_cache_path))
+    except OSError:
+        pass  # already absent
+
 
 def _fingerprint_config(data: dict) -> str:
     """Return a stable fingerprint for config dictionaries.
@@ -686,12 +698,11 @@ def reload_config() -> None:
         except Exception:
             logger.debug("Failed to load yaml config from %s", config_path)
         _cfg_fingerprint = _fingerprint_config(_cfg_cache)
-        # Bust the models cache so the next request sees fresh config values.
-        # Only delete the disk cache when config has actually changed -- not on
-        # first-ever load (when _old_cfg_mtime == 0.0, i.e. server start or
-        # profile switch) -- preserving the disk cache so the next restart
-        # still hits the fast path without a cold run.
-        if _old_cfg_mtime != 0.0:
+        # Only delete the disk cache when the config file actually changed
+        # (mtime differs). A second reload during module import (empty config
+        # file -> empty cache) must not touch it, and must not depend on
+        # later-defined helpers.
+        if _old_cfg_mtime != 0.0 and _cfg_mtime != _old_cfg_mtime:
             _delete_models_cache_on_disk()
 
 
@@ -3076,7 +3087,8 @@ def _current_webui_version() -> str | None:
 _MODELS_CACHE_SCHEMA_VERSION = 3
 
 
-_models_cache_path = STATE_DIR / "models_cache.json"
+# `_models_cache_path` 与 `_delete_models_cache_on_disk` 已在 config 段前部定义
+# （导入期 reload 需要），此处不再重复声明。
 
 
 def _get_auth_store_path() -> Path:
@@ -3268,13 +3280,6 @@ def _models_cache_source_fingerprint() -> dict:
         "auth_json": _auth_store_semantic_fingerprint(_get_auth_store_path()),
         "catalog": _models_cache_catalog_fingerprint(),
     }
-
-
-def _delete_models_cache_on_disk() -> None:
-    try:
-        os.unlink(str(_models_cache_path))
-    except OSError:
-        pass  # already absent
 
 
 def _is_valid_models_cache(cache: object) -> bool:
