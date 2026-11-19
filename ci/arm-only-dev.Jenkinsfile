@@ -68,8 +68,12 @@ esac
             ]) {
                 withCredentials([usernamePassword(credentialsId: 'intellect-harbor-robot',
                         usernameVariable: 'HARBOR_USER', passwordVariable: 'HARBOR_PASSWORD')]) {
+                    // 共享流水线在 build-and-push.sh 里先 login 再跑 build.sh；
+                    // 本入口同样需要，否则拉取私有 runtime 基底会报 not found。
+                    sh(label: '登录 Harbor', script: 'printf \'%s\' "$HARBOR_PASSWORD" | docker login "$REGISTRY" --username "$HARBOR_USER" --password-stdin')
                     sh(label: '构建 webui 源码镜像（arm64）', script: 'bash ci/build.sh')
                     sh(label: '推送 arm64 镜像与统一标签', script: 'bash ci/push-single-arch.sh')
+                    sh(label: '登出 Harbor', script: 'docker logout "$REGISTRY" >/dev/null 2>&1 || true')
                 }
             }
         }
