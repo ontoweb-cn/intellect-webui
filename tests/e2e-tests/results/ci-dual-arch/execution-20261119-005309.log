@@ -1,0 +1,52 @@
+== G1 静态门禁 ==
+PASS  TC-CI-101 — bash -n 全脚本零错误
+PASS  TC-CI-102 — 凭据不落盘（无 set -x 回显/无 URL 拼接）
+PASS  TC-CI-103 — P0-1 自检致命化（non-fatal 已移除）
+PASS  TC-CI-103b — 自检失败路径存在 exit 1
+== G2 环境契约 ==
+PASS  TC-CI-201 — 缺 GIT_TOKEN 拒绝
+PASS  TC-CI-201b — 拒绝先于任何 docker 调用
+PASS  TC-CI-202 — 坏 TARGET_ARCH 拒绝
+PASS  TC-CI-203 — IMAGE_REF 不等式拒绝
+PASS  TC-CI-204 — 坏 TEAM_SOURCE_SHA 格式拒绝
+== G3 锁校验（P1-1） ==
+FAIL  TC-CI-301 — lock=none 放行且完成（exit=0）（期望=1 实际=0）
+FAIL  TC-CI-301b — ci-images.txt 产出（期望=1 实际=0）
+exit=1
+FAIL  TC-CI-302 — lock=match 放行且完成（exit=0）（期望=1 实际=0）
+FAIL  TC-CI-302b — ci-images.txt 产出（期望=1 实际=0）
+exit=1
+PASS  TC-CI-303 — lock 不匹配拒绝（exit≠0 且含『发布锁』）
+PASS  TC-CI-304 — lock 格式坏拒绝（含格式提示）
+== G4 依赖锁定（P0-2） ==
+PASS  TC-CI-401 — 约束导出可执行（exit=0）
+PASS  TC-CI-401a — uv export 调用形状（--extra all/--no-dev/--locked/--no-hashes/--project）
+PASS  TC-CI-401b — 约束文件非空产出
+PASS  TC-CI-402 — 影子模式口径（缺 uv 警告继续 + 编译脚本消费约束）
+PASS  TC-CI-403 — 真实数据（步骤1先行证据：--locked 绿/293条/抽验6of6）
+== G5 镜像断言（P0-3） ==
+ERROR: server.bin 缺失或不可执行
+FAIL  TC-CI-501 — image-checks good (EXPECTED=a1b2c3d4…)（期望=0 实际=1）
+ERROR: server.bin 缺失或不可执行
+PASS  TC-CI-502 — image-checks no-plugins (EXPECTED=a1b2c3d4…)
+ERROR: server.bin 缺失或不可执行
+PASS  TC-CI-503 — image-checks good (EXPECTED=ffffffff…)
+ERROR: server.bin 缺失或不可执行
+PASS  TC-CI-504 — image-checks no-static (EXPECTED=a1b2c3d4…)
+FAIL  TC-CI-505 — ELF 架构 grep 形状与真实 readelf 匹配（期望=1 实际=0）
+== G6 发布脚本（T-3） ==
+PASS  TC-CI-601 — 写锁+打 tag+推送（push 桩）
+PASS  TC-CI-601a — lock 内容=传入 sha
+PASS  TC-CI-601b — tag v9.9.9 存在
+PASS  TC-CI-602 — 清锁
+PASS  TC-CI-603 — 清锁幂等（无锁提示）
+PASS  TC-CI-604 — 坏 sha 拒绝
+== G7 零散守卫（P2-3） ==
+PASS  TC-CI-701 — quartz 缺失拒绝（release 模式，exit≠0 且含提示）
+PASS  TC-CI-702 — tar excludes（node_modules/*.log/既有项）
+FAIL  TC-CI-703 — runtime 基底架构不匹配拒绝（含提示）（期望=1 实际=0）
+FAIL  TC-CI-705 — bind mount 空挂探测拒绝（含提示）（期望=1 实际=0）
+PASS  TC-CI-704 — workspace 守卫拒绝沙箱路径（含提示）
+== 汇总 ==
+PASS=28 FAIL=8
+失败用例: TC-CI-301 TC-CI-301b TC-CI-302 TC-CI-302b TC-CI-501 TC-CI-505 TC-CI-703 TC-CI-705
