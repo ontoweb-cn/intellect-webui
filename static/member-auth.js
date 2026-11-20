@@ -205,11 +205,34 @@ async function memberSignOut() {
     // which would race with the explicit redirect below.  Resolve against
     // document.baseURI so the paths stay correct under subpath mounts.
     var baseUri = document.baseURI || window.location.href;
+    var logoutUrl = '';
+    try {
+        var res = await fetch(new URL('api/members/oauth/logout', baseUri).href, {
+            method: 'POST', credentials: 'include',
+            headers: { 'Content-Type': 'application/json' }, body: '{}'
+        });
+        if (res && res.ok) {
+            var payload = await res.json();
+            logoutUrl = (payload && payload.logout_url) || '';
+            if (payload && payload.state) {
+                try { sessionStorage.setItem('oidc_logout_state', payload.state); } catch (e) {}
+            }
+        }
+    } catch (e) { /* local logout still proceeds */ }
     await Promise.allSettled([
         fetch(new URL('api/members/session', baseUri).href, { method: 'DELETE', credentials: 'include' }),
         fetch(new URL('api/auth/logout', baseUri).href, { method: 'POST', credentials: 'include',
             headers: { 'Content-Type': 'application/json' }, body: '{}' }),
     ]);
+    if (logoutUrl) {
+        try {
+            var logoutTarget = new URL(logoutUrl, window.location.href);
+            if (logoutTarget.protocol === 'http:' || logoutTarget.protocol === 'https:') {
+                window.location.href = logoutTarget.href;
+                return;
+            }
+        } catch (e) { /* fall through to local login */ }
+    }
     redirectToMemberLogin();
 }
 

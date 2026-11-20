@@ -6337,7 +6337,7 @@ function switchSettingsSection(name){
   if(dd && dd.value!==section) dd.value=section;
   // Lazy-load integration panels when their tabs are opened
   if(section==='providers') loadProvidersPanel();
-  if(section==='oauth-providers') loadOAuthProvidersPanel();
+  if(section==='oauth-providers') { loadOIDCSettings(); loadOAuthProvidersPanel(); }
   if(section==='message-platforms') loadMessagePlatformsPanel();
   if(section==='rag') loadRagPanel();
 }

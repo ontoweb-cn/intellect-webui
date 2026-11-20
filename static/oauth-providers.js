@@ -239,9 +239,12 @@ function renderOAuthProvidersPanel() {
   // Filtered providers
   var providers = [];
   for (var j = 0; j < allProviders.length; j++) {
-    if (allProviders[j].usage === _oauthPanelActiveTab) {
-      providers.push(allProviders[j]);
+    if (allProviders[j].usage !== _oauthPanelActiveTab) continue;
+    // OIDC providers are managed in the dedicated OIDC group above.
+    if (allProviders[j].auth_flow === 'oidc_discovery' && allProviders[j].usage === 'login') {
+      continue;
     }
+    providers.push(allProviders[j]);
   }
 
   if (!providers.length) {
@@ -516,7 +519,7 @@ function showOAuthAddForm() {
   // Common fields
   html += _editFieldHTML('id', (t('oauth_field_id') || 'Provider ID') + ' *', 'text', '');
   html += _editFieldHTML('name', (t('oauth_field_name') || 'Display Name') + ' *', 'text', '');
-  html += '<div><label style="font-size:11px;color:var(--muted);display:block;margin-bottom:2px">' + esc(t('oauth_field_auth_flow') || 'Auth Flow') + '</label><select id="opfield-auth_flow" style="width:100%;padding:6px 8px;background:var(--code-bg);color:var(--text);border:1px solid var(--border2);border-radius:6px;font-size:12px"><option value="pkce_loopback">' + esc(_flowLabel('pkce_loopback')) + '</option><option value="oidc_discovery">' + esc(_flowLabel('oidc_discovery')) + '</option><option value="device_code">' + esc(_flowLabel('device_code')) + '</option><option value="trusted_header">' + esc(_flowLabel('trusted_header')) + '</option></select></div>';
+  html += '<div><label style="font-size:11px;color:var(--muted);display:block;margin-bottom:2px">' + esc(t('oauth_field_auth_flow') || 'Auth Flow') + '</label><select id="opfield-auth_flow" style="width:100%;padding:6px 8px;background:var(--code-bg);color:var(--text);border:1px solid var(--border2);border-radius:6px;font-size:12px"><option value="pkce_loopback">' + esc(_flowLabel('pkce_loopback')) + '</option><option value="device_code">' + esc(_flowLabel('device_code')) + '</option><option value="trusted_header">' + esc(_flowLabel('trusted_header')) + '</option></select></div>';
   html += '<div><label style="font-size:11px;color:var(--muted);display:block;margin-bottom:2px">' + esc(t('oauth_field_usage') || 'Usage') + '</label><select id="opfield-usage" style="width:100%;padding:6px 8px;background:var(--code-bg);color:var(--text);border:1px solid var(--border2);border-radius:6px;font-size:12px"><option value="login"' + (_oauthPanelActiveTab === 'login' ? ' selected' : '') + '>' + esc(t('oauth_tab_login') || 'Login Auth') + '</option><option value="model"' + (_oauthPanelActiveTab === 'model' ? ' selected' : '') + '>' + esc(t('oauth_tab_model') || 'Model Auth') + '</option><option value="server"' + (_oauthPanelActiveTab === 'server' ? ' selected' : '') + '>' + esc(t('oauth_tab_server') || 'Server Auth') + '</option></select></div>';
 
   // Flow-specific fields (initially pkce_loopback) — display:contents makes children grid items

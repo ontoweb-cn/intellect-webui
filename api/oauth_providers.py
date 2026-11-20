@@ -115,6 +115,186 @@ def _get_engine_with_store():
 
 # ── Provider listing ─────────────────────────────────────────────────────────
 
+_OIDC_ID_RE = None
+
+
+def _valid_oidc_id(provider_id: str) -> bool:
+    import re
+
+    global _OIDC_ID_RE
+    if _OIDC_ID_RE is None:
+        _OIDC_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,31}$")
+    return bool(_OIDC_ID_RE.match(provider_id or ""))
+
+
+def _tenant_dict(p) -> dict[str, Any]:
+    tenant = getattr(p, "tenant_config", None)
+    return dict(tenant) if isinstance(tenant, dict) else {}
+
+
+def _discovery_result(
+    body: dict[str, Any],
+    *,
+    existing_tenant: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Resolve discovery for a preview/save request.
+
+    Returns ``(discovery, error_code)``. Never raises.
+    """
+    from agent.oauth.oidc_discovery import OIDCDiscoveryError, resolve_discovery
+
+    tenant = dict(existing_tenant or {})
+    issuer = str(body.get("issuer") or tenant.get("issuer") or "").strip()
+    discovery_url = str(body.get("discovery_url") or "").strip()
+    allow_private = body.get(
+        "allow_private_network", tenant.get("allow_private_network", False)
+    )
+    verify_tls = body.get("verify_tls", tenant.get("verify_tls", True))
+    ca_bundle = str(body.get("ca_bundle") or tenant.get("ca_bundle") or "")
+    try:
+        return (
+            resolve_discovery(
+                discovery_url,
+                issuer=issuer,
+                allow_private_network=bool(allow_private),
+                verify_tls=bool(verify_tls),
+                ca_bundle=ca_bundle,
+            ),
+            None,
+        )
+    except OIDCDiscoveryError as exc:
+        return None, exc.code
+    except Exception:
+        logger.exception("Unexpected OIDC discovery failure")
+        return None, "discovery_failed"
+
+
+def _discovery_public_payload(discovery: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "issuer": discovery.get("issuer", ""),
+        "endpoints": {
+            "authorization_endpoint": discovery.get("authorization_endpoint", ""),
+            "token_endpoint": discovery.get("token_endpoint", ""),
+            "userinfo_endpoint": discovery.get("userinfo_endpoint", ""),
+            "jwks_uri": discovery.get("jwks_uri", ""),
+            "revocation_endpoint": discovery.get("revocation_endpoint", ""),
+            "end_session_endpoint": discovery.get("end_session_endpoint", ""),
+            "registration_endpoint": discovery.get("registration_endpoint", ""),
+        },
+        "capabilities": {
+            "pkce_s256": "S256"
+            in (discovery.get("code_challenge_methods_supported") or []),
+            "id_token_signing": list(
+                discovery.get("id_token_signing_alg_values_supported") or []
+            ),
+            "scopes_supported": list(discovery.get("scopes_supported") or []),
+            "claims_supported": list(discovery.get("claims_supported") or []),
+        },
+    }
+
+
+def _validate_oidc_body(
+    body: dict[str, Any],
+    *,
+    existing=None,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Validate a create/update body for an ``oidc_discovery`` provider.
+
+    Returns ``(updates, error_code)``. ``updates`` contains DB column updates
+    plus ``tenant_config``/``extra_metadata`` dicts.
+    """
+    provider_id = str(body.get("id") or getattr(existing, "id", "") or "").strip()
+    if not existing and not _valid_oidc_id(provider_id):
+        return None, "invalid_id"
+
+    tenant = _tenant_dict(existing) | {
+        "issuer": str(body.get("issuer") or _tenant_dict(existing).get("issuer") or "").strip(),
+    }
+    for key in (
+        "allow_private_network",
+        "verify_tls",
+        "ca_bundle",
+        "token_endpoint_auth_method",
+        "claim_username",
+        "claim_groups",
+        "client_source",
+        "role_mapping",
+    ):
+        if key in body:
+            tenant[key] = body[key]
+
+    role_mapping = tenant.get("role_mapping")
+    if role_mapping is not None:
+        if not isinstance(role_mapping, dict):
+            return None, "invalid_role_mapping"
+        for rule in role_mapping.get("rules") or []:
+            if not isinstance(rule, dict):
+                return None, "invalid_role_mapping"
+            if not str(rule.get("group") or "").strip():
+                return None, "invalid_role_mapping"
+            if str(rule.get("role") or "").strip().lower() not in {
+                "owner", "admin", "member", "guest"
+            }:
+                return None, "invalid_role_mapping"
+
+    discovery, err = _discovery_result(body, existing_tenant=tenant)
+    if err:
+        return None, err
+    if discovery and discovery.get("issuer"):
+        tenant["issuer"] = discovery["issuer"]
+    if discovery and discovery.get("jwks_uri"):
+        tenant["jwks_uri"] = discovery["jwks_uri"]
+
+    scopes = body.get("scopes")
+    if scopes is None:
+        scopes = list(getattr(existing, "scopes", []) or [])
+    if not isinstance(scopes, list):
+        return None, "invalid_scopes"
+    scopes = [str(s).strip() for s in scopes if str(s).strip()]
+    if "openid" not in scopes:
+        return None, "missing_openid_scope"
+
+    client_id = str(body.get("client_id") or getattr(existing, "client_id", "") or "").strip()
+    has_existing_secret = bool(
+        getattr(existing, "client_secret_encrypted", "") if existing else ""
+    )
+    new_secret = str(body.get("client_secret") or "").strip()
+    enabled = bool(body.get("enabled", getattr(existing, "enabled", False)))
+    if enabled and not client_id:
+        return None, "missing_client_id"
+    if enabled and not (new_secret or has_existing_secret):
+        return None, "missing_client_secret"
+
+    updates: dict[str, Any] = {
+        "client_id": client_id,
+        "authorize_url": discovery.get("authorization_endpoint", ""),
+        "token_url": discovery.get("token_endpoint", ""),
+        "userinfo_url": discovery.get("userinfo_endpoint", ""),
+        "oidc_discovery_url": discovery.get("discovery_url", ""),
+        "scopes": json.dumps(scopes),
+        "pkce": 1 if body.get("pkce", getattr(existing, "pkce", True)) else 0,
+        "claim_sub": str(body.get("claim_sub") or getattr(existing, "claim_sub", "sub") or "sub"),
+        "claim_email": str(
+            body.get("claim_email") or getattr(existing, "claim_email", "email") or "email"
+        ),
+        "claim_name": str(
+            body.get("claim_name") or getattr(existing, "claim_name", "name") or "name"
+        ),
+        "tenant_config": tenant,
+        "extra_metadata": {
+            "oidc": {
+                "jwks_uri": discovery.get("jwks_uri", ""),
+                "verified_at": time.time(),
+                "issuer_checked": True,
+                "id_token_alg": "RS256",
+            }
+        },
+    }
+    if new_secret:
+        updates["client_secret_encrypted"] = _persist_client_secret(new_secret)
+    return updates, None
+
+
 def _catalog_credential_fields(provider_id: str) -> list[dict[str, Any]]:
     try:
         from agent.oauth.builtin_catalog import credential_fields_for  # type: ignore[import-not-found]
@@ -153,6 +333,17 @@ def _provider_to_public_dict(p, *, has_token: bool = False) -> dict:
         "claim_sub": p.claim_sub,
         "claim_email": p.claim_email,
         "claim_name": p.claim_name,
+        "claim_username": str(tenant.get("claim_username") or "unified_id"),
+        "claim_groups": str(tenant.get("claim_groups") or "groups"),
+        "issuer": str(tenant.get("issuer") or ""),
+        "allow_private_network": bool(tenant.get("allow_private_network", False)),
+        "verify_tls": bool(tenant.get("verify_tls", True)),
+        "ca_bundle": str(tenant.get("ca_bundle") or ""),
+        "token_endpoint_auth_method": str(
+            tenant.get("token_endpoint_auth_method") or "client_secret_basic"
+        ),
+        "client_source": str(tenant.get("client_source") or "manual"),
+        "role_mapping": tenant.get("role_mapping") or {},
         "tenant_config": dict(tenant),
         "credential_fields": cred_fields,
     }
@@ -258,7 +449,6 @@ def _add_oauth_provider(handler, parsed, body: dict[str, Any]) -> None:
 
     store = _store()
     try:
-        # Check for duplicates
         existing = store._conn.execute(
             "SELECT id FROM oauth_providers WHERE id = ?", (provider_id,)
         ).fetchone()
@@ -268,26 +458,68 @@ def _add_oauth_provider(handler, parsed, body: dict[str, Any]) -> None:
 
         name = str(body.get("name") or provider_id).strip()
         auth_flow = str(body.get("auth_flow") or "pkce_loopback").strip()
-        client_id = str(body.get("client_id") or "").strip()
-        client_secret = str(body.get("client_secret") or "").strip()
-        scopes = json.dumps(body.get("scopes") or ["openid", "profile", "email"])
-        authorize_url = str(body.get("authorize_url") or "").strip()
-        token_url = str(body.get("token_url") or "").strip()
-        userinfo_url = str(body.get("userinfo_url") or "").strip()
-        oidc_discovery_url = str(body.get("oidc_discovery_url") or "").strip()
         enabled = 1 if body.get("enabled", True) else 0
         now = time.time()
 
-        store._conn.execute(
-            """INSERT INTO oauth_providers (id, name, usage, auth_flow, enabled,
-               client_id, client_secret_encrypted, authorize_url, token_url,
-               userinfo_url, scopes, oidc_discovery_url, is_builtin,
-               created_at, updated_at)
-               VALUES (?, ?, 'login', ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)""",
-            (provider_id, name, auth_flow, enabled, client_id, _persist_client_secret(client_secret),
-             authorize_url, token_url, userinfo_url, scopes, oidc_discovery_url,
-             now, now),
-        )
+        if auth_flow == "oidc_discovery":
+            updates, err = _validate_oidc_body(body)
+            if err:
+                bad(handler, err, status=400)
+                return
+            record = {
+                "id": provider_id,
+                "name": name,
+                "usage": "login",
+                "auth_flow": auth_flow,
+                "enabled": enabled,
+                "client_id": updates.get("client_id", ""),
+                "client_secret_encrypted": updates.get("client_secret_encrypted", ""),
+                "authorize_url": updates.get("authorize_url", ""),
+                "token_url": updates.get("token_url", ""),
+                "userinfo_url": updates.get("userinfo_url", ""),
+                "scopes": updates.get("scopes", json.dumps(["openid"])),
+                "oidc_discovery_url": updates.get("oidc_discovery_url", ""),
+                "pkce": updates.get("pkce", 1),
+                "claim_sub": updates.get("claim_sub", "sub"),
+                "claim_email": updates.get("claim_email", "email"),
+                "claim_name": updates.get("claim_name", "name"),
+                "tenant_config": json.dumps(updates.get("tenant_config") or {}),
+                "extra_metadata": json.dumps(updates.get("extra_metadata") or {}),
+                "is_builtin": 0,
+                "created_at": now,
+                "updated_at": now,
+            }
+            columns = ", ".join(record.keys())
+            placeholders = ", ".join("?" for _ in record)
+            store._conn.execute(
+                f"INSERT INTO oauth_providers ({columns}) VALUES ({placeholders})",  # nosec B608
+                list(record.values()),
+            )
+        else:
+            scopes = json.dumps(body.get("scopes") or ["openid", "profile", "email"])
+            store._conn.execute(
+                """INSERT INTO oauth_providers (id, name, usage, auth_flow, enabled,
+                   client_id, client_secret_encrypted, authorize_url, token_url,
+                   userinfo_url, scopes, oidc_discovery_url, pkce,
+                   claim_sub, claim_email, claim_name, is_builtin,
+                   created_at, updated_at)
+                   VALUES (?, ?, 'login', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)""",
+                (
+                    provider_id, name, auth_flow, enabled,
+                    str(body.get("client_id") or "").strip(),
+                    _persist_client_secret(str(body.get("client_secret") or "")),
+                    str(body.get("authorize_url") or "").strip(),
+                    str(body.get("token_url") or "").strip(),
+                    str(body.get("userinfo_url") or "").strip(),
+                    scopes,
+                    str(body.get("oidc_discovery_url") or "").strip(),
+                    1 if body.get("pkce", True) else 0,
+                    str(body.get("claim_sub") or "sub"),
+                    str(body.get("claim_email") or "email"),
+                    str(body.get("claim_name") or "name"),
+                    now, now,
+                ),
+            )
         store._conn.commit()
         json_response(handler, {"ok": True, "provider_id": provider_id})
     except Exception as exc:
@@ -309,13 +541,35 @@ def _update_oauth_provider(handler, parsed, provider_id: str, body: dict[str, An
         if not row:
             bad(handler, f"Provider {provider_id} not found", status=404)
             return
+        if "auth_flow" in body and str(body.get("auth_flow") or "").strip() != row["auth_flow"]:
+            bad(handler, "auth_flow is immutable", status=400)
+            return
+        if row["auth_flow"] == "oidc_discovery" and body.get("enabled"):
+            if not row["client_id"] or not row["client_secret_encrypted"]:
+                bad(handler, "incomplete_credentials", status=400)
+                return
+            if not (row["authorize_url"] and row["token_url"]):
+                bad(handler, "provider_not_ready", status=400)
+                return
 
         updates = {}
-        for field in ("name", "client_id", "client_secret_encrypted", "authorize_url",
-                       "token_url", "userinfo_url", "oidc_discovery_url", "auth_flow"):
+        for field in (
+            "name",
+            "client_id",
+            "client_secret_encrypted",
+            "authorize_url",
+            "token_url",
+            "userinfo_url",
+            "device_code_url",
+            "revoke_url",
+            "oidc_discovery_url",
+            "auth_flow",
+            "claim_sub",
+            "claim_email",
+            "claim_name",
+        ):
             if field in body:
                 updates[field] = str(body[field] or "").strip()
-        # Accept "client_secret" as an alias for "client_secret_encrypted"
         if "client_secret" in body and "client_secret_encrypted" not in updates:
             secret_raw = str(body["client_secret"] or "").strip()
             if secret_raw:
@@ -323,10 +577,72 @@ def _update_oauth_provider(handler, parsed, provider_id: str, body: dict[str, An
 
         if "scopes" in body:
             updates["scopes"] = json.dumps(body["scopes"])
+        if "pkce" in body:
+            updates["pkce"] = 1 if body["pkce"] else 0
         if "enabled" in body:
             updates["enabled"] = 1 if body["enabled"] else 0
         if "display_order" in body:
             updates["display_order"] = int(body["display_order"])
+
+        # OIDC rows go through discovery validation when connection fields change.
+        oidc_fields = {
+            "issuer",
+            "discovery_url",
+            "scopes",
+            "client_id",
+            "client_secret",
+            "claim_sub",
+            "claim_email",
+            "claim_name",
+            "allow_private_network",
+            "verify_tls",
+            "ca_bundle",
+            "token_endpoint_auth_method",
+            "claim_username",
+            "claim_groups",
+            "role_mapping",
+        }
+        if row["auth_flow"] == "oidc_discovery" and oidc_fields.intersection(body.keys()):
+            from types import SimpleNamespace
+
+            tenant_existing = {}
+            try:
+                tenant_existing = json.loads(row["tenant_config"] or "{}")
+            except json.JSONDecodeError:
+                tenant_existing = {}
+            try:
+                scopes_existing = json.loads(row["scopes"] or "[]")
+            except json.JSONDecodeError:
+                scopes_existing = []
+            existing_cfg = SimpleNamespace(
+                id=row["id"],
+                client_id=row["client_id"],
+                client_secret_encrypted=row["client_secret_encrypted"],
+                scopes=scopes_existing,
+                pkce=bool(row["pkce"]),
+                claim_sub=row["claim_sub"],
+                claim_email=row["claim_email"],
+                claim_name=row["claim_name"],
+                tenant_config=tenant_existing,
+            )
+            validated, err = _validate_oidc_body(body, existing=existing_cfg)
+            if err:
+                bad(handler, err, status=400)
+                return
+            meta_update = validated.pop("extra_metadata", None)
+            tenant_update = validated.pop("tenant_config", None)
+            updates.update(validated)
+            if tenant_update is not None:
+                merged = dict(tenant_existing)
+                merged.update(tenant_update)
+                updates["tenant_config"] = json.dumps(merged)
+            if meta_update is not None:
+                try:
+                    merged_meta = json.loads(row["extra_metadata"] or "{}")
+                except json.JSONDecodeError:
+                    merged_meta = {}
+                merged_meta.update(meta_update)
+                updates["extra_metadata"] = json.dumps(merged_meta)
 
         if "tenant_config" in body and isinstance(body["tenant_config"], dict):
             existing_raw = row["tenant_config"] if row["tenant_config"] else "{}"
@@ -344,6 +660,8 @@ def _update_oauth_provider(handler, parsed, provider_id: str, body: dict[str, An
             for key, value in body["tenant_config"].items():
                 if value is None:
                     merged.pop(str(key), None)
+                elif isinstance(value, (dict, list, bool, int, float)):
+                    merged[str(key)] = value
                 else:
                     merged[str(key)] = str(value).strip() if value != "" else ""
             updates["tenant_config"] = json.dumps(merged)
@@ -430,6 +748,341 @@ def _upload_logo(handler, parsed, provider_id: str, body: dict[str, Any]) -> Non
         store.close()
 
 
+# ── Discovery preview / resolve / DCR ────────────────────────────────────────
+
+def _discovery_preview(handler, parsed, body: dict[str, Any]) -> None:
+    if not _require_admin(handler, parsed):
+        return
+    discovery, err = _discovery_result(body)
+    if err:
+        bad(handler, err, status=400)
+        return
+    payload = {"ok": True, "issuer_checked": True, "warnings": []}
+    payload.update(_discovery_public_payload(discovery or {}))
+    caps = payload.get("capabilities") or {}
+    if not caps.get("pkce_s256"):
+        payload["warnings"].append("missing_s256")
+    if not (payload.get("endpoints") or {}).get("jwks_uri"):
+        payload["warnings"].append("missing_jwks_uri")
+    if not (payload.get("endpoints") or {}).get("userinfo_endpoint"):
+        payload["warnings"].append("missing_userinfo")
+    json_response(handler, payload)
+
+
+def _resolve_provider(handler, parsed, provider_id: str) -> None:
+    if not _require_admin(handler, parsed):
+        return
+    store = _store()
+    try:
+        row = store._conn.execute(
+            "SELECT * FROM oauth_providers WHERE id = ?", (provider_id,)
+        ).fetchone()
+        if not row:
+            bad(handler, f"Provider {provider_id} not found", status=404)
+            return
+        if row["auth_flow"] != "oidc_discovery":
+            bad(handler, "Provider is not an OIDC discovery provider", status=400)
+            return
+        try:
+            tenant = json.loads(row["tenant_config"] or "{}")
+        except json.JSONDecodeError:
+            tenant = {}
+        discovery, err = _discovery_result(
+            {
+                "issuer": tenant.get("issuer", ""),
+                "discovery_url": row["oidc_discovery_url"],
+                "allow_private_network": tenant.get("allow_private_network", False),
+                "verify_tls": tenant.get("verify_tls", True),
+                "ca_bundle": tenant.get("ca_bundle", ""),
+            }
+        )
+        if err:
+            bad(handler, err, status=400)
+            return
+        try:
+            meta = json.loads(row["extra_metadata"] or "{}")
+        except json.JSONDecodeError:
+            meta = {}
+        meta["oidc"] = {
+            "jwks_uri": (discovery or {}).get("jwks_uri", ""),
+            "verified_at": time.time(),
+            "issuer_checked": True,
+        }
+        store._conn.execute(
+            """UPDATE oauth_providers
+               SET authorize_url = ?, token_url = ?, userinfo_url = ?,
+                   oidc_discovery_url = ?, extra_metadata = ?, updated_at = ?
+               WHERE id = ?""",
+            (
+                (discovery or {}).get("authorization_endpoint", ""),
+                (discovery or {}).get("token_endpoint", ""),
+                (discovery or {}).get("userinfo_endpoint", ""),
+                (discovery or {}).get("discovery_url", row["oidc_discovery_url"]),
+                json.dumps(meta),
+                time.time(),
+                provider_id,
+            ),
+        )
+        store._conn.commit()
+        payload = {"ok": True, "provider_id": provider_id, "warnings": []}
+        payload.update(_discovery_public_payload(discovery or {}))
+        json_response(handler, payload)
+    except Exception as exc:
+        logger.exception("Failed to resolve OIDC provider")
+        bad(handler, str(exc), status=500)
+    finally:
+        store.close()
+
+
+def _dcr_register(handler, parsed, body: dict[str, Any]) -> None:
+    if not _require_admin(handler, parsed):
+        return
+    import base64
+    import ssl
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+
+    from agent.oauth.oidc_discovery import OIDCDiscoveryError, resolve_discovery
+
+    issuer = str(body.get("issuer") or "").strip()
+    discovery_url = str(body.get("discovery_url") or "").strip()
+    requested_id = str(body.get("id") or "").strip()
+    if requested_id:
+        if not _valid_oidc_id(requested_id):
+            bad(handler, "invalid_id", status=400)
+            return
+        pre_store = _store()
+        try:
+            if pre_store._conn.execute(
+                "SELECT id FROM oauth_providers WHERE id = ?", (requested_id,)
+            ).fetchone():
+                bad(handler, f"Provider {requested_id} already exists", status=409)
+                return
+        finally:
+            pre_store.close()
+    allow_private = bool(body.get("allow_private_network", False))
+    verify_tls = bool(body.get("verify_tls", True))
+    ca_bundle = str(body.get("ca_bundle") or "")
+    try:
+        discovery = resolve_discovery(
+            discovery_url,
+            issuer=issuer,
+            allow_private_network=allow_private,
+            verify_tls=verify_tls,
+            ca_bundle=ca_bundle,
+        )
+    except OIDCDiscoveryError as exc:
+        bad(handler, exc.code, status=400)
+        return
+    registration_endpoint = str(discovery.get("registration_endpoint") or "")
+    if not registration_endpoint:
+        bad(handler, "dcr_not_supported", status=400)
+        return
+    redirect_uris = body.get("redirect_uris")
+    if not redirect_uris or not isinstance(redirect_uris, list):
+        bad(handler, "redirect_uris_required", status=400)
+        return
+    clean_redirects = []
+    for raw_uri in redirect_uris:
+        parsed_uri = urllib.parse.urlsplit(str(raw_uri or "").strip())
+        if parsed_uri.scheme not in ("http", "https") or not parsed_uri.hostname:
+            bad(handler, "invalid_redirect_uri", status=400)
+            return
+        clean_redirects.append(str(raw_uri).strip())
+    org = str(body.get("organization") or "").strip()
+    url = registration_endpoint
+    if org:
+        sep = "&" if "?" in url else "?"
+        url = f"{url}{sep}{urllib.parse.urlencode({'organization': org})}"
+    payload = {
+        "client_name": str(body.get("client_name") or "Intellect WebUI"),
+        "redirect_uris": clean_redirects,
+        "grant_types": ["authorization_code"],
+        "response_types": ["code"],
+        "token_endpoint_auth_method": "client_secret_basic",
+        "application_type": "web",
+        "scope": str(body.get("scope") or "openid profile email"),
+    }
+    class _DcrRedirect(Exception):
+        pass
+
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D401
+            raise _DcrRedirect(newurl)
+
+    try:
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "User-Agent": "Intellect-WebUI-OIDC",
+            },
+            method="POST",
+        )
+        if verify_tls:
+            context = ssl.create_default_context(cafile=ca_bundle or None)
+        else:
+            context = ssl._create_unverified_context()  # noqa: SLF001
+        opener = urllib.request.build_opener(
+            _NoRedirect(), urllib.request.HTTPSHandler(context=context)
+        )
+        with opener.open(req, timeout=10) as resp:
+            raw = resp.read()
+            status = getattr(resp, "status", 201)
+        if status not in (200, 201):
+            bad(handler, f"dcr_http_{status}", status=400)
+            return
+        dcr = json.loads(raw.decode("utf-8"))
+    except _DcrRedirect:
+        bad(handler, "dcr_redirect_not_allowed", status=400)
+        return
+    except urllib.error.HTTPError as exc:
+        detail = q = ""
+        try:
+            detail = exc.read().decode("utf-8", "replace")
+            q = json.loads(detail).get("error", "")
+        except Exception:
+            pass
+        bad(handler, q or f"dcr_http_{exc.code}", status=400)
+        return
+    except Exception as exc:
+        logger.exception("DCR request failed")
+        bad(handler, str(exc), status=502)
+        return
+    if not isinstance(dcr, dict) or not dcr.get("client_id") or not dcr.get("client_secret"):
+        bad(handler, "dcr_invalid_response", status=502)
+        return
+
+    provider_id = requested_id
+    if not provider_id:
+        suffix = "".join(ch for ch in str(dcr["client_id"]) if ch.isalnum())[:12].lower()
+        provider_id = f"dcr-{suffix}" if suffix else "dcr-client"
+    if not _valid_oidc_id(provider_id):
+        bad(handler, "invalid_id", status=400)
+        return
+
+    store = _store()
+    try:
+        if store._conn.execute(
+            "SELECT id FROM oauth_providers WHERE id = ?", (provider_id,)
+        ).fetchone():
+            bad(handler, f"Provider {provider_id} already exists", status=409)
+            return
+        now = time.time()
+        tenant = {
+            "issuer": discovery.get("issuer", ""),
+            "allow_private_network": allow_private,
+            "verify_tls": verify_tls,
+            "ca_bundle": ca_bundle,
+            "client_source": "dcr",
+        }
+        meta = {
+            "oidc": {
+                "jwks_uri": discovery.get("jwks_uri", ""),
+                "verified_at": now,
+                "issuer_checked": True,
+            },
+            "dcr": {
+                "registration_client_uri": str(dcr.get("registration_client_uri") or ""),
+                "registration_access_token_encrypted": _persist_client_secret(
+                    str(dcr.get("registration_access_token") or "")
+                ),
+            },
+        }
+        store._conn.execute(
+            """INSERT INTO oauth_providers
+               (id, name, usage, auth_flow, enabled, client_id,
+                client_secret_encrypted, authorize_url, token_url, userinfo_url,
+                scopes, oidc_discovery_url, pkce, claim_sub, claim_email, claim_name,
+                tenant_config, extra_metadata, is_builtin, created_at, updated_at)
+               VALUES (?, ?, 'login', 'oidc_discovery', 0, ?, ?, ?, ?, ?, ?, ?, 1,
+                       'sub', 'email', 'name', ?, ?, 0, ?, ?)""",
+            (
+                provider_id,
+                str(body.get("name") or payload["client_name"]).strip(),
+                str(dcr["client_id"]),
+                _persist_client_secret(str(dcr["client_secret"])),
+                discovery.get("authorization_endpoint", ""),
+                discovery.get("token_endpoint", ""),
+                discovery.get("userinfo_endpoint", ""),
+                json.dumps(["openid", "profile", "email"]),
+                discovery.get("discovery_url", ""),
+                json.dumps(tenant),
+                json.dumps(meta),
+                now,
+                now,
+            ),
+        )
+        store._conn.commit()
+        json_response(
+            handler,
+            {
+                "ok": True,
+                "provider_id": provider_id,
+                "client_id": str(dcr["client_id"]),
+                "has_client_secret": True,
+                "registration_client_uri": str(
+                    dcr.get("registration_client_uri") or ""
+                ),
+                "warnings": ["dcr_scopes_unrestricted"],
+            },
+        )
+    except Exception:
+        logger.exception("Failed to persist DCR provider; rolling back remote client")
+        _dcr_delete_remote(
+            str(dcr.get("registration_client_uri") or ""),
+            str(dcr.get("registration_access_token") or ""),
+            verify_tls=verify_tls,
+            ca_bundle=ca_bundle,
+        )
+        bad(handler, "dcr_store_failed", status=500)
+    finally:
+        store.close()
+
+
+def _dcr_delete_remote(
+    registration_client_uri: str,
+    registration_access_token: str,
+    *,
+    verify_tls: bool = True,
+    ca_bundle: str = "",
+) -> None:
+    """Best-effort RFC 7592 delete after a local persistence failure."""
+    import ssl
+    import urllib.parse
+    import urllib.request
+
+    if not registration_client_uri or not registration_access_token:
+        return
+    parsed = urllib.parse.urlsplit(registration_client_uri)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return
+    try:
+        req = urllib.request.Request(
+            registration_client_uri,
+            method="DELETE",
+            headers={
+                "Authorization": f"Bearer {registration_access_token}",
+                "Accept": "application/json",
+            },
+        )
+        context = (
+            ssl.create_default_context(cafile=ca_bundle or None)
+            if verify_tls
+            else ssl._create_unverified_context()  # noqa: SLF001
+        )
+        opener = urllib.request.build_opener(
+            urllib.request.HTTPSHandler(context=context)
+        )
+        with opener.open(req, timeout=5):
+            pass
+    except Exception:
+        logger.warning("DCR remote rollback failed", exc_info=True)
+
+
 # ── Route handlers for api/routes.py ──────────────────────────────────────────
 
 def handle_get(handler, parsed) -> bool:
@@ -441,10 +1094,23 @@ def handle_get(handler, parsed) -> bool:
 
 
 def handle_post(handler, parsed, body) -> bool:
-    """Handle POST /api/oauth/providers"""
-    if parsed.path == "/api/oauth/providers":
+    """Handle POST /api/oauth/providers and OIDC helper endpoints."""
+    path = parsed.path
+    if path == "/api/oauth/providers":
         _add_oauth_provider(handler, parsed, body)
         return True
+    if path == "/api/oauth/providers/discovery-preview":
+        _discovery_preview(handler, parsed, body)
+        return True
+    if path == "/api/oauth/providers/dcr-register":
+        _dcr_register(handler, parsed, body)
+        return True
+    prefix = "/api/oauth/providers/"
+    if path.startswith(prefix) and path.endswith("/resolve"):
+        provider_id = path[len(prefix):-len("/resolve")].strip("/")
+        if provider_id:
+            _resolve_provider(handler, parsed, provider_id)
+            return True
     return False
 
 

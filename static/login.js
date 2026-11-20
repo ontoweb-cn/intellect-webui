@@ -6,6 +6,19 @@ document.addEventListener('DOMContentLoaded', function () {
     return (v && String(v)) || fallback || '';
   }
 
+  try {
+    var logoutParams = new URLSearchParams(window.location.search || '');
+    if (logoutParams.get('signed_out') === '1') {
+      var expectedState = '';
+      try { expectedState = sessionStorage.getItem('oidc_logout_state') || ''; } catch (e) {}
+      var actualState = logoutParams.get('state') || '';
+      if (expectedState && actualState && expectedState !== actualState) {
+        console.warn('OIDC logout state mismatch');
+      }
+      try { sessionStorage.removeItem('oidc_logout_state'); } catch (e) {}
+    }
+  } catch (e) { /* non-fatal */ }
+
   var errEl = document.getElementById('err');
   var singleEl = document.getElementById('login-single');
   var multiEl = document.getElementById('login-multi');

@@ -549,6 +549,7 @@ def _oauth_build_authorize_url(
     redirect_uri: str,
     state: str,
     code_challenge: str | None,
+    nonce: str | None = None,
 ) -> tuple[str | None, str | None]:
     """Return (authorization_url, error_code)."""
     from agent.oauth.login_flow import (  # type: ignore[import-not-found]
@@ -563,7 +564,7 @@ def _oauth_build_authorize_url(
         return None, "provider_disabled"
     if not provider_login_ready(cfg):
         return None, "incomplete_credentials"
-    url = build_authorization_url(cfg, redirect_uri, state, code_challenge)
+    url = build_authorization_url(cfg, redirect_uri, state, code_challenge, nonce)
     if not url:
         return None, "build_failed"
     return url, None
@@ -577,11 +578,9 @@ def _oauth_exchange_and_claims(
     code: str,
     redirect_uri: str,
     code_verifier: str,
-) -> tuple[dict[str, Any] | None, dict[str, str] | None]:
-    from agent.oauth.login_flow import (  # type: ignore[import-not-found]
-        exchange_authorization_code,
-        extract_login_claims,
-    )
+    nonce: str | None = None,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    from agent.oauth.login_flow import complete_login  # type: ignore[import-not-found]
 
     cfg = _oauth_get_login_provider(config, provider_id, store)
     if not cfg:
@@ -595,16 +594,24 @@ def _oauth_exchange_and_claims(
     verifier = code_verifier or None
     if not cfg.pkce:
         verifier = None
-    tokens = exchange_authorization_code(
-        cfg,
+    engine = _oauth_engine(config, store)
+    result = complete_login(
+        engine,
+        provider_id,
         code,
         redirect_uri,
         code_verifier=verifier,
+        nonce=nonce,
     )
-    if not tokens:
+    if not result:
         return None, None
-    claims = extract_login_claims(cfg, tokens)
-    return tokens, claims
+    tokens = {
+        "access_token": result.access_token,
+        "refresh_token": result.refresh_token,
+        "expires_in": result.expires_in,
+        "id_token": "",  # not retained; verification already happened
+    }
+    return tokens, result.claims
 
 
 _OAUTH_ERROR_CODES = frozenset({
@@ -709,6 +716,52 @@ def _sanitize_return_to(raw: str | None) -> str:
 def _oauth_platform(provider_id: str) -> str:
     """Normalize provider_id to a platform key for identity storage."""
     return f"oauth:{provider_id}"
+
+
+_ROLE_PRIORITY = {"guest": 0, "member": 1, "admin": 2, "owner": 3}
+
+
+def _apply_oidc_role_mapping(cfg, claims: dict[str, Any], member_id: str, store) -> None:
+    """Apply ``tenant_config.role_mapping`` to a member after OIDC login."""
+    tenant = getattr(cfg, "tenant_config", None)
+    if not isinstance(tenant, dict):
+        return
+    mapping = tenant.get("role_mapping")
+    if not isinstance(mapping, dict) or not mapping.get("enabled"):
+        return
+    groups = claims.get("groups") or []
+    if isinstance(groups, str):
+        groups = [g.strip() for g in groups.split(",") if g.strip()]
+    groups = [str(g) for g in groups if str(g).strip()]
+    rules = mapping.get("rules") or []
+    target = ""
+    matched: list[str] = []
+    for rule in rules:
+        if not isinstance(rule, dict):
+            continue
+        group = str(rule.get("group") or "").strip()
+        role = str(rule.get("role") or "").strip().lower()
+        if not group or role not in _ROLE_PRIORITY:
+            continue
+        if group in groups:
+            matched.append(group)
+            if not target or _ROLE_PRIORITY[role] > _ROLE_PRIORITY[target]:
+                target = role
+    if not target:
+        if str(mapping.get("on_missing_groups") or "keep") != "default":
+            return
+        target = str(mapping.get("default_role") or "member").strip().lower()
+    if target not in _ROLE_PRIORITY:
+        return
+    if target == "owner" and not bool(mapping.get("allow_owner", False)):
+        target = "admin"
+    store.sync_role_from_idp(
+        member_id,
+        target,
+        actor=f"oidc:{getattr(cfg, 'id', '') or 'unknown'}",
+        groups=matched,
+        provider_id=str(getattr(cfg, "id", "") or ""),
+    )
 
 
 def webui_oauth_callback_uri(config: dict[str, Any], handler, parsed) -> str:
@@ -2402,7 +2455,7 @@ def handle_post(handler, parsed) -> bool:
     if path == "/api/members/session":
         return _post_session(handler, parsed, body)
     if path == "/api/members/oauth/logout":
-        return _post_oauth_logout(handler)
+        return _post_oauth_logout(handler, parsed)
     if path == "/api/members/invites":
         return _require_actor(handler, parsed, lambda h, p, a: _post_invite(h, p, a, body))
     if path == "/api/members/redeem":
@@ -2806,12 +2859,20 @@ def _handle_oauth_authorize(handler, parsed) -> bool:
             code_verifier, code_challenge = "", None
 
         redirect_uri = webui_oauth_callback_uri(config, handler, parsed)
+        import secrets as _secrets
+
+        oidc_nonce = (
+            _secrets.token_urlsafe(24)
+            if getattr(cfg, "auth_flow", "") == "oidc_discovery"
+            else ""
+        )
         state = create_oauth_state(
             provider_id, code_verifier,
             invite_code=invite, return_to=return_to,
             link_member_id=link_member_id,
             registration_member_id=registration_member_id,
             redirect_uri=redirect_uri,
+            oidc_nonce=oidc_nonce,
         )
         url, err = _oauth_build_authorize_url(
             config,
@@ -2820,6 +2881,7 @@ def _handle_oauth_authorize(handler, parsed) -> bool:
             redirect_uri=redirect_uri,
             state=state,
             code_challenge=code_challenge if cfg.pkce else None,
+            nonce=oidc_nonce or None,
         )
         if err == "incomplete_credentials":
             return _oauth_authorize_fail_redirect(
@@ -2904,6 +2966,7 @@ def _handle_oauth_callback(handler, parsed) -> bool:
                 code=code,
                 redirect_uri=redirect_uri,
                 code_verifier=code_verifier,
+                nonce=str(payload.get("oidc_nonce") or "") or None,
             )
             if not tokens:
                 loc = _oauth_error_redirect_path(payload, message="token_exchange_failed")
@@ -2954,6 +3017,10 @@ def _handle_oauth_callback(handler, parsed) -> bool:
                     db=store,
                     invite_code=payload.get("invite"),
                 )
+            try:
+                _apply_oidc_role_mapping(cfg, claims or {}, member_id, store)
+            except Exception:
+                logger.exception("OIDC role mapping failed for member %s", member_id)
             if was_link_flow:
                 return_to = _oauth_link_success_return_to(payload)
             else:
@@ -3048,8 +3115,81 @@ def _post_session(handler, parsed, body: dict[str, Any]) -> bool:
     return True
 
 
-def _post_oauth_logout(handler) -> bool:
-    j_with_cookies(handler, {"ok": True}, cookies=_clear_session_cookie_lines(handler))
+def _post_oauth_logout(handler, parsed=None) -> bool:
+    """Clear local session and, for OIDC sessions, build an IdP logout URL."""
+    import secrets
+    from urllib.parse import urlencode
+
+    config = _load_config()
+    logout_url = ""
+    logout_state = ""
+    member_id = resolve_member_id(handler, parsed) if parsed is not None else None
+    if member_id:
+        store = _store()
+        try:
+            row = store._conn.execute(
+                "SELECT platform FROM member_sessions "
+                "WHERE member_id = ? AND status = 'active' "
+                "ORDER BY last_active_at DESC LIMIT 1",
+                (member_id,),
+            ).fetchone()
+        except Exception:
+            row = None
+        finally:
+            store.close()
+        platform = str(row["platform"] if row else "")
+        provider_id = platform[len("oauth:"):] if platform.startswith("oauth:") else ""
+        if provider_id:
+            store = _store()
+            try:
+                cfg = _oauth_get_login_provider(config, provider_id, store)
+                if cfg is not None and getattr(cfg, "auth_flow", "") == "oidc_discovery":
+                    from agent.members_oauth import resolve_oidc_endpoints
+                    from agent.oauth.provider_resolution import config_to_members_dict
+
+                    endpoints = resolve_oidc_endpoints(config_to_members_dict(cfg)) or {}
+                    end_session = str(endpoints.get("end_session_endpoint") or "")
+                    if end_session:
+                        from agent.oauth.oidc_discovery import is_url_allowed
+
+                        tenant = getattr(cfg, "tenant_config", None) or {}
+                        ok, reason = is_url_allowed(
+                            end_session,
+                            allow_private_network=bool(
+                                tenant.get("allow_private_network", False)
+                            ),
+                        )
+                        if not ok:
+                            logger.warning(
+                                "Refusing unsafe end_session_endpoint for %s: %s",
+                                provider_id,
+                                reason,
+                            )
+                            end_session = ""
+                    if end_session:
+                        logout_state = secrets.token_urlsafe(16)
+                        state = logout_state
+                        redirect_uri = (
+                            f"{_request_public_base(handler, parsed).rstrip('/')}"
+                            f"{public_path('/login')}?signed_out=1"
+                        )
+                        query = urlencode(
+                            {
+                                "client_id": str(cfg.client_id or ""),
+                                "post_logout_redirect_uri": redirect_uri,
+                                "state": state,
+                            }
+                        )
+                        sep = "&" if "?" in end_session else "?"
+                        logout_url = f"{end_session}{sep}{query}"
+            finally:
+                store.close()
+    cookies = _clear_session_cookie_lines(handler)
+    payload = {"ok": True}
+    if logout_url:
+        payload["logout_url"] = logout_url
+        payload["state"] = logout_state
+    j_with_cookies(handler, payload, cookies=cookies)
     return True
 
 

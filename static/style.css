@@ -5613,3 +5613,130 @@ main.main.showing-logs > #mainLogs{display:flex;}
 .rag-config-section-head {
   margin-bottom: 10px;
 }
+
+.oidc-card {
+  border: 1px solid var(--border2);
+  border-radius: 8px;
+  padding: 12px;
+  margin-bottom: 12px;
+  background: var(--surface);
+}
+.oidc-summary {
+  font-size: 12px;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+.oidc-redirect {
+  font-size: 11px;
+  color: var(--muted);
+  margin-bottom: 10px;
+  word-break: break-all;
+}
+.oidc-redirect code {
+  color: var(--text);
+  background: var(--code-bg);
+  padding: 2px 4px;
+  border-radius: 4px;
+}
+.oidc-empty {
+  text-align: center;
+  padding: 20px 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+.oidc-provider-row {
+  display: flex;
+  gap: 10px;
+  justify-content: space-between;
+  align-items: center;
+  border-top: 1px solid var(--border2);
+  padding: 10px 0;
+}
+.oidc-provider-name {
+  font-weight: 600;
+  font-size: 13px;
+}
+.oidc-provider-meta {
+  font-size: 11px;
+  color: var(--muted);
+  word-break: break-all;
+}
+.oidc-provider-badges {
+  display: flex;
+  gap: 6px;
+  margin-top: 4px;
+  flex-wrap: wrap;
+}
+.oidc-provider-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.oidc-form {
+  border-top: 2px solid var(--accent);
+  margin-top: 10px;
+  padding-top: 10px;
+}
+.oidc-form-title {
+  font-size: 12px;
+  font-weight: 600;
+  margin-bottom: 8px;
+}
+.oidc-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.oidc-field-label {
+  font-size: 11px;
+  color: var(--muted);
+  display: block;
+  margin-bottom: 2px;
+}
+.oidc-input {
+  width: 100%;
+  padding: 6px 8px;
+  background: var(--code-bg);
+  color: var(--text);
+  border: 1px solid var(--border2);
+  border-radius: 6px;
+  font-size: 12px;
+}
+.oidc-check-row {
+  display: flex;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin: 8px 0;
+  font-size: 12px;
+}
+.oidc-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+}
+.oidc-role-map {
+  border-top: 1px dashed var(--border2);
+  margin-top: 8px;
+  padding-top: 8px;
+}
+.oidc-form-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  margin-top: 10px;
+  flex-wrap: wrap;
+}
+.oidc-result {
+  white-space: pre-wrap;
+  font-family: monospace;
+  font-size: 11px;
+  background: var(--code-bg);
+  border: 1px solid var(--border2);
+  border-radius: 6px;
+  padding: 8px;
+  margin-top: 8px;
+  max-height: 220px;
+  overflow: auto;
+}
