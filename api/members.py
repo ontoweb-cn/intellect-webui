@@ -488,6 +488,11 @@ def _provider_to_member_dict(
 
                 is_ready = provider_login_ready(p)
             except Exception:
+                logger.warning(
+                    "provider_login_ready failed; provider=%s",
+                    getattr(p, "id", "?"),
+                    exc_info=True,
+                )
                 is_ready = False
         name_i18n = getattr(p, "name_i18n", None) or {}
         display_name = name_i18n.get(locale) or name_i18n.get("zh-Hans") or p.name
@@ -510,6 +515,11 @@ def _provider_to_member_dict(
 
             is_ready = provider_oauth_login_ready(p)
         except Exception:
+            logger.warning(
+                "provider_oauth_login_ready failed; provider=%s",
+                p.get("id", "?") if isinstance(p, dict) else getattr(p, "id", "?"),
+                exc_info=True,
+            )
             is_ready = False
     # Legacy dict from members_oauth
     return {
