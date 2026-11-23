@@ -6,7 +6,8 @@ var _oidcEditingId = null;
 function _oidcText(key, fallback) {
   var value = '';
   try { value = typeof t === 'function' ? t(key) : ''; } catch (e) { value = ''; }
-  return value || fallback;
+  // t() 在缺键时返回 key 本身，此时应回退到 fallback，避免页面出现原始 i18n 键
+  return (value && value !== key) ? value : (fallback || key);
 }
 
 function _oidcEsc(value) {
