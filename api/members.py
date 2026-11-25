@@ -3154,6 +3154,20 @@ def _post_session(handler, parsed, body: dict[str, Any]) -> bool:
     return True
 
 
+def _purge_member_oauth_tokens(provider_id: str, store, member_id: str) -> None:
+    """Best-effort removal of a member's stored IdP token pair."""
+    if not provider_id or not member_id:
+        return
+    try:
+        from agent.oauth.storage import delete_member_oauth_token
+
+        delete_member_oauth_token(provider_id, store, member_id)
+    except Exception:
+        logger.warning(
+            "OIDC token cleanup failed for member %s", member_id, exc_info=True
+        )
+
+
 def _post_oauth_logout(handler, parsed=None) -> bool:
     """Clear local session and, for OIDC sessions, build an IdP logout URL."""
     import secrets
@@ -3181,16 +3195,7 @@ def _post_oauth_logout(handler, parsed=None) -> bool:
         if provider_id:
             store = _store()
             try:
-                try:
-                    from agent.oauth.storage import delete_oauth_token
-
-                    delete_oauth_token(provider_id, store, member_id=member_id)
-                except Exception:
-                    logger.warning(
-                        "OIDC token cleanup failed for member %s",
-                        member_id,
-                        exc_info=True,
-                    )
+                _purge_member_oauth_tokens(provider_id, store, member_id)
                 cfg = _oauth_get_login_provider(config, provider_id, store)
                 if cfg is not None and getattr(cfg, "auth_flow", "") == "oidc_discovery":
                     from agent.members_oauth import resolve_oidc_endpoints
