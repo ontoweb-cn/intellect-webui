@@ -3031,6 +3031,35 @@ def _handle_oauth_callback(handler, parsed) -> bool:
                 _apply_oidc_role_mapping(cfg, claims or {}, member_id, store)
             except Exception:
                 logger.exception("OIDC role mapping failed for member %s", member_id)
+            # Persist the IdP token pair for per-user inference identity (P0-1/B3).
+            # Login must not fail when encryption or storage is unavailable.
+            try:
+                from agent.oauth.storage import store_oauth_token
+
+                access_token = str(tokens.get("access_token") or "")
+                if access_token:
+                    raw_scopes = tokens.get("scope") or getattr(cfg, "scopes", "") or ""
+                    scope_str = (
+                        " ".join(raw_scopes)
+                        if isinstance(raw_scopes, (list, tuple))
+                        else str(raw_scopes)
+                    )
+                    store_oauth_token(
+                        provider_id,
+                        access_token,
+                        db=store,
+                        member_id=member_id,
+                        refresh_token=str(tokens.get("refresh_token") or "") or None,
+                        scope=scope_str,
+                        expires_in=int(tokens.get("expires_in") or 0),
+                        metadata={"source": "webui-oidc-login"},
+                    )
+            except Exception:
+                logger.warning(
+                    "OIDC token persistence failed for member %s",
+                    member_id,
+                    exc_info=True,
+                )
             if was_link_flow:
                 return_to = _oauth_link_success_return_to(payload)
             else:
@@ -3152,6 +3181,16 @@ def _post_oauth_logout(handler, parsed=None) -> bool:
         if provider_id:
             store = _store()
             try:
+                try:
+                    from agent.oauth.storage import delete_oauth_token
+
+                    delete_oauth_token(provider_id, store, member_id=member_id)
+                except Exception:
+                    logger.warning(
+                        "OIDC token cleanup failed for member %s",
+                        member_id,
+                        exc_info=True,
+                    )
                 cfg = _oauth_get_login_provider(config, provider_id, store)
                 if cfg is not None and getattr(cfg, "auth_flow", "") == "oidc_discovery":
                     from agent.members_oauth import resolve_oidc_endpoints
