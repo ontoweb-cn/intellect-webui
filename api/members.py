@@ -624,6 +624,111 @@ def _oauth_exchange_and_claims(
     return tokens, result.claims
 
 
+_OAUTH_GATEWAY_CTX_COOKIE = "webui_oauth_gateway_ctx"
+
+
+def _oauth_gateway_settings(config: dict[str, Any]) -> dict[str, str]:
+    """网关代理登录模式（v1.5）：WebUI 不再作为 OIDC RP 直接换取令牌。
+
+    - ``mode``：``members.oauth.mode`` 优先，回退 ``INTELLECT_OAUTH_MODE``；
+      仅 ``gateway`` 启用，其余一律走旧链路。
+    - ``gateway_url``：``members.oauth.gateway_url`` > ``INTELLECT_GATEWAY_URL``
+      > ``INTELLECT_REMOTE_AGENT_URL``。
+    """
+    from agent.members_oauth import get_oauth_config
+
+    oauth = get_oauth_config(config)
+    mode = str(
+        oauth.get("mode") or os.environ.get("INTELLECT_OAUTH_MODE") or ""
+    ).strip().lower()
+    gateway_url = str(
+        oauth.get("gateway_url")
+        or os.environ.get("INTELLECT_GATEWAY_URL")
+        or os.environ.get("INTELLECT_REMOTE_AGENT_URL")
+        or ""
+    ).strip().rstrip("/")
+    if gateway_url:
+        from urllib.parse import urlparse
+
+        parsed = urlparse(gateway_url)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            logger.warning("invalid gateway_url; gateway login mode disabled")
+            gateway_url = ""
+    return {
+        "mode": "gateway" if mode == "gateway" else "legacy",
+        "gateway_url": gateway_url,
+    }
+
+
+def _oauth_provider_ready(config: dict[str, Any], provider: Any, default_ready: bool) -> bool:
+    """网关模式下 provider 就绪不再要求 WebUI 本地保存 client_secret。"""
+    if _oauth_gateway_settings(config)["mode"] != "gateway":
+        return bool(default_ready)
+    if isinstance(provider, dict):
+        return bool(provider.get("enabled"))
+    return bool(getattr(provider, "enabled", False))
+
+
+def _oauth_gateway_login_url(
+    gateway_url: str,
+    provider_id: str,
+    redirect_uri: str,
+    invite: str | None,
+) -> str:
+    from urllib.parse import quote, urlencode
+
+    query = {"usage": "login", "redirect_uri": redirect_uri}
+    if invite:
+        query["invite_code"] = invite
+    return f"{gateway_url}/api/oauth/login/{quote(provider_id, safe='')}?{urlencode(query)}"
+
+
+def _oauth_gateway_exchange(
+    gateway_url: str,
+    code: str,
+    state: str,
+    service_token: str | None = None,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """经网关回调换取成员令牌，返回 ``(tokens, claims)``。
+
+    gateway 持有 client_secret，WebUI 只把浏览器带回的 ``code/state`` 转发过去；
+    同时取回 IdP 令牌用于按用户推理身份（缺失时登录仍成功，仅无按用户身份）。
+    """
+    from urllib.parse import urlencode
+    from urllib.request import Request, urlopen
+
+    # 防御异常长参数：避免构造超大 URL（日志/代理层注入面）。
+    if not code or not state or len(code) > 4096 or len(state) > 4096:
+        return None, None
+    url = (
+        f"{gateway_url}/api/oauth/callback?"
+        f"{urlencode({'code': code, 'state': state, 'include_idp_tokens': '1'})}"
+    )
+    headers = {"Accept": "application/json"}
+    if service_token:
+        headers["Authorization"] = f"Bearer {service_token}"
+    try:
+        with urlopen(Request(url, headers=headers, method="GET"), timeout=10) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except Exception as exc:
+        # 不记录 exc_info：异常文本可能带 URL/授权码。
+        logger.warning("gateway oauth callback exchange failed: %s", type(exc).__name__)
+        return None, None
+    if not isinstance(data, dict) or not data.get("ok") or not data.get("member_id"):
+        return None, None
+    claims = data.get("claims")
+    if not isinstance(claims, dict) or not str(claims.get("sub") or "").strip():
+        return None, None
+    idp = data.get("idp_tokens") if isinstance(data.get("idp_tokens"), dict) else {}
+    tokens = {
+        "access_token": str(idp.get("access_token") or ""),
+        "refresh_token": str(idp.get("refresh_token") or ""),
+        "expires_in": int(idp.get("expires_in") or 0),
+        "id_token": "",
+    }
+    return tokens, claims
+
+
 _OAUTH_ERROR_CODES = frozenset({
     "token_exchange_failed",
     "missing_claims",
@@ -852,7 +957,9 @@ def _oauth_status_fields(handler, parsed, config: dict[str, Any]) -> dict[str, A
                     providers.append(
                         _provider_to_member_dict(
                             p,
-                            is_ready=provider_login_ready(p),
+                            is_ready=_oauth_provider_ready(
+                                config, p, provider_login_ready(p)
+                            ),
                             locale=_preferred_locale(handler),
                         )
                     )
@@ -860,10 +967,19 @@ def _oauth_status_fields(handler, parsed, config: dict[str, Any]) -> dict[str, A
                 store.close()
         except Exception:
             try:
-                from agent.members_oauth import list_enabled_providers
+                from agent.members_oauth import (
+                    list_enabled_providers,
+                    provider_oauth_login_ready,
+                )
 
                 providers = [
-                    _provider_to_member_dict(p, locale=_preferred_locale(handler))
+                    _provider_to_member_dict(
+                        p,
+                        is_ready=_oauth_provider_ready(
+                            config, p, provider_oauth_login_ready(p)
+                        ),
+                        locale=_preferred_locale(handler),
+                    )
                     for p in list_enabled_providers(config)
                 ]
             except Exception:
@@ -2369,17 +2485,28 @@ def handle_get(handler, parsed) -> bool:
                     providers.append(
                         _provider_to_member_dict(
                             p,
-                            is_ready=provider_login_ready(p),
+                            is_ready=_oauth_provider_ready(
+                                config, p, provider_login_ready(p)
+                            ),
                             locale=_preferred_locale(handler),
                         )
                     )
             finally:
                 store.close()
         except Exception:
-            from agent.members_oauth import list_enabled_providers
+            from agent.members_oauth import (
+                list_enabled_providers,
+                provider_oauth_login_ready,
+            )
 
             providers = [
-                _provider_to_member_dict(p, locale=_preferred_locale(handler))
+                _provider_to_member_dict(
+                    p,
+                    is_ready=_oauth_provider_ready(
+                        config, p, provider_oauth_login_ready(p)
+                    ),
+                    locale=_preferred_locale(handler),
+                )
                 for p in list_enabled_providers(config)
             ]
         json_response(handler, {"providers": providers})
@@ -2867,11 +2994,38 @@ def _handle_oauth_authorize(handler, parsed) -> bool:
                 handler, f"OAuth provider not enabled: {provider_id}", return_to=return_to,
             )
 
+        redirect_uri = webui_oauth_callback_uri(config, handler, parsed)
+        gateway = _oauth_gateway_settings(config)
+        if gateway["mode"] == "gateway":
+            # v1.5：取消 WebUI 自身 OIDC RP —— 浏览器与令牌交换都交给 gateway
+            # （client_id=ia-intellect-team），WebUI 只保留本地登录上下文。
+            if not gateway["gateway_url"]:
+                return _oauth_authorize_fail_redirect(
+                    handler, "Gateway URL not configured", return_to=return_to,
+                )
+            ctx = create_oauth_state(
+                provider_id,
+                "",
+                invite_code=invite,
+                return_to=return_to,
+                link_member_id=link_member_id,
+                registration_member_id=registration_member_id,
+                redirect_uri=redirect_uri,
+            )
+            url = _oauth_gateway_login_url(
+                gateway["gateway_url"], provider_id, redirect_uri, invite
+            )
+            redirect(
+                handler,
+                url,
+                cookies=[_morsel(_OAUTH_GATEWAY_CTX_COOKIE, ctx, max_age=600)],
+            )
+            return True
+
         code_verifier, code_challenge = generate_pkce_pair()
         if not cfg.pkce:
             code_verifier, code_challenge = "", None
 
-        redirect_uri = webui_oauth_callback_uri(config, handler, parsed)
         import secrets as _secrets
 
         oidc_nonce = (
@@ -2944,11 +3098,19 @@ def _handle_oauth_callback(handler, parsed) -> bool:
         loc = _oauth_error_redirect_path(None, message="missing_code")
         redirect(handler, loc)
         return True
+    gateway = _oauth_gateway_settings(config)
+    gateway_mode = gateway["mode"] == "gateway"
     payload: dict[str, Any] = {}
-    claims: dict[str, str] | None = None
+    claims: dict[str, Any] | None = None
     provider_id = ""
     try:
-        payload = verify_and_consume_oauth_state(state)
+        # 网关模式：浏览器带回的是 gateway 的 state，WebUI 本地上下文在 Cookie 里；
+        # 旧模式仍由 WebUI 自己校验 state。
+        if gateway_mode:
+            ctx = str(req.cookies.get(_OAUTH_GATEWAY_CTX_COOKIE) or "").strip()
+            payload = verify_and_consume_oauth_state(ctx) if ctx else None
+        else:
+            payload = verify_and_consume_oauth_state(state)
         if not payload:
             loc = _oauth_error_redirect_path(None, message="invalid_state")
             redirect(handler, loc)
@@ -2965,22 +3127,35 @@ def _handle_oauth_callback(handler, parsed) -> bool:
                 loc = _oauth_error_redirect_path(payload, message="unknown_provider")
                 redirect(handler, loc)
                 return True
-            from agent.members_oauth import get_provider_secret
-            from agent.oauth.provider_resolution import config_to_members_dict
+            if gateway_mode:
+                if not gateway["gateway_url"]:
+                    loc = _oauth_error_redirect_path(
+                        payload, message="token_exchange_failed"
+                    )
+                    redirect(handler, loc)
+                    return True
+                from api.config import remote_agent_token
 
-            if not get_provider_secret(config_to_members_dict(cfg)):
-                loc = _oauth_error_redirect_path(payload, message="missing_client_secret")
-                redirect(handler, loc)
-                return True
-            tokens, claims = _oauth_exchange_and_claims(
-                config,
-                provider_id,
-                store=store,
-                code=code,
-                redirect_uri=redirect_uri,
-                code_verifier=code_verifier,
-                nonce=str(payload.get("oidc_nonce") or "") or None,
-            )
+                tokens, claims = _oauth_gateway_exchange(
+                    gateway["gateway_url"], code, state, remote_agent_token()
+                )
+            else:
+                from agent.members_oauth import get_provider_secret
+                from agent.oauth.provider_resolution import config_to_members_dict
+
+                if not get_provider_secret(config_to_members_dict(cfg)):
+                    loc = _oauth_error_redirect_path(payload, message="missing_client_secret")
+                    redirect(handler, loc)
+                    return True
+                tokens, claims = _oauth_exchange_and_claims(
+                    config,
+                    provider_id,
+                    store=store,
+                    code=code,
+                    redirect_uri=redirect_uri,
+                    code_verifier=code_verifier,
+                    nonce=str(payload.get("oidc_nonce") or "") or None,
+                )
             if not tokens:
                 loc = _oauth_error_redirect_path(payload, message="token_exchange_failed")
                 redirect(handler, loc)
@@ -3082,6 +3257,8 @@ def _handle_oauth_callback(handler, parsed) -> bool:
                 external_id=str(claims.get("sub") or ""),
                 ttl_hours=ttl,
             )
+            if gateway_mode:
+                cookies.append(_morsel(_OAUTH_GATEWAY_CTX_COOKIE, "", max_age=0))
             redirect(handler, return_to, cookies=cookies)
             return True
         finally:
@@ -3111,6 +3288,8 @@ def _handle_oauth_callback(handler, parsed) -> bool:
                 external_id=str(claims.get("sub") or ""),
                 ttl_hours=ttl,
             )
+            if gateway_mode:
+                cookies.append(_morsel(_OAUTH_GATEWAY_CTX_COOKIE, "", max_age=0))
             redirect(handler, return_to, cookies=cookies)
             return True
         loc = _oauth_error_redirect_path(payload, message=str(exc), prefer_register=True)

@@ -1,0 +1,194 @@
+"""WebUI 网关代理登录模式（v1.5）单元测试。
+
+验证：
+1. ``members.oauth.mode`` / 环境变量的模式与网关地址解析；
+2. 登录跳转 URL 的拼接与编码；
+3. gateway 回调响应到 ``(tokens, claims)`` 的映射（含 IdP 令牌透传）。
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+AGENT_ROOT = Path(os.environ.get("INTELLECT_AGENT_ROOT", REPO.parent / "intellect-team"))
+
+
+def _ensure_agent_on_path() -> None:
+    if not AGENT_ROOT.is_dir():
+        pytest.skip("intellect-team not available")
+    agent_src = str(AGENT_ROOT)
+    if agent_src not in sys.path:
+        sys.path.insert(0, agent_src)
+
+
+def test_gateway_settings_config_wins_over_env(monkeypatch):
+    _ensure_agent_on_path()
+    import api.members as members_api
+
+    monkeypatch.setenv("INTELLECT_OAUTH_MODE", "legacy")
+    monkeypatch.setenv("INTELLECT_GATEWAY_URL", "https://env.example.com/gw/")
+    config = {
+        "members": {
+            "oauth": {
+                "mode": "gateway",
+                "gateway_url": "https://cfg.example.com/intellect/",
+            }
+        }
+    }
+    settings = members_api._oauth_gateway_settings(config)
+    assert settings == {
+        "mode": "gateway",
+        "gateway_url": "https://cfg.example.com/intellect",
+    }
+
+
+def test_gateway_settings_defaults_to_legacy(monkeypatch):
+    _ensure_agent_on_path()
+    import api.members as members_api
+
+    monkeypatch.delenv("INTELLECT_OAUTH_MODE", raising=False)
+    monkeypatch.delenv("INTELLECT_GATEWAY_URL", raising=False)
+    monkeypatch.delenv("INTELLECT_REMOTE_AGENT_URL", raising=False)
+    assert members_api._oauth_gateway_settings({}) == {
+        "mode": "legacy",
+        "gateway_url": "",
+    }
+
+
+def test_gateway_settings_rejects_non_http_url(monkeypatch):
+    _ensure_agent_on_path()
+    import api.members as members_api
+
+    monkeypatch.setenv("INTELLECT_OAUTH_MODE", "gateway")
+    monkeypatch.setenv("INTELLECT_GATEWAY_URL", "file:///etc/passwd")
+    assert members_api._oauth_gateway_settings({}) == {
+        "mode": "gateway",
+        "gateway_url": "",
+    }
+
+
+def test_gateway_login_url_encodes_redirect_and_invite():
+    _ensure_agent_on_path()
+    import api.members as members_api
+
+    url = members_api._oauth_gateway_login_url(
+        "https://gw.example.com/intellect",
+        "wust-sso",
+        "https://ai.example.com/intellect/api/members/oauth/callback",
+        "invite 1",
+    )
+    assert url.startswith("https://gw.example.com/intellect/api/oauth/login/wust-sso?")
+    assert "usage=login" in url
+    assert "redirect_uri=https%3A%2F%2Fai.example.com" in url
+    assert "invite_code=invite+1" in url
+
+
+def _fake_urlopen(payload: dict):
+    class _Resp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            return io.BytesIO(json.dumps(payload).encode("utf-8")).read()
+
+    def _open(req, timeout=10):
+        return _Resp()
+
+    return _open
+
+
+def test_gateway_exchange_maps_idp_tokens(monkeypatch):
+    _ensure_agent_on_path()
+    import api.members as members_api
+
+    payload = {
+        "ok": True,
+        "member_id": "m-1",
+        "token": "imt_member_token",
+        "claims": {"sub": "idp-sub", "email": "a@b.c", "name": "A"},
+        "idp_tokens": {
+            "access_token": "idp-access",
+            "refresh_token": "idp-refresh",
+            "expires_in": 900,
+            "id_token": "x",
+        },
+    }
+    monkeypatch.setattr("urllib.request.urlopen", _fake_urlopen(payload))
+    tokens, claims = members_api._oauth_gateway_exchange(
+        "https://gw.example.com", "code-1", "state-1"
+    )
+    assert claims == payload["claims"]
+    assert tokens == {
+        "access_token": "idp-access",
+        "refresh_token": "idp-refresh",
+        "expires_in": 900,
+        "id_token": "",
+    }
+
+
+def test_gateway_exchange_without_idp_tokens_still_logs_in(monkeypatch):
+    _ensure_agent_on_path()
+    import api.members as members_api
+
+    payload = {
+        "ok": True,
+        "member_id": "m-1",
+        "token": "imt_member_token",
+        "claims": {"sub": "idp-sub"},
+    }
+    monkeypatch.setattr("urllib.request.urlopen", _fake_urlopen(payload))
+    tokens, claims = members_api._oauth_gateway_exchange(
+        "https://gw.example.com", "code-1", "state-1"
+    )
+    assert claims == {"sub": "idp-sub"}
+    assert tokens == {
+        "access_token": "",
+        "refresh_token": "",
+        "expires_in": 0,
+        "id_token": "",
+    }
+
+
+def test_gateway_exchange_rejects_missing_sub(monkeypatch):
+    _ensure_agent_on_path()
+    import api.members as members_api
+
+    payload = {"ok": True, "member_id": "m-1", "claims": {"email": "a@b.c"}}
+    monkeypatch.setattr("urllib.request.urlopen", _fake_urlopen(payload))
+    assert members_api._oauth_gateway_exchange(
+        "https://gw.example.com", "code-1", "state-1"
+    ) == (None, None)
+
+
+def test_gateway_exchange_requests_idp_tokens_and_rejects_oversize(monkeypatch):
+    _ensure_agent_on_path()
+    import api.members as members_api
+
+    seen = {}
+
+    def _open(req, timeout=10):
+        seen["url"] = req.full_url
+        seen["auth"] = req.get_header("Authorization")
+        return _fake_urlopen({"ok": False})(req)
+
+    monkeypatch.setattr("urllib.request.urlopen", _open)
+    members_api._oauth_gateway_exchange("https://gw.example.com", "c", "s")
+    assert "include_idp_tokens=1" in seen["url"]
+    assert seen["auth"] is None
+
+    # 超长 code/state 直接拒绝，不发起请求
+    seen.clear()
+    assert members_api._oauth_gateway_exchange(
+        "https://gw.example.com", "c" * 4097, "s"
+    ) == (None, None)
+    assert seen == {}

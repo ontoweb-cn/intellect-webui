@@ -272,9 +272,9 @@ function toggleOIDCConfigSheet() {
   var body = _oidcFormBody();
   var app = {
     owner: 'admin',
-    name: body.name || 'intellect-webui',
-    displayName: body.name || 'Intellect WebUI',
-    clientId: body.client_id || 'ia-intellect-webui',
+    name: body.name || 'intellect-team',
+    displayName: body.name || 'Intellect Team',
+    clientId: body.client_id || 'ia-intellect-team',
     clientSecret: '<通过安全渠道填写>',
     grantTypes: ['authorization_code'],
     redirectUris: [_oidcCallbackUri()],

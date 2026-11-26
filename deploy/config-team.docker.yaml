@@ -37,6 +37,10 @@ members:
     enabled: true
     # Change when publishing on a real host / TLS terminator.
     callback_base_url: http://127.0.0.1:9119
+    # v1.5: 取消 WebUI 自建 OIDC RP，改由 gateway 代理登录（client_id=ia-intellect-team）。
+    # 启用后 WebUI 不再调用 IdP token 端点，也不需要 provider client_secret。
+    # mode: gateway
+    # gateway_url: http://intellect-gateway:9091
   registration:
     local_requires_approval: true
   rbac:
