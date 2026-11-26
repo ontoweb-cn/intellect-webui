@@ -199,6 +199,27 @@ def _clarify_timeout_seconds(default: int = 120) -> int:
         return default
 
 
+def _remote_agent_api_token(member_id: str | None) -> str | None:
+    """Prefer the gateway-issued member token for remote agent calls.
+
+    Falls back to the deployment-wide service token when the member has no
+    stored token (legacy OAuth mode, sessions created before gateway login,
+    or an expired 7-day token), so existing deployments keep working.
+    """
+    if member_id:
+        try:
+            from api.members import _store, load_member_team_token
+
+            token = load_member_team_token(_store(), member_id)
+            if token:
+                return token
+        except Exception:
+            logger.debug("member team token lookup failed", exc_info=True)
+    from api.config import remote_agent_token
+
+    return remote_agent_token()
+
+
 _CANCEL_MARKER_PATTERNS = ('task cancelled', 'task canceled', 'response interrupted')
 
 
@@ -5213,7 +5234,7 @@ def _run_agent_streaming_remote(
         RemoteAgentError,
         RemoteAgentConnectionError,
     )
-    from api.config import remote_agent_url, remote_agent_token
+    from api.config import remote_agent_url
 
     import sys as _sys
     _sys.stderr.write(
@@ -5250,7 +5271,7 @@ def _run_agent_streaming_remote(
 
     client = RemoteAgentClient(
         remote_url,
-        api_token=remote_agent_token(),
+        api_token=_remote_agent_api_token(member_id),
     )
 
     # ── Run journal ────────────────────────────────────────────────────

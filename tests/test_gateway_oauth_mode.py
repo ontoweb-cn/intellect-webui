@@ -124,15 +124,17 @@ def test_gateway_exchange_maps_idp_tokens(monkeypatch):
         },
     }
     monkeypatch.setattr("urllib.request.urlopen", _fake_urlopen(payload))
-    tokens, claims = members_api._oauth_gateway_exchange(
+    tokens, claims, error = members_api._oauth_gateway_exchange(
         "https://gw.example.com", "code-1", "state-1"
     )
+    assert error == ""
     assert claims == payload["claims"]
     assert tokens == {
         "access_token": "idp-access",
         "refresh_token": "idp-refresh",
         "expires_in": 900,
         "id_token": "",
+        "team_token": "imt_member_token",
     }
 
 
@@ -147,16 +149,37 @@ def test_gateway_exchange_without_idp_tokens_still_logs_in(monkeypatch):
         "claims": {"sub": "idp-sub"},
     }
     monkeypatch.setattr("urllib.request.urlopen", _fake_urlopen(payload))
-    tokens, claims = members_api._oauth_gateway_exchange(
+    tokens, claims, error = members_api._oauth_gateway_exchange(
         "https://gw.example.com", "code-1", "state-1"
     )
+    assert error == ""
     assert claims == {"sub": "idp-sub"}
     assert tokens == {
         "access_token": "",
         "refresh_token": "",
         "expires_in": 0,
         "id_token": "",
+        "team_token": "imt_member_token",
     }
+
+
+def test_gateway_exchange_passes_groups_for_role_mapping(monkeypatch):
+    _ensure_agent_on_path()
+    import api.members as members_api
+
+    payload = {
+        "ok": True,
+        "member_id": "m-1",
+        "token": "imt_member_token",
+        "claims": {"sub": "idp-sub"},
+        "groups": ["members", " admins "],
+    }
+    monkeypatch.setattr("urllib.request.urlopen", _fake_urlopen(payload))
+    _, claims, error = members_api._oauth_gateway_exchange(
+        "https://gw.example.com", "code-1", "state-1"
+    )
+    assert error == ""
+    assert claims["groups"] == ["members", "admins"]
 
 
 def test_gateway_exchange_rejects_missing_sub(monkeypatch):
@@ -167,7 +190,7 @@ def test_gateway_exchange_rejects_missing_sub(monkeypatch):
     monkeypatch.setattr("urllib.request.urlopen", _fake_urlopen(payload))
     assert members_api._oauth_gateway_exchange(
         "https://gw.example.com", "code-1", "state-1"
-    ) == (None, None)
+    ) == (None, None, "missing_claims")
 
 
 def test_gateway_exchange_requests_idp_tokens_and_rejects_oversize(monkeypatch):
@@ -190,5 +213,75 @@ def test_gateway_exchange_requests_idp_tokens_and_rejects_oversize(monkeypatch):
     seen.clear()
     assert members_api._oauth_gateway_exchange(
         "https://gw.example.com", "c" * 4097, "s"
-    ) == (None, None)
+    ) == (None, None, "token_exchange_failed")
     assert seen == {}
+
+
+def test_gateway_error_code_maps_provider_and_state(monkeypatch):
+    _ensure_agent_on_path()
+    import urllib.error
+
+    import api.members as members_api
+
+    class _HTTPError(urllib.error.HTTPError):
+        def __init__(self, status, body):
+            super().__init__("https://gw.example.com", status, "err", {}, None)
+            self._body = body
+
+        def read(self):
+            return self._body
+
+    def _raise(status, body):
+        def _open(req, timeout=10):
+            raise _HTTPError(status, body)
+
+        return _open
+
+    monkeypatch.setattr(
+        "urllib.request.urlopen",
+        _raise(404, b'{"error": {"message": "provider not found"}}'),
+    )
+    assert members_api._oauth_gateway_exchange(
+        "https://gw.example.com", "c", "s"
+    )[2] == "provider_not_found"
+
+    monkeypatch.setattr(
+        "urllib.request.urlopen",
+        _raise(400, b'{"error": {"message": "invalid or expired state"}}'),
+    )
+    assert members_api._oauth_gateway_exchange(
+        "https://gw.example.com", "c", "s"
+    )[2] == "state_invalid"
+
+    monkeypatch.setattr(
+        "urllib.request.urlopen",
+        _raise(400, b'{"error": {"message": "token exchange failed"}}'),
+    )
+    assert members_api._oauth_gateway_exchange(
+        "https://gw.example.com", "c", "s"
+    )[2] == "token_exchange_failed"
+
+
+def test_load_member_team_token_handles_missing_and_expiry(monkeypatch):
+    _ensure_agent_on_path()
+    import time
+
+    import agent.oauth.storage as storage
+    import api.members as members_api
+
+    rows: dict[str, dict] = {}
+    monkeypatch.setattr(
+        storage,
+        "load_member_oauth_token",
+        lambda provider_id, db, member_id: rows.get(member_id),
+    )
+    store = object()
+
+    assert members_api.load_member_team_token(store, "") is None
+    assert members_api.load_member_team_token(store, "m1") is None
+
+    rows["m1"] = {"access_token": "imt_live", "expires_at": time.time() + 60}
+    assert members_api.load_member_team_token(store, "m1") == "imt_live"
+
+    rows["m1"] = {"access_token": "imt_stale", "expires_at": time.time() - 1}
+    assert members_api.load_member_team_token(store, "m1") is None

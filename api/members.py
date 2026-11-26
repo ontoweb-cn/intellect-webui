@@ -108,6 +108,11 @@ _TEAM_HEADER = "X-Intellect-Team"
 _PROJECT_HEADER = "X-Intellect-Project"
 _TOKEN_PREFIX = "imt_"
 
+# 网关模式登录签发的成员令牌以保留 provider 键存放在 oauth_tokens，
+# 供团队成员身份的远端调用使用；7 天后需重新登录换取。
+_TEAM_GATEWAY_PROVIDER_ID = "__intellect_team_gateway__"
+_TEAM_GATEWAY_TOKEN_TTL = 7 * 86400
+
 _tls = threading.local()
 
 _MEMBER_PUBLIC_PREFIXES = (
@@ -688,18 +693,21 @@ def _oauth_gateway_exchange(
     code: str,
     state: str,
     service_token: str | None = None,
-) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
-    """经网关回调换取成员令牌，返回 ``(tokens, claims)``。
+    provider_id: str = "",
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None, str]:
+    """经网关回调换取成员令牌，返回 ``(tokens, claims, error_code)``。
 
     gateway 持有 client_secret，WebUI 只把浏览器带回的 ``code/state`` 转发过去；
     同时取回 IdP 令牌用于按用户推理身份（缺失时登录仍成功，仅无按用户身份）。
+    ``error_code`` 为空表示成功；失败时用于反馈可诊断的原因。
     """
+    from urllib.error import HTTPError
     from urllib.parse import urlencode
     from urllib.request import Request, urlopen
 
     # 防御异常长参数：避免构造超大 URL（日志/代理层注入面）。
     if not code or not state or len(code) > 4096 or len(state) > 4096:
-        return None, None
+        return None, None, "token_exchange_failed"
     url = (
         f"{gateway_url}/api/oauth/callback?"
         f"{urlencode({'code': code, 'state': state, 'include_idp_tokens': '1'})}"
@@ -710,27 +718,132 @@ def _oauth_gateway_exchange(
     try:
         with urlopen(Request(url, headers=headers, method="GET"), timeout=10) as resp:
             data = json.loads(resp.read().decode("utf-8"))
+    except HTTPError as exc:
+        error_code = _oauth_gateway_error_code(exc)
+        # 只记录状态码/错误码/provider，不记录回调 URL（含 code/state）。
+        logger.warning(
+            "gateway oauth callback rejected: status=%s code=%s provider=%s",
+            getattr(exc, "code", 0),
+            error_code,
+            provider_id or "-",
+        )
+        return None, None, error_code
     except Exception as exc:
         # 不记录 exc_info：异常文本可能带 URL/授权码。
-        logger.warning("gateway oauth callback exchange failed: %s", type(exc).__name__)
-        return None, None
+        logger.warning(
+            "gateway oauth callback exchange failed: %s provider=%s",
+            type(exc).__name__,
+            provider_id or "-",
+        )
+        return None, None, "token_exchange_failed"
     if not isinstance(data, dict) or not data.get("ok") or not data.get("member_id"):
-        return None, None
+        logger.warning(
+            "gateway oauth callback returned no member: provider=%s", provider_id or "-"
+        )
+        return None, None, "token_exchange_failed"
     claims = data.get("claims")
     if not isinstance(claims, dict) or not str(claims.get("sub") or "").strip():
-        return None, None
+        return None, None, "missing_claims"
+    claims = dict(claims)
+    groups = _oauth_gateway_groups(data.get("groups") or claims.get("groups"))
+    if groups:
+        claims["groups"] = groups
     idp = data.get("idp_tokens") if isinstance(data.get("idp_tokens"), dict) else {}
     tokens = {
         "access_token": str(idp.get("access_token") or ""),
         "refresh_token": str(idp.get("refresh_token") or ""),
         "expires_in": int(idp.get("expires_in") or 0),
         "id_token": "",
+        # gateway 签发给当前成员的令牌，用于团队成员身份的远端调用。
+        "team_token": str(data.get("token") or "").strip(),
     }
-    return tokens, claims
+    return tokens, claims, ""
+
+
+def _oauth_gateway_groups(raw: Any) -> list[str]:
+    """Normalize gateway ``groups`` (array or comma string) for role mapping."""
+    if isinstance(raw, str):
+        items: list[Any] = raw.split(",")
+    elif isinstance(raw, (list, tuple)):
+        items = list(raw)
+    else:
+        return []
+    return [str(item).strip() for item in items if str(item).strip()]
+
+
+def _oauth_gateway_error_code(exc: Any) -> str:
+    """Map a gateway callback HTTP error to a stable UI-facing code."""
+    status = int(getattr(exc, "code", 0) or 0)
+    message = ""
+    try:
+        body = exc.read().decode("utf-8", "replace")
+        payload = json.loads(body) if body else {}
+        err = payload.get("error") if isinstance(payload, dict) else None
+        if isinstance(err, dict):
+            message = str(err.get("message") or "")
+        elif isinstance(err, str):
+            message = err
+        if not message and isinstance(payload, dict):
+            message = str(payload.get("message") or "")
+    except Exception:
+        message = ""
+    low = message.lower()
+    if status == 404 or "provider not found" in low:
+        return "provider_not_found"
+    if "state" in low and ("invalid" in low or "expired" in low):
+        return "state_invalid"
+    if "missing code" in low or "missing state" in low:
+        return "state_invalid"
+    return "token_exchange_failed"
+
+
+def _save_member_team_token(store, member_id: str, token: str) -> None:
+    """Persist the gateway-issued member token for later remote agent calls."""
+    if not member_id or not token:
+        return
+    try:
+        from agent.oauth.storage import store_oauth_token
+
+        store_oauth_token(
+            _TEAM_GATEWAY_PROVIDER_ID,
+            token,
+            db=store,
+            member_id=member_id,
+            scope="intellect-team",
+            expires_in=_TEAM_GATEWAY_TOKEN_TTL,
+            metadata={"source": "webui-gateway-login"},
+        )
+    except Exception:
+        logger.warning(
+            "gateway member token persistence failed for member %s",
+            member_id,
+            exc_info=True,
+        )
+
+
+def load_member_team_token(store, member_id: str) -> str | None:
+    """Return the unexpired gateway member token for ``member_id``, or ``None``."""
+    if not member_id:
+        return None
+    try:
+        from agent.oauth.storage import load_member_oauth_token
+
+        row = load_member_oauth_token(_TEAM_GATEWAY_PROVIDER_ID, store, member_id)
+    except Exception:
+        logger.debug("team gateway token load failed", exc_info=True)
+        return None
+    if not row:
+        return None
+    expires_at = row.get("expires_at")
+    if expires_at is not None and float(expires_at) <= time.time():
+        return None
+    return str(row.get("access_token") or "").strip() or None
 
 
 _OAUTH_ERROR_CODES = frozenset({
     "token_exchange_failed",
+    "provider_not_found",
+    "state_invalid",
     "missing_claims",
     "bind_failed",
     "missing_client_secret",
@@ -2169,6 +2282,8 @@ def _member_delete(handler, parsed, actor: str, member_id: str) -> None:
             member_id, actor_role=role, deleted_by=actor, source="webui",
         ):
             return bad(handler, "Member not found", status=404)
+        # 成员删除后其网关令牌不可再用于任何远端调用。
+        _purge_member_oauth_tokens(_TEAM_GATEWAY_PROVIDER_ID, store, member_id)
         json_response(handler, {"ok": True, "member_id": member_id, "status": "deleted"})
         # Invalidate the auth first-run owner cache so deleting the last
         # owner immediately re-opens the onboarding window.  Without this,
@@ -3102,6 +3217,7 @@ def _handle_oauth_callback(handler, parsed) -> bool:
     gateway_mode = gateway["mode"] == "gateway"
     payload: dict[str, Any] = {}
     claims: dict[str, Any] | None = None
+    gateway_error = ""
     provider_id = ""
     try:
         # 网关模式：浏览器带回的是 gateway 的 state，WebUI 本地上下文在 Cookie 里；
@@ -3136,8 +3252,12 @@ def _handle_oauth_callback(handler, parsed) -> bool:
                     return True
                 from api.config import remote_agent_token
 
-                tokens, claims = _oauth_gateway_exchange(
-                    gateway["gateway_url"], code, state, remote_agent_token()
+                tokens, claims, gateway_error = _oauth_gateway_exchange(
+                    gateway["gateway_url"],
+                    code,
+                    state,
+                    remote_agent_token(),
+                    provider_id=provider_id,
                 )
             else:
                 from agent.members_oauth import get_provider_secret
@@ -3157,7 +3277,9 @@ def _handle_oauth_callback(handler, parsed) -> bool:
                     nonce=str(payload.get("oidc_nonce") or "") or None,
                 )
             if not tokens:
-                loc = _oauth_error_redirect_path(payload, message="token_exchange_failed")
+                loc = _oauth_error_redirect_path(
+                    payload, message=gateway_error or "token_exchange_failed"
+                )
                 redirect(handler, loc)
                 return True
             if not claims:
@@ -3209,6 +3331,10 @@ def _handle_oauth_callback(handler, parsed) -> bool:
                 _apply_oidc_role_mapping(cfg, claims or {}, member_id, store)
             except Exception:
                 logger.exception("OIDC role mapping failed for member %s", member_id)
+            if gateway_mode:
+                _save_member_team_token(
+                    store, member_id, str(tokens.get("team_token") or "")
+                )
             # Persist the IdP token pair for per-user inference identity (P0-1/B3).
             # Login must not fail when encryption or storage is unavailable.
             try:
@@ -3668,6 +3794,12 @@ def _post_oauth_logout(handler, parsed=None) -> bool:
     logout_state = ""
     member_id = resolve_member_id(handler, parsed) if parsed is not None else None
     if member_id:
+        store = _store()
+        try:
+            # 登出同时撤销网关签发的团队成员令牌，避免会话结束后仍可远端调用。
+            _purge_member_oauth_tokens(_TEAM_GATEWAY_PROVIDER_ID, store, member_id)
+        finally:
+            store.close()
         store = _store()
         try:
             provider_id = _member_login_provider_id(store, member_id)
