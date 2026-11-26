@@ -285,3 +285,127 @@ def test_load_member_team_token_handles_missing_and_expiry(monkeypatch):
 
     rows["m1"] = {"access_token": "imt_stale", "expires_at": time.time() - 1}
     assert members_api.load_member_team_token(store, "m1") is None
+
+
+def test_gateway_refresh_posts_and_rotates(monkeypatch):
+    _ensure_agent_on_path()
+    import api.members as members_api
+
+    seen = {}
+
+    class _Resp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            return io.BytesIO(
+                json.dumps(
+                    {
+                        "ok": True,
+                        "access_token": "new",
+                        "refresh_token": "rot",
+                        "expires_in": 900,
+                    }
+                ).encode()
+            ).read()
+
+    def _open(req, timeout=10):
+        seen["url"] = req.full_url
+        seen["method"] = req.get_method()
+        seen["body"] = json.loads(req.data)
+        return _Resp()
+
+    monkeypatch.setattr("urllib.request.urlopen", _open)
+    payload, error = members_api._oauth_gateway_refresh(
+        "https://gw.example.com", "wust-sso", "old"
+    )
+    assert error == ""
+    assert payload == {
+        "access_token": "new",
+        "refresh_token": "rot",
+        "expires_in": 900,
+        "id_token": "",
+    }
+    assert seen["method"] == "POST"
+    assert seen["url"].endswith("/api/oauth/refresh")
+    assert seen["body"] == {"provider_id": "wust-sso", "refresh_token": "old"}
+
+
+def test_gateway_refresh_maps_errors(monkeypatch):
+    _ensure_agent_on_path()
+    import urllib.error
+
+    import api.members as members_api
+
+    class _HTTPError(urllib.error.HTTPError):
+        def __init__(self, status):
+            super().__init__("https://gw.example.com", status, "err", {}, None)
+
+    def _raise(status):
+        def _open(req, timeout=10):
+            raise _HTTPError(status)
+
+        return _open
+
+    monkeypatch.setattr("urllib.request.urlopen", _raise(401))
+    assert members_api._oauth_gateway_refresh(
+        "https://gw.example.com", "p", "t"
+    )[1] == "invalid_grant"
+
+    # 限流是瞬时的，不能当作令牌失效而删除凭据。
+    monkeypatch.setattr("urllib.request.urlopen", _raise(429))
+    assert members_api._oauth_gateway_refresh(
+        "https://gw.example.com", "p", "t"
+    )[1] == "token_exchange_failed"
+
+    monkeypatch.setattr("urllib.request.urlopen", _raise(502))
+    assert members_api._oauth_gateway_refresh(
+        "https://gw.example.com", "p", "t"
+    )[1] == "token_exchange_failed"
+
+    assert members_api._oauth_gateway_refresh(
+        "https://gw.example.com", "p", "x" * 4097
+    ) == (None, "invalid_grant")
+
+
+def test_build_slo_logout_url_preserves_existing_query_and_fragment():
+    _ensure_agent_on_path()
+    import api.members as members_api
+
+    url = members_api._build_slo_logout_url(
+        "https://idp.example.com/logout?tenant=a#done",
+        "ia-intellect-team",
+        "https://ai.example.com/intellect/login?signed_out=1",
+        "st-1",
+    )
+    assert url.startswith("https://idp.example.com/logout?")
+    assert url.endswith("#done")
+    assert "tenant=a" in url
+    assert "client_id=ia-intellect-team" in url
+    assert "state=st-1" in url
+
+
+def test_oauth_slo_settings_parse_and_default():
+    _ensure_agent_on_path()
+    import api.members as members_api
+
+    cfg = {
+        "members": {
+            "oauth": {
+                "slo": {
+                    "end_session_endpoint": "https://idp.example.com/logout",
+                    "client_id": "ia-intellect-team",
+                }
+            }
+        }
+    }
+    settings = members_api._oauth_slo_settings(cfg)
+    assert settings["enabled"] is True
+    assert settings["end_session_endpoint"] == "https://idp.example.com/logout"
+    assert settings["client_id"] == "ia-intellect-team"
+    assert settings["allow_private_network"] is False
+
+    assert members_api._oauth_slo_settings({})["enabled"] is False

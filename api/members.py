@@ -665,6 +665,51 @@ def _oauth_gateway_settings(config: dict[str, Any]) -> dict[str, str]:
     }
 
 
+def _oauth_slo_settings(config: dict[str, Any]) -> dict[str, Any]:
+    """Resolve single-logout settings for gateway-mode deployments (D-07).
+
+    Gateway mode keeps the client secret and IdP discovery at the gateway, so
+    WebUI cannot derive `end_session_endpoint` locally; operators configure it
+    under ``members.oauth.slo``.
+    """
+    oauth = config.get("members", {}).get("oauth", {}) if isinstance(config, dict) else {}
+    slo = oauth.get("slo") if isinstance(oauth, dict) else None
+    if not isinstance(slo, dict):
+        slo = {}
+    endpoint = str(slo.get("end_session_endpoint") or "").strip()
+    client_id = str(slo.get("client_id") or "").strip()
+    return {
+        "enabled": bool(slo.get("enabled", bool(endpoint))),
+        "end_session_endpoint": endpoint,
+        "client_id": client_id,
+        "post_logout_redirect_uri": str(slo.get("post_logout_redirect_uri") or "").strip(),
+        "allow_private_network": bool(slo.get("allow_private_network", False)),
+    }
+
+
+def _build_slo_logout_url(
+    endpoint: str,
+    client_id: str,
+    redirect_uri: str,
+    state: str,
+) -> str:
+    """Build an RP-initiated logout URL without breaking existing query/fragment."""
+    from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+    parts = urlsplit(endpoint)
+    query = dict(parse_qsl(parts.query, keep_blank_values=True))
+    query.update(
+        {
+            "client_id": client_id,
+            "post_logout_redirect_uri": redirect_uri,
+            "state": state,
+        }
+    )
+    return urlunsplit(
+        (parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment)
+    )
+
+
 def _oauth_provider_ready(config: dict[str, Any], provider: Any, default_ready: bool) -> bool:
     """网关模式下 provider 就绪不再要求 WebUI 本地保存 client_secret。"""
     if _oauth_gateway_settings(config)["mode"] != "gateway":
@@ -795,6 +840,68 @@ def _oauth_gateway_error_code(exc: Any) -> str:
     if "missing code" in low or "missing state" in low:
         return "state_invalid"
     return "token_exchange_failed"
+
+
+def _oauth_gateway_refresh(
+    gateway_url: str,
+    provider_id: str,
+    refresh_token: str,
+) -> tuple[dict[str, Any] | None, str]:
+    """Ask the gateway to refresh an IdP token (gateway mode has no secret).
+
+    Returns ``(payload, "")`` on success; ``(None, error_code)`` otherwise.
+    ``invalid_grant`` means the refresh token is unusable (re-login required).
+    """
+    from urllib.error import HTTPError
+    from urllib.request import Request, urlopen
+
+    token = str(refresh_token or "").strip()
+    if not provider_id or not token or len(token) > 4096:
+        return None, "invalid_grant"
+    body = json.dumps(
+        {"provider_id": provider_id, "refresh_token": token}
+    ).encode("utf-8")
+    request = Request(
+        f"{gateway_url}/api/oauth/refresh",
+        data=body,
+        method="POST",
+        headers={"Content-Type": "application/json", "Accept": "application/json"},
+    )
+    try:
+        with urlopen(request, timeout=20) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except HTTPError as exc:
+        status = int(getattr(exc, "code", 0) or 0)
+        # 400/401/404 表示令牌或 provider 不可恢复；429（限流）、408 等允许重试。
+        code = (
+            "invalid_grant"
+            if status in (400, 401, 404)
+            else "token_exchange_failed"
+        )
+        logger.warning(
+            "gateway oauth refresh rejected: status=%s provider=%s",
+            status,
+            provider_id,
+        )
+        return None, code
+    except Exception as exc:
+        logger.warning(
+            "gateway oauth refresh failed: %s provider=%s",
+            type(exc).__name__,
+            provider_id,
+        )
+        return None, "token_exchange_failed"
+    if not isinstance(data, dict) or not data.get("ok"):
+        return None, "token_exchange_failed"
+    access_token = str(data.get("access_token") or "").strip()
+    if not access_token:
+        return None, "token_exchange_failed"
+    return {
+        "access_token": access_token,
+        "refresh_token": str(data.get("refresh_token") or "") or token,
+        "expires_in": int(data.get("expires_in") or 0),
+        "id_token": str(data.get("id_token") or ""),
+    }, ""
 
 
 def _save_member_team_token(store, member_id: str, token: str) -> None:
@@ -3578,11 +3685,22 @@ def _refresh_member_inference_token(
         from agent.members_oauth import is_permanent_refresh_error
         from agent.oauth.login_flow import refresh_login_token
 
-        engine = _oauth_engine(_load_config(), store)
+        config = _load_config()
+        gateway = _oauth_gateway_settings(config)
+        # 网关模式 WebUI 不持有 client_secret，刷新必须由网关代理完成。
+        use_gateway = gateway["mode"] == "gateway" and bool(gateway["gateway_url"])
+        engine = None if use_gateway else _oauth_engine(config, store)
         last_error = ""
         payload = None
-        for attempt in (1, 2):
-            payload, last_error = refresh_login_token(engine, provider_id, refresh_token)
+        # 网关请求可能已触达 IdP；超时后重试会拿旧令牌撞击轮换，故不重试。
+        attempts = (1,) if use_gateway else (1, 2)
+        for attempt in attempts:
+            if use_gateway:
+                payload, last_error = _oauth_gateway_refresh(
+                    gateway["gateway_url"], provider_id, refresh_token
+                )
+            else:
+                payload, last_error = refresh_login_token(engine, provider_id, refresh_token)
             if payload:
                 break
             if is_permanent_refresh_error(last_error):
@@ -3800,6 +3918,31 @@ def _post_oauth_logout(handler, parsed=None) -> bool:
             _purge_member_oauth_tokens(_TEAM_GATEWAY_PROVIDER_ID, store, member_id)
         finally:
             store.close()
+        # 配置式 SLO（网关模式）：WebUI 无 IdP 发现端点，直接使用运维配置。
+        slo = _oauth_slo_settings(config)
+        if slo["enabled"] and slo["end_session_endpoint"] and slo["client_id"]:
+            from agent.oauth.oidc_discovery import is_url_allowed
+
+            ok, reason = is_url_allowed(
+                slo["end_session_endpoint"],
+                allow_private_network=slo["allow_private_network"],
+            )
+            if not ok:
+                logger.warning(
+                    "Refusing unsafe configured end_session_endpoint: %s", reason
+                )
+            else:
+                logout_state = secrets.token_urlsafe(16)
+                redirect_uri = slo["post_logout_redirect_uri"] or (
+                    f"{_request_public_base(handler, parsed).rstrip('/')}"
+                    f"{public_path('/login')}?signed_out=1"
+                )
+                logout_url = _build_slo_logout_url(
+                    slo["end_session_endpoint"],
+                    slo["client_id"],
+                    redirect_uri,
+                    logout_state,
+                )
         store = _store()
         try:
             provider_id = _member_login_provider_id(store, member_id)
@@ -3810,7 +3953,11 @@ def _post_oauth_logout(handler, parsed=None) -> bool:
             try:
                 _purge_member_oauth_tokens(provider_id, store, member_id)
                 cfg = _oauth_get_login_provider(config, provider_id, store)
-                if cfg is not None and getattr(cfg, "auth_flow", "") == "oidc_discovery":
+                if (
+                    not logout_url
+                    and cfg is not None
+                    and getattr(cfg, "auth_flow", "") == "oidc_discovery"
+                ):
                     from agent.members_oauth import resolve_oidc_endpoints
                     from agent.oauth.provider_resolution import config_to_members_dict
 
