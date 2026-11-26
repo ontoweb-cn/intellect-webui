@@ -213,6 +213,17 @@ def _remote_agent_api_token(member_id: str | None) -> str | None:
             token = load_member_team_token(_store(), member_id)
             if token:
                 return token
+            # Gateway mode can require a member-bound token: falling back to the
+            # deployment-wide token would grant deployment-level access to a
+            # member session that never completed SSO (J3).
+            from api.members import _oauth_gateway_settings
+
+            if _oauth_gateway_settings(get_config()).get("require_member_token"):
+                logger.warning(
+                    "gateway mode requires a member token; member %s has none",
+                    member_id,
+                )
+                return None
         except Exception:
             logger.debug("member team token lookup failed", exc_info=True)
     from api.config import remote_agent_token

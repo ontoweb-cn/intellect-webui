@@ -46,6 +46,7 @@ def test_gateway_settings_config_wins_over_env(monkeypatch):
     assert settings == {
         "mode": "gateway",
         "gateway_url": "https://cfg.example.com/intellect",
+        "require_member_token": False,
     }
 
 
@@ -59,6 +60,7 @@ def test_gateway_settings_defaults_to_legacy(monkeypatch):
     assert members_api._oauth_gateway_settings({}) == {
         "mode": "legacy",
         "gateway_url": "",
+        "require_member_token": False,
     }
 
 
@@ -71,6 +73,7 @@ def test_gateway_settings_rejects_non_http_url(monkeypatch):
     assert members_api._oauth_gateway_settings({}) == {
         "mode": "gateway",
         "gateway_url": "",
+        "require_member_token": False,
     }
 
 
@@ -341,19 +344,31 @@ def test_gateway_refresh_maps_errors(monkeypatch):
     import api.members as members_api
 
     class _HTTPError(urllib.error.HTTPError):
-        def __init__(self, status):
-            super().__init__("https://gw.example.com", status, "err", {}, None)
+        def __init__(self, status, body=b""):
+            super().__init__("https://gw.example.com", status, "err", {}, io.BytesIO(body))
 
-    def _raise(status):
+    def _raise(status, body=b""):
         def _open(req, timeout=10):
-            raise _HTTPError(status)
+            raise _HTTPError(status, body)
 
         return _open
 
-    monkeypatch.setattr("urllib.request.urlopen", _raise(401))
+    monkeypatch.setattr(
+        "urllib.request.urlopen",
+        _raise(401, b'{"error":{"code":"invalid_grant","message":"refresh token rejected"}}'),
+    )
     assert members_api._oauth_gateway_refresh(
         "https://gw.example.com", "p", "t"
     )[1] == "invalid_grant"
+
+    # 鉴权层 401（未带服务令牌）不是令牌失效，不能删凭据。
+    monkeypatch.setattr(
+        "urllib.request.urlopen",
+        _raise(401, b'{"error":"Authentication required"}'),
+    )
+    assert members_api._oauth_gateway_refresh(
+        "https://gw.example.com", "p", "t"
+    )[1] == "token_exchange_failed"
 
     # 限流是瞬时的，不能当作令牌失效而删除凭据。
     monkeypatch.setattr("urllib.request.urlopen", _raise(429))
@@ -366,9 +381,45 @@ def test_gateway_refresh_maps_errors(monkeypatch):
         "https://gw.example.com", "p", "t"
     )[1] == "token_exchange_failed"
 
+    monkeypatch.setattr("urllib.request.urlopen", _raise(404))
+    assert members_api._oauth_gateway_refresh(
+        "https://gw.example.com", "p", "t"
+    )[1] == "invalid_grant"
+
     assert members_api._oauth_gateway_refresh(
         "https://gw.example.com", "p", "x" * 4097
     ) == (None, "invalid_grant")
+
+
+def test_gateway_settings_secure_url_and_member_token_flag(monkeypatch):
+    _ensure_agent_on_path()
+    import api.members as members_api
+
+    monkeypatch.delenv("INTELLECT_ALLOW_INSECURE_GATEWAY", raising=False)
+    public_http = members_api._oauth_gateway_settings(
+        {"members": {"oauth": {"mode": "gateway", "gateway_url": "http://gw.example.com"}}}
+    )
+    assert public_http["gateway_url"] == ""
+
+    internal_http = members_api._oauth_gateway_settings(
+        {"members": {"oauth": {"mode": "gateway", "gateway_url": "http://intellect-gateway"}}}
+    )
+    assert internal_http["gateway_url"] == "http://intellect-gateway"
+
+    opted_in = members_api._oauth_gateway_settings(
+        {
+            "members": {
+                "oauth": {
+                    "mode": "gateway",
+                    "gateway_url": "http://gw.example.com",
+                    "allow_insecure_gateway": True,
+                    "require_member_token": True,
+                }
+            }
+        }
+    )
+    assert opted_in["gateway_url"] == "http://gw.example.com"
+    assert opted_in["require_member_token"] is True
 
 
 def test_build_slo_logout_url_preserves_existing_query_and_fragment():

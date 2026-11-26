@@ -20,6 +20,7 @@ document.addEventListener('DOMContentLoaded', function () {
   } catch (e) { /* non-fatal */ }
 
   var errEl = document.getElementById('err');
+  var pendingLoginError = '';
   var singleEl = document.getElementById('login-single');
   var multiEl = document.getElementById('login-multi');
   var continueEl = document.getElementById('login-continue');
@@ -191,7 +192,10 @@ document.addEventListener('DOMContentLoaded', function () {
   }
 
   function applyContext(ctx) {
-    hideErr();
+    // Keep a query-string OAuth error visible: loadContext() resolves after
+    // the error is rendered, and unconditionally hiding it left users with a
+    // blank login card after failed callbacks.
+    if (!pendingLoginError) hideErr();
     window.__LOGIN_CONTEXT__ = ctx;
     if (!ctx) {
       showErr(connFailed);
@@ -425,6 +429,7 @@ document.addEventListener('DOMContentLoaded', function () {
     var params = new URLSearchParams(window.location.search);
     var oauthErr = params.get('error');
     if (oauthErr) {
+      pendingLoginError = oauthErr;
       showErr(oauthErr);
       activeTab = 'oauth';
       params.delete('error');

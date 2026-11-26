@@ -632,13 +632,35 @@ def _oauth_exchange_and_claims(
 _OAUTH_GATEWAY_CTX_COOKIE = "webui_oauth_gateway_ctx"
 
 
-def _oauth_gateway_settings(config: dict[str, Any]) -> dict[str, str]:
+def _oauth_gateway_host_is_internal(host: str) -> bool:
+    """Whether a gateway host is loopback/private/cluster-local (HTTP allowed)."""
+    import ipaddress
+
+    name = str(host or "").strip().lower()
+    if not name:
+        return False
+    if name == "localhost" or name.endswith(
+        (".localhost", ".local", ".svc", ".internal")
+    ):
+        return True
+    if "." not in name:  # bare service name, e.g. intellect-gateway
+        return True
+    try:
+        addr = ipaddress.ip_address(name)
+    except ValueError:
+        return False
+    return addr.is_private or addr.is_loopback
+
+
+def _oauth_gateway_settings(config: dict[str, Any]) -> dict[str, Any]:
     """网关代理登录模式（v1.5）：WebUI 不再作为 OIDC RP 直接换取令牌。
 
     - ``mode``：``members.oauth.mode`` 优先，回退 ``INTELLECT_OAUTH_MODE``；
       仅 ``gateway`` 启用，其余一律走旧链路。
     - ``gateway_url``：``members.oauth.gateway_url`` > ``INTELLECT_GATEWAY_URL``
       > ``INTELLECT_REMOTE_AGENT_URL``。
+    - ``require_member_token``：网关模式缺少成员令牌时是否拒绝回退服务令牌。
+    - ``allow_insecure_gateway``：允许对公网主机使用 http（默认拒绝）。
     """
     from agent.members_oauth import get_oauth_config
 
@@ -652,6 +674,9 @@ def _oauth_gateway_settings(config: dict[str, Any]) -> dict[str, str]:
         or os.environ.get("INTELLECT_REMOTE_AGENT_URL")
         or ""
     ).strip().rstrip("/")
+    allow_insecure = bool(oauth.get("allow_insecure_gateway")) or os.environ.get(
+        "INTELLECT_ALLOW_INSECURE_GATEWAY", ""
+    ).strip().lower() in ("1", "true", "yes")
     if gateway_url:
         from urllib.parse import urlparse
 
@@ -659,9 +684,20 @@ def _oauth_gateway_settings(config: dict[str, Any]) -> dict[str, str]:
         if parsed.scheme not in ("http", "https") or not parsed.netloc:
             logger.warning("invalid gateway_url; gateway login mode disabled")
             gateway_url = ""
+        elif (
+            parsed.scheme == "http"
+            and not allow_insecure
+            and not _oauth_gateway_host_is_internal(parsed.hostname or "")
+        ):
+            logger.warning(
+                "insecure gateway_url for public host rejected; use https "
+                "or set members.oauth.allow_insecure_gateway"
+            )
+            gateway_url = ""
     return {
         "mode": "gateway" if mode == "gateway" else "legacy",
         "gateway_url": gateway_url,
+        "require_member_token": bool(oauth.get("require_member_token", False)),
     }
 
 
@@ -842,10 +878,41 @@ def _oauth_gateway_error_code(exc: Any) -> str:
     return "token_exchange_failed"
 
 
+def _oauth_gateway_refresh_error(exc: Any) -> str:
+    """Classify a gateway refresh failure from status + error body.
+
+    Only an unrecoverable refresh token/provider is permanent; auth-layer
+    401s (missing service credential) and throttling stay retryable.
+    """
+    status = int(getattr(exc, "code", 0) or 0)
+    message = ""
+    code = ""
+    try:
+        raw = exc.read().decode("utf-8", "replace")
+        payload = json.loads(raw) if raw else {}
+        err = payload.get("error") if isinstance(payload, dict) else None
+        if isinstance(err, dict):
+            code = str(err.get("code") or "")
+            message = str(err.get("message") or "")
+        elif isinstance(err, str):
+            message = err
+    except Exception:
+        pass
+    low = message.lower()
+    if code in ("invalid_grant", "provider_not_found") or status == 404:
+        return "invalid_grant"
+    if "invalid_grant" in low or "provider not found" in low or "provider is disabled" in low:
+        return "invalid_grant"
+    if status == 400 and not message:
+        return "invalid_grant"
+    return "token_exchange_failed"
+
+
 def _oauth_gateway_refresh(
     gateway_url: str,
     provider_id: str,
     refresh_token: str,
+    service_token: str | None = None,
 ) -> tuple[dict[str, Any] | None, str]:
     """Ask the gateway to refresh an IdP token (gateway mode has no secret).
 
@@ -861,26 +928,25 @@ def _oauth_gateway_refresh(
     body = json.dumps(
         {"provider_id": provider_id, "refresh_token": token}
     ).encode("utf-8")
+    headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    if service_token:
+        headers["Authorization"] = f"Bearer {service_token}"
     request = Request(
         f"{gateway_url}/api/oauth/refresh",
         data=body,
         method="POST",
-        headers={"Content-Type": "application/json", "Accept": "application/json"},
+        headers=headers,
     )
     try:
         with urlopen(request, timeout=20) as resp:
             data = json.loads(resp.read().decode("utf-8"))
     except HTTPError as exc:
         status = int(getattr(exc, "code", 0) or 0)
-        # 400/401/404 表示令牌或 provider 不可恢复；429（限流）、408 等允许重试。
-        code = (
-            "invalid_grant"
-            if status in (400, 401, 404)
-            else "token_exchange_failed"
-        )
+        code = _oauth_gateway_refresh_error(exc)
         logger.warning(
-            "gateway oauth refresh rejected: status=%s provider=%s",
+            "gateway oauth refresh rejected: status=%s code=%s provider=%s",
             status,
+            code,
             provider_id,
         )
         return None, code
@@ -904,10 +970,10 @@ def _oauth_gateway_refresh(
     }, ""
 
 
-def _save_member_team_token(store, member_id: str, token: str) -> None:
+def _save_member_team_token(store, member_id: str, token: str) -> bool:
     """Persist the gateway-issued member token for later remote agent calls."""
     if not member_id or not token:
-        return
+        return False
     try:
         from agent.oauth.storage import store_oauth_token
 
@@ -920,12 +986,14 @@ def _save_member_team_token(store, member_id: str, token: str) -> None:
             expires_in=_TEAM_GATEWAY_TOKEN_TTL,
             metadata={"source": "webui-gateway-login"},
         )
+        return True
     except Exception:
-        logger.warning(
+        logger.error(
             "gateway member token persistence failed for member %s",
             member_id,
             exc_info=True,
         )
+        return False
 
 
 def load_member_team_token(store, member_id: str) -> str | None:
@@ -1046,6 +1114,30 @@ def _sanitize_return_to(raw: str | None) -> str:
     if parsed.netloc:
         return "/"
     return str(raw) or "/"
+
+
+def _same_origin_post(handler) -> bool:
+    """Reject cross-site POSTs (logout CSRF hardening).
+
+    ``SameSite=Lax`` already blocks cookies on cross-site POST, but older
+    clients and same-site subdomains still need an explicit origin check.
+    """
+    site = (handler.headers.get("Sec-Fetch-Site") or "").strip().lower()
+    if site and site not in ("same-origin", "none"):
+        return False
+    origin = (handler.headers.get("Origin") or "").strip()
+    if origin:
+        hosts = {
+            (handler.headers.get("Host") or "").strip(),
+            (handler.headers.get("X-Forwarded-Host") or "").strip(),
+        }
+        hosts.discard("")
+        try:
+            if urlparse(origin).netloc not in hosts:
+                return False
+        except Exception:
+            return False
+    return True
 
 
 def _oauth_platform(provider_id: str) -> str:
@@ -3438,9 +3530,13 @@ def _handle_oauth_callback(handler, parsed) -> bool:
                 _apply_oidc_role_mapping(cfg, claims or {}, member_id, store)
             except Exception:
                 logger.exception("OIDC role mapping failed for member %s", member_id)
-            if gateway_mode:
-                _save_member_team_token(
-                    store, member_id, str(tokens.get("team_token") or "")
+            if gateway_mode and not _save_member_team_token(
+                store, member_id, str(tokens.get("team_token") or "")
+            ):
+                logger.error(
+                    "gateway login completed without member token: member=%s provider=%s",
+                    member_id,
+                    provider_id,
                 )
             # Persist the IdP token pair for per-user inference identity (P0-1/B3).
             # Login must not fail when encryption or storage is unavailable.
@@ -3696,8 +3792,13 @@ def _refresh_member_inference_token(
         attempts = (1,) if use_gateway else (1, 2)
         for attempt in attempts:
             if use_gateway:
+                from api.config import remote_agent_token
+
                 payload, last_error = _oauth_gateway_refresh(
-                    gateway["gateway_url"], provider_id, refresh_token
+                    gateway["gateway_url"],
+                    provider_id,
+                    refresh_token,
+                    remote_agent_token(),
                 )
             else:
                 payload, last_error = refresh_login_token(engine, provider_id, refresh_token)
@@ -3903,6 +4004,8 @@ def _purge_member_oauth_tokens(provider_id: str, store, member_id: str) -> None:
 
 
 def _post_oauth_logout(handler, parsed=None) -> bool:
+    if not _same_origin_post(handler):
+        return bad(handler, "cross-origin logout rejected", status=403)
     """Clear local session and, for OIDC sessions, build an IdP logout URL."""
     import secrets
     from urllib.parse import urlencode
