@@ -2385,6 +2385,9 @@ def handle_get(handler, parsed) -> bool:
         json_response(handler, {"providers": providers})
         return True
 
+    if path == "/api/members/oauth/inference":
+        return _get_member_inference_status(handler, parsed)
+
     if path == "/api/members":
         return _require_actor(handler, parsed, _get_members)
 
@@ -3060,6 +3063,13 @@ def _handle_oauth_callback(handler, parsed) -> bool:
                     member_id,
                     exc_info=True,
                 )
+            # P2-B: opportunistically reclaim dead rows (expired, unrefreshable).
+            try:
+                from agent.oauth.storage import prune_expired_member_tokens
+
+                prune_expired_member_tokens(store)
+            except Exception:
+                logger.debug("expired member token prune failed", exc_info=True)
             if was_link_flow:
                 return_to = _oauth_link_success_return_to(payload)
             else:
@@ -3154,6 +3164,307 @@ def _post_session(handler, parsed, body: dict[str, Any]) -> bool:
     return True
 
 
+def _member_login_provider_id(store, member_id: str) -> str:
+    """Return the ``oauth:<provider>`` id of the member's latest active session."""
+    if not member_id:
+        return ""
+    try:
+        row = store._conn.execute(
+            "SELECT platform FROM member_sessions "
+            "WHERE member_id = ? AND status = 'active' "
+            "ORDER BY last_active_at DESC LIMIT 1",
+            (member_id,),
+        ).fetchone()
+    except Exception:
+        logger.debug("member login provider lookup failed", exc_info=True)
+        return ""
+    platform = str(row["platform"] if row else "")
+    return platform[len("oauth:"):] if platform.startswith("oauth:") else ""
+
+
+# ── Per-user inference identity (B4 refresh / B5 injection) ─────────────────
+# 设计：docs/plans/2026-11-25-webui-inference-identity-design.md
+_INFERENCE_DEFAULT_SCOPE = "inference:invoke"
+# Fallback lifetime when a refresh response omits expires_in (D3-A: 1h).
+_INFERENCE_DEFAULT_EXPIRES_IN = 3600
+_INFERENCE_REFRESH_SKEW_SECONDS = 60.0
+_inference_refresh_locks: dict[str, threading.Lock] = {}
+_inference_refresh_guard = threading.Lock()
+
+
+def _inference_settings(config: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """Read ``members.inference`` with the design defaults (mode=off)."""
+    cfg = config if isinstance(config, dict) else _load_config()
+    members = cfg.get("members") if isinstance(cfg.get("members"), dict) else {}
+    raw = members.get("inference") if isinstance(members.get("inference"), dict) else {}
+    mode = str(raw.get("identity_mode") or "off").strip().lower()
+    if mode not in ("off", "token", "require"):
+        mode = "off"
+    model = cfg.get("model") if isinstance(cfg.get("model"), dict) else {}
+    base_url = str(raw.get("base_url") or model.get("base_url") or "").strip()
+    include = {
+        str(m).strip() for m in (raw.get("include_member_ids") or []) if str(m).strip()
+    }
+    return {
+        "mode": mode,
+        "base_url": base_url,
+        "required_scope": str(raw.get("required_scope") or _INFERENCE_DEFAULT_SCOPE).strip(),
+        "include_member_ids": include,
+    }
+
+
+def _scope_has(scope: Any, required: str) -> bool:
+    """True when ``required`` is present in a space/comma separated scope list."""
+    if not required:
+        return True
+    text = " ".join(scope) if isinstance(scope, (list, tuple)) else str(scope or "")
+    return required in text.replace(",", " ").split()
+
+
+def _refresh_lock(member_id: str) -> threading.Lock:
+    with _inference_refresh_guard:
+        lock = _inference_refresh_locks.get(member_id)
+        if lock is None:
+            lock = threading.Lock()
+            _inference_refresh_locks[member_id] = lock
+        return lock
+
+
+def _refresh_member_inference_token(
+    provider_id: str,
+    member_id: str,
+    refresh_token: str,
+    store,
+) -> dict[str, Any]:
+    """Refresh one member's access token under a per-member lock.
+
+    Single-flight: a second concurrent turn re-reads the row after the first
+    one writes it back and reuses the fresh token instead of refreshing again.
+    Distinguishes ``invalid_grant`` (re-login required, row deleted) from
+    transport errors (one retry).
+    """
+    with _refresh_lock(member_id):
+        from agent.oauth import storage as oauth_storage
+
+        read_failed = False
+        try:
+            row = oauth_storage.load_member_oauth_token(provider_id, store, member_id)
+        except Exception:
+            logger.warning(
+                "member inference token read failed for %s", member_id, exc_info=True
+            )
+            row = None
+            read_failed = True
+        now = time.time()
+        if row:
+            expires_at = float(row.get("expires_at") or 0.0)
+            if expires_at and expires_at - _INFERENCE_REFRESH_SKEW_SECONDS > now:
+                return {
+                    "ok": True,
+                    "access_token": row["access_token"],
+                    "expires_in": int(expires_at - now),
+                }
+            refresh_token = str(row.get("refresh_token") or "") or refresh_token
+        elif not read_failed:
+            # Logout deletes the row; refreshing after that would resurrect a
+            # credential the user just revoked (in-flight turn vs logout race).
+            return {"ok": False, "permanent": False, "reason": "token_removed"}
+
+        from agent.members_oauth import is_permanent_refresh_error
+        from agent.oauth.login_flow import refresh_login_token
+
+        engine = _oauth_engine(_load_config(), store)
+        last_error = ""
+        payload = None
+        for attempt in (1, 2):
+            payload, last_error = refresh_login_token(engine, provider_id, refresh_token)
+            if payload:
+                break
+            if is_permanent_refresh_error(last_error):
+                break
+            if attempt == 1:
+                time.sleep(0.2)
+
+        if not payload:
+            if is_permanent_refresh_error(last_error):
+                try:
+                    oauth_storage.delete_member_oauth_token(provider_id, store, member_id)
+                except Exception:
+                    logger.warning(
+                        "stale member token cleanup failed for %s",
+                        member_id,
+                        exc_info=True,
+                    )
+                return {"ok": False, "permanent": True, "reason": last_error}
+            return {"ok": False, "permanent": False, "reason": last_error}
+
+        access_token = str(payload.get("access_token") or "")
+        # RFC 6749 §5.1: scope/expires_in are optional when unchanged. Never
+        # wipe the stored scope (would trip scope_missing next turn) and never
+        # store expires_in=0 (would refresh every single turn).
+        scope_value = str(payload.get("scope") or "") or str((row or {}).get("scope") or "")
+        expires_in = int(payload.get("expires_in") or 0)
+        if expires_in <= 0:
+            expires_in = _INFERENCE_DEFAULT_EXPIRES_IN
+        if row is None:
+            # Read failed; persisting blind could corrupt the pair. The fresh
+            # token is still good for this turn.
+            logger.warning(
+                "skipped persisting refreshed token for %s (row unavailable)",
+                member_id,
+            )
+        else:
+            try:
+                oauth_storage.store_oauth_token(
+                    provider_id,
+                    access_token,
+                    db=store,
+                    member_id=member_id,
+                    refresh_token=str(payload.get("refresh_token") or "") or refresh_token,
+                    scope=scope_value,
+                    expires_in=expires_in,
+                    metadata={"source": "webui-token-refresh"},
+                )
+            except Exception:
+                # The fresh token still works for this turn; only persistence failed.
+                logger.warning(
+                    "refreshed inference token persistence failed for %s",
+                    member_id,
+                    exc_info=True,
+                )
+        return {"ok": True, "access_token": access_token, "expires_in": expires_in}
+
+
+def resolve_member_inference_credentials(
+    member_id: Optional[str],
+    *,
+    config: Optional[dict[str, Any]] = None,
+    store=None,
+    allow_refresh: bool = True,
+) -> dict[str, Any]:
+    """Resolve the member's IdP token for per-user aistack inference.
+
+    Never raises. Returns ``mode``/``status``/``reason``/``use_token`` plus
+    ``access_token``/``base_url`` when usable; callers decide whether to fall
+    back (mode=token) or fail (mode=require).
+    """
+    settings = _inference_settings(config)
+    result: dict[str, Any] = {
+        "mode": settings["mode"],
+        "status": "disabled",
+        "reason": "",
+        "use_token": False,
+        "access_token": "",
+        "base_url": settings["base_url"],
+    }
+    if settings["mode"] == "off":
+        return result
+    member_id = str(member_id or "").strip()
+    if not member_id:
+        result.update(status="missing_member")
+        return result
+    include = settings["include_member_ids"]
+    # The allowlist is a gray-release aid for ``token`` only. Applying it in
+    # ``require`` would hard-fail every unlisted member if a stale list is
+    # left behind — a config foot-gun, not a security control.
+    if settings["mode"] == "token" and include and member_id not in include:
+        result.update(status="not_included")
+        return result
+    if not settings["base_url"]:
+        result.update(status="missing_base_url")
+        return result
+
+    own_store = store is None
+    try:
+        store = _store() if own_store else store
+        provider_id = _member_login_provider_id(store, member_id)
+        if not provider_id:
+            result.update(status="no_login_provider")
+            return result
+        from agent.oauth import storage as oauth_storage
+
+        row = oauth_storage.load_member_oauth_token(provider_id, store, member_id)
+        if not row:
+            result.update(status="missing_token", reason="no stored token")
+            return result
+        if not _scope_has(row.get("scope"), settings["required_scope"]):
+            result.update(
+                status="scope_missing",
+                reason=f"token scope lacks {settings['required_scope']}",
+            )
+            return result
+
+        now = time.time()
+        expires_at = float(row.get("expires_at") or 0.0)
+        if not expires_at or expires_at - _INFERENCE_REFRESH_SKEW_SECONDS > now:
+            result.update(
+                use_token=True, status="ready", access_token=row["access_token"]
+            )
+            return result
+        refresh_token = str(row.get("refresh_token") or "")
+        if not allow_refresh:
+            result.update(status="expired", reason="expired; refresh deferred")
+            return result
+        if not refresh_token:
+            result.update(status="expired", reason="no refresh token")
+            return result
+
+        refreshed = _refresh_member_inference_token(
+            provider_id, member_id, refresh_token, store
+        )
+        if refreshed.get("ok"):
+            result.update(
+                use_token=True,
+                status="refreshed",
+                access_token=refreshed["access_token"],
+            )
+            return result
+        result.update(
+            status="reauth_required" if refreshed.get("permanent") else "refresh_failed",
+            reason=str(refreshed.get("reason") or ""),
+        )
+        return result
+    except Exception as exc:  # never break the chat path
+        logger.warning(
+            "member inference credential resolution failed for %s: %s", member_id, exc
+        )
+        # Do not echo exception text to the client (may contain DSN/host detail).
+        result.update(status="error", reason="resolution failed")
+        return result
+    finally:
+        if own_store and store is not None:
+            try:
+                store.close()
+            except Exception:
+                pass
+
+
+def _get_member_inference_status(handler, parsed) -> bool:
+    """Report whether the current member can be identified at aistack (no secrets)."""
+    from agent.membership import is_members_enabled
+
+    config = _load_config()
+    if not is_members_enabled(config):
+        return bad(handler, "Members feature is disabled", status=404)
+    member_id = resolve_member_id(handler, parsed)
+    result = resolve_member_inference_credentials(
+        member_id, config=config, allow_refresh=False
+    )
+    # Only config-shaped reasons are safe to echo; refresh/transport errors can
+    # carry internal detail and stay in the server log.
+    safe_reason_statuses = ("not_included", "scope_missing", "missing_base_url")
+    json_response(
+        handler,
+        {
+            "mode": result["mode"],
+            "status": result["status"],
+            "reason": result["reason"] if result["status"] in safe_reason_statuses else "",
+            "ready": bool(result["use_token"]),
+        },
+    )
+    return True
+
+
 def _purge_member_oauth_tokens(provider_id: str, store, member_id: str) -> None:
     """Best-effort removal of a member's stored IdP token pair."""
     if not provider_id or not member_id:
@@ -3180,18 +3491,9 @@ def _post_oauth_logout(handler, parsed=None) -> bool:
     if member_id:
         store = _store()
         try:
-            row = store._conn.execute(
-                "SELECT platform FROM member_sessions "
-                "WHERE member_id = ? AND status = 'active' "
-                "ORDER BY last_active_at DESC LIMIT 1",
-                (member_id,),
-            ).fetchone()
-        except Exception:
-            row = None
+            provider_id = _member_login_provider_id(store, member_id)
         finally:
             store.close()
-        platform = str(row["platform"] if row else "")
-        provider_id = platform[len("oauth:"):] if platform.startswith("oauth:") else ""
         if provider_id:
             store = _store()
             try:

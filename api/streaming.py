@@ -3610,6 +3610,49 @@ def _resolve_runtime_credentials(model, model_provider):
     return env
 
 
+def _apply_member_inference_identity(env: dict, member_id) -> str | None:
+    """Swap the shared static key for the member's own IdP token (B5).
+
+    Only active when ``members.inference.identity_mode`` is ``token`` or
+    ``require``.  Returns a user-facing error message when ``mode=require``
+    cannot identify the member; returns ``None`` otherwise (``token`` mode
+    falls back to the shared key, never silently in ``require``).
+    """
+    if not member_id:
+        return None
+    try:
+        from api.members import resolve_member_inference_credentials
+
+        result = resolve_member_inference_credentials(member_id)
+    except Exception:
+        logger.warning("member inference identity resolution failed", exc_info=True)
+        # Fail closed in require mode: an unexpected error must not silently
+        # fall back to the shared key.
+        try:
+            from api.members import _inference_settings
+
+            if _inference_settings().get("mode") == "require":
+                return "登录身份校验失败，请重新使用统一身份认证登录"
+        except Exception:
+            pass
+        return None
+    if result.get("use_token"):
+        env["AGENT_API_KEY"] = result["access_token"]
+        env["AGENT_BASE_URL"] = result["base_url"]
+        return None
+    mode = result.get("mode")
+    status = str(result.get("status") or "")
+    if mode == "require":
+        return f"登录身份已失效，请重新使用统一身份认证登录（{status}）"
+    if mode == "token" and status not in ("not_included", "no_login_provider"):
+        logger.warning(
+            "member inference identity unavailable (member=%s status=%s); "
+            "falling back to the shared API key",
+            member_id,
+            status,
+        )
+    return None
+
 # ── Persistent Rust bridge helpers ───────────────────────────────────
 
 _RUST_BRIDGE_LOCK = threading.Lock()
@@ -3892,6 +3935,11 @@ def _run_agent_streaming_rust(
             model, model_provider,
         )
         extra_env = {}
+    identity_error = _apply_member_inference_identity(extra_env, member_id)
+    if identity_error:
+        _write_to_queue(q, {"type": "error", "message": identity_error})
+        _write_to_queue(q, {"type": "done", "text": ""})
+        return
 
     # ── Ensure the Rust agent finds the project venv ──────────────────
     # The agent spawns `python3 -m python_tool_server` for the MCP bridge.
@@ -4409,6 +4457,11 @@ def _run_agent_streaming_python_binary(
             model, model_provider,
         )
         extra_env = {}
+    identity_error = _apply_member_inference_identity(extra_env, member_id)
+    if identity_error:
+        _write_to_queue(q, {"type": "error", "message": identity_error})
+        _write_to_queue(q, {"type": "done", "text": ""})
+        return
 
     # The compiled binary reads config from INTELLECT_HOME / config.yaml.
     # Credentials resolved above are passed through AGENT_* env vars and
@@ -5188,6 +5241,12 @@ def _run_agent_streaming_remote(
             model, model_provider,
         )
         extra_env = {}
+    identity_error = _apply_member_inference_identity(extra_env, member_id)
+    if identity_error:
+        _write_to_queue(q, {"type": "error", "message": identity_error})
+        _write_to_queue(q, {"type": "done", "text": ""})
+        _write_to_queue(q, {"type": "stream_end"})
+        return
 
     client = RemoteAgentClient(
         remote_url,
