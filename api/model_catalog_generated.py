@@ -10,7 +10,7 @@ Regenerate from the intellect-team checkout:
 
 from __future__ import annotations
 
-CATALOG_ID = "sha256:4596ff65826d8ee3ed23c0fc0f788c86f1e9860b40cd7f9a59107f1ffa39f585"
+CATALOG_ID = "sha256:c851a232f32d58a5617d41d9938fded5568ecc092520269230a90a1be90af451"
 
 PROVIDER_MODELS: dict[str, list[dict]] = {
     "alibaba": [
@@ -128,34 +128,34 @@ PROVIDER_MODELS: dict[str, list[dict]] = {
         {'id': 'google/gemini-3-flash-preview'},
     ],
     "kimi-coding": [
-        {'id': 'kimi-k3.1-pro', 'default': True},
-        {'id': 'kimi-k3.1-pro-highspeed'},
-        {'id': 'kimi-k3'},
+        {'id': 'kimi-k3.1-pro', 'label': 'Kimi K3.1 Pro', 'default': True},
+        {'id': 'kimi-k3.1-pro-highspeed', 'label': 'Kimi K3.1 Pro Highspeed'},
+        {'id': 'kimi-k3', 'label': 'Kimi K3'},
     ],
     "kimi-coding-cn": [
-        {'id': 'kimi-k3.1-pro', 'default': True},
-        {'id': 'kimi-k3.1-pro-highspeed'},
-        {'id': 'kimi-k3'},
+        {'id': 'kimi-k3.1-pro', 'label': 'Kimi K3.1 Pro', 'default': True},
+        {'id': 'kimi-k3.1-pro-highspeed', 'label': 'Kimi K3.1 Pro Highspeed'},
+        {'id': 'kimi-k3', 'label': 'Kimi K3'},
     ],
     "minimax": [
-        {'id': 'MiniMax-M3', 'default': True},
-        {'id': 'MiniMax-M2.7'},
-        {'id': 'MiniMax-M2.7-highspeed'},
-        {'id': 'MiniMax-M2.5'},
-        {'id': 'MiniMax-M2.1'},
-        {'id': 'MiniMax-M2'},
+        {'id': 'MiniMax-M3', 'label': 'MiniMax M3', 'default': True},
+        {'id': 'MiniMax-M2.7', 'label': 'MiniMax M2.7'},
+        {'id': 'MiniMax-M2.7-highspeed', 'label': 'MiniMax M2.7 Highspeed'},
+        {'id': 'MiniMax-M2.5', 'label': 'MiniMax M2.5'},
+        {'id': 'MiniMax-M2.1', 'label': 'MiniMax M2.1'},
+        {'id': 'MiniMax-M2', 'label': 'MiniMax M2'},
     ],
     "minimax-cn": [
-        {'id': 'MiniMax-M2.7', 'default': True},
-        {'id': 'MiniMax-M2.7-highspeed'},
-        {'id': 'MiniMax-M2.5'},
-        {'id': 'MiniMax-M2.1'},
-        {'id': 'MiniMax-M2'},
+        {'id': 'MiniMax-M2.7', 'label': 'MiniMax M2.7', 'default': True},
+        {'id': 'MiniMax-M2.7-highspeed', 'label': 'MiniMax M2.7 Highspeed'},
+        {'id': 'MiniMax-M2.5', 'label': 'MiniMax M2.5'},
+        {'id': 'MiniMax-M2.1', 'label': 'MiniMax M2.1'},
+        {'id': 'MiniMax-M2', 'label': 'MiniMax M2'},
     ],
     "minimax-oauth": [
-        {'id': 'MiniMax-M3', 'default': True},
-        {'id': 'MiniMax-M2.7'},
-        {'id': 'MiniMax-M2.7-highspeed'},
+        {'id': 'MiniMax-M3', 'label': 'MiniMax M3', 'default': True},
+        {'id': 'MiniMax-M2.7', 'label': 'MiniMax M2.7'},
+        {'id': 'MiniMax-M2.7-highspeed', 'label': 'MiniMax M2.7 Highspeed'},
     ],
     "novita": [
         {'id': 'moonshotai/kimi-k2.5', 'default': True},
@@ -252,26 +252,26 @@ PROVIDER_MODELS: dict[str, list[dict]] = {
         {'id': 'step-3.5-flash-2603'},
     ],
     "volcengine": [
-        {'id': 'doubao-1.5-pro-256k', 'default': True},
-        {'id': 'doubao-1.5-pro-32k'},
-        {'id': 'doubao-pro-256k'},
-        {'id': 'doubao-pro-128k'},
-        {'id': 'doubao-lite-128k'},
+        {'id': 'doubao-1.5-pro-256k', 'label': 'Doubao 1.5 Pro 256K', 'default': True},
+        {'id': 'doubao-1.5-pro-32k', 'label': 'Doubao 1.5 Pro 32K'},
+        {'id': 'doubao-pro-256k', 'label': 'Doubao Pro 256K'},
+        {'id': 'doubao-pro-128k', 'label': 'Doubao Pro 128K'},
+        {'id': 'doubao-lite-128k', 'label': 'Doubao Lite 128K'},
     ],
     "volcengine-agent-plan": [
-        {'id': 'doubao-1.5-pro-256k', 'default': True},
-        {'id': 'doubao-1.5-pro-32k'},
-        {'id': 'doubao-pro-256k'},
-        {'id': 'doubao-pro-128k'},
-        {'id': 'doubao-lite-128k'},
+        {'id': 'doubao-1.5-pro-256k', 'label': 'Doubao 1.5 Pro 256K', 'default': True},
+        {'id': 'doubao-1.5-pro-32k', 'label': 'Doubao 1.5 Pro 32K'},
+        {'id': 'doubao-pro-256k', 'label': 'Doubao Pro 256K'},
+        {'id': 'doubao-pro-128k', 'label': 'Doubao Pro 128K'},
+        {'id': 'doubao-lite-128k', 'label': 'Doubao Lite 128K'},
     ],
     "volcengine-coding-plan": [
-        {'id': 'doubao-seed-2.0-code', 'default': True},
-        {'id': 'doubao-1.5-pro-256k'},
-        {'id': 'doubao-1.5-pro-32k'},
-        {'id': 'doubao-pro-256k'},
-        {'id': 'doubao-pro-128k'},
-        {'id': 'doubao-lite-128k'},
+        {'id': 'doubao-seed-2.0-code', 'label': 'Doubao Seed 2.0 Code', 'default': True},
+        {'id': 'doubao-1.5-pro-256k', 'label': 'Doubao 1.5 Pro 256K'},
+        {'id': 'doubao-1.5-pro-32k', 'label': 'Doubao 1.5 Pro 32K'},
+        {'id': 'doubao-pro-256k', 'label': 'Doubao Pro 256K'},
+        {'id': 'doubao-pro-128k', 'label': 'Doubao Pro 128K'},
+        {'id': 'doubao-lite-128k', 'label': 'Doubao Lite 128K'},
     ],
     "xai": [
         {'id': 'grok-4.3', 'label': 'Grok 4.3', 'default': True},
@@ -286,9 +286,9 @@ PROVIDER_MODELS: dict[str, list[dict]] = {
         {'id': 'grok-4.20-multi-agent-0309'},
     ],
     "xiaomi": [
-        {'id': 'mimo-v2.6-pro', 'default': True},
-        {'id': 'mimo-v2.6-flash'},
-        {'id': 'mimo-v2.6-pro-ultraspeed'},
+        {'id': 'mimo-v2.6-pro', 'label': 'MiMo V2.6 Pro', 'default': True},
+        {'id': 'mimo-v2.6-flash', 'label': 'MiMo V2.6 Flash'},
+        {'id': 'mimo-v2.6-pro-ultraspeed', 'label': 'MiMo V2.6 Pro UltraSpeed'},
     ],
     "zai": [
         {'id': 'glm-5.2', 'label': 'GLM-5.2', 'default': True},
