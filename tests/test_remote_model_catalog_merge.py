@@ -219,3 +219,25 @@ def test_aggregator_live_catalog_is_not_shrunk_to_remote_subset():
     assert len(ids) == 51, ids
     assert "anthropic/claude-sonnet-4.6" in ids
     assert ids[:50] == [f"vendor/model-{i}" for i in range(50)]
+
+
+def test_gateway_catalog_id_is_propagated_to_the_payload():
+    """The gateway's compiled-in ``catalog_id`` must reach ``/api/models``.
+
+    Nothing in the merged payload identified the gateway generation that
+    supplied the remote model lists, so a client persisting the list had no
+    cheap way to tell "same gateway build" from "rebuilt catalog".  The id is
+    additive: a gateway that does not send one (older build) leaves the key out
+    instead of emitting a misleading empty string.
+    """
+    local = {"groups": [{"provider": "DeepSeek", "provider_id": "deepseek",
+                         "models": [{"id": "deepseek-v4-pro"}]}]}
+    remote = {
+        "catalog_id": "sha256:abc123",
+        "providers": [{"id": "deepseek", "models": [{"id": "deepseek-flash"}]}],
+    }
+
+    assert _merge_remote_model_catalog(local, remote)["catalog_id"] == "sha256:abc123"
+
+    remote.pop("catalog_id")
+    assert "catalog_id" not in _merge_remote_model_catalog(local, remote)

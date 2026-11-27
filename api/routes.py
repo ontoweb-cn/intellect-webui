@@ -5803,12 +5803,20 @@ def _merge_remote_model_catalog(local_catalog, remote_catalog):
             "",
         )
 
-    return {
+    payload = {
         "active_provider": local.get("active_provider"),
         "default_model": default_model,
         "configured_model_badges": local.get("configured_model_badges", {}),
         "groups": groups,
     }
+    # Advertise which gateway catalog generation produced the remote half of
+    # this payload (the gateway compiles it in, so the id moves only across
+    # builds).  Clients that persist the model list can key that cache on it
+    # instead of the payload bytes — nothing else in the response carries it.
+    remote_catalog_id = str(remote.get("catalog_id") or "").strip()
+    if remote_catalog_id:
+        payload["catalog_id"] = remote_catalog_id
+    return payload
 
 
 def handle_get(handler, parsed) -> bool:

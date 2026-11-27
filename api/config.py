@@ -22,10 +22,12 @@ import re
 import sys
 import threading
 import time
-import traceback
-import uuid
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from typing import TYPE_CHECKING
+from urllib.parse import urlparse
+
+if TYPE_CHECKING:  # annotation-only: importing agent.* at module load is not allowed
+    from agent.credential_pool import CredentialPool
 
 # ── Agent backend selection ───────────────────────────────────────────────────
 # Controls which AI agent implementation is used for chat turns.
@@ -219,7 +221,6 @@ def build_remote_client():
 from api.intellect_home import (  # noqa: E402  — intentional, after stdlib imports
     get_intellect_home,
     get_state_dir,
-    display_intellect_home,
 )
 
 # Deprecated: use get_intellect_home() instead.  Kept for backward compatibility
@@ -815,7 +816,6 @@ DEFAULT_MODEL = os.getenv("INTELLECT_WEBUI_DEFAULT_MODEL", "")  # Empty = use pr
 def print_startup_config() -> None:
     """Print detected configuration at startup so the user can verify what was found."""
     ok = "\033[32m[ok]\033[0m"
-    warn = "\033[33m[!!]\033[0m"
     err = "\033[31m[XX]\033[0m"
 
     lines = [
@@ -4474,7 +4474,6 @@ def get_available_models() -> dict:
             provider = configured_provider or "custom"
             provider_from_config = bool(configured_provider)
             parsed = urlparse(base_url if "://" in base_url else f"http://{base_url}")
-            host = (parsed.netloc or parsed.path).lower()
 
             if parsed.hostname and not provider_from_config:
                 try:
@@ -5465,7 +5464,6 @@ def unregister_active_run(stream_id: str) -> None:
 # LRU cache with size limit to prevent memory bloat.
 # All cache operations (get, set, move_to_end, popitem) are protected by
 # SESSION_AGENT_CACHE_LOCK for thread safety in multi-threaded ASGI servers.
-import collections
 SESSION_AGENT_CACHE: collections.OrderedDict = collections.OrderedDict()  # LRU cache
 SESSION_AGENT_CACHE_MAX = 50  # Maximum cached agents (each holds full conversation history)
 SESSION_AGENT_CACHE_LOCK = threading.Lock()

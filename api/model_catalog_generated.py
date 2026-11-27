@@ -10,7 +10,7 @@ Regenerate from the intellect-team checkout:
 
 from __future__ import annotations
 
-CATALOG_ID = "sha256:af7602d007fafb00ee08f4cebc948510f81239092ecf22722de2c23d3d8e5d79"
+CATALOG_ID = "sha256:5c45fe583f435d62e76128b43065a4ffd250f860973366946cfa37266cb008d1"
 
 PROVIDER_MODELS: dict[str, list[dict]] = {
     "alibaba": [
@@ -250,8 +250,8 @@ PROVIDER_MODELS: dict[str, list[dict]] = {
         {'id': 'big-pickle', 'label': 'Big Pickle'},
     ],
     "stepfun": [
-        {'id': 'step-3.5-flash', 'default': True},
-        {'id': 'step-3.5-flash-2603'},
+        {'id': 'step-3.5-flash', 'label': 'Step 3.5 Flash', 'default': True},
+        {'id': 'step-3.5-flash-2603', 'label': 'Step 3.5 Flash (2603 snapshot)'},
     ],
     "volcengine": [
         {'id': 'doubao-1.5-pro-256k', 'label': 'Doubao 1.5 Pro 256K', 'default': True},
