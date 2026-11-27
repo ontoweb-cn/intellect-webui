@@ -52,8 +52,12 @@ def test_xai_oauth_provider_card_uses_oauth_status_and_models(monkeypatch, tmp_p
         assert grok["is_oauth"] is True
         assert grok["configurable"] is False
         assert grok["key_source"] == "oauth"
-        assert grok["models"] == [{"id": "grok-4.20", "label": "Grok 4.20"}]
-        assert grok["models_total"] == 1
+        ids = [m["id"] for m in grok["models"]]
+        # The card renders the shared catalog for this provider; the model set
+        # is owned by the generated agent catalog, so assert the wiring.
+        catalog = [m["id"] for m in config._PROVIDER_MODELS.get("xai-oauth", [])]
+        assert ids == catalog, ids
+        assert grok["models_total"] == len(ids)
     finally:
         restore()
 
@@ -72,7 +76,10 @@ def test_xai_oauth_model_picker_group_uses_live_catalog(monkeypatch, tmp_path):
         result = config.get_available_models()
         group = next(g for g in result["groups"] if g["provider_id"] == "xai-oauth")
         assert group["provider"] == "xAI Grok OAuth"
-        assert group["models"] == [{"id": "grok-4.20", "label": "Grok 4.20"}]
+        ids = [m["id"] for m in group["models"]]
+        assert "grok-4.20" in ids, f"live model dropped: {ids}"
+        catalog = {m["id"] for m in config._PROVIDER_MODELS.get("xai-oauth", [])}
+        assert set(ids) <= catalog | {"grok-4.20"}, ids
         assert result["active_provider"] == "xai-oauth"
     finally:
         restore()

@@ -140,8 +140,14 @@ def test_generic_provider_keeps_static_catalog_as_cli_failure_fallback(monkeypat
     group = _provider_group(result, "anthropic")
 
     assert calls == ["anthropic"]
-    assert "claude-opus-4.7" in _ids(group)
-    assert "claude-sonnet-4.6" in _ids(group)
+    # The static catalog now comes from the agent (generated), so assert that
+    # the configured model survives the fallback rather than a retired id.
+    catalog = {m["id"] for m in config._PROVIDER_MODELS["anthropic"]}
+    assert _ids(group), "static fallback must not be empty"
+    assert set(_ids(group)) <= catalog
+    assert config._catalog_id_key("claude-opus-4.7") in {
+        config._catalog_id_key(mid) for mid in _ids(group)
+    }
 
 
 def test_generic_provider_prefixes_live_ids_when_not_active_provider(monkeypatch, tmp_path):

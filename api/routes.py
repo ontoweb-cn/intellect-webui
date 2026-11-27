@@ -5634,63 +5634,164 @@ def _serve_manifest(handler) -> bool:
     return j(handler, {"error": "not found"}, status=404)
 
 
+#: Aggregator providers whose local catalog is a *live* full listing.  The
+#: gateway only ships a curated subset for these, so remote models must fill
+#: gaps rather than replace the local list.
+_AGGREGATOR_LIVE_PROVIDERS = frozenset({"openrouter"})
+
+
 def _merge_remote_model_catalog(local_catalog, remote_catalog):
+    """Merge the gateway's `model.catalog` into the local catalog.
+
+    Precedence (model-catalog-single-source Phase B + review fixes):
+
+    1. A ``user_configured`` group (explicit ``providers.<pid>.models``
+       allowlist) always keeps its local model list.
+    2. Aggregators in ``_AGGREGATOR_LIVE_PROVIDERS`` keep the local live
+       catalog; remote models only fill gaps.
+    3. Any other provider served by the gateway takes the remote model list —
+       the gateway owns the agent's provider registry.
+    4. Providers the gateway does not serve keep the local model list.
+    5. ``legacy`` entries are never back-filled: a retired model only stays
+       visible when it is the configured default.
+
+    Provider order still follows the local catalog (active/config groups
+    first); remote-only providers are appended.
+    """
     local = local_catalog if isinstance(local_catalog, dict) else {}
     remote = remote_catalog if isinstance(remote_catalog, dict) else {}
-    groups = []
-    groups_by_id = {}
+    default_model = str(local.get("default_model") or "").strip()
 
-    def add_group(group):
+    def provider_key(group) -> str:
         if not isinstance(group, dict):
-            return
+            return ""
         provider_id = str(group.get("provider_id") or group.get("id") or "").strip()
         provider_name = str(
             group.get("provider")
             or group.get("label")
             or group.get("display_name")
-            or provider_id
+            or ""
         ).strip()
-        key = provider_id.lower() or provider_name.lower()
-        models = []
-        seen_models = set()
-        for model in group.get("models", []):
+        return (provider_id or provider_name).lower()
+
+    def model_entries(group) -> list:
+        out = []
+        seen = set()
+        for model in (group or {}).get("models") or []:
             if not isinstance(model, dict):
                 continue
             model_id = str(model.get("id") or "").strip()
-            if not model_id or model_id in seen_models:
+            if not model_id or model_id in seen:
                 continue
-            seen_models.add(model_id)
-            models.append({
+            if model.get("legacy") and model_id != default_model:
+                continue
+            seen.add(model_id)
+            out.append({
                 "id": model_id,
                 "label": str(model.get("label") or model.get("name") or model_id),
             })
+        return out
 
-        existing = groups_by_id.get(key)
-        if existing is None:
-            existing = {
-                "provider": provider_name,
-                "provider_id": provider_id,
-                "models": models,
-            }
-            groups.append(existing)
-            groups_by_id[key] = existing
+    # Aggregate the remote providers per key — the gateway may emit the same
+    # provider twice (an OAuth entry with credentials but no models, plus a
+    # registry entry with models).
+    remote_by_key = {}
+    remote_order = []
+    for provider in remote.get("providers") or []:
+        key = provider_key(provider)
+        if not key:
+            continue
+        bucket = remote_by_key.get(key)
+        if bucket is None:
+            bucket = {"provider": "", "provider_id": "", "models": [], "seen": set(),
+                      "has_token": None, "auth_flow": None}
+            remote_by_key[key] = bucket
+            remote_order.append(key)
+        if not bucket["provider"]:
+            bucket["provider"] = str(
+                provider.get("label") or provider.get("provider") or provider.get("display_name") or ""
+            ).strip()
+        if not bucket["provider_id"]:
+            bucket["provider_id"] = str(provider.get("id") or provider.get("provider_id") or "").strip()
+        for entry in model_entries(provider):
+            if entry["id"] not in bucket["seen"]:
+                bucket["seen"].add(entry["id"])
+                bucket["models"].append(entry)
+        if provider.get("has_token") is not None:
+            bucket["has_token"] = bool(provider["has_token"])
+        if provider.get("auth_flow"):
+            bucket["auth_flow"] = str(provider["auth_flow"])
+
+    groups = []
+    seen_keys = set()
+
+    def emit(key, provider_name, provider_id, models, extra=None):
+        group = {
+            "provider": provider_name or provider_id or key,
+            "provider_id": provider_id or key,
+            "models": models,
+        }
+        if extra:
+            group.update(extra)
+        groups.append(group)
+        seen_keys.add(key)
+
+    for group in local.get("groups") or []:
+        key = provider_key(group)
+        if not key or key in seen_keys:
+            continue
+        bucket = remote_by_key.get(key)
+        remote_models = bucket["models"] if bucket else []
+        local_models = model_entries(group)
+        if group.get("user_configured"):
+            # An explicit providers.<pid>.models allowlist is local source of
+            # truth and outranks the gateway's registry (#model-catalog-single-source
+            # review): keep the local list, only adopt remote credentials below.
+            models = local_models
+        elif key in _AGGREGATOR_LIVE_PROVIDERS and local_models:
+            # Aggregators (openrouter) fetch a full live catalog locally; the
+            # gateway only ships a small curated subset.  Remote entries fill
+            # gaps instead of shrinking the picker to that subset.
+            models = list(local_models)
+            known = {m["id"] for m in models}
+            models.extend(m for m in remote_models if m["id"] not in known)
+        elif remote_models:
+            models = list(remote_models)
+            # Keep the configured default visible even if the gateway's
+            # registry does not list it (legacy / hand-configured id).
+            if default_model and all(m["id"] != default_model for m in models):
+                models.extend(m for m in local_models if m["id"] == default_model)
         else:
-            existing_ids = {model["id"] for model in existing["models"]}
-            existing["models"].extend(
-                model for model in models if model["id"] not in existing_ids
-            )
+            models = local_models
+        extra = {}
+        if bucket and bucket["has_token"] is not None:
+            extra["has_token"] = bucket["has_token"]
+        elif group.get("has_token") is not None:
+            extra["has_token"] = bool(group["has_token"])
+        auth_flow = (bucket or {}).get("auth_flow") or group.get("auth_flow")
+        if auth_flow:
+            extra["auth_flow"] = str(auth_flow)
+        emit(
+            key,
+            str(group.get("provider") or (bucket or {}).get("provider") or ""),
+            str(group.get("provider_id") or (bucket or {}).get("provider_id") or ""),
+            models,
+            extra,
+        )
 
-        if group.get("has_token") is not None:
-            existing["has_token"] = bool(group["has_token"])
-        if group.get("auth_flow"):
-            existing["auth_flow"] = str(group["auth_flow"])
+    # Providers only the gateway knows about (OAuth entries carry credentials
+    # but no models — they must still surface in the picker).
+    for key in remote_order:
+        if key in seen_keys:
+            continue
+        bucket = remote_by_key[key]
+        extra = {}
+        if bucket["has_token"] is not None:
+            extra["has_token"] = bucket["has_token"]
+        if bucket["auth_flow"]:
+            extra["auth_flow"] = bucket["auth_flow"]
+        emit(key, bucket["provider"], bucket["provider_id"], bucket["models"], extra)
 
-    for group in local.get("groups", []):
-        add_group(group)
-    for provider in remote.get("providers", []):
-        add_group(provider)
-
-    default_model = str(local.get("default_model") or "").strip()
     if not default_model:
         default_model = next(
             (

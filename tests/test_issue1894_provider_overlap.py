@@ -7,7 +7,7 @@
 #
 # Symptom: when the WebUI's configured provider (e.g. `opencode-go`) and a
 # `custom_providers[]` entry both expose the same bare model id (e.g.
-# `deepseek-v4-pro`), the resolver was routing to `custom:<name>` instead of
+# `kimi-k2.6`), the resolver was routing to `custom:<name>` instead of
 # the configured `opencode-go` endpoint.
 #
 # Root cause: `resolve_model_provider()` in `api/config.py` guarded the custom-
@@ -47,10 +47,13 @@ def _restore_config(cfg_module, old_model, old_custom):
 def test_selected_opencode_go_wins_over_custom_provider_overlap():
     """Case 1 — overlap: selected non-custom provider should win.
 
-    OpenCode Go and a custom DeepSeek-compatible endpoint both serve
-    deepseek-v4-pro. With opencode-go configured as the active provider,
-    selection of deepseek-v4-pro must route to opencode-go, not to the
-    custom endpoint.
+    OpenCode Go and a custom endpoint both serve kimi-k2.6. With opencode-go
+    configured as the active provider, selection of kimi-k2.6 must route to
+    opencode-go, not to the custom endpoint.
+
+    (The overlap model must be in ``_PROVIDER_MODELS["opencode-go"]`` — that
+    catalog now comes from the generated agent catalog, which no longer lists
+    the DeepSeek ids.)
     """
     import api.config as cfg_mod
     old_model, old_custom = _apply_config_overrides(cfg_mod, {
@@ -59,12 +62,12 @@ def test_selected_opencode_go_wins_over_custom_provider_overlap():
     cfg_mod.cfg['custom_providers'] = [{
         'name': 'ds2api',
         'base_url': 'http://ds2api:5001/v1/',
-        'models': {'deepseek-v4-pro': {}},
+        'models': {'kimi-k2.6': {}},
     }]
     try:
         # model_with_provider_context strips the prefix when config_provider
-        # equals the selected provider — deepseek-v4-pro is passed bare.
-        wrapped = model_with_provider_context('deepseek-v4-pro', 'opencode-go')
+        # equals the selected provider — kimi-k2.6 is passed bare.
+        wrapped = model_with_provider_context('kimi-k2.6', 'opencode-go')
         model, provider, base_url = resolve_model_provider(wrapped)
         assert provider == 'opencode-go', (
             f'Expected provider=opencode-go, got provider={provider!r}. '
@@ -73,7 +76,7 @@ def test_selected_opencode_go_wins_over_custom_provider_overlap():
         assert base_url == 'https://opencode.ai/zen/go/v1', (
             f'Expected base_url from opencode-go config, got {base_url!r}'
         )
-        assert model == 'deepseek-v4-pro'
+        assert model == 'kimi-k2.6'
     finally:
         _restore_config(cfg_mod, old_model, old_custom)
 
@@ -91,10 +94,10 @@ def test_selected_opencode_go_wins_direct_resolve():
     cfg_mod.cfg['custom_providers'] = [{
         'name': 'ds2api',
         'base_url': 'http://ds2api:5001/v1/',
-        'models': {'deepseek-v4-pro': {}},
+        'models': {'kimi-k2.6': {}},
     }]
     try:
-        model, provider, base_url = resolve_model_provider('deepseek-v4-pro')
+        model, provider, base_url = resolve_model_provider('kimi-k2.6')
         assert provider == 'opencode-go', (
             f'Expected provider=opencode-go, got provider={provider!r}'
         )

@@ -18,11 +18,13 @@ from api.auth import is_auth_enabled
 from api.config import (
     DEFAULT_MODEL,
     DEFAULT_WORKSPACE,
+    PROVIDER_DEFAULTS,
     _FALLBACK_MODELS,
     _INTELLECT_FOUND,
     _PROVIDER_DISPLAY,
-    _PROVIDER_MODELS,
+    _catalog_id_key,
     _get_config_path,
+    _static_models_for_provider,
     get_available_models,
     get_config,
     load_settings,
@@ -34,6 +36,27 @@ from api.providers import _write_env_file  # shared impl with _ENV_LOCK (#1164)
 from api.workspace import get_last_workspace, load_workspaces
 
 logger = logging.getLogger(__name__)
+
+
+def _catalog_models(provider_id: str) -> list[dict]:
+    """Wizard model list for *provider_id* — static catalog minus retired ids."""
+    return _static_models_for_provider(provider_id)
+
+
+def _catalog_default(provider_id: str, hand_pick: str) -> str:
+    """Wizard default model: keep the hand-picked *hand_pick* while the catalog
+    still offers it, otherwise follow the agent catalog's default so a retired
+    model can never become the applied default again."""
+    offered = {
+        _catalog_id_key(m.get("id")): str(m.get("id"))
+        for m in _catalog_models(provider_id)
+    }
+    key = _catalog_id_key(hand_pick)
+    if not hand_pick or not offered:
+        return hand_pick
+    if key in offered:
+        return offered[key]
+    return PROVIDER_DEFAULTS.get(provider_id, hand_pick)
 
 
 _SUPPORTED_PROVIDER_SETUPS = {
@@ -52,9 +75,9 @@ _SUPPORTED_PROVIDER_SETUPS = {
     "anthropic": {
         "label": "Anthropic",
         "env_var": "ANTHROPIC_API_KEY",
-        "default_model": "claude-sonnet-4.6",
+        "default_model": _catalog_default("anthropic", "claude-sonnet-4.6"),
         "requires_base_url": False,
-        "models": list(_PROVIDER_MODELS.get("anthropic", [])),
+        "models": _catalog_models("anthropic"),
         "category": "easy_start",
         "oauth_provider": "anthropic",
         "oauth_label": "Claude Code OAuth",
@@ -62,10 +85,10 @@ _SUPPORTED_PROVIDER_SETUPS = {
     "openai": {
         "label": "OpenAI",
         "env_var": "OPENAI_API_KEY",
-        "default_model": "gpt-4o",
+        "default_model": _catalog_default("openai", "gpt-4o"),
         "default_base_url": "https://api.openai.com/v1",
         "requires_base_url": False,
-        "models": list(_PROVIDER_MODELS.get("openai", [])),
+        "models": _catalog_models("openai"),
         "category": "easy_start",
     },
     # ── Open / self-hosted ─────────────────────────────────────────────
@@ -124,31 +147,30 @@ _SUPPORTED_PROVIDER_SETUPS = {
     "gemini": {
         "label": "Google Gemini",
         "env_var": "GOOGLE_API_KEY",
-        "default_model": "gemini-3.1-pro-preview",
+        "default_model": _catalog_default("gemini", "gemini-3.1-pro-preview"),
         "default_base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
         "requires_base_url": False,
-        # _PROVIDER_MODELS in api/config.py is keyed under "google" even though
-        # the agent's alias map normalizes "google" → "gemini".  Use the catalog
-        # key here so the wizard surfaces the actual model list.
-        "models": list(_PROVIDER_MODELS.get("google", [])),
+        # The agent catalog is keyed "gemini" (its alias map normalizes
+        # "google" → "gemini"), so the wizard reads that key.
+        "models": _catalog_models("gemini"),
         "category": "specialized",
     },
     "deepseek": {
         "label": "DeepSeek",
         "env_var": "DEEPSEEK_API_KEY",
-        "default_model": "deepseek-v4-flash",
+        "default_model": _catalog_default("deepseek", "deepseek-flash"),
         "default_base_url": "https://api.deepseek.com",
         "requires_base_url": False,
-        "models": list(_PROVIDER_MODELS.get("deepseek", [])),
+        "models": _catalog_models("deepseek"),
         "category": "specialized",
     },
     "xiaomi": {
         "label": "Xiaomi MiMo",
         "env_var": "XIAOMI_API_KEY",
-        "default_model": "mimo-v2.5-pro",
+        "default_model": _catalog_default("xiaomi", "mimo-v2.6-pro"),
         "default_base_url": "https://api.xiaomimimo.com/v1",
         "requires_base_url": False,
-        "models": list(_PROVIDER_MODELS.get("xiaomi", [])),
+        "models": _catalog_models("xiaomi"),
         "category": "specialized",
     },
     "volcengine": {
@@ -157,7 +179,7 @@ _SUPPORTED_PROVIDER_SETUPS = {
         "default_model": "",
         "default_base_url": "https://ark.cn-beijing.volces.com/api/v3",
         "requires_base_url": False,
-        "models": list(_PROVIDER_MODELS.get("volcengine", [])),
+        "models": _catalog_models("volcengine"),
         "category": "specialized",
     },
     "volcengine-coding-plan": {
@@ -166,7 +188,7 @@ _SUPPORTED_PROVIDER_SETUPS = {
         "default_model": "",
         "default_base_url": "https://ark.cn-beijing.volces.com/api/coding/v3",
         "requires_base_url": False,
-        "models": list(_PROVIDER_MODELS.get("volcengine-coding-plan", [])),
+        "models": _catalog_models("volcengine-coding-plan"),
         "category": "specialized",
     },
     "volcengine-agent-plan": {
@@ -175,46 +197,46 @@ _SUPPORTED_PROVIDER_SETUPS = {
         "default_model": "",
         "default_base_url": "https://ark.cn-beijing.volces.com/api/plan",
         "requires_base_url": False,
-        "models": list(_PROVIDER_MODELS.get("volcengine-agent-plan", [])),
+        "models": _catalog_models("volcengine-agent-plan"),
         "category": "specialized",
     },
     "zai": {
         "label": "Z.AI / GLM (智谱)",
         "env_var": "GLM_API_KEY",
-        "default_model": "glm-5.2",
+        "default_model": _catalog_default("zai", "glm-5.2"),
         "default_base_url": "https://open.bigmodel.cn/api/paas/v4",
         "requires_base_url": False,
-        "models": list(_PROVIDER_MODELS.get("zai", [])),
+        "models": _catalog_models("zai"),
         "category": "specialized",
     },
     "nvidia": {
         "label": "NVIDIA NIM",
         "env_var": "NVIDIA_API_KEY",
-        "default_model": "nvidia/llama-3.3-nemotron-super-49b-v1.5",
+        "default_model": _catalog_default("nvidia", "nvidia/llama-3.3-nemotron-super-49b-v1.5"),
         "default_base_url": "https://integrate.api.nvidia.com/v1",
         "requires_base_url": False,
-        "models": list(_PROVIDER_MODELS.get("nvidia", [])),
+        "models": _catalog_models("nvidia"),
         "category": "specialized",
     },
     "mistralai": {
         "label": "Mistral",
         "env_var": "MISTRAL_API_KEY",
-        "default_model": "mistral-large-latest",
+        "default_model": _catalog_default("mistralai", "mistral-large-latest"),
         "default_base_url": "https://api.mistral.ai/v1",
         "requires_base_url": False,
-        # No catalog entry for mistralai today — wizard shows a free-text input.
-        "models": list(_PROVIDER_MODELS.get("mistralai", [])),
+        # mistralai is not in the generated catalog (no agent plugin), so this
+        # still comes from the WebUI hand table.
+        "models": _catalog_models("mistralai"),
         "category": "specialized",
     },
     "x-ai": {
         "label": "xAI (Grok)",
         "env_var": "XAI_API_KEY",
-        "default_model": "grok-4.20",
+        "default_model": _catalog_default("xai", "grok-4.20"),
         "default_base_url": "https://api.x.ai/v1",
         "requires_base_url": False,
-        # Agent normalizes "x-ai" → "xai"; _PROVIDER_MODELS is also keyed "xai"
-        # when populated, so check both keys for forward-compatibility.
-        "models": list(_PROVIDER_MODELS.get("xai", []) or _PROVIDER_MODELS.get("x-ai", [])),
+        # Agent normalizes "x-ai" → "xai"; the catalog is keyed "xai".
+        "models": _catalog_models("xai"),
         "category": "specialized",
     },
 }
