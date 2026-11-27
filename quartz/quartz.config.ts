@@ -27,6 +27,7 @@ const config: QuartzConfig = {
     baseUrl,
     ignorePatterns: [
       "raw/**",
+      "graphify-out/**",
       "log*.md",
       "SCHEMA.md",
       "templates/**",
