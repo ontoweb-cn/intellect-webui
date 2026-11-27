@@ -280,7 +280,7 @@ RAG App 字段缺失项：
 
 - WebUI：本机 `server.py`，源码为当前实施分支；
 - Gateway：本机 Python `gateway.run`（`127.0.0.1:9091`）；
-- RAG：本机 `intellect-rag-app` + Docker 基础设施（MySQL/ES/MinIO/Redis/NATS）；
+- RAG：本机 `intellect-kb-app` + Docker 基础设施（MySQL/ES/MinIO/Redis/NATS）；
 - 成员：`simon`（owner），teams/projects 当前配置为禁用。
 
 ### 结果
@@ -303,7 +303,7 @@ RAG App 字段缺失项：
 
 ### 真机发现并修复的问题
 
-1. `GET /api/v1/datasets/{id}` 原先把 `tenant_id` 当作访问主体，成员场景下文档列表/统计会 403。已在 `intellect-rag-app` 修复：
+1. `GET /api/v1/datasets/{id}` 原先把 `tenant_id` 当作访问主体，成员场景下文档列表/统计会 403。已在 `intellect-kb-app` 修复：
    - `api/apps/restful_apis/dataset_api.py`：`get_dataset` 接收 `intellect_user_id`；
    - `api/apps/services/dataset_api_service.py`：`accessible(..., user_id=member, fallback_user_id=tenant)`。
 2. `DELETE /api/v1/datasets/{id}/documents` 同样只用 `tenant_id` 校验，导致 WebUI 删除文档失败。已同步修复 `api/apps/restful_apis/document_api.py`。
@@ -315,4 +315,4 @@ RAG App 字段缺失项：
 - 第二成员验证私有 KB 隔离；
 - 60+ KB 分页；
 - 浏览器端人工走查 U2/U3/U4 的实际点击流程；
-- 将 `intellect-rag-app` 两处修复合入其仓库后再跑完整回归。
+- 将 `intellect-kb-app` 两处修复合入其仓库后再跑完整回归。
