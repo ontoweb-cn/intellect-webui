@@ -90,6 +90,21 @@ def test_legacy_catalog_entries_carry_no_label_requirement():
             assert entry.get("label"), f"{pid}/{entry.get('id')} has no label"
 
 
+def test_declared_labels_win_over_handwritten_hints():
+    """A label declared in the agent plugin must reach the effective table.
+
+    The hand table and ``_beautify_model_label()`` are fallbacks for ids the
+    agent does not label; a declared label silently losing to either is the
+    drift P3 removed (dated ids rendered as "Claude Opus 4 5 20251101")."""
+    labeled = [(pid, entry) for pid, entry in _iter_entries() if entry.get("label")]
+    assert labeled, "generated catalog declares no labels"
+    for pid, entry in labeled:
+        effective = {str(m["id"]): m.get("label") for m in _PROVIDER_MODELS.get(pid, [])}
+        assert effective.get(str(entry["id"])) == entry["label"], (
+            f"{pid}/{entry['id']} ignored its declared label"
+        )
+
+
 def test_generated_file_is_not_hand_edited_without_regeneration():
     """A stale/edited file is caught by the catalog id (see content-hash test);
     this guards the import wiring itself — the effective table must be built

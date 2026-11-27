@@ -10,7 +10,7 @@ Regenerate from the intellect-team checkout:
 
 from __future__ import annotations
 
-CATALOG_ID = "sha256:fb38e5e3b5d640d436d188fc15cf261e2a14db758095c579c0443ee7d7eb24ce"
+CATALOG_ID = "sha256:4596ff65826d8ee3ed23c0fc0f788c86f1e9860b40cd7f9a59107f1ffa39f585"
 
 PROVIDER_MODELS: dict[str, list[dict]] = {
     "alibaba": [
@@ -36,15 +36,15 @@ PROVIDER_MODELS: dict[str, list[dict]] = {
         {'id': 'MiniMax-M2.5'},
     ],
     "anthropic": [
-        {'id': 'claude-opus-4-8', 'default': True},
-        {'id': 'claude-opus-4-7'},
-        {'id': 'claude-opus-4-6'},
-        {'id': 'claude-sonnet-4-6'},
-        {'id': 'claude-opus-4-5-20251101'},
-        {'id': 'claude-sonnet-4-5-20250929'},
-        {'id': 'claude-opus-4-20250514'},
-        {'id': 'claude-sonnet-4-20250514'},
-        {'id': 'claude-haiku-4-5-20251001'},
+        {'id': 'claude-opus-4-8', 'label': 'Claude Opus 4.8', 'default': True},
+        {'id': 'claude-opus-4-7', 'label': 'Claude Opus 4.7'},
+        {'id': 'claude-opus-4-6', 'label': 'Claude Opus 4.6'},
+        {'id': 'claude-sonnet-4-6', 'label': 'Claude Sonnet 4.6'},
+        {'id': 'claude-opus-4-5-20251101', 'label': 'Claude Opus 4.5'},
+        {'id': 'claude-sonnet-4-5-20250929', 'label': 'Claude Sonnet 4.5'},
+        {'id': 'claude-opus-4-20250514', 'label': 'Claude Opus 4'},
+        {'id': 'claude-sonnet-4-20250514', 'label': 'Claude Sonnet 4'},
+        {'id': 'claude-haiku-4-5-20251001', 'label': 'Claude Haiku 4.5'},
     ],
     "arcee": [
         {'id': 'trinity-large-thinking', 'default': True},
@@ -90,10 +90,10 @@ PROVIDER_MODELS: dict[str, list[dict]] = {
         {'id': 'deepseek-v4-flash', 'label': 'DeepSeek V4 Flash (legacy alias)', 'legacy': True},
     ],
     "gemini": [
-        {'id': 'gemini-3.1-pro-preview', 'default': True},
-        {'id': 'gemini-3-pro-preview'},
-        {'id': 'gemini-3-flash-preview'},
-        {'id': 'gemini-3.1-flash-lite-preview'},
+        {'id': 'gemini-3.1-pro-preview', 'label': 'Gemini 3.1 Pro Preview', 'default': True},
+        {'id': 'gemini-3-pro-preview', 'label': 'Gemini 3 Pro Preview'},
+        {'id': 'gemini-3-flash-preview', 'label': 'Gemini 3 Flash Preview'},
+        {'id': 'gemini-3.1-flash-lite-preview', 'label': 'Gemini 3.1 Flash Lite Preview'},
     ],
     "gmi": [
         {'id': 'zai-org/GLM-5.1-FP8', 'default': True},
@@ -104,9 +104,9 @@ PROVIDER_MODELS: dict[str, list[dict]] = {
         {'id': 'openai/gpt-5.4'},
     ],
     "google-gemini-cli": [
-        {'id': 'gemini-3.1-pro-preview', 'default': True},
-        {'id': 'gemini-3-pro-preview'},
-        {'id': 'gemini-3-flash-preview'},
+        {'id': 'gemini-3.1-pro-preview', 'label': 'Gemini 3.1 Pro Preview', 'default': True},
+        {'id': 'gemini-3-pro-preview', 'label': 'Gemini 3 Pro Preview'},
+        {'id': 'gemini-3-flash-preview', 'label': 'Gemini 3 Flash Preview'},
     ],
     "huggingface": [
         {'id': 'moonshotai/Kimi-K2.5', 'default': True},
@@ -189,11 +189,11 @@ PROVIDER_MODELS: dict[str, list[dict]] = {
         {'id': 'gpt-4o-mini'},
     ],
     "openai-codex": [
-        {'id': 'gpt-5.5', 'default': True},
-        {'id': 'gpt-5.4-mini'},
-        {'id': 'gpt-5.4'},
-        {'id': 'gpt-5.3-codex'},
-        {'id': 'gpt-5.3-codex-spark'},
+        {'id': 'gpt-5.5', 'label': 'GPT-5.5', 'default': True},
+        {'id': 'gpt-5.4-mini', 'label': 'GPT-5.4 Mini'},
+        {'id': 'gpt-5.4', 'label': 'GPT-5.4'},
+        {'id': 'gpt-5.3-codex', 'label': 'GPT-5.3 Codex'},
+        {'id': 'gpt-5.3-codex-spark', 'label': 'GPT-5.3 Codex Spark'},
     ],
     "opencode-go": [
         {'id': 'kimi-k2.6', 'default': True},
@@ -274,10 +274,10 @@ PROVIDER_MODELS: dict[str, list[dict]] = {
         {'id': 'doubao-lite-128k'},
     ],
     "xai": [
-        {'id': 'grok-4.3', 'default': True},
-        {'id': 'grok-4.20-0309-reasoning'},
-        {'id': 'grok-4.20-0309-non-reasoning'},
-        {'id': 'grok-4.20-multi-agent-0309'},
+        {'id': 'grok-4.3', 'label': 'Grok 4.3', 'default': True},
+        {'id': 'grok-4.20-0309-reasoning', 'label': 'Grok 4.20 Reasoning'},
+        {'id': 'grok-4.20-0309-non-reasoning', 'label': 'Grok 4.20 Non-Reasoning'},
+        {'id': 'grok-4.20-multi-agent-0309', 'label': 'Grok 4.20 Multi-Agent'},
     ],
     "xai-oauth": [
         {'id': 'grok-4.3', 'default': True},
@@ -291,16 +291,16 @@ PROVIDER_MODELS: dict[str, list[dict]] = {
         {'id': 'mimo-v2.6-pro-ultraspeed'},
     ],
     "zai": [
-        {'id': 'glm-5.2', 'default': True},
-        {'id': 'glm-5.1'},
-        {'id': 'glm-5'},
-        {'id': 'glm-5-turbo'},
-        {'id': 'glm-5v-turbo'},
-        {'id': 'glm-4.7'},
-        {'id': 'glm-4.7-flash'},
-        {'id': 'glm-4.7-flashx'},
-        {'id': 'glm-4.5'},
-        {'id': 'glm-4.5-flash'},
+        {'id': 'glm-5.2', 'label': 'GLM-5.2', 'default': True},
+        {'id': 'glm-5.1', 'label': 'GLM-5.1'},
+        {'id': 'glm-5', 'label': 'GLM-5'},
+        {'id': 'glm-5-turbo', 'label': 'GLM-5 Turbo'},
+        {'id': 'glm-5v-turbo', 'label': 'GLM-5V Turbo'},
+        {'id': 'glm-4.7', 'label': 'GLM-4.7'},
+        {'id': 'glm-4.7-flash', 'label': 'GLM-4.7 Flash (free)'},
+        {'id': 'glm-4.7-flashx', 'label': 'GLM-4.7 FlashX'},
+        {'id': 'glm-4.5', 'label': 'GLM-4.5'},
+        {'id': 'glm-4.5-flash', 'label': 'GLM-4.5 Flash'},
     ],
 }
 
