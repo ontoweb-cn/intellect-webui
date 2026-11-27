@@ -1820,12 +1820,36 @@ def _catalog_id_key(model_id: str) -> str:
     return str(model_id or "").strip().lower().replace(".", "-")
 
 
+def _aliased_catalog_providers() -> dict[str, str]:
+    """Alias catalog key → the generated provider whose models it mirrors.
+
+    ``google`` / ``x-ai`` / ``qwen`` are the ids the WebUI has always used for
+    ``gemini`` / ``xai`` / ``alibaba``.  They stay in the table because the
+    Providers panel, the API-key lookups and onboarding are keyed by them, but
+    a hand-written list for an alias drifts silently — it kept ``gemini-2.5-pro``
+    in the picker long after the agent retired it, and appended a second card
+    next to the generated canonical one.  Mirroring the canonical entry set
+    removes that drift without renaming the WebUI's ids.
+    """
+    partners: dict[str, str] = {}
+    for pid in _HANDWRITTEN_PROVIDER_MODELS:
+        canonical = _resolve_provider_alias(pid)
+        if canonical != pid and canonical in _GENERATED_PROVIDER_MODELS:
+            partners[pid] = canonical
+    return partners
+
+
+#: Alias catalog id → canonical id (see :func:`_aliased_catalog_providers`).
+_ALIASED_CATALOG_PROVIDERS = _aliased_catalog_providers()
+
+
 def _build_provider_models() -> dict:
     """Merge the generated catalog with the hand-written table.
 
     Generated entries win: their model set is the agent-side truth.  Hand
     entries supply the label, and stand alone for providers the generator does
-    not cover (aggregators / WebUI-only aliases).
+    not cover (aggregators / WebUI-only providers).  Alias keys (``google`` /
+    ``x-ai`` / ``qwen``) copy their canonical provider's entries.
     """
     merged: dict = {}
     for pid, entries in _GENERATED_PROVIDER_MODELS.items():
@@ -1853,6 +1877,10 @@ def _build_provider_models() -> dict:
             merged[pid] = built
     for pid, entries in _HANDWRITTEN_PROVIDER_MODELS.items():
         if pid in merged:
+            continue
+        canonical = _ALIASED_CATALOG_PROVIDERS.get(pid)
+        if canonical:
+            merged[pid] = [dict(m) for m in merged[canonical]]
             continue
         merged[pid] = [dict(m) for m in entries if isinstance(m, dict)]
     return merged
@@ -4712,6 +4740,27 @@ def get_available_models() -> dict:
                             detected_providers.add(_canon)
             except Exception:
                 logger.debug("DB-only provider picker merge skipped", exc_info=True)
+
+        # One picker card per provider: an alias id and its canonical twin can
+        # both end up above (GOOGLE_API_KEY + GEMINI_API_KEY, a config key on
+        # the alias plus an active provider on the canonical id, or a DB-only
+        # provider registered under the canonical id).  Both cards would carry
+        # the same models and _deduplicate_model_ids() would then force
+        # "@google:" routing hints onto one of them.  Keep the active id so the
+        # current selection stays highlighted, then the id that has a live DB
+        # key, otherwise the alias id (the label registered in _PROVIDER_DISPLAY).
+        for _alias_pid, _canonical_pid in _ALIASED_CATALOG_PROVIDERS.items():
+            if not {_alias_pid, _canonical_pid} <= detected_providers:
+                continue
+            if active_provider in (_alias_pid, _canonical_pid):
+                _keep = active_provider
+            elif _canonical_pid in db_only_groups:
+                _keep = _canonical_pid
+            else:
+                _keep = _alias_pid
+            detected_providers.discard(
+                _canonical_pid if _keep == _alias_pid else _alias_pid
+            )
 
         # 5. Build model groups
         if detected_providers:

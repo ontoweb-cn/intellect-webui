@@ -14,13 +14,16 @@ import json
 import os
 import subprocess
 import sys
+import types
 from pathlib import Path
 
 import pytest
 
+from api import config
 from api import model_catalog_generated as generated
 from api.config import (
     PROVIDER_DEFAULTS,
+    _ALIASED_CATALOG_PROVIDERS,
     _PROVIDER_MODELS,
     _static_models_for_provider,
 )
@@ -98,6 +101,72 @@ def test_generated_file_is_not_hand_edited_without_regeneration():
         effective_ids = [str(m["id"]) for m in _PROVIDER_MODELS[pid]]
         for entry in generated.PROVIDER_MODELS[pid]:
             assert str(entry["id"]) in effective_ids
+
+
+def test_alias_catalog_keys_mirror_the_canonical_provider():
+    """Alias ids (``google``/``x-ai``/``qwen``) must copy, not extend, the catalog.
+
+    A hand-written list for an alias drifts: it kept retired ids in the picker
+    long after the agent dropped them, and grew ids the canonical provider
+    never offered.  The alias entry therefore has to be an exact mirror.
+    """
+    assert _ALIASED_CATALOG_PROVIDERS, "expected at least one alias catalog key"
+    for alias_pid, canonical_pid in _ALIASED_CATALOG_PROVIDERS.items():
+        alias_ids = [str(m["id"]) for m in _PROVIDER_MODELS.get(alias_pid, [])]
+        canonical_ids = [str(m["id"]) for m in _PROVIDER_MODELS.get(canonical_pid, [])]
+        assert alias_ids == canonical_ids, (
+            f"{alias_pid} diverges from {canonical_pid}: "
+            f"{sorted(set(alias_ids) ^ set(canonical_ids))}"
+        )
+        offered = {str(e["id"]) for e in generated.PROVIDER_MODELS.get(canonical_pid, [])}
+        assert set(alias_ids) <= offered, (
+            f"{alias_pid} mirrors ids the agent does not publish for {canonical_pid}"
+        )
+
+
+def test_picker_shows_one_card_per_aliased_provider(tmp_path, monkeypatch):
+    """Both ids of an alias pair can be detected — only one card may survive.
+
+    ``GOOGLE_API_KEY`` + ``GEMINI_API_KEY`` (or a config key on the alias plus
+    an active provider on the canonical id) used to produce two cards with the
+    same models, and the global de-duplicator then rewrote one of them to
+    ``@google:`` routing hints.
+    """
+    fake_pkg = types.ModuleType("intellect_cli")
+    fake_pkg.__path__ = []
+    fake_models = types.ModuleType("intellect_cli.models")
+    fake_models.list_available_providers = lambda: []
+    fake_models.provider_model_ids = lambda pid: []
+    fake_auth = types.ModuleType("intellect_cli.auth")
+    fake_auth.get_auth_status = lambda _pid: {}
+    monkeypatch.setitem(sys.modules, "intellect_cli", fake_pkg)
+    monkeypatch.setitem(sys.modules, "intellect_cli.models", fake_models)
+    monkeypatch.setitem(sys.modules, "intellect_cli.auth", fake_auth)
+
+    cfgfile = tmp_path / "config.yaml"
+    cfgfile.write_text(
+        "model:\n  provider: deepseek\n  default: deepseek-v4-pro\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(config, "_get_config_path", lambda: cfgfile)
+    monkeypatch.setattr(config, "_get_auth_store_path", lambda: tmp_path / "auth.json")
+    monkeypatch.setattr(config, "_models_cache_path", tmp_path / "models_cache.json")
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-google-key")
+    monkeypatch.setenv("GEMINI_API_KEY", "test-gemini-key")
+    config.reload_config()
+    config.invalidate_models_cache()
+    try:
+        groups = {g["provider_id"]: g for g in config.get_available_models()["groups"]}
+    finally:
+        config.reload_config()
+        config.invalidate_models_cache()
+
+    alias_pid, canonical_pid = "google", _ALIASED_CATALOG_PROVIDERS["google"]
+    assert not {alias_pid, canonical_pid} <= set(groups), (
+        f"duplicate cards for one provider: {sorted(groups)}"
+    )
+    _survivor = groups.get(alias_pid) or groups[canonical_pid]
+    _ids = {str(m["id"]).rsplit(":", 1)[-1] for m in _survivor["models"]}
+    assert _ids == {str(m["id"]) for m in _static_models_for_provider(canonical_pid)}
 
 
 def test_matches_agent_tree_when_explicitly_requested(tmp_path):
