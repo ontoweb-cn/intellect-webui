@@ -10,7 +10,7 @@ Regenerate from the intellect-team checkout:
 
 from __future__ import annotations
 
-CATALOG_ID = "sha256:e8df82a0455463237991b930f6a73914e67f369205d2f68291d390158108d5ea"
+CATALOG_ID = "sha256:2d74f79b14fc3488f2f781eed5a13a8f72b48391946d9ab2753b1850389770ea"
 
 PROVIDER_MODELS: dict[str, list[dict]] = {
     "alibaba": [
@@ -179,7 +179,9 @@ PROVIDER_MODELS: dict[str, list[dict]] = {
         {'id': 'nvidia/llama-3.3-70b-instruct'},
     ],
     "openai": [
-        {'id': 'gpt-5.4', 'label': 'GPT-5.4', 'default': True},
+        {'id': 'gpt-5.5', 'label': 'GPT-5.5', 'default': True},
+        {'id': 'gpt-5.5-mini', 'label': 'GPT-5.5 Mini'},
+        {'id': 'gpt-5.4', 'label': 'GPT-5.4'},
         {'id': 'gpt-5.4-mini', 'label': 'GPT-5.4 Mini'},
         {'id': 'gpt-5-mini', 'label': 'GPT-5 Mini'},
         {'id': 'gpt-5.3-codex', 'label': 'GPT-5.3 Codex'},
@@ -325,7 +327,7 @@ PROVIDER_DEFAULTS: dict[str, str] = {
     "minimax-oauth": "MiniMax-M3",
     "novita": "moonshotai/kimi-k2.5",
     "nvidia": "nvidia/nemotron-3-super-120b-a12b",
-    "openai": "gpt-5.4",
+    "openai": "gpt-5.5",
     "openai-codex": "gpt-5.5",
     "opencode-go": "kimi-k2.6",
     "opencode-zen": "kimi-k2.5",
