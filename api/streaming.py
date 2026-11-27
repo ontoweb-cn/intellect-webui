@@ -3492,25 +3492,46 @@ def _resolve_python_src_root():
     ``.venv/bin/python3``.  This helper mirrors that logic so the
     WebUI can set ``INTELLECT_PYTHON_SRC_ROOT`` for the subprocess.
 
+    A valid source root must contain ``python_tool_server/__init__.py``
+    — the same probe the Rust resolver uses.  When nothing is found the
+    function logs an explicit hint instead of failing silently, because
+    the Rust backend cannot start the MCP bridge without it.
+
     Returns the path as a string, or ``None``.
     """
     import os as _os
     from pathlib import Path as _Path
 
+    def _is_src_root(path):
+        return (path / "python_tool_server" / "__init__.py").is_file()
+
     # 1. Respect explicit config
-    if _os.environ.get("INTELLECT_PYTHON_SRC_ROOT"):
-        return _os.environ["INTELLECT_PYTHON_SRC_ROOT"]
+    explicit = _os.environ.get("INTELLECT_PYTHON_SRC_ROOT")
+    if explicit:
+        if not _is_src_root(_Path(explicit)):
+            logger.warning(
+                "INTELLECT_PYTHON_SRC_ROOT=%s has no python_tool_server/__init__.py; "
+                "the Rust agent may fall back to its own source-root discovery.",
+                explicit,
+            )
+        return explicit
 
     # 2. Look for sibling of the WebUI repo that has python_tool_server/
     _webui_root = _Path(__file__).resolve().parent.parent
     for _candidate in (_webui_root, _webui_root.parent):
         try:
             for _sibling in _candidate.iterdir():
-                if _sibling.is_dir() and (_sibling / "python_tool_server").is_dir():
+                if _sibling.is_dir() and _is_src_root(_sibling):
                     return str(_sibling)
         except PermissionError:
             pass
 
+    logger.warning(
+        "No Python source root found for the Rust agent: set "
+        "INTELLECT_PYTHON_SRC_ROOT to a checkout containing "
+        "python_tool_server/__init__.py (or run the WebUI beside "
+        "intellect-team). Without it the MCP bridge cannot start."
+    )
     return None
 
 
