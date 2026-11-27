@@ -10,7 +10,7 @@ Regenerate from the intellect-team checkout:
 
 from __future__ import annotations
 
-CATALOG_ID = "sha256:c851a232f32d58a5617d41d9938fded5568ecc092520269230a90a1be90af451"
+CATALOG_ID = "sha256:e8df82a0455463237991b930f6a73914e67f369205d2f68291d390158108d5ea"
 
 PROVIDER_MODELS: dict[str, list[dict]] = {
     "alibaba": [
@@ -179,14 +179,14 @@ PROVIDER_MODELS: dict[str, list[dict]] = {
         {'id': 'nvidia/llama-3.3-70b-instruct'},
     ],
     "openai": [
-        {'id': 'gpt-5.4', 'default': True},
-        {'id': 'gpt-5.4-mini'},
-        {'id': 'gpt-5-mini'},
-        {'id': 'gpt-5.3-codex'},
-        {'id': 'gpt-5.2-codex'},
-        {'id': 'gpt-4.1'},
-        {'id': 'gpt-4o'},
-        {'id': 'gpt-4o-mini'},
+        {'id': 'gpt-5.4', 'label': 'GPT-5.4', 'default': True},
+        {'id': 'gpt-5.4-mini', 'label': 'GPT-5.4 Mini'},
+        {'id': 'gpt-5-mini', 'label': 'GPT-5 Mini'},
+        {'id': 'gpt-5.3-codex', 'label': 'GPT-5.3 Codex'},
+        {'id': 'gpt-5.2-codex', 'label': 'GPT-5.2 Codex'},
+        {'id': 'gpt-4.1', 'label': 'GPT-4.1'},
+        {'id': 'gpt-4o', 'label': 'GPT-4o'},
+        {'id': 'gpt-4o-mini', 'label': 'GPT-4o Mini'},
     ],
     "openai-codex": [
         {'id': 'gpt-5.5', 'label': 'GPT-5.5', 'default': True},
