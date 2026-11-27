@@ -44,6 +44,10 @@ _DISABLED_VALUES = frozenset({"0", "false", "off", "no", "disabled"})
 _cache_lock = threading.Lock()
 _catalog_cache: dict[str, dict] | None = None
 _catalog_cache_source_mtime = 0.0
+#: Content hash of the manifest the in-process cache was built from.  Consumers
+#: (the ``/api/models`` 24h cache) key their own caches on this so a republished
+#: manifest invalidates them instead of waiting out their TTL.
+_catalog_cache_id: str = ""
 #: Normalized view of ``_catalog_cache`` (built once per catalog load).
 _provider_models_cache: dict[str, list[dict]] | None = None
 #: Failure backoff — a dead/unreachable manifest must not be retried per call.
@@ -96,26 +100,30 @@ def _validate_manifest(data: object) -> bool:
     return True
 
 
-def _read_disk_cache() -> tuple[dict[str, dict] | None, float]:
+def _read_disk_cache() -> tuple[dict[str, dict] | None, str, float]:
     try:
         path = _cache_path()
         mtime = path.stat().st_mtime
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError, ImportError):
-        return None, 0.0
+        return None, "", 0.0
     if not _validate_manifest(data):
-        return None, 0.0
-    return data.get("providers", {}), mtime
+        return None, "", 0.0
+    return data.get("providers", {}), str(data.get("catalog_id") or ""), mtime
 
 
-def _write_disk_cache(providers: dict[str, dict]) -> None:
+def _write_disk_cache(providers: dict[str, dict], catalog_id: str = "") -> None:
     try:
         path = _cache_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(path.suffix + ".tmp")
         tmp.write_text(
             json.dumps(
-                {"version": SUPPORTED_SCHEMA_VERSION, "providers": providers},
+                {
+                    "version": SUPPORTED_SCHEMA_VERSION,
+                    "catalog_id": catalog_id,
+                    "providers": providers,
+                },
                 indent=2,
             )
             + "\n",
@@ -126,7 +134,8 @@ def _write_disk_cache(providers: dict[str, dict]) -> None:
         logger.debug("model catalog cache write failed: %s", exc)
 
 
-def _fetch_manifest(timeout: float = DEFAULT_FETCH_TIMEOUT) -> dict[str, dict] | None:
+def _fetch_manifest(timeout: float = DEFAULT_FETCH_TIMEOUT) -> dict | None:
+    """Return the whole manifest (``providers`` + ``catalog_id``), or ``None``."""
     for url in _catalog_urls():
         try:
             req = urllib.request.Request(
@@ -140,7 +149,7 @@ def _fetch_manifest(timeout: float = DEFAULT_FETCH_TIMEOUT) -> dict[str, dict] |
         if not _validate_manifest(data):
             logger.info("model catalog at %s failed schema validation", url)
             continue
-        return data.get("providers", {})
+        return data
     return None
 
 
@@ -155,7 +164,7 @@ def _disk_cache_mtime() -> float:
 def get_catalog(*, force_refresh: bool = False) -> dict[str, dict]:
     """Return raw ``{provider_id: block}`` from the manifest, or ``{}``."""
     global _catalog_cache, _catalog_cache_source_mtime, _provider_models_cache
-    global _last_failure_ts
+    global _catalog_cache_id, _last_failure_ts
 
     if not enabled():
         return {}
@@ -172,11 +181,12 @@ def get_catalog(*, force_refresh: bool = False) -> dict[str, dict]:
             ):
                 return _catalog_cache
 
-        disk, mtime = _read_disk_cache()
+        disk, disk_id, mtime = _read_disk_cache()
         now = time.time()
         fresh = disk is not None and (now - mtime) < DEFAULT_TTL_SECONDS
         if not force_refresh and fresh and disk is not None:
             _catalog_cache, _catalog_cache_source_mtime = disk, mtime
+            _catalog_cache_id = disk_id
             _provider_models_cache = _normalize(disk)
             return disk
 
@@ -188,16 +198,20 @@ def get_catalog(*, force_refresh: bool = False) -> dict[str, dict]:
                 _last_failure_ts = now
 
         if fetched is not None:
-            _write_disk_cache(fetched)
+            providers = fetched.get("providers", {})
+            catalog_id = str(fetched.get("catalog_id") or "")
+            _write_disk_cache(providers, catalog_id)
             _last_failure_ts = 0.0
-            _, new_mtime = _read_disk_cache()
-            _catalog_cache = fetched
+            _, new_id, new_mtime = _read_disk_cache()
+            _catalog_cache = providers
             _catalog_cache_source_mtime = new_mtime or now
-            _provider_models_cache = _normalize(fetched)
-            return fetched
+            _catalog_cache_id = new_id or catalog_id
+            _provider_models_cache = _normalize(providers)
+            return providers
 
         if disk is not None:  # stale copy beats nothing
             _catalog_cache, _catalog_cache_source_mtime = disk, mtime
+            _catalog_cache_id = disk_id
             _provider_models_cache = _normalize(disk)
             return disk
         return {}
@@ -238,11 +252,28 @@ def get_provider_default(provider_id: str) -> str:
     return str(block.get("default_model") or "").strip()
 
 
+def get_catalog_id() -> str:
+    """Return the manifest's content hash (``""`` when unavailable/disabled).
+
+    Cache layers downstream of the manifest key on this: the ``/api/models``
+    24h cache would otherwise keep serving a superseded catalog until its TTL
+    expired, because a manifest republish changes no local file it fingerprints.
+    """
+    global _catalog_cache_id
+    if not enabled():
+        return ""
+    get_catalog()
+    with _cache_lock:
+        return _catalog_cache_id
+
+
 def reset_cache() -> None:
     """Clear the in-process cache (tests / explicit refresh)."""
-    global _catalog_cache, _catalog_cache_source_mtime, _provider_models_cache, _last_failure_ts
+    global _catalog_cache, _catalog_cache_source_mtime, _provider_models_cache
+    global _last_failure_ts, _catalog_cache_id
     with _cache_lock:
         _catalog_cache = None
         _provider_models_cache = None
         _catalog_cache_source_mtime = 0.0
+        _catalog_cache_id = ""
         _last_failure_ts = 0.0

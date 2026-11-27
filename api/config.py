@@ -3311,6 +3311,21 @@ def _models_cache_file_fingerprint(path: Path) -> dict:
     return fingerprint
 
 
+def _remote_catalog_content_id() -> str:
+    """Return the published manifest's content hash (``""`` when unavailable).
+
+    The manifest is fetched at request time, so nothing on disk changes when it
+    is republished — without this id in the fingerprint the 24h ``/api/models``
+    cache would keep serving the superseded catalog until its TTL expired.
+    """
+    try:
+        from api import model_catalog
+
+        return model_catalog.get_catalog_id()
+    except Exception:
+        return ""
+
+
 def _models_cache_catalog_fingerprint() -> dict:
     """Return non-secret model-catalog identity metadata for cache invalidation.
 
@@ -3341,6 +3356,10 @@ def _models_cache_catalog_fingerprint() -> dict:
     return {
         "provider_catalog_sha256": provider_catalog_sha,
         "codex_models_cache": _models_cache_file_fingerprint(codex_home / "models_cache.json"),
+        # Both catalog generations take part: the one compiled into this build
+        # and the one published remotely.  Either moving invalidates the cache.
+        "generated_catalog_id": _GENERATED_CATALOG_ID,
+        "remote_catalog_id": _remote_catalog_content_id(),
     }
 
 
