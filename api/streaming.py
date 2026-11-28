@@ -3516,21 +3516,16 @@ def _resolve_python_src_root():
             )
         return explicit
 
-    # 2. Look for sibling of the WebUI repo that has python_tool_server/
-    _webui_root = _Path(__file__).resolve().parent.parent
-    for _candidate in (_webui_root, _webui_root.parent):
-        try:
-            for _sibling in _candidate.iterdir():
-                if _sibling.is_dir() and _is_src_root(_sibling):
-                    return str(_sibling)
-        except PermissionError:
-            pass
-
+    # 2. No implicit sibling scan. Repos are independent (separation plan D7):
+    #    guessing a checkout under the WebUI's parent directory made the WebUI
+    #    behaviour depend on whatever happened to be on disk next to it, and
+    #    silently kept working after the Python source was removed — masking a
+    #    broken deployment. Operators must point INTELLECT_PYTHON_SRC_ROOT at
+    #    the checkout explicitly.
     logger.warning(
-        "No Python source root found for the Rust agent: set "
+        "No Python source root configured for the Rust agent: set "
         "INTELLECT_PYTHON_SRC_ROOT to a checkout containing "
-        "python_tool_server/__init__.py (or run the WebUI beside "
-        "intellect-team). Without it the MCP bridge cannot start."
+        "python_tool_server/__init__.py. Without it the MCP bridge cannot start."
     )
     return None
 

@@ -53,10 +53,19 @@ def test_explicit_env_var_without_package_warns(tmp_path, monkeypatch, caplog, i
     assert "python_tool_server/__init__.py" in caplog.text
 
 
-def test_sibling_checkout_is_discovered(tmp_path, isolated_streaming):
+def test_sibling_checkout_is_ignored(tmp_path, caplog, isolated_streaming):
+    """No implicit sibling scan: repos are independent (separation plan D7).
+
+    A checkout that merely sits next to the WebUI must not become the runtime
+    dependency — it hid deployment breakage and disappears when the Python repo
+    is split out.
+    """
     _make_src_root(tmp_path)
 
-    assert isolated_streaming._resolve_python_src_root() == str(tmp_path / "intellect-team")
+    with caplog.at_level(logging.WARNING):
+        assert isolated_streaming._resolve_python_src_root() is None
+
+    assert "INTELLECT_PYTHON_SRC_ROOT" in caplog.text
 
 
 def test_missing_root_logs_actionable_hint(caplog, isolated_streaming):

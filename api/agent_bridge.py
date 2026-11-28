@@ -77,17 +77,15 @@ _RUST_TO_SSE_FIELDS = {
 def _resolve_binary_path(binary_name: str = _DEFAULT_BINARY, env_var: str = _RUST_AGENT_BINARY_ENV) -> str:
     """Resolve an agent stdio bridge binary path.
 
-    Order: environment override → sibling project target → PATH lookup → default.
+    Order: environment override → PATH lookup → default name.
+
+    Deliberately no sibling-checkout probing: repos are independent
+    (separation plan D7), so a build tree that happens to sit next to the WebUI
+    must not silently become the runtime dependency.
     """
     explicit = os.environ.get(env_var, "").strip()
     if explicit:
         return explicit
-
-    # Sibling project target directory (dev workflow: intellect-team/target/debug)
-    _repo = Path(__file__).resolve().parent.parent  # api/ → webui repo root
-    _sibling_target = _repo.parent / "intellect-team" / "target" / "debug" / binary_name
-    if _sibling_target.is_file() and os.access(_sibling_target, os.X_OK):
-        return str(_sibling_target)
 
     # Search PATH
     for dir_candidate in os.environ.get("PATH", "").split(os.pathsep):
@@ -136,12 +134,8 @@ def _resolve_python_agent_binary() -> str:
         except Exception:
             pass
 
-    # Sibling team dist tree (dev workflow)
-    _repo = Path(__file__).resolve().parent.parent
-    for sub in ("intellect-agent", "bin/intellect-agent"):
-        c = _repo.parent / "intellect-team" / "dist" / "release" / sub
-        if c.is_file() and os.access(c, os.X_OK):
-            return str(c)
+    # 4. No sibling dist probing (separation plan D7): the WebUI must not pick
+    #    up whatever release tarball happens to sit next to it.
 
     for cand in candidates:
         if cand.is_file() and os.access(cand, os.X_OK):
