@@ -164,9 +164,11 @@ this order (first hit wins, and the chosen path + source is printed to the launc
 4. `~/intellect-team`
 5. Last resort: the `intellect` console script on `PATH` — its shebang interpreter is
    walked upward to a directory containing `run_agent.py`. Since 2026-11-29 this path is
-   **trust-gated**: it is only accepted when it lives under `$HOME` or `$INTELLECT_HOME`;
-   anything else is ignored with a warning and callers must set
-   `INTELLECT_WEBUI_AGENT_DIR`.
+   **trust-gated**: it is only accepted when it lives under `$HOME`, `$INTELLECT_HOME`, or a
+   root-owned system prefix (`/opt`, `/usr/local`, `/srv`, `/app`); anything else is ignored
+   with a warning. Deployments outside those prefixes must either set
+   `INTELLECT_WEBUI_AGENT_DIR` or declare extra roots in
+   `INTELLECT_WEBUI_AGENT_TRUSTED_ROOTS` (`:`-separated).
 
 A sibling checkout (`../intellect-team`, the pre-split layout) is intentionally **not**
 probed: after the Python/Rust repo split the WebUI and the agent are no longer guaranteed

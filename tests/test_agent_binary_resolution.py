@@ -165,3 +165,25 @@ def test_agent_dir_from_cli_accepts_trusted_path(tmp_path, monkeypatch):
     )
 
     assert bootstrap_mod._agent_dir_from_intellect_cli() == install.resolve()
+
+
+def test_agent_dir_from_cli_accepts_declared_trusted_root(tmp_path, monkeypatch):
+    """系统级安装位可通过 INTELLECT_WEBUI_AGENT_TRUSTED_ROOTS 显式声明。"""
+    import bootstrap as bootstrap_mod
+
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+    install = tmp_path / "srv" / "intellect-agent"
+    (install / "venv" / "bin").mkdir(parents=True)
+    (install / "run_agent.py").write_text("", encoding="utf-8")
+    shim = tmp_path / "bin" / "intellect"
+    _write_intellect_shim(shim, install / "venv" / "bin" / "python3")
+
+    monkeypatch.setattr(Path, "home", lambda: fake_home)
+    monkeypatch.delenv("INTELLECT_HOME", raising=False)
+    monkeypatch.setenv("INTELLECT_WEBUI_AGENT_TRUSTED_ROOTS", str(tmp_path))
+    monkeypatch.setattr(
+        bootstrap_mod.shutil, "which", lambda name: str(shim) if name == "intellect" else None
+    )
+
+    assert bootstrap_mod._agent_dir_from_intellect_cli() == install.resolve()

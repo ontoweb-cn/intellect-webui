@@ -103,12 +103,29 @@ def ensure_supported_platform() -> None:
 
 
 def _trusted_agent_roots() -> tuple[Path, ...]:
-    """Directory roots an auto-discovered agent checkout may live under."""
-    roots = [Path.home()]
+    """Directory roots an auto-discovered agent checkout may live under.
+
+    Per-user installs live under ``$HOME`` / ``$INTELLECT_HOME``; system installs
+    live under root-owned prefixes. Accepting the latter is safe because a PATH
+    shim cannot create an attacker-writable tree there (unlike ``/tmp``).
+    Additional roots can be declared with
+    ``INTELLECT_WEBUI_AGENT_TRUSTED_ROOTS`` (``os.pathsep``-separated).
+    """
+    roots = [Path.home(), Path("/opt"), Path("/usr/local"), Path("/srv"), Path("/app")]
     intellect_home = os.getenv("INTELLECT_HOME")
     if intellect_home:
         roots.append(Path(intellect_home).expanduser())
-    return tuple(root.resolve() for root in roots)
+    for entry in os.getenv("INTELLECT_WEBUI_AGENT_TRUSTED_ROOTS", "").split(os.pathsep):
+        entry = entry.strip()
+        if entry:
+            roots.append(Path(entry).expanduser())
+    resolved = []
+    for root in roots:
+        try:
+            resolved.append(root.resolve())
+        except OSError:
+            continue
+    return tuple(resolved)
 
 
 def _is_trusted_agent_root(path: Path) -> bool:
