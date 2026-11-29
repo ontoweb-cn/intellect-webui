@@ -119,3 +119,49 @@ def test_bootstrap_source_has_no_sibling_probe():
 
     source = Path(bootstrap_mod.__file__).read_text(encoding="utf-8")
     assert os.path.join("..", "intellect-team") not in source
+
+
+def _write_intellect_shim(shim: Path, interpreter: Path) -> None:
+    shim.parent.mkdir(parents=True, exist_ok=True)
+    shim.write_text(f"#!{interpreter}\n", encoding="utf-8")
+
+
+def test_agent_dir_from_cli_rejects_untrusted_path(tmp_path, monkeypatch):
+    """PATH 中的 intellect 指向 home 之外时不得被当作 agent 源码根。"""
+    import bootstrap as bootstrap_mod
+
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+    evil = tmp_path / "evil"
+    (evil / "venv" / "bin").mkdir(parents=True)
+    (evil / "run_agent.py").write_text("", encoding="utf-8")
+    shim = tmp_path / "bin" / "intellect"
+    _write_intellect_shim(shim, evil / "venv" / "bin" / "python3")
+
+    monkeypatch.setattr(Path, "home", lambda: fake_home)
+    monkeypatch.delenv("INTELLECT_HOME", raising=False)
+    monkeypatch.setattr(
+        bootstrap_mod.shutil, "which", lambda name: str(shim) if name == "intellect" else None
+    )
+
+    assert bootstrap_mod._agent_dir_from_intellect_cli() is None
+
+
+def test_agent_dir_from_cli_accepts_trusted_path(tmp_path, monkeypatch):
+    """home 之内的安装位仍可通过 intellect shebang 解析。"""
+    import bootstrap as bootstrap_mod
+
+    fake_home = tmp_path / "home"
+    install = fake_home / "intellect-team"
+    (install / "venv" / "bin").mkdir(parents=True)
+    (install / "run_agent.py").write_text("", encoding="utf-8")
+    shim = fake_home / "bin" / "intellect"
+    _write_intellect_shim(shim, install / "venv" / "bin" / "python3")
+
+    monkeypatch.setattr(Path, "home", lambda: fake_home)
+    monkeypatch.delenv("INTELLECT_HOME", raising=False)
+    monkeypatch.setattr(
+        bootstrap_mod.shutil, "which", lambda name: str(shim) if name == "intellect" else None
+    )
+
+    assert bootstrap_mod._agent_dir_from_intellect_cli() == install.resolve()

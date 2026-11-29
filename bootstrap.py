@@ -102,6 +102,25 @@ def ensure_supported_platform() -> None:
         # Continue — no longer a hard error; Windows users can proceed.
 
 
+def _trusted_agent_roots() -> tuple[Path, ...]:
+    """Directory roots an auto-discovered agent checkout may live under."""
+    roots = [Path.home()]
+    intellect_home = os.getenv("INTELLECT_HOME")
+    if intellect_home:
+        roots.append(Path(intellect_home).expanduser())
+    return tuple(root.resolve() for root in roots)
+
+
+def _is_trusted_agent_root(path: Path) -> bool:
+    for root in _trusted_agent_roots():
+        try:
+            path.relative_to(root)
+            return True
+        except ValueError:
+            continue
+    return False
+
+
 def _agent_dir_from_intellect_cli() -> Path | None:
     """Resolve the agent install root by inspecting the `intellect` CLI shebang.
 
@@ -139,7 +158,18 @@ def _agent_dir_from_intellect_cli() -> Path | None:
         return None
     for parent in interp.parents:
         if (parent / "run_agent.py").exists():
-            return parent.resolve()
+            resolved = parent.resolve()
+            # 信任边界：PATH 中可执行文件可被用户/攻击者放置，shebang 指向的目录
+            # 不一定是真实安装位。只接受 home / INTELLECT_HOME 之内的路径，
+            # 其它情况要求显式配置，避免把任意目录当 agent 源码根执行。
+            if not _is_trusted_agent_root(resolved):
+                print(
+                    f"  ⚠ 忽略不受信任的 agent 目录 {resolved}"
+                    "（PATH 中的 intellect 指向 home 之外）；请设置 INTELLECT_WEBUI_AGENT_DIR",
+                    file=sys.stderr,
+                )
+                return None
+            return resolved
     return None
 
 
@@ -148,18 +178,22 @@ def discover_agent_dir() -> Path | None:
     # 只认显式配置与安装位（home 下的标准路径）；不探测同级目录
     # （拆仓后 WebUI 与 agent 不再保证相邻）。
     candidates = [
-        os.getenv("INTELLECT_WEBUI_AGENT_DIR", ""),
-        str(home / "intellect-team"),
-        str(Path.home() / ".intellect" / "intellect-team"),
-        str(Path.home() / "intellect-team"),
+        (os.getenv("INTELLECT_WEBUI_AGENT_DIR", ""), "INTELLECT_WEBUI_AGENT_DIR"),
+        (str(home / "intellect-team"), "$INTELLECT_HOME/intellect-team"),
+        (str(Path.home() / ".intellect" / "intellect-team"), "~/.intellect/intellect-team"),
+        (str(Path.home() / "intellect-team"), "~/intellect-team"),
     ]
-    for raw in candidates:
+    for raw, source in candidates:
         if not raw:
             continue
         candidate = Path(raw).expanduser().resolve()
         if candidate.exists() and (candidate / "run_agent.py").exists():
+            print(f"  agent dir: {candidate} (source: {source})")
             return candidate
-    return _agent_dir_from_intellect_cli()
+    found = _agent_dir_from_intellect_cli()
+    if found:
+        print(f"  agent dir: {found} (source: intellect CLI shebang)")
+    return found
 
 
 def discover_launcher_python(agent_dir: Path | None) -> str:
