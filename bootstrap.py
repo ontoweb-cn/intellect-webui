@@ -145,10 +145,11 @@ def _agent_dir_from_intellect_cli() -> Path | None:
 
 def discover_agent_dir() -> Path | None:
     home = Path(os.getenv("INTELLECT_HOME", str(Path.home() / ".intellect"))).expanduser()
+    # 只认显式配置与安装位（home 下的标准路径）；不探测同级目录
+    # （拆仓后 WebUI 与 agent 不再保证相邻）。
     candidates = [
         os.getenv("INTELLECT_WEBUI_AGENT_DIR", ""),
         str(home / "intellect-team"),
-        str(REPO_ROOT.parent / "intellect-team"),
         str(Path.home() / ".intellect" / "intellect-team"),
         str(Path.home() / "intellect-team"),
     ]
@@ -412,7 +413,9 @@ def main() -> int:
     if not agent_dir and not intellect_command_exists():
         if args.skip_agent_install:
             raise RuntimeError(
-                "Intellect Agent was not found and auto-install was disabled."
+                "Intellect Agent was not found and auto-install was disabled. "
+                "Set INTELLECT_WEBUI_AGENT_DIR to a checkout containing run_agent.py, "
+                "or run without --skip-agent-install."
             )
         install_intellect_agent()
         agent_dir = discover_agent_dir()

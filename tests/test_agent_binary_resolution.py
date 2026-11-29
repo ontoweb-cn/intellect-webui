@@ -87,3 +87,35 @@ def test_no_hardcoded_sibling_reference_remains():
 
     source = Path(agent_bridge.__file__).read_text(encoding="utf-8")
     assert os.path.join("..", "intellect-team") not in source
+
+
+def test_bootstrap_agent_discovery_ignores_sibling_checkout(tmp_path, monkeypatch):
+    """Install-time discovery must not probe ``../intellect-team`` either.
+
+    ``bootstrap.discover_agent_dir`` used to include ``REPO_ROOT.parent /
+    "intellect-team"`` in its candidate list, so an install run next to a
+    stale clone silently bound the WebUI to that clone.
+    """
+    import bootstrap as bootstrap_mod
+
+    fake_repo = tmp_path / "intellect-webui"
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+    sibling = tmp_path / "intellect-team"
+    sibling.mkdir(parents=True)
+    (sibling / "run_agent.py").write_text("", encoding="utf-8")
+    monkeypatch.setattr(bootstrap_mod, "REPO_ROOT", fake_repo)
+    monkeypatch.setattr(Path, "home", lambda: fake_home)
+    monkeypatch.setenv("INTELLECT_HOME", str(tmp_path / "intellect-home"))
+    monkeypatch.delenv("INTELLECT_WEBUI_AGENT_DIR", raising=False)
+    monkeypatch.setattr(bootstrap_mod, "_agent_dir_from_intellect_cli", lambda: None)
+
+    assert bootstrap_mod.discover_agent_dir() is None
+
+
+def test_bootstrap_source_has_no_sibling_probe():
+    """Guard: bootstrap.py 不得再出现同级目录探测。"""
+    import bootstrap as bootstrap_mod
+
+    source = Path(bootstrap_mod.__file__).read_text(encoding="utf-8")
+    assert os.path.join("..", "intellect-team") not in source
