@@ -26,6 +26,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 
+from api.agent_runtime import agent_module_available
+
 if TYPE_CHECKING:  # annotation-only: importing agent.* at module load is not allowed
     from agent.credential_pool import CredentialPool
 
@@ -550,11 +552,13 @@ if _AGENT_DIR is not None:
         sys.path.append(str(_AGENT_DIR))
 
 # _INTELLECT_FOUND: True when the configured backend is viable.
-#   python — requires a local agent checkout with run_agent.py
+#   python — requires a local agent checkout AND an importable `run_agent`
+#            (a checkout with only a compiled binary is not enough: the
+#            in-process backend imports the Python module at runtime)
 #   rust   — Rust binary backs the agent; Python checkout is optional
 #   remote — agent is reachable over HTTP
 if _AGENT_BACKEND_MODE == "python":
-    _INTELLECT_FOUND = _AGENT_DIR is not None
+    _INTELLECT_FOUND = _AGENT_DIR is not None and agent_module_available(_AGENT_DIR)
 else:
     _INTELLECT_FOUND = True  # remote / rust (does not verify binary — done at runtime)
 

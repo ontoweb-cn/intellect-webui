@@ -139,27 +139,23 @@ def _prewarm_skill_tool_modules():
             pass
 
 
-# Lazy import to avoid circular deps -- intellect-team is on sys.path via api/config.py
-try:
-    from run_agent import AIAgent
-except ImportError:
-    AIAgent = None
+# Lazy import to avoid circular deps -- the Python agent runtime is reached
+# only through api/agent_runtime.py (W-1).  In remote mode this stays unused,
+# so `run_agent` is never imported.
+from api.agent_runtime import get_agent_class
+
+AIAgent = None
+
 
 def _get_ai_agent():
     """Return AIAgent class, retrying the import if the initial attempt failed.
 
-    auto_install_agent_deps() in server.py may install missing packages after
-    this module is first imported (common in Docker with a volume-mounted agent).
-    Re-attempting the import here picks up the newly installed packages without
-    requiring a server restart.
+    Delegates to ``api.agent_runtime.get_agent_class()`` so the WebUI has a
+    single import boundary; failed imports are not cached, which lets
+    ``auto_install_agent_deps()`` in server.py recover without a restart.
     """
     global AIAgent
-    if AIAgent is None:
-        try:
-            from run_agent import AIAgent as _cls  # noqa: PLC0415
-            AIAgent = _cls
-        except ImportError:
-            pass
+    AIAgent = get_agent_class()
     return AIAgent
 
 

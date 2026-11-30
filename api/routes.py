@@ -1018,6 +1018,9 @@ def _kanban_unknown_endpoint(handler, parsed, method: str) -> bool:
 from api.config import get_remote_client as _get_remote_client
 from api.remote_agent_client import RemoteAgentError
 
+# W-1：进程内 agent 只允许经由适配层获取，remote 路径不导入 run_agent。
+from api.agent_runtime import require_agent_class
+
 
 def _clear_stale_stream_state(session) -> bool:
     """Clear persisted streaming flags when the in-memory stream no longer exists.
@@ -9443,8 +9446,6 @@ def handle_post(handler, parsed) -> bool:
                 except Exception as _e:
                     logger.debug("update summary auxiliary model failed; falling back to main model: %s", _e)
 
-                from run_agent import AIAgent
-
                 if is_remote_mode():
                     client = _get_remote_client()
                     result = client.run_turn_sync(
@@ -9453,6 +9454,9 @@ def handle_post(handler, parsed) -> bool:
                         system_message=system_prompt,
                     )
                     return str(result.get("text") or "").strip()
+
+                # W-1: 先分支后取类——remote 路径不再导入 run_agent。
+                AIAgent = require_agent_class()
 
                 agent = AIAgent(
                     model=_main_model,
@@ -14886,7 +14890,7 @@ def _handle_chat_sync(handler, body):
         os.environ["INTELLECT_EXEC_ASK"] = "1"
         os.environ["INTELLECT_SESSION_KEY"] = s.session_id
     try:
-        from run_agent import AIAgent
+        AIAgent = require_agent_class()
 
         with CHAT_LOCK:
             from api.config import (
@@ -15449,8 +15453,6 @@ def _llm_git_commit_message(system_prompt: str, user_prompt: str, session=None) 
         except Exception as _e:
             logger.debug("git commit message auxiliary model failed; falling back to main model: %s", _e)
 
-        from run_agent import AIAgent
-
         if is_remote_mode():
             client = _get_remote_client()
             result = client.run_turn_sync(
@@ -15459,6 +15461,9 @@ def _llm_git_commit_message(system_prompt: str, user_prompt: str, session=None) 
                 system_message=system_prompt,
             )
             return str(result.get("text") or "").strip()
+
+        # W-1: 先分支后取类——remote 路径不再导入 run_agent。
+        AIAgent = require_agent_class()
 
         agent = AIAgent(
             model=_main_model,
@@ -16677,7 +16682,6 @@ def _handle_session_compress(handler, body):
         import api.config as _cfg
         from api.oauth import resolve_runtime_provider_with_anthropic_env_lock
         import intellect_cli.runtime_provider as _runtime_provider
-        import run_agent as _run_agent
 
         resolved_model, resolved_provider, resolved_base_url = _cfg.resolve_model_provider(
             _cfg.model_with_provider_context(s.model, getattr(s, "model_provider", None))
@@ -16734,7 +16738,7 @@ def _handle_session_compress(handler, body):
             )
             compressed = _compress_result.get("compressed_messages", [])
         else:
-            agent = _run_agent.AIAgent(
+            agent = require_agent_class()(
                 model=resolved_model,
                 provider=resolved_provider,
                 base_url=resolved_base_url,
@@ -17316,7 +17320,6 @@ def _handle_handoff_summary(handler, body):
         import api.config as _cfg
         from api.oauth import resolve_runtime_provider_with_anthropic_env_lock
         import intellect_cli.runtime_provider as _runtime_provider
-        import run_agent as _run_agent
 
         # Try to resolve model from an existing session, fall back to default.
         resolved_model = None
@@ -17425,7 +17428,7 @@ def _handle_handoff_summary(handler, body):
                 summary_text = _fallback_handoff_summary(msgs)
                 fallback = True
         else:
-            agent = _run_agent.AIAgent(
+            agent = require_agent_class()(
                 model=resolved_model,
                 provider=resolved_provider,
                 base_url=resolved_base_url,

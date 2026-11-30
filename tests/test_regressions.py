@@ -148,13 +148,18 @@ def test_streaming_py_imports_has_pending(cleanup_test_sessions):
 
 
 def test_aiagent_imported_in_streaming(cleanup_test_sessions):
-    """R2b: api/streaming.py must import AIAgent.
-    When missing, the streaming thread crashed immediately after being spawned.
+    """R2b / W-1: api/streaming.py reaches AIAgent through the adapter.
+
+    When the class is unavailable the streaming thread crashed immediately
+    after being spawned.  Since W-1 the import boundary is
+    ``api/agent_runtime.py`` — streaming must not import ``run_agent`` itself.
     """
     src = (REPO_ROOT / "api/streaming.py").read_text()
     assert "AIAgent" in src, "AIAgent not referenced in api/streaming.py"
-    assert "from run_agent import AIAgent" in src or "import AIAgent" in src, \
-        "AIAgent must be imported in api/streaming.py"
+    assert "from api.agent_runtime import" in src, \
+        "AIAgent must be obtained via api.agent_runtime in api/streaming.py"
+    assert "from run_agent import" not in src, \
+        "W-1: api/streaming.py must not import run_agent directly"
 
 
 # ── R5: SSE loop did not break on cancel event (Sprint 10 bug) ───────────────
