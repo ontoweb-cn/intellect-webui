@@ -8245,12 +8245,14 @@ def handle_post(handler, parsed) -> bool:
             close_terminal(sid)
         except Exception:
             logger.debug("Failed to close workspace terminal for deleted session %s", sid)
-        # ── Remote mode: close Gateway session resources ──────────────
-        # Use a fresh client (build_remote_client) rather than the
-        # cached singleton — session deletion is infrequent and a
-        # one-shot call, so connection reuse is not valuable.  A
-        # fresh client also avoids the risk of a stale cached
-        # connection silently dropping the close request.
+        # ── Remote mode: close the Gateway runtime, then purge its storage ──
+        # Close first — it drops the in-memory session, so no writer can
+        # re-create rows after we purge. The REST delete then removes the
+        # persisted session (messages / state_meta / memory_entries / row).
+        # Use a fresh client (build_remote_client) rather than the cached
+        # singleton — session deletion is infrequent and a one-shot call, so
+        # connection reuse is not valuable.  A fresh client also avoids the
+        # risk of a stale cached connection silently dropping the request.
         if is_remote_mode():
             try:
                 from api.config import build_remote_client
@@ -8258,6 +8260,16 @@ def handle_post(handler, parsed) -> bool:
                 if _rc is not None:
                     try:
                         _rc.session_close(sid)
+                        try:
+                            _rc.session_delete(sid)
+                        except Exception as e:
+                            # Not swallowed silently: a lingering Gateway row
+                            # is a real state mismatch worth surfacing.
+                            logger.warning(
+                                "Remote session_delete failed for %s "
+                                "(Gateway row may linger): %s",
+                                sid, e,
+                            )
                     finally:
                         _rc.close()
             except Exception:

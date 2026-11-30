@@ -301,6 +301,40 @@ class RemoteAgentClient:
         """POST /v1/agent/session.close — close a session."""
         return self.get_result("session.close", {"session_id": session_id})
 
+    def session_delete(self, session_id: str, *, timeout: float | None = None) -> dict:
+        """DELETE /api/sessions/{id} — purge the session on the Gateway side.
+
+        Uses the REST endpoint rather than a JSON-RPC method: it already owns
+        the visibility/owner check and the storage cascade.
+
+        A 404 means the Gateway never persisted this session (e.g. it was
+        created locally but no turn ran yet), so it is treated as success —
+        deletion is idempotent from the caller's point of view.
+        """
+        from urllib.parse import quote
+
+        use_timeout = timeout if timeout is not None else self._timeout
+        url = f"{self._base_url}/api/sessions/{quote(session_id, safe='')}"
+        headers: dict[str, str] = {"Accept": "application/json"}
+        if self._api_token:
+            headers["Authorization"] = f"Bearer {self._api_token}"
+
+        req = request.Request(url, headers=headers, method="DELETE")
+        try:
+            with request.urlopen(req, timeout=use_timeout) as resp:
+                raw = resp.read()
+            return json.loads(raw) if raw else {"ok": True}
+        except urllib_error.HTTPError as e:
+            if e.code == 404:
+                return {"ok": True, "deleted": False}
+            raise RemoteAgentError(
+                e.code, f"session_delete failed: HTTP {e.code}"
+            ) from e
+        except urllib_error.URLError as e:
+            raise RemoteAgentConnectionError(
+                f"session_delete unreachable: {e.reason}"
+            ) from e
+
     def session_commit(self, session_id: str) -> dict:
         """POST /v1/agent/session.commit — commit session memory."""
         return self.get_result("session.commit", {"session_id": session_id})
