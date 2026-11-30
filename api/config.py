@@ -31,9 +31,9 @@ if TYPE_CHECKING:  # annotation-only: importing agent.* at module load is not al
 
 # ── Agent backend selection ───────────────────────────────────────────────────
 # Controls which AI agent implementation is used for chat turns.
-#   python     — (default) existing Python AIAgent via run_agent.py
+#   remote     — (default) remote Intellect Agent (Gateway) via HTTP/SSE
+#   python     — existing Python AIAgent via run_agent.py (needs a local checkout)
 #   rust       — intellect-team-rust binary via RustAgentBridge
-#   remote     — remote Intellect Agent (Gateway) via HTTP/SSE
 #   llm-service — Intellect Gateway LLM API via LlmServiceBridge (Phase 3)
 _AGENT_BACKEND_ENV = "INTELLECT_WEBUI_AGENT_BACKEND"
 _VALID_BACKENDS = frozenset({"python", "rust", "remote", "llm-service"})
@@ -45,13 +45,16 @@ def agent_backend() -> str:
     Resolution order (first wins):
     1. ``INTELLECT_WEBUI_AGENT_BACKEND`` environment variable (explicit override)
     2. ``config.yaml`` key ``webui.agent_backend`` (persistent, single source)
-    3. Default: ``"python"``
+    3. Default: ``"remote"`` — WebUI talks to the Gateway over HTTP and needs no
+       agent checkout. Deployments that run the agent in-process must set
+       ``INTELLECT_WEBUI_AGENT_BACKEND=python`` (and point
+       ``INTELLECT_WEBUI_AGENT_DIR`` at the checkout) explicitly.
     """
     # 1. Environment variable override (backward compatible)
     raw = os.environ.get(_AGENT_BACKEND_ENV, "").strip().lower()
     if raw and raw in _VALID_BACKENDS:
         return raw
-    if raw and raw != "python":
+    if raw:
         logger.warning(
             "Unsupported %s=%r; falling back. Valid values: %s",
             _AGENT_BACKEND_ENV,
@@ -72,7 +75,7 @@ def agent_backend() -> str:
         raw = (cfg_backend or "").strip().lower()
         if raw and raw in _VALID_BACKENDS:
             return raw
-        if raw and raw != "python":
+        if raw:
             logger.warning(
                 "Unsupported config.yaml webui.agent_backend=%r; falling back. Valid values: %s",
                 raw,
@@ -81,8 +84,9 @@ def agent_backend() -> str:
     except Exception:
         pass  # config file missing or unreadable — use default
 
-    # 3. Default
-    return "python"
+    # 3. Default: remote — WebUI calls the Gateway over HTTP and needs no
+    #    in-process agent checkout.
+    return "remote"
 
 
 def is_remote_mode() -> bool:
@@ -818,13 +822,18 @@ def print_startup_config() -> None:
     ok = "\033[32m[ok]\033[0m"
     err = "\033[31m[XX]\033[0m"
 
+    # ``remote`` is the default backend, so a missing Gateway URL is a real
+    # misconfiguration rather than a benign "not applicable" — flag it instead
+    # of printing [ok] next to "remote: NOT SET".
+    remote_url_missing = agent_backend() == "remote" and not remote_agent_url()
+
     lines = [
         "",
         "  Intellect Web UI -- startup config",
         "  --------------------------------",
         f"  repo root   : {REPO_ROOT}",
         f"  agent mode  : {agent_backend()}",
-        f"  agent dir   : {_AGENT_DIR if _AGENT_DIR else ('remote: ' + (remote_agent_url() or 'NOT SET'))}  {ok if _INTELLECT_FOUND else err}",
+        f"  agent dir   : {_AGENT_DIR if _AGENT_DIR else ('remote: ' + (remote_agent_url() or 'NOT SET'))}  {err if remote_url_missing or not _INTELLECT_FOUND else ok}",
         f"  python      : {PYTHON_EXE}",
         f"  state dir   : {STATE_DIR}",
         f"  workspace   : {DEFAULT_WORKSPACE}",
@@ -833,6 +842,17 @@ def print_startup_config() -> None:
         "",
     ]
     print("\n".join(lines), flush=True)
+
+    if remote_url_missing:
+        print(
+            f"{err}  agent mode is 'remote' (the default) but INTELLECT_REMOTE_AGENT_URL is not set.\n"
+            "      Chat turns will fail until it points at the Gateway, e.g.\n"
+            "        export INTELLECT_REMOTE_AGENT_URL=http://localhost:8080\n"
+            "      Or run the agent in-process:\n"
+            "        export INTELLECT_WEBUI_AGENT_BACKEND=python\n"
+            "        export INTELLECT_WEBUI_AGENT_DIR=/path/to/intellect-team\n",
+            flush=True,
+        )
 
     if not _INTELLECT_FOUND:
         print(

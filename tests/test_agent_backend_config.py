@@ -195,8 +195,8 @@ class TestVerifyIntellectImports:
 class TestBackendSelection:
     """agent_backend() resolves correctly for all valid values."""
 
-    def test_default_is_python(self, tmp_path):
-        """When unset, agent_backend() returns 'python'."""
+    def test_default_is_remote(self, tmp_path):
+        """When unset, agent_backend() returns 'remote' (WebUI ↔ Gateway over HTTP)."""
         home = tmp_path / "intellect_home"
         home.mkdir()
         env = os.environ.copy()
@@ -207,7 +207,7 @@ class TestBackendSelection:
             [sys.executable, "-c", code],
             capture_output=True, text=True, cwd=_PROJECT, env=env, timeout=10,
         )
-        assert proc.stdout.strip() == "python"
+        assert proc.stdout.strip() == "remote"
 
     def test_rust_mode(self, tmp_path):
         home = tmp_path / "intellect_home"
@@ -221,7 +221,7 @@ class TestBackendSelection:
         result = _run("remote", intellect_home=str(home))
         assert result["backend"] == "remote"
 
-    def test_invalid_falls_back_to_python(self, tmp_path):
+    def test_invalid_falls_back_to_remote(self, tmp_path):
         home = tmp_path / "intellect_home"
         home.mkdir()
         env = os.environ.copy()
@@ -232,7 +232,7 @@ class TestBackendSelection:
             [sys.executable, "-c", code],
             capture_output=True, text=True, cwd=_PROJECT, env=env, timeout=10,
         )
-        assert proc.stdout.strip() == "python"
+        assert proc.stdout.strip() == "remote"
 
     @pytest.mark.parametrize("raw,expected", [
         ("RUST", "rust"),
