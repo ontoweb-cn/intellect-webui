@@ -142,7 +142,7 @@ def _prewarm_skill_tool_modules():
 # Lazy import to avoid circular deps -- the Python agent runtime is reached
 # only through api/agent_runtime.py (W-1).  In remote mode this stays unused,
 # so `run_agent` is never imported.
-from api.agent_runtime import get_agent_class
+from api.agent_runtime import build_agent, get_agent_class
 
 AIAgent = None
 
@@ -7401,7 +7401,7 @@ def _run_agent_streaming(
             # Mirrors gateway _agent_cache.  Keeps _user_turn_count alive so
             # injectionFrequency: "first-turn" actually suppresses after turn 1.
             if ephemeral:
-                agent = _AIAgent(**_agent_kwargs)
+                agent = build_agent(**_agent_kwargs)
                 try:
                     from api.members import apply_runtime_context_to_agent
                     apply_runtime_context_to_agent(agent, _worker_rt_ctx)
@@ -7536,7 +7536,7 @@ def _run_agent_streaming(
                     except Exception:
                         logger.debug("apply_runtime_context_to_agent failed", exc_info=True)
                 else:
-                    agent = _AIAgent(**_agent_kwargs)
+                    agent = build_agent(**_agent_kwargs)
                     try:
                         from api.members import apply_runtime_context_to_agent
                         apply_runtime_context_to_agent(agent, _worker_rt_ctx)
@@ -7935,7 +7935,7 @@ def _run_agent_streaming(
                             _agent_kwargs['provider'] = resolved_provider
                             if 'credential_pool' in _agent_params:
                                 _agent_kwargs['credential_pool'] = _heal_rt.get('credential_pool')
-                            agent = _AIAgent(**_agent_kwargs)
+                            agent = build_agent(**_agent_kwargs)
                             with STREAMS_LOCK:
                                 AGENT_INSTANCES[stream_id] = agent
                             from api.config import SESSION_AGENT_CACHE as _SAC, SESSION_AGENT_CACHE_LOCK as _SAC_L
@@ -8828,7 +8828,7 @@ def _run_agent_streaming(
                     _heal_kwargs['provider'] = resolved_provider
                     if 'credential_pool' in _agent_params:
                         _heal_kwargs['credential_pool'] = _heal_rt.get('credential_pool')
-                    _heal_agent = _AIAgent(**_heal_kwargs)
+                    _heal_agent = build_agent(**_heal_kwargs)
                     with STREAMS_LOCK:
                         AGENT_INSTANCES[stream_id] = _heal_agent
                     from api.config import SESSION_AGENT_CACHE as _SAC2, SESSION_AGENT_CACHE_LOCK as _SAC2_L

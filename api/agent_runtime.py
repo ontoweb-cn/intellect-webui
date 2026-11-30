@@ -78,6 +78,28 @@ def require_agent_class():
     return cls
 
 
+def require_python_backend() -> None:
+    """W-2：非 ``python`` 后端禁止构造进程内 agent。"""
+    from api import config
+
+    mode = config.agent_backend()
+    if mode != "python":
+        raise AgentRuntimeUnavailable(
+            f"in-process agent is disabled (agent backend = {mode!r}); "
+            "remote callers must use the remote client"
+        )
+
+
+def build_agent(**kwargs):
+    """W-2：python 后端唯一构造入口——校验后端 → 取类 → 实例化。
+
+    ``routes.py`` / ``streaming.py`` 不得再直接调用 ``AIAgent(...)``，
+    这样「remote 路径永不实例化进程内 agent」可以由一条源码扫描门禁保证。
+    """
+    require_python_backend()
+    return require_agent_class()(**kwargs)
+
+
 def backend_status() -> dict[str, Any]:
     """启动自检/诊断快照（不触发 ``run_agent`` 导入）。"""
     from api import config

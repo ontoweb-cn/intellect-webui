@@ -1018,8 +1018,8 @@ def _kanban_unknown_endpoint(handler, parsed, method: str) -> bool:
 from api.config import get_remote_client as _get_remote_client
 from api.remote_agent_client import RemoteAgentError
 
-# W-1：进程内 agent 只允许经由适配层获取，remote 路径不导入 run_agent。
-from api.agent_runtime import require_agent_class
+# W-1/W-2：进程内 agent 只允许经由适配层构造，remote 路径不导入 run_agent。
+from api.agent_runtime import build_agent
 
 
 def _clear_stale_stream_state(session) -> bool:
@@ -9455,10 +9455,8 @@ def handle_post(handler, parsed) -> bool:
                     )
                     return str(result.get("text") or "").strip()
 
-                # W-1: 先分支后取类——remote 路径不再导入 run_agent。
-                AIAgent = require_agent_class()
-
-                agent = AIAgent(
+                # W-1/W-2: 先分支后构造——remote 路径不再导入 run_agent。
+                agent = build_agent(
                     model=_main_model,
                     provider=_main_provider,
                     base_url=_main_base_url,
@@ -14890,8 +14888,6 @@ def _handle_chat_sync(handler, body):
         os.environ["INTELLECT_EXEC_ASK"] = "1"
         os.environ["INTELLECT_SESSION_KEY"] = s.session_id
     try:
-        AIAgent = require_agent_class()
-
         with CHAT_LOCK:
             from api.config import (
                 resolve_model_provider,
@@ -14928,7 +14924,7 @@ def _handle_chat_sync(handler, body):
                     _api_key = _cp_key
                 if not _base_url and _cp_base:
                     _base_url = _cp_base
-            agent = AIAgent(
+            agent = build_agent(
                 model=_model,
                 provider=_provider,
                 base_url=_base_url,
@@ -15462,10 +15458,8 @@ def _llm_git_commit_message(system_prompt: str, user_prompt: str, session=None) 
             )
             return str(result.get("text") or "").strip()
 
-        # W-1: 先分支后取类——remote 路径不再导入 run_agent。
-        AIAgent = require_agent_class()
-
-        agent = AIAgent(
+        # W-1/W-2: 先分支后构造——remote 路径不再导入 run_agent。
+        agent = build_agent(
             model=_main_model,
             provider=_main_provider,
             base_url=_main_base_url,
@@ -16738,7 +16732,7 @@ def _handle_session_compress(handler, body):
             )
             compressed = _compress_result.get("compressed_messages", [])
         else:
-            agent = require_agent_class()(
+            agent = build_agent(
                 model=resolved_model,
                 provider=resolved_provider,
                 base_url=resolved_base_url,
@@ -17428,7 +17422,7 @@ def _handle_handoff_summary(handler, body):
                 summary_text = _fallback_handoff_summary(msgs)
                 fallback = True
         else:
-            agent = require_agent_class()(
+            agent = build_agent(
                 model=resolved_model,
                 provider=resolved_provider,
                 base_url=resolved_base_url,
