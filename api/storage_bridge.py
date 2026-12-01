@@ -33,7 +33,7 @@ def resolve_intellect_home(profile: str | None = None) -> Path:
     if profile is None:
         from api.intellect_home import resolve_active_intellect_home
 
-        return resolve_active_intellect_home().expanduser().resolve()
+        return Path(resolve_active_intellect_home()).expanduser().resolve()
 
     from api.profiles import (
         _PROFILE_ID_RE,

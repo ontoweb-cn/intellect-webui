@@ -8,6 +8,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from tests.conftest import requires_agent_modules
+
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
@@ -32,6 +34,9 @@ def test_resolve_storage_backend_name_reads_config(tmp_path, monkeypatch):
     assert resolve_storage_backend_name() == "postgresql"
 
 
+# Opening SessionDB goes through _scoped_intellect_home(), which imports
+# intellect_constants from the agent source tree — skip when it is unavailable.
+@requires_agent_modules
 def test_get_session_db_postgresql_uses_factory_sessiondb(tmp_path, monkeypatch):
     home = tmp_path / "profile"
     home.mkdir()
@@ -65,6 +70,7 @@ def test_get_session_db_postgresql_uses_factory_sessiondb(tmp_path, monkeypatch)
     db.close()
 
 
+@requires_agent_modules
 def test_get_session_db_sqlite_opens_existing_file(tmp_path, monkeypatch):
     home = tmp_path / "profile"
     home.mkdir()
