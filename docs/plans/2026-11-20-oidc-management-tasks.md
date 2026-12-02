@@ -238,7 +238,7 @@ grep -c "oidc_" static/i18n.js
 
 ## T4 集成与回归
 
-- [ ] 真实 `intellect-auth`：创建 `ia-intellect-webui` 应用，Redirect URI 与 WebUI 展示一致
+- [ ] 真实 `intellect-auth`：创建 `ia-intellect-team` 应用，Redirect URI 与 WebUI 展示一致
 - [ ] 使用 `intellect-auth` 预设完成 discovery（issuer 带 `/auth`）→ 登录成功
 - [ ] ID Token 验签通过；篡改签名/`aud`/`nonce` → 拒绝
 - [ ] 配置两个 Provider，分别完成登录；Disable 一个不影响另一个

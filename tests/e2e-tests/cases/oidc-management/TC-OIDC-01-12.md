@@ -7,7 +7,7 @@
 
 - 目的：验证 discovery 解析、端点和 Secret 落库。
 - 前置：owner 登录；mock IdP 暴露 discovery。
-- 数据：issuer `https://idp.example.com/auth`，client_id `ia-intellect-webui`，secret `s3cr3t`。
+- 数据：issuer `https://idp.example.com/auth`，client_id `ia-intellect-team`，secret `s3cr3t`。
 - 步骤：
   1. Settings → Auth Services → 点击 **+ Add OIDC Provider**。
   2. 填写 ID/Name/Issuer/Client ID/Secret，Scopes `openid profile email`。

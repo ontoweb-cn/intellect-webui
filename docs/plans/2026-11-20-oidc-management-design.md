@@ -381,7 +381,7 @@
      "name": "intellect-webui",
      "displayName": "Intellect WebUI",
      "organization": "dev",
-     "clientId": "ia-intellect-webui",
+     "clientId": "ia-intellect-team",
      "clientSecret": "<随机高熵>",
      "grantTypes": ["authorization_code"],
      "redirectUris": [
@@ -911,7 +911,7 @@ Content-Type: application/json
 #### 14.4.3 环境与命名
 
 - 每个环境（dev/staging/prod）独立应用与 secret，禁止复用。
-- 命名建议：`intellect-webui-<env>`，clientId `ia-intellect-webui-<env>`。
+- 命名建议：`intellect-webui-<env>`，clientId `ia-intellect-team-<env>`。
 - 组织选择：与用户来源一致（如 `dev`/`wust`），不要使用 `built-in` 除非明确。
 - `isShared=false`，保证 `aud=client_id`。
 

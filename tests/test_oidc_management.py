@@ -69,14 +69,14 @@ def test_validate_oidc_body_success(idp):
         "id": "corp-idp",
         "name": "Corp",
         "issuer": f"{idp}/auth",
-        "client_id": "ia-intellect-webui",
+        "client_id": "ia-intellect-team",
         "client_secret": "secret",
         "scopes": ["openid", "profile", "email"],
         "enabled": True,
     }
     updates, err = _validate_oidc_body(body)
     assert err is None
-    assert updates["client_id"] == "ia-intellect-webui"
+    assert updates["client_id"] == "ia-intellect-team"
     assert updates["authorize_url"].endswith("/authorize")
     assert updates["token_url"].endswith("/access_token")
     assert updates["tenant_config"]["issuer"] == f"{idp}/auth"
