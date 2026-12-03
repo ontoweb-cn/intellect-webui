@@ -424,18 +424,138 @@ def _list_oauth_providers(handler) -> None:
 
 # ── Provider CRUD ────────────────────────────────────────────────────────────
 
+# ── Secret 加密（必须与 Rust gateway 兼容）────────────────────────────────────
+#
+# gateway 用 intellect-storage::secret_crypto 解密 provider 的
+# client_secret（OAuthProvider::get_client_secret()）：
+#   enc:v1:{base64url-nopad(nonce ‖ ciphertext‖tag)}，AES-256-GCM，
+#   密钥来自 INTELLECT_SECRET_KEY（32 字节 base64）。
+#
+# 而 agent.oauth.storage.encrypt_token 是 Fernet 格式、密钥来自
+# INTELLECT_MASTER_KEY / ~/.intellect/.oauth-key —— **两者不通用**。
+# Rust 的 decrypt_secret 对无 enc:v1: 前缀的值会当明文原样返回，
+# 于是 IdP 收到 Fernet 密文 → invalid_client。
+#
+# WebUI 与 gateway 共用同一个数据库，格式必须一致，故此处内联实现
+# （webui 是独立镜像，不含 team 仓的 intellect_cli 包）。
+_SECRET_ENC_PREFIX = "enc:v1:"
+_SECRET_PLAIN_PREFIX = "plain:v1:"
+_SECRET_KEY_ENV = "INTELLECT_SECRET_KEY"
+_SECRET_KEY_SIZE = 32
+_SECRET_NONCE_SIZE = 12
+
+
+class _SecretCryptoError(Exception):
+    """加密/解密失败。"""
+
+
+def _secret_master_key() -> bytes | None:
+    """读 INTELLECT_SECRET_KEY（32 字节 base64，标准或 url-safe，可无 pad）。"""
+    import base64
+    import binascii
+    import os
+
+    raw = (os.environ.get(_SECRET_KEY_ENV) or "").strip()
+    if not raw:
+        return None
+
+    def _try(fn):
+        padded = raw + "=" * (-len(raw) % 4)
+        return fn(padded.encode("ascii"))
+
+    decoded = None
+    for fn in (
+        base64.urlsafe_b64decode,
+        base64.b64decode,
+    ):
+        try:
+            decoded = _try(fn)
+            break
+        except (binascii.Error, ValueError):
+            continue
+    if decoded is None:
+        raise _SecretCryptoError("master key base64 decode failed")
+    if len(decoded) != _SECRET_KEY_SIZE:
+        raise _SecretCryptoError(
+            f"invalid master key: expected {_SECRET_KEY_SIZE} bytes, got {len(decoded)}"
+        )
+    return decoded
+
+
+def _secret_allow_plaintext() -> bool:
+    import os
+
+    return (os.environ.get("INTELLECT_ALLOW_PLAINTEXT_SECRETS") or "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+
+
+def _secret_encrypt(plaintext: str) -> str:
+    """AES-256-GCM → ``enc:v1:<b64url-nopad(nonce‖ct)>``；无密钥则 fail-closed。"""
+    import base64
+    import os
+
+    if plaintext.startswith(_SECRET_ENC_PREFIX):
+        return plaintext  # 幂等
+
+    key = _secret_master_key()
+    if key is None:
+        if _secret_allow_plaintext():
+            return plaintext
+        raise _SecretCryptoError("master key not configured")
+
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    nonce = os.urandom(_SECRET_NONCE_SIZE)
+    ct = AESGCM(key).encrypt(nonce, plaintext.encode("utf-8"), None)
+    return _SECRET_ENC_PREFIX + base64.urlsafe_b64encode(nonce + ct).decode("ascii").rstrip("=")
+
+
+def _secret_decrypt(stored: str) -> str:
+    """解密；``enc:v1:`` 用主密钥，``plain:v1:`` 去前缀，其余原样（同 Rust）。"""
+    import base64
+
+    if stored.startswith(_SECRET_PLAIN_PREFIX):
+        return stored[len(_SECRET_PLAIN_PREFIX):]
+    if not stored.startswith(_SECRET_ENC_PREFIX):
+        return stored
+
+    key = _secret_master_key()
+    if key is None:
+        raise _SecretCryptoError("master key not configured")
+
+    encoded = stored[len(_SECRET_ENC_PREFIX):]
+    padded = encoded + "=" * (-len(encoded) % 4)
+    combined = base64.urlsafe_b64decode(padded.encode("ascii"))
+    if len(combined) < _SECRET_NONCE_SIZE:
+        raise _SecretCryptoError("invalid encrypted value format")
+
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    nonce, ct = combined[:_SECRET_NONCE_SIZE], combined[_SECRET_NONCE_SIZE:]
+    try:
+        return AESGCM(key).decrypt(nonce, ct, None).decode("utf-8")
+    except Exception as exc:
+        raise _SecretCryptoError(f"decryption failed: {exc}") from exc
+
+
+# ── Provider CRUD ────────────────────────────────────────────────────────────
+
 def _persist_client_secret(raw: str) -> str:
-    """Encrypt client secret for oauth_providers.client_secret_encrypted."""
+    """加密 client secret，格式与 Rust gateway 一致（见上方说明）。
+
+    失败时**不回退明文**——Rust 会把明文当 secret 直接用，等于凭据落库成明文。
+    """
     secret = str(raw or "").strip()
     if not secret:
         return ""
     try:
-        from agent.oauth.storage import encrypt_token
-
-        return encrypt_token(secret)
+        return _secret_encrypt(secret)
     except Exception:
         logger.exception("Failed to encrypt OAuth client secret")
-        return secret
+        raise
 
 
 def _add_oauth_provider(handler, parsed, body: dict[str, Any]) -> None:

@@ -61,8 +61,13 @@ def idp():
     server.server_close()
 
 
-def test_validate_oidc_body_success(idp):
+def test_validate_oidc_body_success(idp, monkeypatch):
     _ensure_agent_on_path()
+    # provider secret 的加密已改为「与 Rust gateway 兼容」的 AES-GCM 格式
+    # （enc:v1: + INTELLECT_SECRET_KEY），无主密钥时 fail-closed。
+    monkeypatch.setenv(
+        "INTELLECT_SECRET_KEY", "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
+    )
     from api.oauth_providers import _validate_oidc_body
 
     body = {
@@ -192,3 +197,61 @@ def test_role_mapping_keep_when_missing():
     )
     _apply_oidc_role_mapping(cfg, {"groups": []}, "m1", store)
     assert store.calls == []
+
+
+class TestSecretCryptoCompat:
+    """provider client_secret 的加密格式必须与 Rust gateway 兼容。
+
+    背景：webui 与 gateway 共用同一个 DB。gateway 用
+    intellect-storage::secret_crypto（enc:v1: + AES-256-GCM +
+    INTELLECT_SECRET_KEY）解密；此前 webui 用 Fernet（另一套密钥），
+    gateway 会把 Fernet 密文当明文 → IdP 收到密文 → invalid_client。
+    """
+
+    KEY = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="  # 32 bytes, test-only
+
+    def test_format_has_enc_v1_prefix(self, monkeypatch):
+        _ensure_agent_on_path()
+        monkeypatch.setenv("INTELLECT_SECRET_KEY", self.KEY)
+        from api.oauth_providers import _persist_client_secret
+
+        out = _persist_client_secret("s3cr3t-value")
+        assert out.startswith("enc:v1:"), out[:16]
+        assert "s3cr3t-value" not in out
+
+    def test_roundtrip(self, monkeypatch):
+        _ensure_agent_on_path()
+        monkeypatch.setenv("INTELLECT_SECRET_KEY", self.KEY)
+        from api.oauth_providers import _persist_client_secret, _secret_decrypt
+
+        plain = "492a2dd9ab452704fb5569aa62f4772db8e3f246"
+        assert _secret_decrypt(_persist_client_secret(plain)) == plain
+
+    def test_idempotent(self, monkeypatch):
+        _ensure_agent_on_path()
+        monkeypatch.setenv("INTELLECT_SECRET_KEY", self.KEY)
+        from api.oauth_providers import _persist_client_secret
+
+        once = _persist_client_secret("x")
+        assert _persist_client_secret(once) == once
+
+    def test_fail_closed_without_key(self, monkeypatch):
+        _ensure_agent_on_path()
+        monkeypatch.delenv("INTELLECT_SECRET_KEY", raising=False)
+        monkeypatch.delenv("INTELLECT_ALLOW_PLAINTEXT_SECRETS", raising=False)
+        from api.oauth_providers import _persist_client_secret
+
+        try:
+            _persist_client_secret("x")
+        except Exception:
+            pass
+        else:
+            raise AssertionError("无主密钥时必须 fail-closed，不能回退明文")
+
+    def test_empty_secret_returns_empty(self, monkeypatch):
+        _ensure_agent_on_path()
+        monkeypatch.setenv("INTELLECT_SECRET_KEY", self.KEY)
+        from api.oauth_providers import _persist_client_secret
+
+        assert _persist_client_secret("") == ""
+        assert _persist_client_secret("   ") == ""
