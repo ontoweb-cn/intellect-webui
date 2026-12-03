@@ -207,7 +207,7 @@
 
 ### 4.4 逐 scope 获取（推荐主路径）
 
-由于 RAG App 的 team/project 成员关系是“只有请求带 `X-Intellect-Team/Project` 时才被动同步”（见 `intellect-rag-app/api/utils/sync_membership.py`），目录接口应默认按 scope 拉取，而不是依赖一次无 scope 列表。实现时把 `_rag_kb_identity_headers` 扩展为支持显式 scope，并分别调用：
+由于 RAG App 的 team/project 成员关系是“只有请求带 `X-Intellect-Team/Project` 时才被动同步”（见 `intellect-kb-app/api/utils/sync_membership.py`），目录接口应默认按 scope 拉取，而不是依赖一次无 scope 列表。实现时把 `_rag_kb_identity_headers` 扩展为支持显式 scope，并分别调用：
 
 - 个人/组织：共用一次不带 team/project 头的调用，返回后按 `private` / `tenant` 分流；
 - 每个团队：带 `X-Intellect-Team=<team_id>`；
@@ -360,7 +360,7 @@
 
 **2. 目录接口不能只做一次无 scope 全量列表**
 
-RAG App 的成员关系是“被动同步”的：只有请求携带 `X-Intellect-Team/Project` 时，`sync_membership_on_request` 才会 upsert 对应 team/project 成员关系（`intellect-rag-app/api/utils/sync_membership.py:10-15`）。一次只带 `X-Intellect-User` 的列表：
+RAG App 的成员关系是“被动同步”的：只有请求携带 `X-Intellect-Team/Project` 时，`sync_membership_on_request` 才会 upsert 对应 team/project 成员关系（`intellect-kb-app/api/utils/sync_membership.py:10-15`）。一次只带 `X-Intellect-User` 的列表：
 
 - 会同步 tenant 域；
 - 不会同步所有团队/项目成员关系；
@@ -376,7 +376,7 @@ RAG App 的成员关系是“被动同步”的：只有请求携带 `X-Intellec
 
 **4. 文档数/分块数字段名不一致**
 
-RAG App 通过 `remap_dictionary_keys` 返回 `document_count` / `chunk_count`（`intellect-rag-app/api/utils/api_utils.py:617-618`），而现有前端读取 `doc_num` / `chunk_num`（`static/rag-settings.js:150`）。目录归一化必须同时兼容两套字段名，否则侧边栏计数可能一直不显示；建议顺带修复原设置页 KB 列表的计数显示。
+RAG App 通过 `remap_dictionary_keys` 返回 `document_count` / `chunk_count`（`intellect-kb-app/api/utils/api_utils.py:617-618`），而现有前端读取 `doc_num` / `chunk_num`（`static/rag-settings.js:150`）。目录归一化必须同时兼容两套字段名，否则侧边栏计数可能一直不显示；建议顺带修复原设置页 KB 列表的计数显示。
 
 **5. Legacy 私有 KB 的 owner 判断**
 

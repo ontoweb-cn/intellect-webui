@@ -1,0 +1,189 @@
+"""Agent binary resolution must not depend on sibling checkouts.
+
+Separation plan D7: the WebUI, the Rust agent and the Python agent live in
+independent repos. Probing ``../intellect-team/...`` made the WebUI silently
+depend on whatever build tree happened to be next to it, which breaks once the
+Python side is split into its own repository.
+"""
+
+from __future__ import annotations
+
+import os
+import stat
+from pathlib import Path
+
+import pytest
+
+
+@pytest.fixture
+def bridge(tmp_path, monkeypatch):
+    from api import agent_bridge
+
+    real_file = agent_bridge.__file__
+    fake = tmp_path / "intellect-webui" / "api" / "agent_bridge.py"
+    fake.parent.mkdir(parents=True)
+    fake.write_text("")
+    monkeypatch.setattr(agent_bridge, "__file__", str(fake))
+    monkeypatch.delenv(agent_bridge._RUST_AGENT_BINARY_ENV, raising=False)
+    monkeypatch.delenv(agent_bridge._PYTHON_AGENT_BINARY_ENV, raising=False)
+    monkeypatch.delenv("INTELLECT_WEBUI_AGENT_DIR", raising=False)
+    yield agent_bridge
+    agent_bridge.__file__ = real_file
+
+
+def _exe(path: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("#!/bin/sh\n")
+    path.chmod(path.stat().st_mode | stat.S_IXUSR)
+    return path
+
+
+def test_rust_binary_env_override_wins(bridge, monkeypatch):
+    monkeypatch.setenv(bridge._RUST_AGENT_BINARY_ENV, "/opt/custom/intellect-team-rust")
+    assert bridge._resolve_binary_path() == "/opt/custom/intellect-team-rust"
+
+
+def test_rust_binary_sibling_target_is_ignored(bridge, tmp_path, monkeypatch):
+    """`../intellect-team/target/debug/<bin>` must not be picked up."""
+    _exe(tmp_path / "intellect-team" / "target" / "debug" / bridge._DEFAULT_BINARY)
+    monkeypatch.setenv("PATH", str(tmp_path / "empty-path"))
+
+    assert bridge._resolve_binary_path() == bridge._DEFAULT_BINARY
+
+
+def test_rust_binary_uses_path_lookup(bridge, tmp_path, monkeypatch):
+    _exe(tmp_path / "bin" / bridge._DEFAULT_BINARY)
+    monkeypatch.setenv("PATH", str(tmp_path / "bin"))
+
+    assert bridge._resolve_binary_path() == str(tmp_path / "bin" / bridge._DEFAULT_BINARY)
+
+
+def test_python_agent_env_override_wins(bridge, monkeypatch):
+    monkeypatch.setenv(bridge._PYTHON_AGENT_BINARY_ENV, "/opt/agent/bin/intellect-agent")
+    assert bridge._resolve_python_agent_binary() == "/opt/agent/bin/intellect-agent"
+
+
+def test_python_agent_sibling_dist_is_ignored(bridge, tmp_path, monkeypatch):
+    """`../intellect-team/dist/release/intellect-agent` must not be picked up."""
+    _exe(tmp_path / "intellect-team" / "dist" / "release" / "intellect-agent")
+    monkeypatch.setenv("PATH", str(tmp_path / "empty-path"))
+
+    assert bridge._resolve_python_agent_binary() == bridge._DEFAULT_PYTHON_AGENT_BINARY
+
+
+def test_python_agent_dir_env_is_used(bridge, tmp_path, monkeypatch):
+    agent_dir = tmp_path / "agent-home"
+    _exe(agent_dir / "bin" / bridge._DEFAULT_PYTHON_AGENT_BINARY)
+    monkeypatch.setenv("INTELLECT_WEBUI_AGENT_DIR", str(agent_dir))
+
+    assert bridge._resolve_python_agent_binary() == str(
+        agent_dir / "bin" / bridge._DEFAULT_PYTHON_AGENT_BINARY
+    )
+
+
+def test_no_hardcoded_sibling_reference_remains():
+    """Guard: api/ must not mention an intellect-team sibling path again."""
+    from api import agent_bridge
+
+    source = Path(agent_bridge.__file__).read_text(encoding="utf-8")
+    assert os.path.join("..", "intellect-team") not in source
+
+
+def test_bootstrap_agent_discovery_ignores_sibling_checkout(tmp_path, monkeypatch):
+    """Install-time discovery must not probe ``../intellect-team`` either.
+
+    ``bootstrap.discover_agent_dir`` used to include ``REPO_ROOT.parent /
+    "intellect-team"`` in its candidate list, so an install run next to a
+    stale clone silently bound the WebUI to that clone.
+    """
+    import bootstrap as bootstrap_mod
+
+    fake_repo = tmp_path / "intellect-webui"
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+    sibling = tmp_path / "intellect-team"
+    sibling.mkdir(parents=True)
+    (sibling / "run_agent.py").write_text("", encoding="utf-8")
+    monkeypatch.setattr(bootstrap_mod, "REPO_ROOT", fake_repo)
+    monkeypatch.setattr(Path, "home", lambda: fake_home)
+    monkeypatch.setenv("INTELLECT_HOME", str(tmp_path / "intellect-home"))
+    monkeypatch.delenv("INTELLECT_WEBUI_AGENT_DIR", raising=False)
+    monkeypatch.setattr(bootstrap_mod, "_agent_dir_from_intellect_cli", lambda: None)
+
+    assert bootstrap_mod.discover_agent_dir() is None
+
+
+def test_bootstrap_source_has_no_sibling_probe():
+    """Guard: bootstrap.py 不得再出现同级目录探测。"""
+    import bootstrap as bootstrap_mod
+
+    source = Path(bootstrap_mod.__file__).read_text(encoding="utf-8")
+    assert os.path.join("..", "intellect-team") not in source
+
+
+def _write_intellect_shim(shim: Path, interpreter: Path) -> None:
+    shim.parent.mkdir(parents=True, exist_ok=True)
+    shim.write_text(f"#!{interpreter}\n", encoding="utf-8")
+
+
+def test_agent_dir_from_cli_rejects_untrusted_path(tmp_path, monkeypatch):
+    """PATH 中的 intellect 指向 home 之外时不得被当作 agent 源码根。"""
+    import bootstrap as bootstrap_mod
+
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+    evil = tmp_path / "evil"
+    (evil / "venv" / "bin").mkdir(parents=True)
+    (evil / "run_agent.py").write_text("", encoding="utf-8")
+    shim = tmp_path / "bin" / "intellect"
+    _write_intellect_shim(shim, evil / "venv" / "bin" / "python3")
+
+    monkeypatch.setattr(Path, "home", lambda: fake_home)
+    monkeypatch.delenv("INTELLECT_HOME", raising=False)
+    monkeypatch.setattr(
+        bootstrap_mod.shutil, "which", lambda name: str(shim) if name == "intellect" else None
+    )
+
+    assert bootstrap_mod._agent_dir_from_intellect_cli() is None
+
+
+def test_agent_dir_from_cli_accepts_trusted_path(tmp_path, monkeypatch):
+    """home 之内的安装位仍可通过 intellect shebang 解析。"""
+    import bootstrap as bootstrap_mod
+
+    fake_home = tmp_path / "home"
+    install = fake_home / "intellect-team"
+    (install / "venv" / "bin").mkdir(parents=True)
+    (install / "run_agent.py").write_text("", encoding="utf-8")
+    shim = fake_home / "bin" / "intellect"
+    _write_intellect_shim(shim, install / "venv" / "bin" / "python3")
+
+    monkeypatch.setattr(Path, "home", lambda: fake_home)
+    monkeypatch.delenv("INTELLECT_HOME", raising=False)
+    monkeypatch.setattr(
+        bootstrap_mod.shutil, "which", lambda name: str(shim) if name == "intellect" else None
+    )
+
+    assert bootstrap_mod._agent_dir_from_intellect_cli() == install.resolve()
+
+
+def test_agent_dir_from_cli_accepts_declared_trusted_root(tmp_path, monkeypatch):
+    """系统级安装位可通过 INTELLECT_WEBUI_AGENT_TRUSTED_ROOTS 显式声明。"""
+    import bootstrap as bootstrap_mod
+
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+    install = tmp_path / "srv" / "intellect-agent"
+    (install / "venv" / "bin").mkdir(parents=True)
+    (install / "run_agent.py").write_text("", encoding="utf-8")
+    shim = tmp_path / "bin" / "intellect"
+    _write_intellect_shim(shim, install / "venv" / "bin" / "python3")
+
+    monkeypatch.setattr(Path, "home", lambda: fake_home)
+    monkeypatch.delenv("INTELLECT_HOME", raising=False)
+    monkeypatch.setenv("INTELLECT_WEBUI_AGENT_TRUSTED_ROOTS", str(tmp_path))
+    monkeypatch.setattr(
+        bootstrap_mod.shutil, "which", lambda name: str(shim) if name == "intellect" else None
+    )
+
+    assert bootstrap_mod._agent_dir_from_intellect_cli() == install.resolve()

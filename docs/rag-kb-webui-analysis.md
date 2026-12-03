@@ -128,7 +128,7 @@ initialize() → system_prompt_block() → prefetch()
 
 **原稿完全遗漏此插件，而它是设计上的目标后端**（intellect-team `docs/plans/2026-07-14-intellect-rag-plugin-integration-design.md`，Phase 0–4c 已完成，4d 待 webui 侧）：
 
-- **集成方式（rev3 更新）**：**out-of-process**——插件是外部 intellect-rag 服务（intellect-rag-app，默认 `http://127.0.0.1:9380`）的 HTTP 客户端（`client.py` `RAGHttpClient`），服务端持有解析/分块/向量化/知识图谱。早期「进程内集成」（`pip install -e ../intellect-rag` 直调引擎库）已被 `3d0b24e`/`6bb9c5f` 的 out-of-process 统一方向取代；README 已同步纠正（rev3 T4）。`RAGManager` 强制「最多一个外部 RAG provider」（`agent/rag_manager.py:66`）。
+- **集成方式（rev3 更新）**：**out-of-process**——插件是外部 intellect-rag 服务（intellect-kb-app，默认 `http://127.0.0.1:9380`）的 HTTP 客户端（`client.py` `RAGHttpClient`），服务端持有解析/分块/向量化/知识图谱。早期「进程内集成」（`pip install -e ../intellect-rag` 直调引擎库）已被 `3d0b24e`/`6bb9c5f` 的 out-of-process 统一方向取代；README 已同步纠正（rev3 T4）。`RAGManager` 强制「最多一个外部 RAG provider」（`agent/rag_manager.py:66`）。
 - **工具（rev3 更新）**：**8 个**——只读 `intellect_search` / `intellect_list_kb` / `intellect_kb_stats` / `intellect_graph_query`，chat 级写 `intellect_create_kb` / `intellect_upload` / `intellect_insert_text`，admin `intellect_build_graph`（需审计 `reason`）。RBAC 已接线（rev3 T3，见下）。写操作另由 gateway API 层承载（Phase 4c：`_build_kb_provider_context` + 9 个 `APIServerAdapter` handler，`tests/gateway/test_api_server_kb.py` 20 测试）。
 - **摄取（rev3 更新）**：`_upload_document`/`_insert_text` 已改为经 `RAGHttpClient` 直传服务端 `POST /api/v1/datasets/{kb_id}/documents`（B1 修复，见 §六-2）；`pipeline.py` 断链引用已移除。
 - **迁移**：`intellect-team/scripts/migrate_lightrag_to_intellect_rag.py` 提供 LightRAG → intellect-rag 文档迁移（前提：原始文档文件在磁盘上 + LightRAG server 运行中）。

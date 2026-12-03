@@ -49,7 +49,7 @@ def test_xiaomi_api_key_env_var_detects_model_group(monkeypatch, tmp_path):
 
     assert "xiaomi" in groups
     assert groups["xiaomi"]["provider"] == "Xiaomi"
-    assert "mimo-v2.5-pro" in {model["id"] for model in groups["xiaomi"]["models"]}
+    assert "mimo-v2.6-pro" in {model["id"] for model in groups["xiaomi"]["models"]}
 
 
 def test_xiaomi_provider_settings_detects_env_key(monkeypatch, tmp_path):
@@ -65,4 +65,4 @@ def test_onboarding_lists_xiaomi_api_key_help():
 
     assert setup["env_var"] == "XIAOMI_API_KEY"
     assert setup["default_base_url"] == "https://api.xiaomimimo.com/v1"
-    assert {model["id"] for model in setup["models"]} >= {"mimo-v2.5-pro"}
+    assert {model["id"] for model in setup["models"]} >= {"mimo-v2.6-pro"}

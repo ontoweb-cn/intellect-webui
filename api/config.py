@@ -22,16 +22,20 @@ import re
 import sys
 import threading
 import time
-import traceback
-import uuid
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from typing import TYPE_CHECKING
+from urllib.parse import urlparse
+
+from api.agent_runtime import agent_module_available
+
+if TYPE_CHECKING:  # annotation-only: importing agent.* at module load is not allowed
+    from agent.credential_pool import CredentialPool
 
 # ── Agent backend selection ───────────────────────────────────────────────────
 # Controls which AI agent implementation is used for chat turns.
-#   python     — (default) existing Python AIAgent via run_agent.py
+#   remote     — (default) remote Intellect Agent (Gateway) via HTTP/SSE
+#   python     — existing Python AIAgent via run_agent.py (needs a local checkout)
 #   rust       — intellect-team-rust binary via RustAgentBridge
-#   remote     — remote Intellect Agent (Gateway) via HTTP/SSE
 #   llm-service — Intellect Gateway LLM API via LlmServiceBridge (Phase 3)
 _AGENT_BACKEND_ENV = "INTELLECT_WEBUI_AGENT_BACKEND"
 _VALID_BACKENDS = frozenset({"python", "rust", "remote", "llm-service"})
@@ -43,13 +47,16 @@ def agent_backend() -> str:
     Resolution order (first wins):
     1. ``INTELLECT_WEBUI_AGENT_BACKEND`` environment variable (explicit override)
     2. ``config.yaml`` key ``webui.agent_backend`` (persistent, single source)
-    3. Default: ``"python"``
+    3. Default: ``"remote"`` — WebUI talks to the Gateway over HTTP and needs no
+       agent checkout. Deployments that run the agent in-process must set
+       ``INTELLECT_WEBUI_AGENT_BACKEND=python`` (and point
+       ``INTELLECT_WEBUI_AGENT_DIR`` at the checkout) explicitly.
     """
     # 1. Environment variable override (backward compatible)
     raw = os.environ.get(_AGENT_BACKEND_ENV, "").strip().lower()
     if raw and raw in _VALID_BACKENDS:
         return raw
-    if raw and raw != "python":
+    if raw:
         logger.warning(
             "Unsupported %s=%r; falling back. Valid values: %s",
             _AGENT_BACKEND_ENV,
@@ -70,7 +77,7 @@ def agent_backend() -> str:
         raw = (cfg_backend or "").strip().lower()
         if raw and raw in _VALID_BACKENDS:
             return raw
-        if raw and raw != "python":
+        if raw:
             logger.warning(
                 "Unsupported config.yaml webui.agent_backend=%r; falling back. Valid values: %s",
                 raw,
@@ -79,8 +86,9 @@ def agent_backend() -> str:
     except Exception:
         pass  # config file missing or unreadable — use default
 
-    # 3. Default
-    return "python"
+    # 3. Default: remote — WebUI calls the Gateway over HTTP and needs no
+    #    in-process agent checkout.
+    return "remote"
 
 
 def is_remote_mode() -> bool:
@@ -219,7 +227,6 @@ def build_remote_client():
 from api.intellect_home import (  # noqa: E402  — intentional, after stdlib imports
     get_intellect_home,
     get_state_dir,
-    display_intellect_home,
 )
 
 # Deprecated: use get_intellect_home() instead.  Kept for backward compatibility
@@ -545,11 +552,13 @@ if _AGENT_DIR is not None:
         sys.path.append(str(_AGENT_DIR))
 
 # _INTELLECT_FOUND: True when the configured backend is viable.
-#   python — requires a local agent checkout with run_agent.py
+#   python — requires a local agent checkout AND an importable `run_agent`
+#            (a checkout with only a compiled binary is not enough: the
+#            in-process backend imports the Python module at runtime)
 #   rust   — Rust binary backs the agent; Python checkout is optional
 #   remote — agent is reachable over HTTP
 if _AGENT_BACKEND_MODE == "python":
-    _INTELLECT_FOUND = _AGENT_DIR is not None
+    _INTELLECT_FOUND = _AGENT_DIR is not None and agent_module_available(_AGENT_DIR)
 else:
     _INTELLECT_FOUND = True  # remote / rust (does not verify binary — done at runtime)
 
@@ -815,8 +824,12 @@ DEFAULT_MODEL = os.getenv("INTELLECT_WEBUI_DEFAULT_MODEL", "")  # Empty = use pr
 def print_startup_config() -> None:
     """Print detected configuration at startup so the user can verify what was found."""
     ok = "\033[32m[ok]\033[0m"
-    warn = "\033[33m[!!]\033[0m"
     err = "\033[31m[XX]\033[0m"
+
+    # ``remote`` is the default backend, so a missing Gateway URL is a real
+    # misconfiguration rather than a benign "not applicable" — flag it instead
+    # of printing [ok] next to "remote: NOT SET".
+    remote_url_missing = agent_backend() == "remote" and not remote_agent_url()
 
     lines = [
         "",
@@ -824,7 +837,7 @@ def print_startup_config() -> None:
         "  --------------------------------",
         f"  repo root   : {REPO_ROOT}",
         f"  agent mode  : {agent_backend()}",
-        f"  agent dir   : {_AGENT_DIR if _AGENT_DIR else ('remote: ' + (remote_agent_url() or 'NOT SET'))}  {ok if _INTELLECT_FOUND else err}",
+        f"  agent dir   : {_AGENT_DIR if _AGENT_DIR else ('remote: ' + (remote_agent_url() or 'NOT SET'))}  {err if remote_url_missing or not _INTELLECT_FOUND else ok}",
         f"  python      : {PYTHON_EXE}",
         f"  state dir   : {STATE_DIR}",
         f"  workspace   : {DEFAULT_WORKSPACE}",
@@ -833,6 +846,17 @@ def print_startup_config() -> None:
         "",
     ]
     print("\n".join(lines), flush=True)
+
+    if remote_url_missing:
+        print(
+            f"{err}  agent mode is 'remote' (the default) but INTELLECT_REMOTE_AGENT_URL is not set.\n"
+            "      Chat turns will fail until it points at the Gateway, e.g.\n"
+            "        export INTELLECT_REMOTE_AGENT_URL=http://localhost:8080\n"
+            "      Or run the agent in-process:\n"
+            "        export INTELLECT_WEBUI_AGENT_BACKEND=python\n"
+            "        export INTELLECT_WEBUI_AGENT_DIR=/path/to/intellect-team\n",
+            flush=True,
+        )
 
     if not _INTELLECT_FOUND:
         print(
@@ -996,6 +1020,29 @@ CLI_TOOLSETS = _resolve_cli_toolsets()
 
 # ── Model / provider discovery ───────────────────────────────────────────────
 
+# ── Generated model catalog (intellect-team single source) ───────────────────
+# ``api/model_catalog_generated.py`` is emitted by
+#   intellect-team/scripts/generate_model_provider_catalog.py --emit-webui <dir>
+# and carries the model SET for every direct provider the agent knows about
+# (plugin ``fallback_models`` ∪ ``intellect_cli.models._PROVIDER_MODELS``).
+# The hand-written table further down is kept only for (a) providers the agent
+# does not know (aggregators / WebUI-only aliases) and (b) cosmetic label
+# hints.  Deleting the generated module is the documented rollback path —
+# everything falls back to the hand table.
+try:
+    from api.model_catalog_generated import (
+        CATALOG_ID as _GENERATED_CATALOG_ID,
+        PROVIDER_DEFAULTS as _GENERATED_PROVIDER_DEFAULTS,
+        PROVIDER_MODELS as _GENERATED_PROVIDER_MODELS,
+    )
+except Exception:  # pragma: no cover - rollback path (module deleted)
+    _GENERATED_CATALOG_ID = ""
+    _GENERATED_PROVIDER_MODELS: dict = {}
+    _GENERATED_PROVIDER_DEFAULTS: dict = {}
+
+#: Preferred model per provider, as declared by the agent catalog.
+PROVIDER_DEFAULTS: dict[str, str] = dict(_GENERATED_PROVIDER_DEFAULTS)
+
 # Hardcoded fallback models (used when no config.yaml or agent is available)
 # Also used as the OpenRouter model list — keep this curated to current, widely-used models.
 _FALLBACK_MODELS = [
@@ -1014,9 +1061,9 @@ _FALLBACK_MODELS = [
     {"provider": "Google",    "id": "google/gemini-3.1-flash-lite-preview",     "label": "Gemini 3.1 Flash Lite Preview"},
     {"provider": "Google",    "id": "google/gemini-2.5-pro",                    "label": "Gemini 2.5 Pro"},
     {"provider": "Google",    "id": "google/gemini-2.5-flash",                  "label": "Gemini 2.5 Flash"},
-    # DeepSeek
+    # DeepSeek — 2026-11 catalog: deepseek-flash (V4.1 Flash) + deepseek-v4-pro
     {"provider": "DeepSeek",  "id": "deepseek/deepseek-v4-pro",            "label": "DeepSeek V4 Pro"},
-    {"provider": "DeepSeek",  "id": "deepseek/deepseek-v4-flash",          "label": "DeepSeek V4 Flash"},
+    {"provider": "DeepSeek",  "id": "deepseek/deepseek-flash",             "label": "DeepSeek V4.1 Flash"},
     # Qwen (Alibaba) — strong coding and general models
     {"provider": "Qwen",      "id": "qwen/qwen3-coder",                   "label": "Qwen3 Coder"},
     {"provider": "Qwen",      "id": "qwen/qwen3.6-plus",                  "label": "Qwen3.6 Plus"},
@@ -1037,9 +1084,10 @@ _FALLBACK_MODELS = [
     {"provider": "Z.AI",      "id": "zai/glm-4.7-flash",                "label": "GLM-4.7 Flash (free)"},
     {"provider": "Z.AI",      "id": "zai/glm-4.5",                      "label": "GLM-4.5"},
     {"provider": "Z.AI",      "id": "zai/glm-4.5-flash",                "label": "GLM-4.5 Flash"},
-    # Kimi / Moonshot
+    # Kimi / Moonshot — 2026-11 catalog: K3.1 family + K3 (K2 series retires end of 2026)
+    {"provider": "Kimi",      "id": "kimi-coding/kimi-k3.1-pro",         "label": "Kimi K3.1 Pro"},
+    {"provider": "Kimi",      "id": "kimi-coding/kimi-k3.1-pro-highspeed", "label": "Kimi K3.1 Pro Highspeed"},
     {"provider": "Kimi",      "id": "kimi-coding/kimi-k3",              "label": "Kimi K3"},
-    {"provider": "Kimi",      "id": "kimi-coding/kimi-k2.6",            "label": "Kimi K2.6"},
     # OpenRouter free-tier models — must appear in fallback list so they
     # are visible even when the tool-support filter in intellect_cli strips
     # them out of the live catalog (see #1426).
@@ -1519,8 +1567,18 @@ def _named_custom_provider_slug_for_base_url(
     return ""
 
 
-# Well-known models per provider (used to populate dropdown for direct API providers)
-_PROVIDER_MODELS = {
+# Well-known models per provider.
+#
+# SCOPE: model sets for direct providers are generated in
+# ``api/model_catalog_generated.py`` (see the import block above); this table
+# is used for
+#   1. providers the agent has no catalog for (mistralai, cursor-acp, …),
+#   2. cosmetic ``label`` hints for generated entries (labels only — ids that
+#      are not in the generated set are ignored), and
+#   3. the hand-picked default for providers whose generated default differs.
+# Adding a model for a provider that appears in the generated catalog is a
+# no-op; edit the agent plugin / ``intellect_cli/models.py`` and regenerate.
+_HANDWRITTEN_PROVIDER_MODELS = {
     "anthropic": [
         {"id": "claude-opus-4.7", "label": "Claude Opus 4.7"},
         {"id": "claude-opus-4.6", "label": "Claude Opus 4.6"},
@@ -1554,7 +1612,8 @@ _PROVIDER_MODELS = {
     ],
     "deepseek": [
         {"id": "deepseek-v4-pro", "label": "DeepSeek V4 Pro"},
-        {"id": "deepseek-v4-flash", "label": "DeepSeek V4 Flash"},
+        {"id": "deepseek-flash", "label": "DeepSeek V4.1 Flash"},
+        {"id": "deepseek-v4-flash", "label": "DeepSeek V4 Flash (legacy alias)"},
     ],
     "zai": [
         {"id": "glm-5.2", "label": "GLM-5.2"},
@@ -1569,19 +1628,14 @@ _PROVIDER_MODELS = {
         {"id": "glm-4.5-flash", "label": "GLM-4.5 Flash"},
     ],
     "kimi-coding": [
+        {"id": "kimi-k3.1-pro", "label": "Kimi K3.1 Pro"},
+        {"id": "kimi-k3.1-pro-highspeed", "label": "Kimi K3.1 Pro Highspeed"},
         {"id": "kimi-k3", "label": "Kimi K3"},
-        {"id": "kimi-k2.7-code", "label": "Kimi K2.7 Code"},
-        {"id": "kimi-k2.7-code-highspeed", "label": "Kimi K2.7 Code HS"},
-        {"id": "kimi-k2.6", "label": "Kimi K2.6"},
-        {"id": "kimi-k2.5", "label": "Kimi K2.5"},
-        {"id": "kimi-k2-thinking", "label": "Kimi K2 Thinking"},
     ],
     "kimi-coding-cn": [
+        {"id": "kimi-k3.1-pro", "label": "Kimi K3.1 Pro"},
+        {"id": "kimi-k3.1-pro-highspeed", "label": "Kimi K3.1 Pro Highspeed"},
         {"id": "kimi-k3", "label": "Kimi K3"},
-        {"id": "kimi-k2.7-code", "label": "Kimi K2.7 Code"},
-        {"id": "kimi-k2.6", "label": "Kimi K2.6"},
-        {"id": "kimi-k2.5", "label": "Kimi K2.5"},
-        {"id": "kimi-k2-thinking", "label": "Kimi K2 Thinking"},
     ],
     "minimax": [
         {"id": "MiniMax-M3", "label": "MiniMax M3"},
@@ -1702,13 +1756,11 @@ _PROVIDER_MODELS = {
         {"id": "nvidia/llama-3.3-nemotron-super-49b-v1.5", "label": "Llama 3.3 Nemotron Super 49B"},
         {"id": "qwen/qwen3-next-80b-a3b-instruct", "label": "Qwen3 Next 80B"},
     ],
-    # Xiaomi MiMo — direct API via api.xiaomimimo.com
+    # Xiaomi MiMo — direct API via api.xiaomimimo.com (V2.5/V2 retired 2026-10-21)
     "xiaomi": [
-        {"id": "mimo-v2.5-pro",    "label": "MiMo V2.5 Pro"},
-        {"id": "mimo-v2.5",        "label": "MiMo V2.5"},
-        {"id": "mimo-v2-pro",      "label": "MiMo V2 Pro"},
-        {"id": "mimo-v2-omni",     "label": "MiMo V2 Omni"},
-        {"id": "mimo-v2-flash",    "label": "MiMo V2 Flash"},
+        {"id": "mimo-v2.6-pro",             "label": "MiMo V2.6 Pro"},
+        {"id": "mimo-v2.6-flash",           "label": "MiMo V2.6 Flash"},
+        {"id": "mimo-v2.6-pro-ultraspeed",  "label": "MiMo V2.6 Pro UltraSpeed"},
     ],
     # xAI — prefix used in OpenRouter model IDs (x-ai/grok-4-20)
     "x-ai": [
@@ -1752,6 +1804,169 @@ _PROVIDER_MODELS = {
         {"id": "global.anthropic.claude-haiku-4-5-20251001-v1:0",  "label": "Global Anthropic Claude Haiku 4.5"},
     ],
 }
+
+
+def _beautify_model_label(model_id: str) -> str:
+    """Title-case a bare model id — the fallback label when nothing curated exists.
+
+    Two adjacent 1-2 digit segments collapse into a version (``claude-opus-4-8``
+    → ``Claude Opus 4.8``) so generated ids read like their display form.
+    """
+    bare = model_id.split("/", 1)[-1] if "/" in model_id else model_id
+    tokens = bare.replace("_", "-").split("-")
+    words: list[str] = []
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        nxt = tokens[i + 1] if i + 1 < len(tokens) else ""
+        if (
+            tok.isdigit() and len(tok) <= 2
+            and nxt.isdigit() and len(nxt) <= 2
+            and (i + 2 >= len(tokens) or not tokens[i + 2].isdigit())
+        ):
+            words.append(f"{tok}.{nxt}")
+            i += 2
+            continue
+        words.append(
+            tok.upper() if (len(tok) <= 3 and tok.replace(".", "").isalnum() and not tok.isdigit()) else tok.capitalize()
+        )
+        i += 1
+    return " ".join(words)
+
+
+def _catalog_id_key(model_id: str) -> str:
+    """Normalize a model id for catalog matching (case, dots vs hyphens).
+
+    The agent catalog uses API ids (``claude-sonnet-4-6``) while some labels in
+    the hand table were written in display form (``claude-sonnet-4.6``); both
+    must resolve to the same catalog entry.
+    """
+    return str(model_id or "").strip().lower().replace(".", "-")
+
+
+def _aliased_catalog_providers() -> dict[str, str]:
+    """Alias catalog key → the generated provider whose models it mirrors.
+
+    ``google`` / ``x-ai`` / ``qwen`` are the ids the WebUI has always used for
+    ``gemini`` / ``xai`` / ``alibaba``.  They stay in the table because the
+    Providers panel, the API-key lookups and onboarding are keyed by them, but
+    a hand-written list for an alias drifts silently — it kept ``gemini-2.5-pro``
+    in the picker long after the agent retired it, and appended a second card
+    next to the generated canonical one.  Mirroring the canonical entry set
+    removes that drift without renaming the WebUI's ids.
+    """
+    partners: dict[str, str] = {}
+    for pid in _HANDWRITTEN_PROVIDER_MODELS:
+        canonical = _resolve_provider_alias(pid)
+        if canonical != pid and canonical in _GENERATED_PROVIDER_MODELS:
+            partners[pid] = canonical
+    return partners
+
+
+#: Alias catalog id → canonical id (see :func:`_aliased_catalog_providers`).
+_ALIASED_CATALOG_PROVIDERS = _aliased_catalog_providers()
+
+
+def _build_provider_models() -> dict:
+    """Merge the generated catalog with the hand-written table.
+
+    Generated entries win: their model set is the agent-side truth.  Hand
+    entries supply the label, and stand alone for providers the generator does
+    not cover (aggregators / WebUI-only providers).  Alias keys (``google`` /
+    ``x-ai`` / ``qwen``) copy their canonical provider's entries.
+    """
+    merged: dict = {}
+    for pid, entries in _GENERATED_PROVIDER_MODELS.items():
+        hints: dict = {}
+        for m in _HANDWRITTEN_PROVIDER_MODELS.get(pid, []):
+            if isinstance(m, dict) and m.get("label"):
+                hints.setdefault(_catalog_id_key(m.get("id")), m["label"])
+        built = []
+        for entry in entries:
+            mid = str(entry.get("id") or "").strip()
+            if not mid:
+                continue
+            item = {
+                "id": mid,
+                "label": (
+                    entry.get("label")
+                    or hints.get(_catalog_id_key(mid))
+                    or _beautify_model_label(mid)
+                ),
+            }
+            if entry.get("legacy"):
+                item["legacy"] = True
+            built.append(item)
+        if built:
+            merged[pid] = built
+    for pid, entries in _HANDWRITTEN_PROVIDER_MODELS.items():
+        if pid in merged:
+            continue
+        canonical = _ALIASED_CATALOG_PROVIDERS.get(pid)
+        if canonical:
+            merged[pid] = [dict(m) for m in merged[canonical]]
+            continue
+        merged[pid] = [dict(m) for m in entries if isinstance(m, dict)]
+    return merged
+
+
+#: Effective provider → models table.  Consumers must not mutate the entries
+#: (they deep-copy before prefixing/deduplicating).
+_PROVIDER_MODELS = _build_provider_models()
+
+
+def _static_models_for_provider(provider_id: str, default_model: str = "") -> list[dict]:
+    """Static catalog for *provider_id*, with ``legacy`` entries filtered out.
+
+    Retired models stay in the catalog so provider/setting lookups can still
+    resolve them, but they must not reappear in the picker unless the
+    configured model already points at one (that was the "retired models keep
+    coming back" regression after #1240).
+    """
+    wanted = {str(default_model or "").strip(), f"{provider_id}/{str(default_model or '').strip()}"}
+    wanted.discard("")
+    kept = []
+    for entry in _PROVIDER_MODELS.get(provider_id, []):
+        if entry.get("legacy") and str(entry.get("id")) not in wanted:
+            continue
+        kept.append(dict(entry))
+    return kept
+
+
+def _remote_provider_models(provider_id: str, default_model: str = "") -> list[dict]:
+    """Model entries from the published manifest — ``[]`` when unavailable.
+
+    Phase C of the single-source plan: the docs site publishes the same catalog
+    the agent ships, so a provider update reaches the WebUI without a release.
+    Sits *below* the user allowlist and the live probe in the resolution chain,
+    and above the static/generated table.  ``legacy`` entries are dropped unless
+    the configured model already points at one.
+    """
+    try:
+        from api.model_catalog import get_provider_models
+        entries = get_provider_models().get(provider_id) or []
+    except Exception:
+        return []
+    if not entries:
+        return []
+    hints = {
+        _catalog_id_key(m.get("id")): m.get("label")
+        for m in _PROVIDER_MODELS.get(provider_id, [])
+        if m.get("label")
+    }
+    current = str(default_model or "").strip()
+    out: list[dict] = []
+    for entry in entries:
+        mid = str(entry.get("id") or "").strip()
+        if not mid:
+            continue
+        if entry.get("legacy") and mid != current:
+            continue
+        out.append({
+            "id": mid,
+            "label": entry.get("label") or hints.get(_catalog_id_key(mid)) or _beautify_model_label(mid),
+        })
+    return out
 
 
 # ── Xiaomi MiMo URL configuration ─────────────────────────────────────────
@@ -3120,6 +3335,21 @@ def _models_cache_file_fingerprint(path: Path) -> dict:
     return fingerprint
 
 
+def _remote_catalog_content_id() -> str:
+    """Return the published manifest's content hash (``""`` when unavailable).
+
+    The manifest is fetched at request time, so nothing on disk changes when it
+    is republished — without this id in the fingerprint the 24h ``/api/models``
+    cache would keep serving the superseded catalog until its TTL expired.
+    """
+    try:
+        from api import model_catalog
+
+        return model_catalog.get_catalog_id()
+    except Exception:
+        return ""
+
+
 def _models_cache_catalog_fingerprint() -> dict:
     """Return non-secret model-catalog identity metadata for cache invalidation.
 
@@ -3150,6 +3380,10 @@ def _models_cache_catalog_fingerprint() -> dict:
     return {
         "provider_catalog_sha256": provider_catalog_sha,
         "codex_models_cache": _models_cache_file_fingerprint(codex_home / "models_cache.json"),
+        # Both catalog generations take part: the one compiled into this build
+        # and the one published remotely.  Either moving invalidates the cache.
+        "generated_catalog_id": _GENERATED_CATALOG_ID,
+        "remote_catalog_id": _remote_catalog_content_id(),
     }
 
 
@@ -3556,11 +3790,7 @@ def _get_label_for_model(model_id: str, existing_groups: list) -> str:
 
     # Fall back: capitalize each hyphen-separated word, preserve dots in version numbers.
     # The catalog lookup above handles well-known models; this only fires for unlisted IDs.
-    bare = lookup_id.split("/")[-1] if "/" in lookup_id else lookup_id
-    return " ".join(
-        w.upper() if (len(w) <= 3 and w.replace(".", "").isalnum() and not w.isdigit()) else w.capitalize()
-        for w in bare.replace("_", "-").split("-")
-    )
+    return _beautify_model_label(lookup_id)
 
 
 def _read_live_provider_model_ids(provider_id: str) -> list[str]:
@@ -4268,7 +4498,6 @@ def get_available_models() -> dict:
             provider = configured_provider or "custom"
             provider_from_config = bool(configured_provider)
             parsed = urlparse(base_url if "://" in base_url else f"http://{base_url}")
-            host = (parsed.netloc or parsed.path).lower()
 
             if parsed.hostname and not provider_from_config:
                 try:
@@ -4554,6 +4783,27 @@ def get_available_models() -> dict:
             except Exception:
                 logger.debug("DB-only provider picker merge skipped", exc_info=True)
 
+        # One picker card per provider: an alias id and its canonical twin can
+        # both end up above (GOOGLE_API_KEY + GEMINI_API_KEY, a config key on
+        # the alias plus an active provider on the canonical id, or a DB-only
+        # provider registered under the canonical id).  Both cards would carry
+        # the same models and _deduplicate_model_ids() would then force
+        # "@google:" routing hints onto one of them.  Keep the active id so the
+        # current selection stays highlighted, then the id that has a live DB
+        # key, otherwise the alias id (the label registered in _PROVIDER_DISPLAY).
+        for _alias_pid, _canonical_pid in _ALIASED_CATALOG_PROVIDERS.items():
+            if not {_alias_pid, _canonical_pid} <= detected_providers:
+                continue
+            if active_provider in (_alias_pid, _canonical_pid):
+                _keep = active_provider
+            elif _canonical_pid in db_only_groups:
+                _keep = _canonical_pid
+            else:
+                _keep = _alias_pid
+            detected_providers.discard(
+                _canonical_pid if _keep == _alias_pid else _alias_pid
+            )
+
         # 5. Build model groups
         if detected_providers:
             for pid in sorted(detected_providers):
@@ -4809,6 +5059,10 @@ def get_available_models() -> dict:
                     _raw_key = _canonical_to_raw_provider_key.get(pid, pid)
                     provider_cfg = cfg.get("providers", {}).get(_raw_key, {})
                     raw_models = []
+                    # True when the group's models came from an explicit
+                    # providers.<pid>.models allowlist — remote catalogs must
+                    # not override it (see _merge_remote_model_catalog).
+                    user_allowlist = False
 
                     # User-configured model allowlists are explicit local
                     # source-of-truth and should still beat auto-discovery.
@@ -4823,6 +5077,7 @@ def get_available_models() -> dict:
                             raw_models = [{"id": k["id"] if isinstance(k, dict) else k,
                                             "label": k.get("label", k["id"]) if isinstance(k, dict) else k}
                                            for k in cfg_models]
+                        user_allowlist = bool(raw_models)
 
                     if not raw_models:
                         raw_models = _models_from_live_provider_ids(
@@ -4830,18 +5085,26 @@ def get_available_models() -> dict:
                             _read_live_provider_model_ids(pid),
                         )
 
+                    # Published manifest (#model-catalog-single-source Phase C):
+                    # newer than a WebUI release, never overrides a user
+                    # allowlist or a live probe result.
                     if not raw_models:
-                        raw_models = copy.deepcopy(_PROVIDER_MODELS.get(pid, []))
+                        raw_models = _remote_provider_models(pid, default_model)
 
-                    # Merge static _PROVIDER_MODELS entries that are missing
-                    # from the live list.  intellect_cli may not know about
-                    # every model in _PROVIDER_MODELS (e.g. deepseek-v4-pro
-                    # is in the WebUI catalog but not returned by the agent's
+                    if not raw_models:
+                        raw_models = _static_models_for_provider(pid, default_model)
+
+                    # Merge static catalog entries that are missing from the
+                    # live list.  intellect_cli may not know about every model
+                    # in the generated catalog (e.g. deepseek-v4-pro is in the
+                    # WebUI catalog but not returned by the agent's
                     # provider_model_ids), and the injection guard below only
                     # adds the default_model — other static entries would be
                     # silently dropped, making them invisible in the picker.
+                    # ``legacy`` entries are excluded on purpose: a retired id
+                    # must not be resurrected by this backfill.
                     _raw_ids = {str(m.get("id", "")).strip() for m in raw_models}
-                    for _pm in _PROVIDER_MODELS.get(pid, []):
+                    for _pm in _static_models_for_provider(pid, default_model):
                         _pm_id = str(_pm.get("id", "")).strip()
                         if _pm_id and _pm_id not in _raw_ids:
                             raw_models.append(dict(_pm))
@@ -4851,13 +5114,14 @@ def get_available_models() -> dict:
                     if detected_models and not raw_models:
                         raw_models = copy.deepcopy(detected_models)
                     models = _apply_provider_prefix(raw_models, pid, active_provider)
-                    groups.append(
-                        {
-                            "provider": provider_name,
-                            "provider_id": pid,
-                            "models": models,
-                        }
-                    )
+                    group = {
+                        "provider": provider_name,
+                        "provider_id": pid,
+                        "models": models,
+                    }
+                    if user_allowlist:
+                        group["user_configured"] = True
+                    groups.append(group)
                 else:
                     detected_models = auto_detected_models_by_provider.get(pid)
                     if detected_models:
@@ -5224,7 +5488,6 @@ def unregister_active_run(stream_id: str) -> None:
 # LRU cache with size limit to prevent memory bloat.
 # All cache operations (get, set, move_to_end, popitem) are protected by
 # SESSION_AGENT_CACHE_LOCK for thread safety in multi-threaded ASGI servers.
-import collections
 SESSION_AGENT_CACHE: collections.OrderedDict = collections.OrderedDict()  # LRU cache
 SESSION_AGENT_CACHE_MAX = 50  # Maximum cached agents (each holds full conversation history)
 SESSION_AGENT_CACHE_LOCK = threading.Lock()

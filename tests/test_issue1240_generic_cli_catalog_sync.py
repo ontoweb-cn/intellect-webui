@@ -109,6 +109,11 @@ def test_generic_provider_uses_intellect_cli_catalog_before_static_snapshot(monk
     ``claude-sonnet-5.0`` is intentionally absent from WebUI's static Anthropic
     list. Before this fix the group came entirely from ``_PROVIDER_MODELS`` and
     this model was invisible even though Intellect CLI knew about it.
+
+    Since the single-source change the curated (generated) entries are
+    back-filled *after* the live ones, so the assertion is about order and
+    dedup rather than an exact list: live ids lead, curated ids may follow, and
+    nothing appears twice.
     """
     _scrub_provider_env(monkeypatch)
     calls = _install_fake_intellect_cli(
@@ -120,9 +125,11 @@ def test_generic_provider_uses_intellect_cli_catalog_before_static_snapshot(monk
 
     result = config.get_available_models()
     group = _provider_group(result, "anthropic")
+    ids = _ids(group)
 
     assert calls == ["anthropic"]
-    assert _ids(group) == ["claude-opus-4.7", "claude-sonnet-5.0"]
+    assert ids[:2] == ["claude-opus-4.7", "claude-sonnet-5.0"], ids
+    assert len(ids) == len(set(ids)), f"duplicate ids after backfill: {ids}"
     assert group["models"][1]["label"] == "Claude Sonnet 5.0"
 
 
@@ -140,8 +147,14 @@ def test_generic_provider_keeps_static_catalog_as_cli_failure_fallback(monkeypat
     group = _provider_group(result, "anthropic")
 
     assert calls == ["anthropic"]
-    assert "claude-opus-4.7" in _ids(group)
-    assert "claude-sonnet-4.6" in _ids(group)
+    # The static catalog now comes from the agent (generated), so assert that
+    # the configured model survives the fallback rather than a retired id.
+    catalog = {m["id"] for m in config._PROVIDER_MODELS["anthropic"]}
+    assert _ids(group), "static fallback must not be empty"
+    assert set(_ids(group)) <= catalog
+    assert config._catalog_id_key("claude-opus-4.7") in {
+        config._catalog_id_key(mid) for mid in _ids(group)
+    }
 
 
 def test_generic_provider_prefixes_live_ids_when_not_active_provider(monkeypatch, tmp_path):
@@ -158,6 +171,10 @@ def test_generic_provider_prefixes_live_ids_when_not_active_provider(monkeypatch
 
     result = config.get_available_models()
     group = _provider_group(result, "anthropic")
+    ids = _ids(group)
 
     assert "anthropic" in calls
-    assert _ids(group) == ["@anthropic:claude-sonnet-5.0"]
+    assert ids[0] == "@anthropic:claude-sonnet-5.0", ids
+    # Everything in the row must carry the provider prefix — an unprefixed
+    # id in a non-active group would route to the active provider instead.
+    assert all(str(mid).startswith("@anthropic:") for mid in ids), ids

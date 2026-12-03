@@ -7,7 +7,7 @@
 
 WebUI 的 KB 创建面板发送 `visibility`（tenant|team|project|private），但：
 
-- Rust 网关原样转发给 intellect-rag-app 的 `POST /api/v1/datasets`，该接口只接受
+- Rust 网关原样转发给 intellect-kb-app 的 `POST /api/v1/datasets`，该接口只接受
   `permission`（me|team），`visibility` 被 Pydantic 忽略，导致创建的 KB 固定为
   private/me，可见性选择失效；
 - RAG App 的业务错误以 HTTP 200 + `code != 0` 返回，WebUI 曾把失败当成成功。

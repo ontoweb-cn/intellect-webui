@@ -84,6 +84,8 @@ def test_codex_provider_card_keeps_static_fallback_when_live_catalog_empty(monke
     codex = _codex_provider()
     ids = [m["id"] for m in codex["models"]]
 
-    assert "gpt-5.5-mini" in ids
-    assert "codex-mini-latest" in ids
+    assert ids, "static fallback must not be empty when the live catalog is"
+    # The static fallback is the shared catalog (generated from the agent) —
+    # assert the wiring, not a snapshot of model ids.
+    assert set(ids) <= {m["id"] for m in config._PROVIDER_MODELS["openai-codex"]}
     assert codex["models_total"] == len(ids)

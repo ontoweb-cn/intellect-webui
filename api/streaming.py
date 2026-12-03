@@ -139,27 +139,23 @@ def _prewarm_skill_tool_modules():
             pass
 
 
-# Lazy import to avoid circular deps -- intellect-team is on sys.path via api/config.py
-try:
-    from run_agent import AIAgent
-except ImportError:
-    AIAgent = None
+# Lazy import to avoid circular deps -- the Python agent runtime is reached
+# only through api/agent_runtime.py (W-1).  In remote mode this stays unused,
+# so `run_agent` is never imported.
+from api.agent_runtime import build_agent, get_agent_class
+
+AIAgent = None
+
 
 def _get_ai_agent():
     """Return AIAgent class, retrying the import if the initial attempt failed.
 
-    auto_install_agent_deps() in server.py may install missing packages after
-    this module is first imported (common in Docker with a volume-mounted agent).
-    Re-attempting the import here picks up the newly installed packages without
-    requiring a server restart.
+    Delegates to ``api.agent_runtime.get_agent_class()`` so the WebUI has a
+    single import boundary; failed imports are not cached, which lets
+    ``auto_install_agent_deps()`` in server.py recover without a restart.
     """
     global AIAgent
-    if AIAgent is None:
-        try:
-            from run_agent import AIAgent as _cls  # noqa: PLC0415
-            AIAgent = _cls
-        except ImportError:
-            pass
+    AIAgent = get_agent_class()
     return AIAgent
 
 
@@ -3492,25 +3488,41 @@ def _resolve_python_src_root():
     ``.venv/bin/python3``.  This helper mirrors that logic so the
     WebUI can set ``INTELLECT_PYTHON_SRC_ROOT`` for the subprocess.
 
+    A valid source root must contain ``python_tool_server/__init__.py``
+    — the same probe the Rust resolver uses.  When nothing is found the
+    function logs an explicit hint instead of failing silently, because
+    the Rust backend cannot start the MCP bridge without it.
+
     Returns the path as a string, or ``None``.
     """
     import os as _os
     from pathlib import Path as _Path
 
+    def _is_src_root(path):
+        return (path / "python_tool_server" / "__init__.py").is_file()
+
     # 1. Respect explicit config
-    if _os.environ.get("INTELLECT_PYTHON_SRC_ROOT"):
-        return _os.environ["INTELLECT_PYTHON_SRC_ROOT"]
+    explicit = _os.environ.get("INTELLECT_PYTHON_SRC_ROOT")
+    if explicit:
+        if not _is_src_root(_Path(explicit)):
+            logger.warning(
+                "INTELLECT_PYTHON_SRC_ROOT=%s has no python_tool_server/__init__.py; "
+                "the Rust agent may fall back to its own source-root discovery.",
+                explicit,
+            )
+        return explicit
 
-    # 2. Look for sibling of the WebUI repo that has python_tool_server/
-    _webui_root = _Path(__file__).resolve().parent.parent
-    for _candidate in (_webui_root, _webui_root.parent):
-        try:
-            for _sibling in _candidate.iterdir():
-                if _sibling.is_dir() and (_sibling / "python_tool_server").is_dir():
-                    return str(_sibling)
-        except PermissionError:
-            pass
-
+    # 2. No implicit sibling scan. Repos are independent (separation plan D7):
+    #    guessing a checkout under the WebUI's parent directory made the WebUI
+    #    behaviour depend on whatever happened to be on disk next to it, and
+    #    silently kept working after the Python source was removed — masking a
+    #    broken deployment. Operators must point INTELLECT_PYTHON_SRC_ROOT at
+    #    the checkout explicitly.
+    logger.warning(
+        "No Python source root configured for the Rust agent: set "
+        "INTELLECT_PYTHON_SRC_ROOT to a checkout containing "
+        "python_tool_server/__init__.py. Without it the MCP bridge cannot start."
+    )
     return None
 
 
@@ -7389,7 +7401,7 @@ def _run_agent_streaming(
             # Mirrors gateway _agent_cache.  Keeps _user_turn_count alive so
             # injectionFrequency: "first-turn" actually suppresses after turn 1.
             if ephemeral:
-                agent = _AIAgent(**_agent_kwargs)
+                agent = build_agent(**_agent_kwargs)
                 try:
                     from api.members import apply_runtime_context_to_agent
                     apply_runtime_context_to_agent(agent, _worker_rt_ctx)
@@ -7524,7 +7536,7 @@ def _run_agent_streaming(
                     except Exception:
                         logger.debug("apply_runtime_context_to_agent failed", exc_info=True)
                 else:
-                    agent = _AIAgent(**_agent_kwargs)
+                    agent = build_agent(**_agent_kwargs)
                     try:
                         from api.members import apply_runtime_context_to_agent
                         apply_runtime_context_to_agent(agent, _worker_rt_ctx)
@@ -7923,7 +7935,7 @@ def _run_agent_streaming(
                             _agent_kwargs['provider'] = resolved_provider
                             if 'credential_pool' in _agent_params:
                                 _agent_kwargs['credential_pool'] = _heal_rt.get('credential_pool')
-                            agent = _AIAgent(**_agent_kwargs)
+                            agent = build_agent(**_agent_kwargs)
                             with STREAMS_LOCK:
                                 AGENT_INSTANCES[stream_id] = agent
                             from api.config import SESSION_AGENT_CACHE as _SAC, SESSION_AGENT_CACHE_LOCK as _SAC_L
@@ -8816,7 +8828,7 @@ def _run_agent_streaming(
                     _heal_kwargs['provider'] = resolved_provider
                     if 'credential_pool' in _agent_params:
                         _heal_kwargs['credential_pool'] = _heal_rt.get('credential_pool')
-                    _heal_agent = _AIAgent(**_heal_kwargs)
+                    _heal_agent = build_agent(**_heal_kwargs)
                     with STREAMS_LOCK:
                         AGENT_INSTANCES[stream_id] = _heal_agent
                     from api.config import SESSION_AGENT_CACHE as _SAC2, SESSION_AGENT_CACHE_LOCK as _SAC2_L

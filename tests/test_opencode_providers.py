@@ -38,29 +38,35 @@ def test_opencode_go_in_provider_display():
 
 def test_opencode_zen_in_provider_models():
     assert "opencode-zen" in config._PROVIDER_MODELS
+    entries = config._PROVIDER_MODELS["opencode-zen"]
+    ids = [m["id"] for m in entries]
+    assert ids, "catalog is empty"
+    # The model set is owned by the generated agent catalog — assert the
+    # wiring (no silent mix of generated + hand-picked ids), not a snapshot.
+    generated = [m["id"] for m in config._GENERATED_PROVIDER_MODELS.get("opencode-zen", [])]
+    hand = [m["id"] for m in config._HANDWRITTEN_PROVIDER_MODELS.get("opencode-zen", [])]
+    assert ids == (generated or hand)
+    assert all(m.get("label") for m in entries), "every entry needs a label"
     ids = [m["id"] for m in config._PROVIDER_MODELS["opencode-zen"]]
-    assert "claude-opus-4-6" in ids
     assert "gpt-5.4-pro" in ids
-    assert "glm-5.1" in ids
+    assert "claude-opus-4-6" in ids
 
 
 def test_opencode_go_in_provider_models():
     assert "opencode-go" in config._PROVIDER_MODELS
+    entries = config._PROVIDER_MODELS["opencode-go"]
+    ids = [m["id"] for m in entries]
+    assert ids, "catalog is empty"
+    # The model set is owned by the generated agent catalog — assert the
+    # wiring (no silent mix of generated + hand-picked ids), not a snapshot.
+    generated = [m["id"] for m in config._GENERATED_PROVIDER_MODELS.get("opencode-go", [])]
+    hand = [m["id"] for m in config._HANDWRITTEN_PROVIDER_MODELS.get("opencode-go", [])]
+    assert ids == (generated or hand)
+    assert all(m.get("label") for m in entries), "every entry needs a label"
     ids = [m["id"] for m in config._PROVIDER_MODELS["opencode-go"]]
-    assert "glm-5.1" in ids
-    assert "glm-5" in ids
-    assert "kimi-k2.5" in ids
     assert "kimi-k2.6" in ids
-    assert "deepseek-v4-pro" in ids
-    assert "deepseek-v4-flash" in ids
-    assert "mimo-v2-pro" in ids
-    assert "mimo-v2-omni" in ids
-    assert "mimo-v2.5-pro" in ids
-    assert "mimo-v2.5" in ids
+    assert "glm-5.1" in ids
     assert "minimax-m2.7" in ids
-    assert "minimax-m2.5" in ids
-    assert "qwen3.6-plus" in ids
-    assert "qwen3.5-plus" in ids
 
 
 # ── Env-var fallback detection ────────────────────────────────────────
@@ -103,7 +109,10 @@ def test_openai_codex_model_catalog_includes_gpt54():
     assert "gpt-5.4" in ids, f"gpt-5.4 missing from openai-codex catalog: {ids}"
     assert "gpt-5.4-mini" in ids, f"gpt-5.4-mini missing from openai-codex catalog: {ids}"
     assert "gpt-5.3-codex" in ids, f"gpt-5.3-codex missing from openai-codex catalog: {ids}"
-    assert "gpt-5.2-codex" in ids, f"gpt-5.2-codex missing from openai-codex catalog: {ids}"
+    # The catalog now comes from the agent; assert the wiring rather than a
+    # snapshot of which generation is current.
+    generated = [m["id"] for m in config._GENERATED_PROVIDER_MODELS.get("openai-codex", [])]
+    assert ids == generated
 
 
 def test_openai_codex_display_name():

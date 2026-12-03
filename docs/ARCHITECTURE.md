@@ -153,6 +153,30 @@ WARNING: These env vars are process-global. Two concurrent chat requests will cl
 each other. This is safe only for single-user, single-concurrent-request use.
 See Architecture Phase B for the fix.
 
+### 3.x Agent source discovery (bootstrap)
+
+`bootstrap.discover_agent_dir()` resolves the agent checkout at install/launch time, in
+this order (first hit wins, and the chosen path + source is printed to the launcher log):
+
+1. `INTELLECT_WEBUI_AGENT_DIR` — explicit override, always preferred.
+2. `$INTELLECT_HOME/intellect-team`
+3. `~/.intellect/intellect-team`
+4. `~/intellect-team`
+5. Last resort: the `intellect` console script on `PATH` — its shebang interpreter is
+   walked upward to a directory containing `run_agent.py`. Since 2026-11-29 this path is
+   **trust-gated**: it is only accepted when it lives under `$HOME`, `$INTELLECT_HOME`, or a
+   root-owned system prefix (`/opt`, `/usr/local`, `/srv`, `/app`); anything else is ignored
+   with a warning. Deployments outside those prefixes must either set
+   `INTELLECT_WEBUI_AGENT_DIR` or declare extra roots in
+   `INTELLECT_WEBUI_AGENT_TRUSTED_ROOTS` (`:`-separated).
+
+A sibling checkout (`../intellect-team`, the pre-split layout) is intentionally **not**
+probed: after the Python/Rust repo split the WebUI and the agent are no longer guaranteed
+to be adjacent, and a stale clone next to the WebUI used to silently win. If you upgrade a
+source-tree deployment that relied on that layout, export `INTELLECT_WEBUI_AGENT_DIR`
+(or move the agent to one of the paths above); otherwise bootstrap falls back to
+auto-install or fails with an explicit error.
+
 ---
 
 ## 4. Server Architecture: Current State

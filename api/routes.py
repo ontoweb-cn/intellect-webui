@@ -1018,6 +1018,9 @@ def _kanban_unknown_endpoint(handler, parsed, method: str) -> bool:
 from api.config import get_remote_client as _get_remote_client
 from api.remote_agent_client import RemoteAgentError
 
+# W-1/W-2：进程内 agent 只允许经由适配层构造，remote 路径不导入 run_agent。
+from api.agent_runtime import build_agent
+
 
 def _clear_stale_stream_state(session) -> bool:
     """Clear persisted streaming flags when the in-memory stream no longer exists.
@@ -5634,63 +5637,164 @@ def _serve_manifest(handler) -> bool:
     return j(handler, {"error": "not found"}, status=404)
 
 
+#: Aggregator providers whose local catalog is a *live* full listing.  The
+#: gateway only ships a curated subset for these, so remote models must fill
+#: gaps rather than replace the local list.
+_AGGREGATOR_LIVE_PROVIDERS = frozenset({"openrouter"})
+
+
 def _merge_remote_model_catalog(local_catalog, remote_catalog):
+    """Merge the gateway's `model.catalog` into the local catalog.
+
+    Precedence (model-catalog-single-source Phase B + review fixes):
+
+    1. A ``user_configured`` group (explicit ``providers.<pid>.models``
+       allowlist) always keeps its local model list.
+    2. Aggregators in ``_AGGREGATOR_LIVE_PROVIDERS`` keep the local live
+       catalog; remote models only fill gaps.
+    3. Any other provider served by the gateway takes the remote model list —
+       the gateway owns the agent's provider registry.
+    4. Providers the gateway does not serve keep the local model list.
+    5. ``legacy`` entries are never back-filled: a retired model only stays
+       visible when it is the configured default.
+
+    Provider order still follows the local catalog (active/config groups
+    first); remote-only providers are appended.
+    """
     local = local_catalog if isinstance(local_catalog, dict) else {}
     remote = remote_catalog if isinstance(remote_catalog, dict) else {}
-    groups = []
-    groups_by_id = {}
+    default_model = str(local.get("default_model") or "").strip()
 
-    def add_group(group):
+    def provider_key(group) -> str:
         if not isinstance(group, dict):
-            return
+            return ""
         provider_id = str(group.get("provider_id") or group.get("id") or "").strip()
         provider_name = str(
             group.get("provider")
             or group.get("label")
             or group.get("display_name")
-            or provider_id
+            or ""
         ).strip()
-        key = provider_id.lower() or provider_name.lower()
-        models = []
-        seen_models = set()
-        for model in group.get("models", []):
+        return (provider_id or provider_name).lower()
+
+    def model_entries(group) -> list:
+        out = []
+        seen = set()
+        for model in (group or {}).get("models") or []:
             if not isinstance(model, dict):
                 continue
             model_id = str(model.get("id") or "").strip()
-            if not model_id or model_id in seen_models:
+            if not model_id or model_id in seen:
                 continue
-            seen_models.add(model_id)
-            models.append({
+            if model.get("legacy") and model_id != default_model:
+                continue
+            seen.add(model_id)
+            out.append({
                 "id": model_id,
                 "label": str(model.get("label") or model.get("name") or model_id),
             })
+        return out
 
-        existing = groups_by_id.get(key)
-        if existing is None:
-            existing = {
-                "provider": provider_name,
-                "provider_id": provider_id,
-                "models": models,
-            }
-            groups.append(existing)
-            groups_by_id[key] = existing
+    # Aggregate the remote providers per key — the gateway may emit the same
+    # provider twice (an OAuth entry with credentials but no models, plus a
+    # registry entry with models).
+    remote_by_key = {}
+    remote_order = []
+    for provider in remote.get("providers") or []:
+        key = provider_key(provider)
+        if not key:
+            continue
+        bucket = remote_by_key.get(key)
+        if bucket is None:
+            bucket = {"provider": "", "provider_id": "", "models": [], "seen": set(),
+                      "has_token": None, "auth_flow": None}
+            remote_by_key[key] = bucket
+            remote_order.append(key)
+        if not bucket["provider"]:
+            bucket["provider"] = str(
+                provider.get("label") or provider.get("provider") or provider.get("display_name") or ""
+            ).strip()
+        if not bucket["provider_id"]:
+            bucket["provider_id"] = str(provider.get("id") or provider.get("provider_id") or "").strip()
+        for entry in model_entries(provider):
+            if entry["id"] not in bucket["seen"]:
+                bucket["seen"].add(entry["id"])
+                bucket["models"].append(entry)
+        if provider.get("has_token") is not None:
+            bucket["has_token"] = bool(provider["has_token"])
+        if provider.get("auth_flow"):
+            bucket["auth_flow"] = str(provider["auth_flow"])
+
+    groups = []
+    seen_keys = set()
+
+    def emit(key, provider_name, provider_id, models, extra=None):
+        group = {
+            "provider": provider_name or provider_id or key,
+            "provider_id": provider_id or key,
+            "models": models,
+        }
+        if extra:
+            group.update(extra)
+        groups.append(group)
+        seen_keys.add(key)
+
+    for group in local.get("groups") or []:
+        key = provider_key(group)
+        if not key or key in seen_keys:
+            continue
+        bucket = remote_by_key.get(key)
+        remote_models = bucket["models"] if bucket else []
+        local_models = model_entries(group)
+        if group.get("user_configured"):
+            # An explicit providers.<pid>.models allowlist is local source of
+            # truth and outranks the gateway's registry (#model-catalog-single-source
+            # review): keep the local list, only adopt remote credentials below.
+            models = local_models
+        elif key in _AGGREGATOR_LIVE_PROVIDERS and local_models:
+            # Aggregators (openrouter) fetch a full live catalog locally; the
+            # gateway only ships a small curated subset.  Remote entries fill
+            # gaps instead of shrinking the picker to that subset.
+            models = list(local_models)
+            known = {m["id"] for m in models}
+            models.extend(m for m in remote_models if m["id"] not in known)
+        elif remote_models:
+            models = list(remote_models)
+            # Keep the configured default visible even if the gateway's
+            # registry does not list it (legacy / hand-configured id).
+            if default_model and all(m["id"] != default_model for m in models):
+                models.extend(m for m in local_models if m["id"] == default_model)
         else:
-            existing_ids = {model["id"] for model in existing["models"]}
-            existing["models"].extend(
-                model for model in models if model["id"] not in existing_ids
-            )
+            models = local_models
+        extra = {}
+        if bucket and bucket["has_token"] is not None:
+            extra["has_token"] = bucket["has_token"]
+        elif group.get("has_token") is not None:
+            extra["has_token"] = bool(group["has_token"])
+        auth_flow = (bucket or {}).get("auth_flow") or group.get("auth_flow")
+        if auth_flow:
+            extra["auth_flow"] = str(auth_flow)
+        emit(
+            key,
+            str(group.get("provider") or (bucket or {}).get("provider") or ""),
+            str(group.get("provider_id") or (bucket or {}).get("provider_id") or ""),
+            models,
+            extra,
+        )
 
-        if group.get("has_token") is not None:
-            existing["has_token"] = bool(group["has_token"])
-        if group.get("auth_flow"):
-            existing["auth_flow"] = str(group["auth_flow"])
+    # Providers only the gateway knows about (OAuth entries carry credentials
+    # but no models — they must still surface in the picker).
+    for key in remote_order:
+        if key in seen_keys:
+            continue
+        bucket = remote_by_key[key]
+        extra = {}
+        if bucket["has_token"] is not None:
+            extra["has_token"] = bucket["has_token"]
+        if bucket["auth_flow"]:
+            extra["auth_flow"] = bucket["auth_flow"]
+        emit(key, bucket["provider"], bucket["provider_id"], bucket["models"], extra)
 
-    for group in local.get("groups", []):
-        add_group(group)
-    for provider in remote.get("providers", []):
-        add_group(provider)
-
-    default_model = str(local.get("default_model") or "").strip()
     if not default_model:
         default_model = next(
             (
@@ -5702,12 +5806,20 @@ def _merge_remote_model_catalog(local_catalog, remote_catalog):
             "",
         )
 
-    return {
+    payload = {
         "active_provider": local.get("active_provider"),
         "default_model": default_model,
         "configured_model_badges": local.get("configured_model_badges", {}),
         "groups": groups,
     }
+    # Advertise which gateway catalog generation produced the remote half of
+    # this payload (the gateway compiles it in, so the id moves only across
+    # builds).  Clients that persist the model list can key that cache on it
+    # instead of the payload bytes — nothing else in the response carries it.
+    remote_catalog_id = str(remote.get("catalog_id") or "").strip()
+    if remote_catalog_id:
+        payload["catalog_id"] = remote_catalog_id
+    return payload
 
 
 def handle_get(handler, parsed) -> bool:
@@ -8136,12 +8248,14 @@ def handle_post(handler, parsed) -> bool:
             close_terminal(sid)
         except Exception:
             logger.debug("Failed to close workspace terminal for deleted session %s", sid)
-        # ── Remote mode: close Gateway session resources ──────────────
-        # Use a fresh client (build_remote_client) rather than the
-        # cached singleton — session deletion is infrequent and a
-        # one-shot call, so connection reuse is not valuable.  A
-        # fresh client also avoids the risk of a stale cached
-        # connection silently dropping the close request.
+        # ── Remote mode: close the Gateway runtime, then purge its storage ──
+        # Close first — it drops the in-memory session, so no writer can
+        # re-create rows after we purge. The REST delete then removes the
+        # persisted session (messages / state_meta / memory_entries / row).
+        # Use a fresh client (build_remote_client) rather than the cached
+        # singleton — session deletion is infrequent and a one-shot call, so
+        # connection reuse is not valuable.  A fresh client also avoids the
+        # risk of a stale cached connection silently dropping the request.
         if is_remote_mode():
             try:
                 from api.config import build_remote_client
@@ -8149,6 +8263,16 @@ def handle_post(handler, parsed) -> bool:
                 if _rc is not None:
                     try:
                         _rc.session_close(sid)
+                        try:
+                            _rc.session_delete(sid)
+                        except Exception as e:
+                            # Not swallowed silently: a lingering Gateway row
+                            # is a real state mismatch worth surfacing.
+                            logger.warning(
+                                "Remote session_delete failed for %s "
+                                "(Gateway row may linger): %s",
+                                sid, e,
+                            )
                     finally:
                         _rc.close()
             except Exception:
@@ -9322,8 +9446,6 @@ def handle_post(handler, parsed) -> bool:
                 except Exception as _e:
                     logger.debug("update summary auxiliary model failed; falling back to main model: %s", _e)
 
-                from run_agent import AIAgent
-
                 if is_remote_mode():
                     client = _get_remote_client()
                     result = client.run_turn_sync(
@@ -9333,7 +9455,8 @@ def handle_post(handler, parsed) -> bool:
                     )
                     return str(result.get("text") or "").strip()
 
-                agent = AIAgent(
+                # W-1/W-2: 先分支后构造——remote 路径不再导入 run_agent。
+                agent = build_agent(
                     model=_main_model,
                     provider=_main_provider,
                     base_url=_main_base_url,
@@ -14765,8 +14888,6 @@ def _handle_chat_sync(handler, body):
         os.environ["INTELLECT_EXEC_ASK"] = "1"
         os.environ["INTELLECT_SESSION_KEY"] = s.session_id
     try:
-        from run_agent import AIAgent
-
         with CHAT_LOCK:
             from api.config import (
                 resolve_model_provider,
@@ -14803,7 +14924,7 @@ def _handle_chat_sync(handler, body):
                     _api_key = _cp_key
                 if not _base_url and _cp_base:
                     _base_url = _cp_base
-            agent = AIAgent(
+            agent = build_agent(
                 model=_model,
                 provider=_provider,
                 base_url=_base_url,
@@ -15328,8 +15449,6 @@ def _llm_git_commit_message(system_prompt: str, user_prompt: str, session=None) 
         except Exception as _e:
             logger.debug("git commit message auxiliary model failed; falling back to main model: %s", _e)
 
-        from run_agent import AIAgent
-
         if is_remote_mode():
             client = _get_remote_client()
             result = client.run_turn_sync(
@@ -15339,7 +15458,8 @@ def _llm_git_commit_message(system_prompt: str, user_prompt: str, session=None) 
             )
             return str(result.get("text") or "").strip()
 
-        agent = AIAgent(
+        # W-1/W-2: 先分支后构造——remote 路径不再导入 run_agent。
+        agent = build_agent(
             model=_main_model,
             provider=_main_provider,
             base_url=_main_base_url,
@@ -16556,7 +16676,6 @@ def _handle_session_compress(handler, body):
         import api.config as _cfg
         from api.oauth import resolve_runtime_provider_with_anthropic_env_lock
         import intellect_cli.runtime_provider as _runtime_provider
-        import run_agent as _run_agent
 
         resolved_model, resolved_provider, resolved_base_url = _cfg.resolve_model_provider(
             _cfg.model_with_provider_context(s.model, getattr(s, "model_provider", None))
@@ -16613,7 +16732,7 @@ def _handle_session_compress(handler, body):
             )
             compressed = _compress_result.get("compressed_messages", [])
         else:
-            agent = _run_agent.AIAgent(
+            agent = build_agent(
                 model=resolved_model,
                 provider=resolved_provider,
                 base_url=resolved_base_url,
@@ -17195,7 +17314,6 @@ def _handle_handoff_summary(handler, body):
         import api.config as _cfg
         from api.oauth import resolve_runtime_provider_with_anthropic_env_lock
         import intellect_cli.runtime_provider as _runtime_provider
-        import run_agent as _run_agent
 
         # Try to resolve model from an existing session, fall back to default.
         resolved_model = None
@@ -17304,7 +17422,7 @@ def _handle_handoff_summary(handler, body):
                 summary_text = _fallback_handoff_summary(msgs)
                 fallback = True
         else:
-            agent = _run_agent.AIAgent(
+            agent = build_agent(
                 model=resolved_model,
                 provider=resolved_provider,
                 base_url=resolved_base_url,
