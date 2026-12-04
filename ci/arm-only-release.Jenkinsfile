@@ -1,15 +1,13 @@
-// 临时单架构（arm64）发版入口。
+// 单架构（arm64）发版入口。
 //
-// 背景：双架构共享流水线里 `ontoweb-amd64` agent 无法把工作区挂进编译容器
-// （docker run -v 报 bind source path does not exist: /home/jenkins/agent-local/...），
-// amd64 分支失败会拖垮整单，统一 tag 也就推不出去（2026-12-04 v0.7.5 发版即此）。
-// 本入口只产出 arm64 release 镜像，并推送统一 tag 供 ai.wust.edu.cn（arm64 节点）使用。
+// 适用：只想产出 arm64 release 镜像时使用（生产 ai.wust.edu.cn 节点为 arm64）。
+// 2026-12-04 起 dev/release 都不做原生编译，release 与 dev 同构走源码镜像，
+// 因此双架构也可用 Jenkinsfile.release；本入口保留为单架构快速通道。
 //
 // 与共享流水线 release 的差异：只产 arm64；统一 tag 为单架构别名；不同步阿里云 mirrors。
 // team 源码仍按发布时 team main HEAD 固定，保持 webui 镜像内嵌的 team 代码可追溯。
 //
-// 恢复双架构：把 `intellect-webui-release` 的 Script Path 改回 `Jenkinsfile.release`，
-// 并删除本文件。
+// 恢复双架构：把 `intellect-webui-release` 的 Script Path 改回 `Jenkinsfile.release`。
 
 def releaseTag
 def imageVersion
