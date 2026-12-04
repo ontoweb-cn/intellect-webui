@@ -565,6 +565,7 @@ def _oauth_build_authorize_url(
     state: str,
     code_challenge: str | None,
     nonce: str | None = None,
+    prompt: str = "",
 ) -> tuple[str | None, str | None]:
     """Return (authorization_url, error_code)."""
     from agent.oauth.login_flow import (  # type: ignore[import-not-found]
@@ -579,7 +580,7 @@ def _oauth_build_authorize_url(
         return None, "provider_disabled"
     if not provider_login_ready(cfg):
         return None, "incomplete_credentials"
-    url = build_authorization_url(cfg, redirect_uri, state, code_challenge, nonce)
+    url = build_authorization_url(cfg, redirect_uri, state, code_challenge, nonce, prompt=prompt)
     if not url:
         return None, "build_failed"
     return url, None
@@ -3487,6 +3488,7 @@ def _handle_oauth_authorize(handler, parsed) -> bool:
             state=state,
             code_challenge=code_challenge if cfg.pkce else None,
             nonce=oidc_nonce or None,
+            prompt=prompt,
         )
         if err == "incomplete_credentials":
             return _oauth_authorize_fail_redirect(

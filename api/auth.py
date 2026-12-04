@@ -950,6 +950,13 @@ def build_login_context(handler, parsed) -> dict:
                 "oauth_required": bool(status.get("oauth_required")),
                 "oauth_providers": ready_providers,
                 "oauth_callback_uri": status.get("oauth_callback_uri"),
+                # 登录页自动跳转决策字段：必须透传，否则前端 autoReady 恒为 false
+                # （login.js 只读 members.*，且内嵌上下文优先于接口回源）。
+                "oauth_auto_redirect": bool(status.get("oauth_auto_redirect")),
+                "oauth_default_provider": str(
+                    status.get("oauth_default_provider") or ""
+                ),
+                "oauth_auto_ready": bool(status.get("oauth_auto_ready")),
             }
     else:
         members_block["agent_available"] = False

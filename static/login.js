@@ -121,6 +121,7 @@ document.addEventListener('DOMContentLoaded', function () {
   }
 
   var AUTO_REDIRECT_KEY = 'webui_sso_auto_redirect_at';
+  var POST_LOGOUT_REDIRECT_KEY = 'webui_sso_post_logout_redirect_at';
 
   function _autoAttemptedRecently() {
     try {
@@ -134,6 +135,23 @@ document.addEventListener('DOMContentLoaded', function () {
   function _markAutoAttempt() {
     try {
       localStorage.setItem(AUTO_REDIRECT_KEY, String(Date.now()));
+    } catch (_) {}
+  }
+
+  // 登出后只放行一次强制跳转；30 秒内再次回到 signed_out 页则压回本地表单，
+  // 避免 IdP 回跳异常时形成无上限重定向。
+  function _postLogoutAttemptedRecently() {
+    try {
+      var last = Number(sessionStorage.getItem(POST_LOGOUT_REDIRECT_KEY) || 0);
+      return Date.now() - last < 30000;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function _markPostLogoutAttempt() {
+    try {
+      sessionStorage.setItem(POST_LOGOUT_REDIRECT_KEY, String(Date.now()));
     } catch (_) {}
   }
 
@@ -261,10 +279,11 @@ document.addEventListener('DOMContentLoaded', function () {
     var signedOut = loginParams.has('signed_out');
     var localEntry = loginParams.get('local') === '1';
     var autoReady = !!members.oauth_auto_redirect && !!members.oauth_auto_ready;
-    // 出错回跳、应急入口、登出、30 秒防循环：必须留在本地表单，
-    // 不能被 oauth_required 再强制切回 OAuth tab。
-    var forceLocal =
-      oauthError || localEntry || signedOut || (autoReady && _autoAttemptedRecently());
+    // 登出不阻断自动跳转，但只放行一次：signed_out 用独立的时间戳节流，
+    // 30 秒内重复回到该页则压回本地表单，避免形成重定向循环。
+    var autoThrottled =
+      autoReady && (signedOut ? _postLogoutAttemptedRecently() : _autoAttemptedRecently());
+    var forceLocal = oauthError || localEntry || autoThrottled;
     if (autoReady && !forceLocal) {
       var wanted = members.oauth_default_provider || '';
       var target = null;
@@ -277,7 +296,11 @@ document.addEventListener('DOMContentLoaded', function () {
         target = providers[0];
       }
       if (target) {
-        _markAutoAttempt();
+        if (signedOut) {
+          _markPostLogoutAttempt();
+        } else {
+          _markAutoAttempt();
+        }
         // 登出后首次自动跳转强制重新认证，避免被静默登回。
         var autoUrl = _memberOAuthUrl(target.id) + (signedOut ? '&prompt=login' : '');
         window.location.replace(autoUrl);

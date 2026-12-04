@@ -250,6 +250,15 @@ def _validate_oidc_body(
         if key in body:
             tenant[key] = body[key]
 
+    # RFC 8707 资源指示器：仅接受绝对 URI（与 IdP 校验口径一致）。
+    if "resource" in body:
+        resource = str(body.get("resource") or "").strip()
+        if resource:
+            parsed = urllib.parse.urlsplit(resource)
+            if not parsed.scheme:
+                return None, "invalid_resource"
+        tenant["resource"] = resource
+
     role_mapping = tenant.get("role_mapping")
     if role_mapping is not None:
         if not isinstance(role_mapping, dict):
@@ -383,6 +392,8 @@ def _provider_to_public_dict(p, *, has_token: bool = False) -> dict:
         "has_client_secret": bool(getattr(p, "client_secret_encrypted", "") or ""),
         "has_token": has_token,
         "scopes": p.scopes,
+        # RFC 8707 资源指示器（绝对 URI），供编辑页回显与部署核对。
+        "resource": str(tenant.get("resource") or ""),
         "authorize_url": p.authorize_url,
         "token_url": p.token_url,
         "userinfo_url": p.userinfo_url,

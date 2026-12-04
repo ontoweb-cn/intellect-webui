@@ -151,3 +151,71 @@ def test_auto_fields_multiple_without_default(monkeypatch):
         [{"id": "a", "is_ready": True}, {"id": "b", "is_ready": True}],
     )
     assert fields["oauth_auto_ready"] is False
+
+
+def test_login_context_propagates_auto_fields(monkeypatch):
+    """登录页上下文必须透传自动跳转字段，否则 login.js 永远不跳转。"""
+    _ensure_agent_on_path()
+    import api.auth as auth_api
+    import api.members as members_api
+    import agent.membership as membership
+
+    status = {
+        "teams_enabled": False,
+        "oauth_enabled": True,
+        "oauth_required": False,
+        "oauth_providers": [{"id": "wust-sso", "is_ready": True}],
+        "oauth_callback_uri": "https://webui.example.com/intellect/api/members/oauth/callback",
+        "oauth_auto_redirect": True,
+        "oauth_default_provider": "wust-sso",
+        "oauth_auto_ready": True,
+    }
+    monkeypatch.setattr(auth_api, "is_auth_enabled", lambda: False)
+    monkeypatch.setattr(members_api, "agent_membership_available", lambda: True)
+    monkeypatch.setattr(members_api, "get_status", lambda handler, parsed: status)
+    monkeypatch.setattr(
+        members_api,
+        "load_members_config",
+        lambda: {"members": {"enabled": True}},
+    )
+    monkeypatch.setattr(membership, "is_members_enabled", lambda config: True)
+
+    ctx = auth_api.build_login_context(object(), object())
+    members = ctx["members"]
+    assert members["oauth_auto_redirect"] is True
+    assert members["oauth_default_provider"] == "wust-sso"
+    assert members["oauth_auto_ready"] is True
+
+
+def test_legacy_authorize_url_forwards_prompt(monkeypatch):
+    """legacy 分支必须把 prompt=login 透传到 IdP 授权 URL。"""
+    _ensure_agent_on_path()
+    import agent.oauth.login_flow as login_flow
+    import api.members as members_api
+
+    captured = {}
+
+    def fake_build(cfg, redirect_uri, state, code_challenge=None, nonce=None, prompt=None):
+        captured["prompt"] = prompt
+        return "https://idp.example/authorize"
+
+    monkeypatch.setattr(
+        members_api,
+        "_oauth_get_login_provider",
+        lambda config, pid, store: type("Cfg", (), {"enabled": True})(),
+    )
+    monkeypatch.setattr(login_flow, "build_authorization_url", fake_build)
+    monkeypatch.setattr(login_flow, "provider_login_ready", lambda cfg: True)
+
+    url, err = members_api._oauth_build_authorize_url(
+        {},
+        "wust-sso",
+        store=object(),
+        redirect_uri="https://webui.example.com/cb",
+        state="s",
+        code_challenge=None,
+        prompt="login",
+    )
+    assert err is None
+    assert url == "https://idp.example/authorize"
+    assert captured["prompt"] == "login"
