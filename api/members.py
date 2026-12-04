@@ -746,13 +746,132 @@ def _build_slo_logout_url(
     )
 
 
+_GATEWAY_PROVIDERS_CACHE: dict[str, tuple[float, dict[str, bool]]] = {}
+_GATEWAY_PROVIDERS_FAILED: dict[str, float] = {}
+_GATEWAY_PROVIDERS_CACHE_LOCK = threading.Lock()
+_GATEWAY_PROVIDERS_CACHE_TTL = 30.0
+_GATEWAY_PROVIDERS_FAILURE_TTL = 15.0
+
+_ALLOWED_PROMPTS = {"login", "none", "consent", "select_account"}
+
+
+def _sanitize_prompt(raw: str) -> str:
+    value = (raw or "").strip()
+    return value if value in _ALLOWED_PROMPTS else ""
+
+
+def _gateway_provider_readiness(config: dict[str, Any]) -> Optional[dict[str, bool]]:
+    """Fetch gateway provider readiness (``enabled && has_token``) with 30s cache.
+
+    Returns ``None`` when unavailable/unknown — callers must not auto-redirect
+    on unknown readiness.
+    """
+    gateway = _oauth_gateway_settings(config)
+    if gateway["mode"] != "gateway" or not gateway["gateway_url"]:
+        return None
+    url = f"{gateway['gateway_url']}/api/members/oauth/providers"
+    now = time.time()
+    with _GATEWAY_PROVIDERS_CACHE_LOCK:
+        cached = _GATEWAY_PROVIDERS_CACHE.get(url)
+        if cached and now - cached[0] <= _GATEWAY_PROVIDERS_CACHE_TTL:
+            return cached[1]
+        failed_at = _GATEWAY_PROVIDERS_FAILED.get(url)
+        if failed_at is not None and now - failed_at <= _GATEWAY_PROVIDERS_FAILURE_TTL:
+            return None
+    try:
+        from urllib.request import Request, urlopen
+
+        req = Request(url, headers={"Accept": "application/json"}, method="GET")
+        with urlopen(req, timeout=2) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        items = payload.get("data") if isinstance(payload, dict) else payload
+        if not isinstance(items, list):
+            return None
+        ready: dict[str, bool] = {}
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            provider_id = str(item.get("id") or "").strip()
+            if not provider_id:
+                continue
+            enabled = bool(item.get("enabled", True))
+            ready[provider_id] = enabled and item.get("has_token") is True
+    except Exception as exc:  # network / malformed payload → unknown
+        logger.warning("gateway provider readiness fetch failed: %s", exc)
+        with _GATEWAY_PROVIDERS_CACHE_LOCK:
+            _GATEWAY_PROVIDERS_FAILED[url] = now
+        return None
+    with _GATEWAY_PROVIDERS_CACHE_LOCK:
+        _GATEWAY_PROVIDERS_CACHE[url] = (now, ready)
+        _GATEWAY_PROVIDERS_FAILED.pop(url, None)
+    return ready
+
+
 def _oauth_provider_ready(config: dict[str, Any], provider: Any, default_ready: bool) -> bool:
-    """网关模式下 provider 就绪不再要求 WebUI 本地保存 client_secret。"""
+    """网关模式下 provider 就绪需要网关已注入凭据（has_token=true）。"""
     if _oauth_gateway_settings(config)["mode"] != "gateway":
         return bool(default_ready)
     if isinstance(provider, dict):
-        return bool(provider.get("enabled"))
-    return bool(getattr(provider, "enabled", False))
+        enabled = bool(provider.get("enabled"))
+        provider_id = str(provider.get("id") or "")
+    else:
+        enabled = bool(getattr(provider, "enabled", False))
+        provider_id = str(getattr(provider, "id", "") or "")
+    if not enabled:
+        return False
+    readiness = _gateway_provider_readiness(config)
+    if readiness is None:
+        # 无法确认就绪：保留原有按钮可用性，但自动跳转（oauth_auto_ready）会拒绝。
+        return bool(default_ready)
+    return bool(readiness.get(provider_id, False))
+
+
+def _oauth_auto_redirect_fields(
+    config: dict[str, Any], providers: list[dict[str, Any]], *, oauth_on: bool = True
+) -> dict[str, Any]:
+    """登录页自动跳转决策字段；SLO 不完整或就绪未知时 auto_ready=false。"""
+    from agent.members_oauth import get_oauth_config
+
+    oauth = get_oauth_config(config)
+    auto_redirect = bool(oauth.get("auto_redirect", False))
+    default_provider = str(oauth.get("default_provider") or "").strip()
+    if not auto_redirect or not oauth_on:
+        # 开关关闭时不查询网关，避免登录页为密码用户引入额外延迟。
+        return {
+            "oauth_auto_redirect": auto_redirect,
+            "oauth_default_provider": default_provider,
+            "oauth_auto_ready": False,
+        }
+    slo = _oauth_slo_settings(config)
+    slo_complete = bool(
+        slo["enabled"]
+        and slo["end_session_endpoint"]
+        and slo["client_id"]
+        and slo["post_logout_redirect_uri"]
+    )
+    ready_ids = {
+        str(p.get("id"))
+        for p in providers
+        if isinstance(p, dict) and p.get("is_ready", True)
+    }
+    chosen = default_provider
+    if not chosen and len(ready_ids) == 1:
+        chosen = next(iter(ready_ids))
+    readiness = _gateway_provider_readiness(config)
+    if _oauth_gateway_settings(config)["mode"] == "gateway":
+        # 网关模式就绪状态未知 → 不自动跳转（宁可显示本地入口）。
+        chosen_ready = (
+            False
+            if readiness is None
+            else bool(chosen) and bool(readiness.get(chosen, False))
+        )
+    else:
+        chosen_ready = bool(chosen) and chosen in ready_ids
+    return {
+        "oauth_auto_redirect": auto_redirect,
+        "oauth_default_provider": default_provider,
+        "oauth_auto_ready": bool(auto_redirect and slo_complete and chosen_ready),
+    }
 
 
 def _oauth_gateway_login_url(
@@ -760,12 +879,15 @@ def _oauth_gateway_login_url(
     provider_id: str,
     redirect_uri: str,
     invite: str | None,
+    prompt: str = "",
 ) -> str:
     from urllib.parse import quote, urlencode
 
     query = {"usage": "login", "redirect_uri": redirect_uri}
     if invite:
         query["invite_code"] = invite
+    if prompt:
+        query["prompt"] = prompt
     return f"{gateway_url}/api/oauth/login/{quote(provider_id, safe='')}?{urlencode(query)}"
 
 
@@ -1305,6 +1427,7 @@ def _oauth_status_fields(handler, parsed, config: dict[str, Any]) -> dict[str, A
         "trusted_header_enabled": is_trusted_header_enabled(config),
         "oauth_providers": providers,
     }
+    fields.update(_oauth_auto_redirect_fields(config, providers, oauth_on=oauth_on))
     if oauth_on:
         fields["oauth_callback_uri"] = webui_oauth_callback_uri(config, handler, parsed)
         canon = oauth_canonical_origin(config)
@@ -3272,6 +3395,7 @@ def _handle_oauth_authorize(handler, parsed) -> bool:
     config = _load_config()
     req = _WebUIRequest(handler, parsed)
     return_to = _sanitize_return_to(req.query_params.get("return_to"))
+    prompt = _sanitize_prompt(str(req.query_params.get("prompt") or ""))
     if not is_oauth_enabled(config):
         return _oauth_authorize_fail_redirect(handler, "Member OAuth is disabled", return_to=return_to)
     provider_id = normalize_provider_id(str(req.query_params.get("provider") or "").strip())
@@ -3327,7 +3451,7 @@ def _handle_oauth_authorize(handler, parsed) -> bool:
                 redirect_uri=redirect_uri,
             )
             url = _oauth_gateway_login_url(
-                gateway["gateway_url"], provider_id, redirect_uri, invite
+                gateway["gateway_url"], provider_id, redirect_uri, invite, prompt
             )
             redirect(
                 handler,
@@ -3371,6 +3495,16 @@ def _handle_oauth_authorize(handler, parsed) -> bool:
         if not url:
             return _oauth_authorize_fail_redirect(
                 handler, "Failed to build authorization URL", return_to=return_to,
+            )
+        if prompt:
+            # 登出后强制重新认证：仅拼接白名单枚举值。
+            from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+            parts = urlsplit(url)
+            query = dict(parse_qsl(parts.query, keep_blank_values=True))
+            query["prompt"] = prompt
+            url = urlunsplit(
+                (parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment)
             )
         redirect(handler, url)
         return True

@@ -120,6 +120,23 @@ document.addEventListener('DOMContentLoaded', function () {
     return _loginApi('api/members/oauth/authorize?' + q.toString());
   }
 
+  var AUTO_REDIRECT_KEY = 'webui_sso_auto_redirect_at';
+
+  function _autoAttemptedRecently() {
+    try {
+      var last = Number(localStorage.getItem(AUTO_REDIRECT_KEY) || 0);
+      return Date.now() - last < 30000;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function _markAutoAttempt() {
+    try {
+      localStorage.setItem(AUTO_REDIRECT_KEY, String(Date.now()));
+    } catch (_) {}
+  }
+
   function renderOAuth(providers) {
     if (!oauthHost) return;
     if (typeof renderMemberOAuthProviders !== 'function') {
@@ -238,8 +255,40 @@ document.addEventListener('DOMContentLoaded', function () {
       } catch (_) {}
     }
     var providers = members.oauth_providers || [];
+    var loginParams;
+    try { loginParams = new URLSearchParams(window.location.search || ''); } catch (_) { loginParams = new URLSearchParams(''); }
+    var oauthError = loginParams.has('error') || !!pendingLoginError;
+    var signedOut = loginParams.has('signed_out');
+    var localEntry = loginParams.get('local') === '1';
+    var autoReady = !!members.oauth_auto_redirect && !!members.oauth_auto_ready;
+    // 出错回跳、应急入口、登出、30 秒防循环：必须留在本地表单，
+    // 不能被 oauth_required 再强制切回 OAuth tab。
+    var forceLocal =
+      oauthError || localEntry || signedOut || (autoReady && _autoAttemptedRecently());
+    if (autoReady && !forceLocal) {
+      var wanted = members.oauth_default_provider || '';
+      var target = null;
+      var i;
+      if (wanted) {
+        for (i = 0; i < providers.length; i++) {
+          if (providers[i] && providers[i].id === wanted) { target = providers[i]; break; }
+        }
+      } else if (providers.length === 1) {
+        target = providers[0];
+      }
+      if (target) {
+        _markAutoAttempt();
+        // 登出后首次自动跳转强制重新认证，避免被静默登回。
+        var autoUrl = _memberOAuthUrl(target.id) + (signedOut ? '&prompt=login' : '');
+        window.location.replace(autoUrl);
+        return;
+      }
+    }
+    if (autoReady) {
+      activeTab = 'password';
+    }
     syncOAuthTabVisibility(providers);
-    if (providers.length > 0 && (members.oauth_required || activeTab === 'oauth')) {
+    if (!forceLocal && providers.length > 0 && (members.oauth_required || activeTab === 'oauth')) {
       activeTab = 'oauth';
     }
     renderOAuth(providers);
