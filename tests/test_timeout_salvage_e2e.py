@@ -84,9 +84,6 @@ def stalled_run(tmp_path, monkeypatch):
             streaming, "_resolve_runtime_credentials", lambda *a, **k: {},
         )
         monkeypatch.setattr(
-            streaming, "_resolve_python_src_root", lambda: None,
-        )
-        monkeypatch.setattr(
             streaming, "_resolve_session_rag_scope", lambda *a, **k: None,
         )
         monkeypatch.setattr(

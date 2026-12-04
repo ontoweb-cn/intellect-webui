@@ -1,5 +1,9 @@
 # Intellect WebUI 编译镜像与双镜像运行
 
+> ⚠️ **LEGACY（2026-12-04）**：Nuitka 编译链路已从发布流水线移除，WebUI 现以
+> 「Python 源码后端 + 静态前端」源码镜像交付，本目录的编译镜像编排与
+> `check_image_leaks.sh` 不再由 CI 消费，仅作历史参考保留。新增工作请勿复用本目录。
+
 本目录用于 WebUI 编译镜像和双镜像运行编排。构建文件位于 WebUI 仓库内；WebUI 镜像通过 `AGENT_IMAGE` 消费已经编译/裁剪过的 Agent 镜像，不从外层 workspace 复制后端源码。
 
 ## 1. 构建 WebUI 编译镜像

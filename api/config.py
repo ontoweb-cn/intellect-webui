@@ -429,17 +429,21 @@ def _candidate_agent_dirs(parent: Path) -> list[Path]:
 
 def _discover_agent_dir() -> Path | None:
     """
-    Locate the intellect-team checkout using a multi-strategy search.
+    Locate the intellect-team install root.
 
-    Priority:
+    Only explicit configuration and standard install locations are probed:
+
       1. ``INTELLECT_WEBUI_AGENT_DIR`` env var  -- explicit override always wins
-      2. ``INTELLECT_HOME / {intellect-team,intellect-team}``
-      3. Sibling of this repo             -- ``../{intellect-team,intellect-team}``
-      4. Parent is the agent repo itself (detected via ``run_agent.py``)
-      5. ``~/.intellect / {intellect-team,intellect-team}``
-      6. ``~/ {intellect-team,intellect-team}``
-      7. XDG data home                    -- ``~/.local/share/{intellect-team,intellect-team}``
-      8. System-wide install paths        -- ``/opt/{...}``, ``/usr/local/{...}``
+      2. ``$INTELLECT_HOME / intellect-team``
+      3. ``~/.intellect / intellect-team``
+      4. ``~/intellect-team``
+
+    Sibling checkouts (``../intellect-team``), the parent directory, XDG data
+    home and system prefixes (``/opt``, ``/usr/local``) are intentionally NOT
+    probed: the WebUI and the agent are independent repos (separation plan D7),
+    so a checkout that happens to sit next to the WebUI must never silently
+    become a runtime dependency. Containers set ``INTELLECT_WEBUI_AGENT_DIR``
+    explicitly (Dockerfile ENV / Helm env).
     """
     candidates: list[Path] = []
 
@@ -449,36 +453,20 @@ def _discover_agent_dir() -> Path | None:
             Path(os.getenv("INTELLECT_WEBUI_AGENT_DIR")).expanduser().resolve()
         )
 
-    # 2. INTELLECT_HOME / {intellect-team, intellect-team}
-    intellect_home = get_intellect_home()
-    candidates.extend(_candidate_agent_dirs(intellect_home))
+    # 2. INTELLECT_HOME / intellect-team
+    candidates.extend(_candidate_agent_dirs(get_intellect_home()))
 
-    # 3. Sibling: <repo-root>/../{intellect-team, intellect-team}
-    candidates.extend(_candidate_agent_dirs(REPO_ROOT.parent))
-
-    # 4. Parent is the agent repo itself (repo cloned inside intellect-team/ or intellect-team/)
-    if (REPO_ROOT.parent / "run_agent.py").exists():
-        candidates.append(REPO_ROOT.parent)
-
-    # 5. ~/.intellect/{intellect-team, intellect-team} (platform-default fallback)
+    # 3. ~/.intellect/intellect-team (platform-default install)
     candidates.extend(_candidate_agent_dirs(_platform_default_intellect_home()))
 
-    # 6. ~/{intellect-team, intellect-team}
+    # 4. ~/intellect-team (legacy install convention)
     candidates.extend(_candidate_agent_dirs(Path.home()))
-
-    # 7. XDG_DATA_HOME/{intellect-team, intellect-team}
-    xdg_data = Path(os.getenv("XDG_DATA_HOME", str(Path.home() / ".local" / "share")))
-    candidates.extend(_candidate_agent_dirs(xdg_data.expanduser()))
-
-    # 8. System-wide install paths
-    for sys_prefix in ("/opt", "/usr/local", "/usr/local/share"):
-        candidates.extend(_candidate_agent_dirs(Path(sys_prefix)))
 
     for path in candidates:
         if path.exists() and (
             # Source checkout (dev workflow): run_agent.py present.
             (path / "run_agent.py").exists()
-            # Self-contained (方案 A): compiled Nuitka binary, no source.
+            # Self-contained: compiled agent binary, no source.
             or (path / "bin" / "intellect-agent").is_file()
             or (path / "intellect-agent").is_file()
         ):
@@ -550,6 +538,13 @@ else:
     # version detection) work when the agent checkout is present.
     _AGENT_DIR = _discover_agent_dir()
     PYTHON_EXE = _discover_python(_AGENT_DIR)
+    if _AGENT_BACKEND_MODE == "rust" and _AGENT_DIR is None:
+        # 明确降级而不是静默：排障时能直接看出「没配目录」而不是「功能坏了」。
+        logger.info(
+            "rust backend: no agent directory configured; optional features "
+            "(membership/storage/version) stay disabled. Set "
+            "INTELLECT_WEBUI_AGENT_DIR to enable them."
+        )
 
 # ── Inject agent dir into sys.path so Intellect modules are importable ──────────
 

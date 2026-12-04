@@ -1,0 +1,13 @@
+=== py_compile ===
+compile OK
+=== bash -n ===
+bash OK
+=== pytest ===
+=========================== short test summary info ============================
+FAILED tests/test_vault_binary_packaging.py::test_binary_image_provides_quartz_runtime_dependencies - assert 'ARG NODE_BASE_IMAGE=node:22-bookworm-slim@sha256:' in '# Intellect WebUI — Binary-based Docker image\n#\n# This Dockerfile packages a PRE-COMPILED Nuitka onefile binary (se...\n# Entrypoint runs as root for UID/GID alignment, then drops to intellect.\nUSER root\nCMD ["/intellect_init.bash"]\n'
+FAILED tests/test_bootstrap_discover_agent.py::test_discovers_agent_dir_from_intellect_shebang - AssertionError: assert None == PosixPath('/private/var/folders/d3/xwt9ry49405g3j2j__m_n_5m0000gn/T/pytest-of-simon/pytest-126/test_discovers_agent_dir_from_0/agent')
+ +  where None = <function discover_agent_dir at 0x10ca7f100>()
+ +    where <function discover_agent_dir at 0x10ca7f100> = bootstrap.discover_agent_dir
+ +  and   PosixPath('/private/var/folders/d3/xwt9ry49405g3j2j__m_n_5m0000gn/T/pytest-of-simon/pytest-126/test_discovers_agent_dir_from_0/agent') = resolve()
+ +    where resolve = PosixPath('/private/var/folders/d3/xwt9ry49405g3j2j__m_n_5m0000gn/T/pytest-of-simon/pytest-126/test_discovers_agent_dir_from_0/agent').resolve
+2 failed, 57 passed in 6.56s

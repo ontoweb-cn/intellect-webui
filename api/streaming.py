@@ -3481,51 +3481,6 @@ def _refresh_cached_agent_primary_runtime_snapshot(agent) -> None:
             rt['is_anthropic_oauth'] = getattr(agent, '_is_anthropic_oauth')
 
 
-def _resolve_python_src_root():
-    """Find the intellect-team source root directory.
-
-    The Rust agent uses ``find_python_src_root()`` to locate
-    ``.venv/bin/python3``.  This helper mirrors that logic so the
-    WebUI can set ``INTELLECT_PYTHON_SRC_ROOT`` for the subprocess.
-
-    A valid source root must contain ``python_tool_server/__init__.py``
-    — the same probe the Rust resolver uses.  When nothing is found the
-    function logs an explicit hint instead of failing silently, because
-    the Rust backend cannot start the MCP bridge without it.
-
-    Returns the path as a string, or ``None``.
-    """
-    import os as _os
-    from pathlib import Path as _Path
-
-    def _is_src_root(path):
-        return (path / "python_tool_server" / "__init__.py").is_file()
-
-    # 1. Respect explicit config
-    explicit = _os.environ.get("INTELLECT_PYTHON_SRC_ROOT")
-    if explicit:
-        if not _is_src_root(_Path(explicit)):
-            logger.warning(
-                "INTELLECT_PYTHON_SRC_ROOT=%s has no python_tool_server/__init__.py; "
-                "the Rust agent may fall back to its own source-root discovery.",
-                explicit,
-            )
-        return explicit
-
-    # 2. No implicit sibling scan. Repos are independent (separation plan D7):
-    #    guessing a checkout under the WebUI's parent directory made the WebUI
-    #    behaviour depend on whatever happened to be on disk next to it, and
-    #    silently kept working after the Python source was removed — masking a
-    #    broken deployment. Operators must point INTELLECT_PYTHON_SRC_ROOT at
-    #    the checkout explicitly.
-    logger.warning(
-        "No Python source root configured for the Rust agent: set "
-        "INTELLECT_PYTHON_SRC_ROOT to a checkout containing "
-        "python_tool_server/__init__.py. Without it the MCP bridge cannot start."
-    )
-    return None
-
-
 def _resolve_runtime_credentials(model, model_provider):
     """Resolve API key and base URL for the given model/provider.
 
@@ -3985,15 +3940,12 @@ def _run_agent_streaming_rust(
         _write_to_queue(q, {"type": "done", "text": ""})
         return
 
-    # ── Ensure the Rust agent finds the project venv ──────────────────
-    # The agent spawns `python3 -m python_tool_server` for the MCP bridge.
-    # It uses `find_python_src_root()` to locate the project root + venv.
-    # Set INTELLECT_PYTHON_SRC_ROOT so it can find `.venv/bin/python3`
-    # even when not launched from the project directory.
-    if "INTELLECT_PYTHON_SRC_ROOT" not in extra_env:
-        _src_root = _resolve_python_src_root()
-        if _src_root:
-            extra_env["INTELLECT_PYTHON_SRC_ROOT"] = _src_root
+    # ── Python 源码根由 Rust agent 自行解析（分离原则）──────────────────
+    # 工具层包的位置属于 Rust agent 的运行时契约，由
+    # `intellect_config::find_python_src_root()` 负责：先读
+    # INTELLECT_PYTHON_SRC_ROOT，再回退镜像内路径。WebUI 不再探测另一仓的
+    # 源码树，也不注入该变量；算子显式配置的环境变量会经
+    # RustAgentBridge.start() 的 os.environ 继承原样传下去。
 
     # Get or create a persistent bridge, keyed by session+model+provider.
     _bridge_key = f"{session_id}:{model or ''}:{model_provider or ''}"

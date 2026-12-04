@@ -6,7 +6,6 @@ BUILD_SCRIPT = (REPO / "build.sh").read_text(encoding="utf-8")
 DOCKERFILE = (REPO / "deploy" / "Dockerfile.binary").read_text(encoding="utf-8")
 PYTHON_DOCKERFILE = (REPO / "Dockerfile").read_text(encoding="utf-8")
 IMAGE_BUILD_SCRIPT = (REPO / "scripts" / "build-image.sh").read_text(encoding="utf-8")
-PYTHON_IMAGE_BUILD_SCRIPT = (REPO / "scripts" / "build-python-image.sh").read_text(encoding="utf-8")
 INTEWELL_DOCKERFILE = (REPO / "deploy" / "Dockerfile.intewell").read_text(encoding="utf-8")
 PYTHON_K8S_MANIFEST = (REPO / "deploy" / "k8s" / "webui-python.yaml").read_text(encoding="utf-8")
 
@@ -52,23 +51,12 @@ def test_python_image_keeps_quartz_build_templates_in_context():
     assert "!quartz/quartz.config.ts" in dockerignore
 
 
-def test_python_image_build_script_targets_both_cluster_architectures():
-    """Python 镜像构建必须显式产出 amd64/arm64 manifest，不能绑定单一架构。"""
-    assert "linux/amd64,linux/arm64" in PYTHON_IMAGE_BUILD_SCRIPT
-    assert "intellect-webui-python" in PYTHON_IMAGE_BUILD_SCRIPT
-    assert '--build-context "intellect_team=${AGENT_STAGE}"' in PYTHON_IMAGE_BUILD_SCRIPT
-    assert "--build-arg \"NPM_CONFIG_REGISTRY=" in PYTHON_IMAGE_BUILD_SCRIPT
-
-
-def test_python_image_context_restores_team_runtime_sources():
-    """Team 自带 .dockerignore 不能把 Python 模式所需模块从命名上下文过滤掉。"""
-    assert "!agent/**" in PYTHON_IMAGE_BUILD_SCRIPT
-    assert "!intellect_cli/**" in PYTHON_IMAGE_BUILD_SCRIPT
-    assert "!/run_agent.py" in PYTHON_IMAGE_BUILD_SCRIPT
-
-
 def test_python_image_uses_configurable_https_debian_mirrors():
-    """两个构建阶段都必须使用可覆盖的 HTTPS Debian 源，避免跨架构构建被 HTTP 源阻塞。"""
+    """两个构建阶段都必须使用可覆盖的 HTTPS Debian 源，避免跨架构构建被 HTTP 源阻塞。
+
+    ``scripts/build-python-image.sh``（独立 python 后端镜像构建器）已随 python 镜像
+    退场删除，此处只保留 Dockerfile 侧的断言。
+    """
     assert PYTHON_DOCKERFILE.count(
         "ARG DEBIAN_MIRROR=https://mirrors.aliyun.com/debian"
     ) == 2
@@ -76,11 +64,6 @@ def test_python_image_uses_configurable_https_debian_mirrors():
         "ARG DEBIAN_SECURITY_MIRROR=https://mirrors.aliyun.com/debian-security"
     ) == 2
     assert "http://mirrors.ustc.edu.cn" not in PYTHON_DOCKERFILE
-    assert '--build-arg "DEBIAN_MIRROR=${DEBIAN_MIRROR}"' in PYTHON_IMAGE_BUILD_SCRIPT
-    assert (
-        '--build-arg "DEBIAN_SECURITY_MIRROR=${DEBIAN_SECURITY_MIRROR}"'
-        in PYTHON_IMAGE_BUILD_SCRIPT
-    )
 
 
 def test_quartz_stage_bootstraps_https_with_ca_bundle():

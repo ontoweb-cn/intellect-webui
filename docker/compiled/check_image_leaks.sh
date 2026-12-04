@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Check a compiled Intellect WebUI image for embedded-Agent source leaks.
 #
+# LEGACY（2026-12-04）：Nuitka 编译链路已从发布流水线移除，本脚本不再由 CI
+# 消费，仅作历史参考。现役镜像泄漏检查见 ci/image-checks-source.sh。
+#
 # Usage:
 #   docker/compiled/check_image_leaks.sh intellect-webui:compiled
 #

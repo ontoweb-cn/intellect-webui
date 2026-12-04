@@ -12,7 +12,9 @@ temp directory so profile init loads no .env override.
 """
 
 import os
+import shutil
 import subprocess
+import tempfile
 
 import pytest
 import sys
@@ -24,40 +26,51 @@ _PROJECT = os.path.dirname(_HERE)
 
 def _run(backend, agent_dir=None, intellect_home=None):
     """Run a subprocess that imports api.config under the given env and
-    returns a dict of the relevant module-level state."""
-    env = os.environ.copy()
-    env["INTELLECT_WEBUI_AGENT_BACKEND"] = backend
-    if agent_dir is not None:
-        env["INTELLECT_WEBUI_AGENT_DIR"] = agent_dir
-    if intellect_home is not None:
-        env["INTELLECT_HOME"] = intellect_home
+    returns a dict of the relevant module-level state.
 
-    code = (
-        "import os, sys, json\n"
-        "import api.config as cfg\n"
-        "result = {\n"
-        '    "backend": cfg.agent_backend(),\n'
-        '    "found": cfg._INTELLECT_FOUND,\n'
-        '    "dir": str(cfg._AGENT_DIR) if cfg._AGENT_DIR is not None else None,\n'
-        "}\n"
-        "ok, missing, errors = cfg.verify_intellect_imports()\n"
-        'result["verify_ok"] = ok\n'
-        'result["verify_missing"] = list(missing)\n'
-        "print(json.dumps(result))\n"
-    )
-    proc = subprocess.run(
-        [sys.executable, "-c", code],
-        capture_output=True, text=True,
-        cwd=_PROJECT, env=env, timeout=15,
-    )
-    if proc.returncode != 0:
-        raise RuntimeError(
-            f"Subprocess failed (backend={backend}):\n"
-            f"STDERR:\n{proc.stderr[:800]}\n"
-            f"STDOUT:\n{proc.stdout[:200]}"
+    ``HOME`` / ``USERPROFILE`` are pointed at a throwaway directory so the
+    discovery under test never depends on the developer's real home (a real
+    ``~/intellect-team`` would otherwise make the assertions non-hermetic).
+    """
+    fake_home = tempfile.mkdtemp(prefix="intellect-test-home-")
+    try:
+        env = os.environ.copy()
+        env["HOME"] = fake_home
+        env["USERPROFILE"] = fake_home
+        env["INTELLECT_WEBUI_AGENT_BACKEND"] = backend
+        if agent_dir is not None:
+            env["INTELLECT_WEBUI_AGENT_DIR"] = agent_dir
+        if intellect_home is not None:
+            env["INTELLECT_HOME"] = intellect_home
+
+        code = (
+            "import os, sys, json\n"
+            "import api.config as cfg\n"
+            "result = {\n"
+            '    "backend": cfg.agent_backend(),\n'
+            '    "found": cfg._INTELLECT_FOUND,\n'
+            '    "dir": str(cfg._AGENT_DIR) if cfg._AGENT_DIR is not None else None,\n'
+            "}\n"
+            "ok, missing, errors = cfg.verify_intellect_imports()\n"
+            'result["verify_ok"] = ok\n'
+            'result["verify_missing"] = list(missing)\n'
+            "print(json.dumps(result))\n"
         )
-    import json
-    return json.loads(proc.stdout.strip().splitlines()[-1])
+        proc = subprocess.run(
+            [sys.executable, "-c", code],
+            capture_output=True, text=True,
+            cwd=_PROJECT, env=env, timeout=15,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(
+                f"Subprocess failed (backend={backend}):\n"
+                f"STDERR:\n{proc.stderr[:800]}\n"
+                f"STDOUT:\n{proc.stdout[:200]}"
+            )
+        import json
+        return json.loads(proc.stdout.strip().splitlines()[-1])
+    finally:
+        shutil.rmtree(fake_home, ignore_errors=True)
 
 
 # ── _INTELLECT_FOUND gating ────────────────────────────────────────────
@@ -95,28 +108,23 @@ class TestIntellectFound:
     def test_python_mode_found_depends_on_discovery(self, tmp_path):
         """Python mode _INTELLECT_FOUND mirrors whether _discover_agent_dir() succeeds.
 
-        When a valid agent checkout exists at any of the standard discovery
-        locations (sibling, home, etc.), _INTELLECT_FOUND is True.  When no
-        checkout is reachable (``INTELLECT_WEBUI_AGENT_DIR`` points to a
-        nonexistent path and no sibling checkout exists), it is False.
+        A valid agent checkout is only found from explicit configuration or a
+        standard install location (home). Sibling checkouts are not probed
+        (separation plan D7), so a nonexistent ``INTELLECT_WEBUI_AGENT_DIR``
+        always yields ``_AGENT_DIR is None``.
 
         This test verifies the *logic*: ``_INTELLECT_FOUND == (_AGENT_DIR is not None)``.
         """
         home = tmp_path / "intellect_home"
         home.mkdir()
 
-        # Without an agent dir: _AGENT_DIR may still be found if a sibling
-        # checkout exists on the real filesystem.
+        # 拆仓 D7 起不再探测同级 checkout：显式路径不存在时必须判定为未找到。
         result_no_dir = _run("python", agent_dir=str(tmp_path / "nonexistent"),
                               intellect_home=str(home))
-        if result_no_dir["dir"] is None:
-            # No checkout reachable → _INTELLECT_FOUND must be False
-            assert result_no_dir["found"] is False, (
-                f"Without an agent dir, _INTELLECT_FOUND must be False; got {result_no_dir}"
-            )
-        else:
-            # A checkout was found at a standard discovery location
-            assert result_no_dir["found"] is True
+        assert result_no_dir["dir"] is None
+        assert result_no_dir["found"] is False, (
+            f"Without an agent dir, _INTELLECT_FOUND must be False; got {result_no_dir}"
+        )
 
         # With a valid agent dir: _INTELLECT_FOUND must be True
         agent_dir = tmp_path / "intellect-team"
@@ -180,13 +188,10 @@ class TestVerifyIntellectImports:
         home.mkdir()
         result = _run("python", agent_dir=str(tmp_path / "nonexistent"),
                        intellect_home=str(home))
-        # When no checkout is on sys.path, run_agent won't be importable
-        if result["dir"] is None:
-            assert result["verify_ok"] is False
-            assert "run_agent" in result["verify_missing"]
-        else:
-            # A sibling checkout was found, so run_agent may import successfully
-            pass
+        # 拆仓 D7 起不探测同级 checkout，因此必然没有可导入的 checkout。
+        assert result["dir"] is None
+        assert result["verify_ok"] is False
+        assert "run_agent" in result["verify_missing"]
 
 
 # ── Backend selection ──────────────────────────────────────────────────

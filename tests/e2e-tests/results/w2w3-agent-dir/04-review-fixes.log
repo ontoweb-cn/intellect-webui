@@ -1,0 +1,14 @@
+=== review fixes (Q-01/Q-02/Q-03/Q-04/Q-05/Q-07) 2026-12-04 23:12:40 ===
+=== py_compile ===
+compile OK
+=== TC-07: build-python-image.sh absent ===
+OK: absent
+=== start.ps1: residual sibling probe? ===
+none
+=== pytest ===
+FAILED tests/test_bootstrap_discover_agent.py::test_discovers_agent_dir_from_intellect_shebang - AssertionError: assert None == PosixPath('/private/var/folders/d3/xwt9ry49405g3j2j__m_n_5m0000gn/T/pytest-of-simon/pytest-130/test_discovers_agent_dir_from_0/agent')
+ +  where None = <function discover_agent_dir at 0x10e37b560>()
+ +    where <function discover_agent_dir at 0x10e37b560> = bootstrap.discover_agent_dir
+ +  and   PosixPath('/private/var/folders/d3/xwt9ry49405g3j2j__m_n_5m0000gn/T/pytest-of-simon/pytest-130/test_discovers_agent_dir_from_0/agent') = resolve()
+ +    where resolve = PosixPath('/private/var/folders/d3/xwt9ry49405g3j2j__m_n_5m0000gn/T/pytest-of-simon/pytest-130/test_discovers_agent_dir_from_0/agent').resolve
+2 failed, 58 passed in 6.59s

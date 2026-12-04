@@ -121,6 +121,69 @@ def test_bootstrap_source_has_no_sibling_probe():
     assert os.path.join("..", "intellect-team") not in source
 
 
+def test_config_agent_discovery_ignores_sibling_checkout(tmp_path, monkeypatch):
+    """``api.config._discover_agent_dir`` 也不得探测同级 checkout（拆仓 D7）。"""
+    from api import config as config_mod
+
+    fake_repo = tmp_path / "intellect-webui"
+    fake_repo.mkdir()
+    sibling = tmp_path / "intellect-team"
+    sibling.mkdir()
+    (sibling / "run_agent.py").write_text("", encoding="utf-8")
+
+    monkeypatch.setattr(config_mod, "REPO_ROOT", fake_repo)
+    monkeypatch.setattr(config_mod, "get_intellect_home", lambda: tmp_path / "home-a")
+    monkeypatch.setattr(
+        config_mod, "_platform_default_intellect_home", lambda: tmp_path / "home-b"
+    )
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home-c")
+    monkeypatch.delenv("INTELLECT_WEBUI_AGENT_DIR", raising=False)
+
+    assert config_mod._discover_agent_dir() is None
+
+
+def test_config_agent_discovery_ignores_xdg_data_home(tmp_path, monkeypatch):
+    """``$XDG_DATA_HOME/intellect-team`` 也不得被当作 agent 安装位。"""
+    from api import config as config_mod
+
+    xdg = tmp_path / "xdg"
+    pkg = xdg / "intellect-team"
+    pkg.mkdir(parents=True)
+    (pkg / "run_agent.py").write_text("", encoding="utf-8")
+
+    monkeypatch.setenv("XDG_DATA_HOME", str(xdg))
+    monkeypatch.setattr(config_mod, "get_intellect_home", lambda: tmp_path / "home-a")
+    monkeypatch.setattr(
+        config_mod, "_platform_default_intellect_home", lambda: tmp_path / "home-b"
+    )
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home-c")
+    monkeypatch.delenv("INTELLECT_WEBUI_AGENT_DIR", raising=False)
+
+    assert config_mod._discover_agent_dir() is None
+
+
+def test_config_discovery_only_probes_install_locations(tmp_path, monkeypatch):
+    """只允许 3 个安装位参与候选，不得再出现同级/父目录/XDG/系统前缀。"""
+    from api import config as config_mod
+
+    seen: list[Path] = []
+
+    def _record(parent):
+        seen.append(Path(parent))
+        return []
+
+    monkeypatch.setattr(config_mod, "_candidate_agent_dirs", _record)
+    monkeypatch.setenv("INTELLECT_WEBUI_AGENT_DIR", str(tmp_path / "explicit"))
+    monkeypatch.setattr(config_mod, "get_intellect_home", lambda: tmp_path / "home-a")
+    monkeypatch.setattr(
+        config_mod, "_platform_default_intellect_home", lambda: tmp_path / "home-b"
+    )
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home-c")
+
+    assert config_mod._discover_agent_dir() is None
+    assert seen == [tmp_path / "home-a", tmp_path / "home-b", tmp_path / "home-c"]
+
+
 def _write_intellect_shim(shim: Path, interpreter: Path) -> None:
     shim.parent.mkdir(parents=True, exist_ok=True)
     shim.write_text(f"#!{interpreter}\n", encoding="utf-8")

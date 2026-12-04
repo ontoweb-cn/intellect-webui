@@ -1,0 +1,4 @@
+[2026-12-04 22:59:45] case A: rust backend, no INTELLECT_WEBUI_AGENT_DIR
+backend= rust
+agent_dir= None
+python= /Users/simon/workspace/intellect-webui/.venv/bin/python

@@ -1,0 +1,4 @@
+[2026-12-04 22:59:46] case B: rust backend, explicit INTELLECT_WEBUI_AGENT_DIR
+backend= rust
+agent_dir= /Users/simon/workspace/intellect-team
+python= /Users/simon/workspace/intellect-team/.venv/bin/python
