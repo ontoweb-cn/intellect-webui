@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+import urllib.parse
 from typing import Any
 
 from api.helpers import bad, j as json_response, read_body
@@ -193,6 +194,32 @@ def _discovery_public_payload(discovery: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _validate_redirect_uris(raw: Any) -> tuple[list[str] | None, str | None]:
+    """校验 OAuth 回调白名单（``extra_metadata.redirect_uris``）。
+
+    - ``None`` / 缺省 → 返回 ``(None, None)``，调用方保持原值不变；
+    - 列表 → 逐项校验必须是 http(s) 绝对 URL，返回清洗后的列表；
+    - 其它形态 / 非法 URL → 返回错误码（调用方 400）。
+
+    网关按**精确字符串**匹配该名单，因此这里只做「宽松清理」（去空白、丢空项），
+    不做任何 URL 规范化，避免写进去的值与实际回调不一致。
+    """
+    if raw is None:
+        return None, None
+    if not isinstance(raw, list):
+        return None, "invalid_redirect_uris"
+    cleaned: list[str] = []
+    for item in raw:
+        uri = str(item or "").strip()
+        if not uri:
+            continue
+        parsed = urllib.parse.urlsplit(uri)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            return None, "invalid_redirect_uri"
+        cleaned.append(uri)
+    return cleaned, None
+
+
 def _validate_oidc_body(
     body: dict[str, Any],
     *,
@@ -265,6 +292,20 @@ def _validate_oidc_body(
     if enabled and not (new_secret or has_existing_secret):
         return None, "missing_client_secret"
 
+    extra_metadata: dict[str, Any] = {
+        "oidc": {
+            "jwks_uri": discovery.get("jwks_uri", ""),
+            "verified_at": time.time(),
+            "issuer_checked": True,
+            "id_token_alg": "RS256",
+        }
+    }
+    redirect_uris, redirect_err = _validate_redirect_uris(body.get("redirect_uris"))
+    if redirect_err:
+        return None, redirect_err
+    if redirect_uris is not None:
+        extra_metadata["redirect_uris"] = redirect_uris
+
     updates: dict[str, Any] = {
         "client_id": client_id,
         "authorize_url": discovery.get("authorization_endpoint", ""),
@@ -281,14 +322,7 @@ def _validate_oidc_body(
             body.get("claim_name") or getattr(existing, "claim_name", "name") or "name"
         ),
         "tenant_config": tenant,
-        "extra_metadata": {
-            "oidc": {
-                "jwks_uri": discovery.get("jwks_uri", ""),
-                "verified_at": time.time(),
-                "issuer_checked": True,
-                "id_token_alg": "RS256",
-            }
-        },
+        "extra_metadata": extra_metadata,
     }
     if new_secret:
         updates["client_secret_encrypted"] = _persist_client_secret(new_secret)
@@ -302,6 +336,33 @@ def _catalog_credential_fields(provider_id: str) -> list[dict[str, Any]]:
         return credential_fields_for(provider_id)
     except Exception:
         return []
+
+
+def _attach_redirect_uris(providers: list[dict[str, Any]], store: Any = None) -> None:
+    """回填 ``extra_metadata.redirect_uris``，供「OIDC Provider」编辑页预填。
+
+    PUT 是整体替换，若不回显当前值，管理员一保存就会把既有白名单清空。
+    远端模式（Gateway 列表）已带该字段，跳过覆盖。
+    """
+    read_meta = None
+    if store is not None:
+        try:
+            from agent.oauth.model_tokens import read_provider_extra_metadata  # type: ignore[import-not-found]
+
+            read_meta = read_provider_extra_metadata
+        except Exception:
+            read_meta = None
+    for provider in providers:
+        if "redirect_uris" in provider:
+            continue
+        meta: dict[str, Any] = {}
+        if read_meta is not None:
+            try:
+                meta = read_meta(str(provider.get("id") or ""), store) or {}
+            except Exception:
+                meta = {}
+        uris = meta.get("redirect_uris") if isinstance(meta, dict) else None
+        provider["redirect_uris"] = [str(u) for u in uris] if isinstance(uris, list) else []
 
 
 def _provider_to_public_dict(p, *, has_token: bool = False) -> dict:
@@ -395,6 +456,7 @@ def _list_oauth_providers(handler) -> None:
         try:
             providers = engine.list_providers(usage="", enabled_only=False)
             result = [_provider_to_public_dict(p) for p in providers]
+            _attach_redirect_uris(result, store)
             if store:
                 try:
                     from agent.oauth.model_tokens import enrich_providers_with_token_status  # type: ignore[import-not-found]
@@ -417,6 +479,7 @@ def _list_oauth_providers(handler) -> None:
         providers = list_enabled_providers(config)
         result = [{"id": p.get("id", ""), "name": p.get("display_name", ""),
                     "enabled": True, "is_builtin": True} for p in providers]
+        _attach_redirect_uris(result)
         json_response(handler, _oauth_providers_payload(result))
     except Exception:
         json_response(handler, _oauth_providers_payload([]))
@@ -785,6 +848,22 @@ def _update_oauth_provider(handler, parsed, provider_id: str, body: dict[str, An
                 else:
                     merged[str(key)] = str(value).strip() if value != "" else ""
             updates["tenant_config"] = json.dumps(merged)
+
+        # 回调白名单：与 OIDC discovery 解耦，只改白名单时不应触发一次发现校验。
+        # 若本次同时带了 OIDC 连接字段，上面分支已把 redirect_uris 合并进 extra_metadata。
+        if "redirect_uris" in body and "extra_metadata" not in updates:
+            cleaned, err = _validate_redirect_uris(body.get("redirect_uris"))
+            if err:
+                bad(handler, err, status=400)
+                return
+            try:
+                merged_meta = json.loads(row["extra_metadata"] or "{}")
+            except json.JSONDecodeError:
+                merged_meta = {}
+            if not isinstance(merged_meta, dict):
+                merged_meta = {}
+            merged_meta["redirect_uris"] = cleaned or []
+            updates["extra_metadata"] = json.dumps(merged_meta)
 
         now = time.time()
         if updates:

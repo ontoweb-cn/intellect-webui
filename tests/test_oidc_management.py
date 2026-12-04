@@ -255,3 +255,67 @@ class TestSecretCryptoCompat:
 
         assert _persist_client_secret("") == ""
         assert _persist_client_secret("   ") == ""
+
+
+def test_validate_redirect_uris_accepts_http_and_https():
+    _ensure_agent_on_path()
+    from api.oauth_providers import _validate_redirect_uris
+
+    uris = [
+        "https://ai.wust.edu.cn/api/bff/auth/oauth/callback",
+        "http://localhost:9391/api/bff/auth/oauth/callback",
+    ]
+    cleaned, err = _validate_redirect_uris(uris)
+    assert err is None
+    assert cleaned == uris
+
+
+def test_validate_redirect_uris_rejects_invalid_entries():
+    _ensure_agent_on_path()
+    from api.oauth_providers import _validate_redirect_uris
+
+    for bad in (["javascript:alert(1)"], ["/relative/callback"], ["https://"], "not-a-list", [123]):
+        cleaned, err = _validate_redirect_uris(bad)
+        assert err, f"should reject {bad!r}"
+        assert cleaned is None
+
+
+def test_validate_redirect_uris_none_means_unchanged():
+    _ensure_agent_on_path()
+    from api.oauth_providers import _validate_redirect_uris
+
+    assert _validate_redirect_uris(None) == (None, None)
+
+
+def test_validate_oidc_body_includes_redirect_uris(idp, monkeypatch):
+    _ensure_agent_on_path()
+    monkeypatch.setenv(
+        "INTELLECT_SECRET_KEY", "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
+    )
+    from api.oauth_providers import _validate_oidc_body
+
+    body = {
+        "id": "corp-idp",
+        "name": "Corp",
+        "issuer": f"{idp}/auth",
+        "client_id": "ia-intellect-team",
+        "client_secret": "secret",
+        "scopes": ["openid", "profile"],
+        "enabled": True,
+        "redirect_uris": ["http://localhost:9391/api/bff/auth/oauth/callback"],
+    }
+    updates, err = _validate_oidc_body(body)
+    assert err is None
+    meta = updates["extra_metadata"]
+    assert meta["redirect_uris"] == ["http://localhost:9391/api/bff/auth/oauth/callback"]
+    assert meta["oidc"]["issuer_checked"] is True
+
+
+def test_attach_redirect_uris_defaults_and_preserves_remote_values():
+    _ensure_agent_on_path()
+    from api.oauth_providers import _attach_redirect_uris
+
+    providers = [{"id": "a"}, {"id": "b", "redirect_uris": ["https://idp/cb"]}]
+    _attach_redirect_uris(providers)
+    assert providers[0]["redirect_uris"] == []
+    assert providers[1]["redirect_uris"] == ["https://idp/cb"]

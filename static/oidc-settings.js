@@ -142,6 +142,8 @@ function showOIDCForm(id) {
   html += _oidcField(_oidcText('oidc_field_claim_username', 'username Claim'), 'oidc-f-claim-username', p ? p.claim_username : 'unified_id');
   html += _oidcField(_oidcText('oidc_field_claim_groups', 'groups Claim'), 'oidc-f-claim-groups', p ? p.claim_groups : 'groups');
   html += '</div>';
+  html += '<div><label class="oidc-field-label">' + _oidcEsc(_oidcText('oidc_field_redirect_uris', '回调白名单（每行一个，留空不修改）')) + '</label>';
+  html += '<textarea id="oidc-f-redirect-uris" class="oidc-input" rows="3" placeholder="https://ai.example.edu/api/bff/auth/oauth/callback">' + _oidcEsc(((p && p.redirect_uris) || []).join('\n')) + '</textarea></div>';
   html += '<div class="oidc-check-row">' + _oidcCheck(_oidcText('oidc_pkce', 'PKCE (S256)'), 'oidc-f-pkce', !p || p.pkce !== false) +
     _oidcCheck(_oidcText('oidc_allow_private', '允许私网 IdP'), 'oidc-f-private', !!(p && p.allow_private_network)) +
     _oidcCheck(_oidcText('oidc_verify_tls', '校验 TLS 证书'), 'oidc-f-verify-tls', !p || p.verify_tls !== false) + '</div>';
@@ -229,6 +231,11 @@ function _oidcFormBody() {
   if (clientId) body.client_id = clientId;
   var secret = val('oidc-f-client-secret');
   if (secret) body.client_secret = secret;
+  // 回调白名单：留空表示不修改（PUT 为整体替换，空数组会清空网关白名单）
+  var redirectUris = val('oidc-f-redirect-uris').split('\n')
+    .map(function (line) { return line.trim(); })
+    .filter(Boolean);
+  if (redirectUris.length) body.redirect_uris = redirectUris;
   return body;
 }
 
