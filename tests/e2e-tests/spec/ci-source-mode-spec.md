@@ -74,7 +74,9 @@ CMD ["/intellect_init.bash"]
 - `server.py` 存在；
 - `api/` 非空；
 - `static/` 非空；
-- `opt/intellect/plugins`、`opt/intellect/tools`（或上下文 `intellect_plugins|tools`）非空；
+- `opt/intellect/plugins` 非空；
+  （`opt/intellect/tools` 自 team 8dab7f70 迁出主仓，由 toolkit wheel 进 venv，
+  不再断言目录非空；工具层存在性改由 build.sh 的 venv 导入断言保证，F-11）
 - **不得存在** `server.bin`。
 
 ### 2.4 `Jenkinsfile`

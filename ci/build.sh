@@ -186,13 +186,14 @@ printf 'WebUI 提交：%s；Team 提交：%s；架构：%s\n' "$webui_sha" "$TEA
 # 供进程内 Python 后端使用（与 team --rust-only 的 dev 交付配套）。
 if [ "$BUILD_PROFILE" = "dev" ]; then
     context="$scratch/source"
-    mkdir -p "$context/deploy" "$context/opt/intellect/plugins" "$context/opt/intellect/tools" "$context/intellect_team"
+    # F-11：tools/ 已随 team 8dab7f70 迁出主仓（改由 toolkit wheel 进 venv），
+    # 上下文只组装 plugins；tools 的缺席由构建后的 venv 导入断言兜底。
+    mkdir -p "$context/deploy" "$context/opt/intellect/plugins" "$context/intellect_team"
     tar --exclude=.git --exclude=.multi-arch-ci --exclude=.venv --exclude=.env \
         --exclude='.env.*' --exclude=server.bin --exclude=server.build --exclude=server.dist \
         --exclude=server.onefile-build --exclude=node_modules --exclude='*.log' \
         -cf - . | tar -C "$context" -xf -
     if [ -d "$team_dir/plugins" ]; then cp -a "$team_dir/plugins/." "$context/opt/intellect/plugins/"; fi
-    if [ -d "$team_dir/tools" ]; then cp -a "$team_dir/tools/." "$context/opt/intellect/tools/"; fi
     tar -C "$team_dir" --exclude=.git --exclude=.venv --exclude=.env --exclude='.env.*' \
         -cf - . | tar -C "$context/intellect_team" -xf -
     # P0-2: 与 release 同源依赖约束——team uv.lock 导出后随上下文交给 pip -c。
@@ -215,6 +216,11 @@ if [ "$BUILD_PROFILE" = "dev" ]; then
         --label "ai.intellect.build-profile=source" \
         -f "$context/Dockerfile.Jenkins-source" \
         -t "$IMAGE_REF" "$context"
+    # F-11：工具层已不在上下文目录里，只在 venv（intellect_team[all] 拉入的 toolkit wheel）。
+    # 用镜像内解释器做导入断言，避免「目录断言删掉后工具层真缺」时静默放过
+    # （与 team ci/build.sh dev 分支的 venv 导入断言同口径）。
+    docker run --rm --entrypoint /apptoo/venv/bin/python "$IMAGE_REF" \
+        -c 'import tools, tools.registry, python_tool_server'
     printf '%s\n' "$IMAGE_REPOSITORY" > ci-images.txt
     exit 0
 fi
@@ -264,7 +270,7 @@ docker exec -e NUITKA_JOBS=1 -e NUITKA_LOW_MEMORY=1 -e NUITKA_LTO=no \
 
 # docker cp 在本地按 CLI 调用用户创建文件，避免 root 编译产物留在 UID 1000 的 NFS 工作区。
 context="$scratch/runtime"
-mkdir -p "$context/deploy" "$context/intellect_plugins" "$context/intellect_tools"
+mkdir -p "$context/deploy" "$context/intellect_plugins"
 docker cp "$container_name:/build/server.bin" "$context/server.bin"
 test -s "$context/server.bin"
 docker cp "$container_name:/build/server.build" "$cache_dir/" || {
@@ -274,7 +280,8 @@ cp -a static "$context/static"
 cp deploy/docker_init_binary.bash "$context/deploy/"
 cp "Dockerfile.Jenkins-$TARGET_ARCH" "$context/Dockerfile"
 if test -d "$team_dir/plugins"; then cp -a "$team_dir/plugins/." "$context/intellect_plugins/"; fi
-if test -d "$team_dir/tools"; then cp -a "$team_dir/tools/." "$context/intellect_tools/"; fi
+# F-11：team 仓已无 tools/（迁至 intellect-toolkit），二进制镜像的工具层随
+# server.bin 一同打进 Nuitka 产物，不再有单独的 intellect_tools 目录需要拷贝。
 
 # 显式覆盖旧 Dockerfile 的运行基底域名，保留无源码 server.bin/静态资源发布方式。
 # P1-1: 双版本戳 + OCI labels——配套审计一条命令（docs/ci-dual-arch.md §5）。

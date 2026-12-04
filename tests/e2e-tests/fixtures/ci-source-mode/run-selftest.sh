@@ -133,6 +133,9 @@ if [ -f "$REPO/ci/image-checks-source.sh" ]; then
   run_img TC-SRC-502 no-api 1
   run_img TC-SRC-503 no-static 1
   run_img TC-SRC-504 has-bin 1
+  # F-11：tools/ 已迁出 team 主仓，good 夹具已不含 tools 目录，上面 TC-SRC-501 即覆盖
+  # 「无 tools 仍通过」；plugins 仍是硬要求，空则必须失败。
+  run_img TC-SRC-505 no-plugins 1
 else
   fail TC-SRC-501 "ci/image-checks-source.sh 不存在"
 fi
