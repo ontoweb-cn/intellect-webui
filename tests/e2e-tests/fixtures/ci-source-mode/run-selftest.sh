@@ -49,6 +49,10 @@ run_build() { # run_build <sb> [额外env VAR=VAL...]
     export TEAM_REPO_URL="$TEAM_BARE"
     export WEBUI_CI_CACHE_ROOT="$sb/cache"
     export WEBUI_CI_ALLOW_ANY_WORKSPACE=1
+    # F-12：工具层 wheel 由外部供给；沙箱用占位 wheel（docker 为桩，不做真实安装）。
+    export TOOLKIT_WHEELHOUSE="$sb/wheelhouse"
+    mkdir -p "$TOOLKIT_WHEELHOUSE"
+    : > "$TOOLKIT_WHEELHOUSE/intellect_toolkit-0.0.0-py3-none-any.whl"
     export BUILD_NUMBER=1
     env "$@" bash ci/build.sh
   ) > "$sb/out.log" 2>&1
