@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -59,12 +60,54 @@ class BasePathConfigTests(unittest.TestCase):
         with patch.object(config, "BASE_PATH", "/intellect"), patch.dict(
             "os.environ", {"INTELLECT_REMOTE_AGENT_URL": "http://gateway:9091"}, clear=False
         ):
+            # 未设置 Gateway 专用前缀时回退到 WebUI 自身挂载点（历史行为）。
+            os.environ.pop("INTELLECT_REMOTE_AGENT_BASE_PATH", None)
             self.assertEqual(config.remote_agent_url(), "http://gateway:9091/intellect")
 
         with patch.object(config, "BASE_PATH", "/intellect"), patch.dict(
             "os.environ", {"INTELLECT_REMOTE_AGENT_URL": "http://gateway:9091/intellect/"}, clear=False
         ):
+            os.environ.pop("INTELLECT_REMOTE_AGENT_BASE_PATH", None)
             self.assertEqual(config.remote_agent_url(), "http://gateway:9091/intellect")
+
+    def test_remote_agent_url_uses_gateway_specific_prefix(self):
+        import api.config as config
+
+        # WebUI 挂 /intellect，Gateway 挂 /intellect-gateway：心跳必须打到后者。
+        with patch.object(config, "BASE_PATH", "/intellect"), patch.dict(
+            "os.environ",
+            {
+                "INTELLECT_REMOTE_AGENT_URL": "http://gateway:9091",
+                "INTELLECT_REMOTE_AGENT_BASE_PATH": "/intellect-gateway/",
+            },
+            clear=False,
+        ):
+            self.assertEqual(
+                config.remote_agent_url(), "http://gateway:9091/intellect-gateway"
+            )
+
+        with patch.object(config, "BASE_PATH", "/intellect"), patch.dict(
+            "os.environ",
+            {
+                "INTELLECT_REMOTE_AGENT_URL": "http://gateway:9091/intellect-gateway",
+                "INTELLECT_REMOTE_AGENT_BASE_PATH": "/intellect-gateway",
+            },
+            clear=False,
+        ):
+            self.assertEqual(
+                config.remote_agent_url(), "http://gateway:9091/intellect-gateway"
+            )
+
+        # 显式空值表示 Gateway 直接挂在源站根路径。
+        with patch.object(config, "BASE_PATH", "/intellect"), patch.dict(
+            "os.environ",
+            {
+                "INTELLECT_REMOTE_AGENT_URL": "http://gateway:9091",
+                "INTELLECT_REMOTE_AGENT_BASE_PATH": "",
+            },
+            clear=False,
+        ):
+            self.assertEqual(config.remote_agent_url(), "http://gateway:9091")
 
     def test_strip_base_path_is_strict_when_mount_is_enabled(self):
         from api.config import strip_base_path

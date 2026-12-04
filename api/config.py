@@ -116,29 +116,48 @@ def is_remote_mode_safe() -> bool:
         return False
 
 
+def remote_agent_base_path() -> str:
+    """Return the mount prefix under which the remote agent (Gateway) is served.
+
+    The Gateway can be mounted under a different path than the WebUI (e.g.
+    ``/intellect-gateway`` vs ``/intellect`` on one host), so the prefix must be
+    configurable independently. ``INTELLECT_REMOTE_AGENT_BASE_PATH`` overrides
+    the WebUI prefix; when it is unset the WebUI ``INTELLECT_BASE_PATH`` is
+    reused for backward compatibility, and an explicit empty value means the
+    Gateway is served from the origin root.
+    """
+    raw = os.environ.get("INTELLECT_REMOTE_AGENT_BASE_PATH")
+    if raw is None:
+        return BASE_PATH
+    return normalize_base_path(raw)
+
+
 def remote_agent_url() -> str | None:
     """Return the public remote agent base URL, or ``None``.
 
     ``INTELLECT_REMOTE_AGENT_URL`` is intentionally treated as an origin/base
-    URL in deployment files. When the WebUI is mounted below a public prefix,
-    append the same normalized prefix here so every caller (including custom
-    Compose files) shares one source of truth. A URL that already contains the
-    prefix is left unchanged to keep upgrades from producing duplicate paths.
+    URL in deployment files. When the remote agent is mounted below a public
+    prefix, append that normalized prefix here so every caller (including custom
+    Compose files) shares one source of truth. The prefix comes from
+    :func:`remote_agent_base_path` (Gateway-specific, defaults to the WebUI
+    mount). A URL that already contains the prefix is left unchanged to keep
+    upgrades from producing duplicate paths.
     """
     raw = os.environ.get("INTELLECT_REMOTE_AGENT_URL", "").strip()
     if not raw:
         return None
-    if not BASE_PATH:
+    mount = remote_agent_base_path()
+    if not mount:
         return raw.rstrip("/")
 
     parsed = urlparse(raw)
     existing_path = (parsed.path or "").rstrip("/")
-    if existing_path == BASE_PATH or existing_path.startswith(BASE_PATH + "/"):
+    if existing_path == mount or existing_path.startswith(mount + "/"):
         return raw.rstrip("/")
 
     # 远程地址可能带有用户自定义的源站路径；在该路径后追加公共挂载点，
     # 保持协议、认证信息、查询串和片段不变，同时避免手工字符串拼接出现双斜杠。
-    joined_path = f"{existing_path}{BASE_PATH}" if existing_path else BASE_PATH
+    joined_path = f"{existing_path}{mount}" if existing_path else mount
     return parsed._replace(path=joined_path).geturl().rstrip("/")
 
 

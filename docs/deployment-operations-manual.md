@@ -732,7 +732,8 @@ kubectl logs -n intellect <pod-name> -f
 | 变量 | 说明 | 默认值 |
 |------|------|--------|
 | `INTELLECT_WEBUI_AGENT_BACKEND` | Agent 后端模式 | `python`（shared）/ `remote`（sse） |
-| `INTELLECT_REMOTE_AGENT_URL` | Gateway SSE 地址 | `http://intellect-gateway.intellect.svc:9091` |
+| `INTELLECT_REMOTE_AGENT_URL` | Gateway SSE 地址（纯源站） | `http://intellect-gateway.intellect.svc:9091` |
+| `INTELLECT_REMOTE_AGENT_BASE_PATH` | Gateway 挂载前缀；Gateway 与 WebUI 前缀不同时必须显式设置（如 `/intellect-gateway`）。未设置时回退 `INTELLECT_BASE_PATH`，显式空值表示 Gateway 在源站根路径 | 空（回退 WebUI 前缀） |
 | `INTELLECT_REMOTE_AGENT_TOKEN` | Gateway 鉴权 Token | 从 Secret 注入 |
 | `INTELLECT_WEBUI_AGENT_DIR` | Agent 源码路径 | `/opt/data/intellect-team` |
 | `DOCKER_REGISTRY` | 镜像仓库 | 阿里云 ACR |
