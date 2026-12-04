@@ -194,20 +194,23 @@ if [ "$BUILD_PROFILE" = "dev" ]; then
         --exclude=server.onefile-build --exclude=node_modules --exclude='*.log' \
         -cf - . | tar -C "$context" -xf -
     if [ -d "$team_dir/plugins" ]; then cp -a "$team_dir/plugins/." "$context/opt/intellect/plugins/"; fi
-    # F-12：工具层已独立发行（intellect-toolkit，team S4/D-TK5=A），公开索引没有
-    # 这个包，venv 安装 intellect_team[all] 会 `No matching distribution found`。
-    # 本地 wheelhouse 供给：优先显式 TOOLKIT_WHEELHOUSE，否则用 team 仓的 lock 取 wheel。
+    # F-13（方案 A）：工具层 wheel 可走远端静态索引（PIP_FIND_LINKS 指向运维挂出的
+    # wheel 目录），此时构建机不需要 uv；未配置时回退本地 wheelhouse（F-12）。
     mkdir -p "$context/wheels"
-    if [ -n "${TOOLKIT_WHEELHOUSE:-}" ]; then
+    if [ -n "${PIP_FIND_LINKS:-}" ]; then
+        printf '工具层 wheel 走远端静态索引：%s\n' "$PIP_FIND_LINKS"
+    elif [ -n "${TOOLKIT_WHEELHOUSE:-}" ]; then
         cp "$TOOLKIT_WHEELHOUSE"/intellect_toolkit-*.whl "$context/wheels/"
     elif [ -f "$team_dir/scripts/fetch_toolkit_wheel.sh" ] && [ -f "$team_dir/ci/toolkit-wheel.lock" ]; then
         bash "$team_dir/scripts/fetch_toolkit_wheel.sh" \
             --lock "$team_dir/ci/toolkit-wheel.lock" --verify-sha256 "$context/wheels"
     else
-        printf '缺少工具层 wheel：未设置 TOOLKIT_WHEELHOUSE，team 提交内也没有 scripts/fetch_toolkit_wheel.sh + ci/toolkit-wheel.lock。\n' >&2
+        printf '缺少工具层 wheel：未设置 PIP_FIND_LINKS/TOOLKIT_WHEELHOUSE，team 提交内也没有 scripts/fetch_toolkit_wheel.sh + ci/toolkit-wheel.lock。\n' >&2
         exit 1
     fi
-    ls "$context/wheels"/intellect_toolkit-*.whl >/dev/null
+    if [ -z "${PIP_FIND_LINKS:-}" ]; then
+        ls "$context/wheels"/intellect_toolkit-*.whl >/dev/null
+    fi
     tar -C "$team_dir" --exclude=.git --exclude=.venv --exclude=.env --exclude='.env.*' \
         -cf - . | tar -C "$context/intellect_team" -xf -
     # P0-2: 与 release 同源依赖约束——team uv.lock 导出后随上下文交给 pip -c。
@@ -225,6 +228,7 @@ if [ "$BUILD_PROFILE" = "dev" ]; then
         --build-arg "RUNTIME_BASE_IMAGE=$runtime_image" \
         --build-arg "INTELLECT_VERSION=$webui_sha" \
         --build-arg "TEAM_SOURCE_SHA=$TEAM_SOURCE_SHA" \
+        --build-arg "PIP_FIND_LINKS=${PIP_FIND_LINKS:-}" \
         --label "org.opencontainers.image.revision=$webui_sha" \
         --label "ai.intellect.team-source-sha=$TEAM_SOURCE_SHA" \
         --label "ai.intellect.build-profile=source" \
