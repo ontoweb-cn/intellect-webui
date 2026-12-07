@@ -132,7 +132,9 @@ class _Store:
     def __init__(self):
         self.calls = []
 
-    def sync_role_from_idp(self, member_id, role, *, actor, groups, provider_id):
+    def sync_role_from_idp(
+        self, member_id, role, *, actor, groups, provider_id, lock_manual=True
+    ):
         self.calls.append(
             {
                 "member_id": member_id,
@@ -140,6 +142,7 @@ class _Store:
                 "actor": actor,
                 "groups": groups,
                 "provider_id": provider_id,
+                "lock_manual": lock_manual,
             }
         )
 

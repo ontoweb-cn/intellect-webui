@@ -1279,10 +1279,19 @@ def _apply_oidc_role_mapping(cfg, claims: dict[str, Any], member_id: str, store)
     mapping = tenant.get("role_mapping")
     if not isinstance(mapping, dict) or not mapping.get("enabled"):
         return
-    groups = claims.get("groups") or []
+    claim_name = str(
+        tenant.get("claim_groups") or mapping.get("claim") or "groups"
+    ).strip() or "groups"
+    groups = claims.get(claim_name)
+    if groups is None:
+        groups = claims.get("groups")
+    if groups is None:
+        groups = claims.get("roles")
+    if groups is None:
+        groups = []
     if isinstance(groups, str):
         groups = [g.strip() for g in groups.split(",") if g.strip()]
-    groups = [str(g) for g in groups if str(g).strip()]
+    groups = [str(g).strip() for g in groups if str(g).strip()]
     rules = mapping.get("rules") or []
     target = ""
     matched: list[str] = []
@@ -1311,6 +1320,7 @@ def _apply_oidc_role_mapping(cfg, claims: dict[str, Any], member_id: str, store)
         actor=f"oidc:{getattr(cfg, 'id', '') or 'unknown'}",
         groups=matched,
         provider_id=str(getattr(cfg, "id", "") or ""),
+        lock_manual=bool(mapping.get("lock_manual", True)),
     )
 
 
