@@ -187,7 +187,7 @@ if [ "$BUILD_PROFILE" = "release" ]; then
 fi
 # --load：构建机若把默认 builder 切成了 docker-container 驱动（无输出即只写缓存），
 # 后续 docker run 会因本地无镜像转而拉 Docker Hub 并超时；显式 --load 让镜像必落本地。
-docker build --pull --load \
+docker buildx build --pull --load \
     --build-arg "RUNTIME_BASE_IMAGE=$runtime_image" \
     --build-arg "INTELLECT_VERSION=$webui_sha" \
     --build-arg "TEAM_SOURCE_SHA=$TEAM_SOURCE_SHA" \
