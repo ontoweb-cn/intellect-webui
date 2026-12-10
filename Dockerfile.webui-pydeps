@@ -1,0 +1,47 @@
+# ============================================================================
+# webui pydeps 依赖基底镜像（构建提速，2026-12-10）
+# ============================================================================
+# 把「构建期 pip 依赖闭包下载」（requirements.txt + intellect_team[all]，
+# 200+ 包）一次性装进本镜像并推送 hub；Dockerfile.Jenkins-source 最终 stage
+# `FROM ${WEBUI_PYDEPS_BASE}` 直接继承 /apptoo/venv（pip 幂等跳过已满足依赖，
+# 构建期零下载）。由 ci/build.sh 在依赖解析集变化时重建（tag = TEAM_SOURCE_SHA
+# 前 12 位——闭包随 team 源演进）。
+#
+# 构建上下文 = ci/build.sh 组装的 source 目录（本文件位于其根）：
+#   intellect_team/  team 源码（team-source.lock 锁定的主仓检出）
+#   requirements.txt webui 自身依赖（8 行小清单）
+#   team-constraints.txt / wheels/  约束与工具层 wheel
+# 回退：hub 缺该 tag 或构建失败时，ci/build.sh 回退 RUNTIME_BASE_IMAGE +
+# 原全量安装路径（Dockerfile.Jenkins-source 条件分支），不受影响。
+ARG RUNTIME_BASE_IMAGE
+FROM ${RUNTIME_BASE_IMAGE}
+
+WORKDIR /apptoo
+
+RUN set -eux; \
+    apt-get update; \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        python3 python3-venv rsync; \
+    rm -rf /var/lib/apt/lists/*
+
+COPY intellect_team/ /apptoo/intellect_team/
+COPY requirements.txt /apptoo/requirements.txt
+COPY wheels/ /apptoo/wheels/
+
+RUN set -eux; \
+    python3 -m venv /apptoo/venv; \
+    find_links="--find-links /apptoo/wheels"; \
+    constraints=""; \
+    if [ -f /apptoo/team-constraints.txt ]; then \
+        cp /apptoo/team-constraints.txt /tmp/team-constraints.txt; \
+        constraints="-c /tmp/team-constraints.txt"; \
+    fi; \
+    /apptoo/venv/bin/pip install --no-cache-dir --progress-bar off \
+        --index-url "${PIP_INDEX_URL:-https://mirrors.aliyun.com/pypi/simple/}" \
+        $find_links $constraints -r /apptoo/requirements.txt; \
+    /apptoo/venv/bin/pip install --no-cache-dir --progress-bar off \
+        --index-url "${PIP_INDEX_URL:-https://mirrors.aliyun.com/pypi/simple/}" \
+        $find_links $constraints "/apptoo/intellect_team[all]"; \
+    rm -rf /apptoo/intellect_team /apptoo/team-constraints.txt; \
+    touch /apptoo/venv/.deps_installed; \
+    chmod -R a+rX /apptoo

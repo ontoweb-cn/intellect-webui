@@ -173,6 +173,19 @@ tar -C "$team_dir" --exclude=.git --exclude=.venv --exclude=.env --exclude='.env
 # P0-2: team uv.lock 导出后随上下文交给 pip -c，保持与 team 同源依赖约束。
 # 依赖约束导出失败只告警（uv 版本差异），不阻断构建。
 if ! TEAM="$context/intellect_team" OUT="$context" bash ci/export-team-constraints.sh; then
+# ── 基底镜像（pydeps 依赖闭包 + Quartz 固定内容）── 入 hub，构建期零外网 ──
+HUB_WHEELS_BASE="${REGISTRY:-hub.wust.edu.cn}/intellect"
+pydeps_tag="$(printf '%s' "$TEAM_SOURCE_SHA" | cut -c1-12)"
+WEBUI_PYDEPS_BASE="$HUB_WHEELS_BASE/intellect-webui-pydeps-${TARGET_ARCH}:${pydeps_tag}"
+if docker manifest inspect "$WEBUI_PYDEPS_BASE" >/dev/null 2>&1; then
+    printf '%s\n' "pydeps 基底缓存命中: $WEBUI_PYDEPS_BASE"
+else
+    printf '%s\n' "==> 构建并推送 pydeps 基底: $WEBUI_PYDEPS_BASE"
+    docker build --pull -f "$context/Dockerfile.webui-pydeps" \
+        --build-arg "RUNTIME_BASE_IMAGE=$runtime_image" \
+        --tag "$WEBUI_PYDEPS_BASE" "$context"
+    docker push "$WEBUI_PYDEPS_BASE"
+fi
     printf 'WARNING: 依赖约束导出失败（uv 版本与 team 锁不兼容？），本次不施加约束继续构建。\n' >&2
     rm -f "$context/team-constraints.txt"
 fi
@@ -189,6 +202,7 @@ fi
 # 后续 docker run 会因本地无镜像转而拉 Docker Hub 并超时；显式 --load 让镜像必落本地。
 docker buildx build --pull --load \
     --build-arg "RUNTIME_BASE_IMAGE=$runtime_image" \
+    --build-arg "WEBUI_PYDEPS_BASE=$WEBUI_PYDEPS_BASE" \
     --build-arg "INTELLECT_VERSION=$webui_sha" \
     --build-arg "TEAM_SOURCE_SHA=$TEAM_SOURCE_SHA" \
     --build-arg "PIP_FIND_LINKS=${PIP_FIND_LINKS:-}" \
