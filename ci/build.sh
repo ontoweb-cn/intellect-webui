@@ -195,7 +195,7 @@ if docker manifest inspect "$WEBUI_PYDEPS_BASE" >/dev/null 2>&1; then
     printf '%s\n' "pydeps 基底缓存命中: $WEBUI_PYDEPS_BASE"
 else
     printf '%s\n' "==> 构建并推送 pydeps 基底: $WEBUI_PYDEPS_BASE"
-    docker build --pull -f "$context/Dockerfile.webui-pydeps" \
+    docker build --pull --load -f "$context/Dockerfile.webui-pydeps" \
         --build-arg "RUNTIME_BASE_IMAGE=$runtime_image" \
         --tag "$WEBUI_PYDEPS_BASE" "$context"
     docker push "$WEBUI_PYDEPS_BASE"
