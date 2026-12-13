@@ -1,0 +1,90 @@
+Started by user Simon Gu
+Checking out git https://gitee.com/wustbd/intellect-webui.git into /var/jenkins_home/workspace/intellect-multi-arch/intellect-webui-release@script/cce0a0582290047e909d3b02a3a5395197e563853774ea3f9819b62a4b833bf0 to read ci/arm-only-release.Jenkinsfile
+The recommended git tool is: git
+using credential gitee-token
+ > git rev-parse --resolve-git-dir /var/jenkins_home/workspace/intellect-multi-arch/intellect-webui-release@script/cce0a0582290047e909d3b02a3a5395197e563853774ea3f9819b62a4b833bf0/.git # timeout=10
+Fetching changes from the remote Git repository
+ > git config remote.origin.url https://gitee.com/wustbd/intellect-webui.git # timeout=10
+Fetching upstream changes from https://gitee.com/wustbd/intellect-webui.git
+ > git --version # timeout=10
+ > git --version # 'git version 2.47.3'
+using GIT_ASKPASS to set credentials Gitee access token (oauth2) - folder scoped
+ > git fetch --tags --force --progress -- https://gitee.com/wustbd/intellect-webui.git +refs/heads/*:refs/remotes/origin/* # timeout=10
+ > git rev-parse refs/remotes/origin/refs/tags/v0.8.18^{commit} # timeout=10
+ > git rev-parse refs/tags/v0.8.18^{commit} # timeout=10
+Checking out Revision d78b159b46159fe7dab7cd1b2aa56cf9ee286ddf (refs/tags/v0.8.18)
+ > git config core.sparsecheckout # timeout=10
+ > git checkout -f d78b159b46159fe7dab7cd1b2aa56cf9ee286ddf # timeout=10
+Commit message: "ci: 发版 v0.8.18 锁定 team main@9fd6fee7da5304040340bba576175224692c340d"
+ > git rev-list --no-walk d78b159b46159fe7dab7cd1b2aa56cf9ee286ddf # timeout=10
+[Pipeline] Start of Pipeline
+[Pipeline] timeout
+Timeout set to expire in 12 hr
+[Pipeline] {
+[Pipeline] node
+Running on huawei-arm64-build in /home/jenkins/agent/workspace/intellect-multi-arch/intellect-webui-release
+[Pipeline] {
+[Pipeline] deleteDir
+[Pipeline] checkout
+The recommended git tool is: git
+using credential gitee-token
+Cloning the remote Git repository
+Cloning repository https://gitee.com/wustbd/intellect-webui.git
+ > git init /home/jenkins/agent/workspace/intellect-multi-arch/intellect-webui-release # timeout=10
+Fetching upstream changes from https://gitee.com/wustbd/intellect-webui.git
+ > git --version # timeout=10
+ > git --version # 'git version 2.34.1'
+using GIT_ASKPASS to set credentials Gitee access token (oauth2) - folder scoped
+ > git fetch --tags --force --progress -- https://gitee.com/wustbd/intellect-webui.git +refs/heads/*:refs/remotes/origin/* # timeout=10
+Avoid second fetch
+Checking out Revision d78b159b46159fe7dab7cd1b2aa56cf9ee286ddf (refs/tags/v0.8.18)
+ > git config remote.origin.url https://gitee.com/wustbd/intellect-webui.git # timeout=10
+ > git config --add remote.origin.fetch +refs/heads/*:refs/remotes/origin/* # timeout=10
+ > git rev-parse refs/remotes/origin/refs/tags/v0.8.18^{commit} # timeout=10
+ > git rev-parse refs/tags/v0.8.18^{commit} # timeout=10
+ > git config core.sparsecheckout # timeout=10
+ > git checkout -f d78b159b46159fe7dab7cd1b2aa56cf9ee286ddf # timeout=10
+Commit message: "ci: 发版 v0.8.18 锁定 team main@9fd6fee7da5304040340bba576175224692c340d"
+[Pipeline] sh
++ set -e
++ git describe --tags --exact-match HEAD
+[Pipeline] withCredentials
+Masking supported pattern matches of $GIT_TOKEN
+[Pipeline] {
+[Pipeline] writeFile
+[Pipeline] sh
++ chmod 700 .git-askpass
+[Pipeline] sh
++ set -e
++ GIT_ASKPASS=/home/jenkins/agent/workspace/intellect-multi-arch/intellect-webui-release/.git-askpass GIT_TERMINAL_PROMPT=0 git ls-remote https://gitee.com/wustbd/intellect-team.git refs/heads/main
++ cut -f1
+[Pipeline] sh
++ rm -f .git-askpass
+[Pipeline] echo
+单架构发版：arm64；webui 提交：d78b159b46159fe7dab7cd1b2aa56cf9ee286ddf；tag：v0.8.18；team 提交：06c04bed666d6584ff2b63044a9d97ecdc32385a；镜像版本：0.8.18
+[Pipeline] withEnv
+[Pipeline] {
+[Pipeline] withCredentials
+Masking supported pattern matches of $HARBOR_PASSWORD
+[Pipeline] {
+[Pipeline] sh
++ + printf %s ****
+docker login hub.wust.edu.cn --username robot$intellect --password-stdin
+Login Succeeded
+[Pipeline] sh
++ bash ci/build.sh
+存在未消费的发布锁 ci/team-source.lock：team main 已前进（锁=9fd6fee7da5304040340bba576175224692c340d 解析=06c04bed666d6584ff2b63044a9d97ecdc32385a）。
+若发版已完成请删除该锁；否则请等待发布窗口结束或重新锁定。
+[Pipeline] }
+[Pipeline] // withCredentials
+[Pipeline] }
+[Pipeline] // withEnv
+[Pipeline] }
+[Pipeline] // withCredentials
+[Pipeline] }
+[Pipeline] // node
+[Pipeline] }
+[Pipeline] // timeout
+[Pipeline] End of Pipeline
+ERROR: script returned exit code 1
+Finished: FAILURE
