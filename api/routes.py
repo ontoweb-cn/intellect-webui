@@ -1019,7 +1019,10 @@ from api.config import get_remote_client as _get_remote_client
 from api.remote_agent_client import RemoteAgentError
 
 # W-1/W-2：进程内 agent 只允许经由适配层构造，remote 路径不导入 run_agent。
-from api.agent_runtime import build_agent
+try:
+    from api.agent_runtime import build_agent  # DEPRECATED（α-1）
+except ImportError:
+    build_agent = None
 
 
 def _clear_stale_stream_state(session) -> bool:

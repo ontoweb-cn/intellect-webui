@@ -142,7 +142,12 @@ def _prewarm_skill_tool_modules():
 # Lazy import to avoid circular deps -- the Python agent runtime is reached
 # only through api/agent_runtime.py (W-1).  In remote mode this stays unused,
 # so `run_agent` is never imported.
-from api.agent_runtime import build_agent, get_agent_class
+try:
+    from api.agent_runtime import build_agent, get_agent_class  # DEPRECATED（α-1）
+except ImportError:
+    build_agent = None
+    def get_agent_class():
+        return None
 
 AIAgent = None
 

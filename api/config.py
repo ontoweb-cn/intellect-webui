@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 
-from api.agent_runtime import agent_module_available
+# agent_runtime 已退役（α-1）：agent_module_available 不再被消费
 
 if TYPE_CHECKING:  # annotation-only: importing agent.* at module load is not allowed
     from agent.credential_pool import CredentialPool
@@ -38,7 +38,7 @@ if TYPE_CHECKING:  # annotation-only: importing agent.* at module load is not al
 #   rust       — intellect-agent-rust binary via RustAgentBridge
 #   llm-service — Intellect Gateway LLM API via LlmServiceBridge (Phase 3)
 _AGENT_BACKEND_ENV = "INTELLECT_WEBUI_AGENT_BACKEND"
-_VALID_BACKENDS = frozenset({"python", "rust", "remote", "llm-service"})
+_VALID_BACKENDS = frozenset({"rust", "remote", "llm-service"})  # python 退役（α-1）
 
 
 def agent_backend() -> str:
