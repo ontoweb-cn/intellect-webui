@@ -306,17 +306,21 @@ _RUST_AGENT_BINARY_ENV = "RUST_AGENT_BINARY"
 
 
 def _discover_rust_agent_binary():
-    """Find the ``intellect-team-rust`` binary.
+    """Find the agent stdio binary (D-22, 2026-12-14).
 
-    Order: ``RUST_AGENT_BINARY`` env var → PATH lookup → ``None``.
+    Order: ``RUST_AGENT_BINARY`` env var → PATH lookup (new name
+    ``intellect-agent-rust`` first, legacy ``intellect-team-rust`` alias as
+    fallback until 2027-06-09) → ``None``.
     """
     explicit = os.environ.get(_RUST_AGENT_BINARY_ENV, "").strip()
     if explicit:
         return explicit
-    for dir_candidate in os.environ.get("PATH", "").split(os.pathsep):
-        candidate = pathlib.Path(dir_candidate) / "intellect-team-rust"
-        if candidate.is_file() and os.access(candidate, os.X_OK):
-            return str(candidate)
+    candidates = ("intellect-agent-rust", "intellect-team-rust")
+    for name in candidates:
+        for dir_candidate in os.environ.get("PATH", "").split(os.pathsep):
+            candidate = pathlib.Path(dir_candidate) / name
+            if candidate.is_file() and os.access(candidate, os.X_OK):
+                return str(candidate)
     return None
 
 
@@ -325,13 +329,13 @@ RUST_AGENT_AVAILABLE = RUST_AGENT_BINARY is not None
 
 requires_rust_agent = pytest.mark.skipif(
     not RUST_AGENT_AVAILABLE,
-    reason="intellect-team-rust binary not available. Set RUST_AGENT_BINARY or add to PATH.",
+    reason="agent stdio binary not available (intellect-agent-rust). Set RUST_AGENT_BINARY or add to PATH.",
 )
 
 
 # ── Mock Rust agent responder ──────────────────────────────────────────────────
 # A Python script that speaks the same JSON-RPC over stdio protocol as the real
-# intellect-team-rust binary.  Used by the ``mock_bridge`` fixture so test files
+# agent stdio binary (intellect-agent-rust).  Used by the ``mock_bridge`` fixture so test files
 # can validate the bridge's protocol handling without needing the compiled binary.
 
 _MOCK_RESPONDER_SCRIPT = r"""\
@@ -411,14 +415,15 @@ def mock_bridge(tmp_path, monkeypatch):
 
 @pytest.fixture
 def rust_bridge():
-    """Start a RustAgentBridge connected to the actual ``intellect-team-rust``.
+    """Start a RustAgentBridge connected to the actual agent stdio binary
+    (``intellect-agent-rust``, legacy alias accepted).
 
     Resolves runtime provider credentials (API key, base URL, model) from
     the WebUI config so the subprocess can authenticate with the LLM
     provider.  Skips the test when the binary is not available.
     """
     if not RUST_AGENT_AVAILABLE:
-        pytest.skip("intellect-team-rust binary not found on PATH")
+        pytest.skip("agent stdio binary not found on PATH")
 
     from api.agent_bridge import RustAgentBridge
 
@@ -441,7 +446,7 @@ def rust_bridge():
 def pytest_configure(config):
     config.addinivalue_line("markers", "requires_agent: skip when intellect-team dir is not found")
     config.addinivalue_line("markers", "requires_agent_modules: skip when intellect-team Python modules are not importable")
-    config.addinivalue_line("markers", "requires_rust_agent: skip when intellect-team-rust binary is not found")
+    config.addinivalue_line("markers", "requires_rust_agent: skip when the agent stdio binary is not found")
 
 
 # ── Disable AWS IMDS probing for the pytest session ────────────────────────

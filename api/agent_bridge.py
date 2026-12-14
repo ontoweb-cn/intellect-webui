@@ -1,6 +1,6 @@
-"""RustAgentBridge — JSON-RPC over stdio proxy for intellect-team-rust.
+"""RustAgentBridge — JSON-RPC over stdio proxy for intellect-agent-rust.
 
-Provides a thin async-compatible wrapper around the ``intellect-team-rust``
+Provides a thin async-compatible wrapper around the ``intellect-agent-rust``
 subprocess, exposing synchronous RPC calls (``call``) and streaming RPC
 (``start_streaming``) with event-to-SSE conversion.
 
@@ -13,8 +13,9 @@ Usage::
     bridge.stop()
 
 Environment variables:
-    RUST_AGENT_BINARY      — Path to intellect-team-rust binary
-                             (default: ``intellect-team-rust`` on PATH)
+    RUST_AGENT_BINARY      — Path to intellect-agent-rust binary
+                             (default: ``intellect-agent-rust`` on PATH; legacy ``intellect-team-rust``
+                             alias accepted as fallback until 2027-06-09)
     RUST_AGENT_STARTUP_S   — Max seconds to wait for ready event (default: 15)
 """
 from __future__ import annotations
@@ -34,14 +35,17 @@ logger = logging.getLogger(__name__)
 # ── Constants ──────────────────────────────────────────────────────────────────
 
 _RUST_AGENT_BINARY_ENV = "RUST_AGENT_BINARY"
-_DEFAULT_BINARY = "intellect-team-rust"
+_DEFAULT_BINARY = "intellect-agent-rust"
+# 兼容别名（同一产物，D-22 2026-12-14 起 webui 优先新名）：旧 webui 版本/
+# 旧包仅有旧名时回退解析；别名随包发布至 2027-06-09 后移除。
+_LEGACY_BINARY = "intellect-team-rust"
 _STARTUP_TIMEOUT_S = int(os.environ.get("RUST_AGENT_STARTUP_S", "15"))
 _READY_TIMEOUT_S = int(os.environ.get("RUST_AGENT_READY_TIMEOUT_S", "30"))
 
 # ── Python-agent binary (方案 A) ──────────────────────────────────────
 # The compiled `intellect-agent` binary (Nuitka) exposes run_agent:main.
 # When launched with INTELLECT_AGENT_BRIDGE=stdio it runs the stdio
-# JSON-RPC service (mirroring intellect-team-rust's protocol) instead of
+# JSON-RPC service (mirroring intellect-agent-rust's protocol) instead of
 # the one-shot CLI.  WebUI drives it with the same bridge semantics.
 _PYTHON_AGENT_BINARY_ENV = "PYTHON_AGENT_BINARY"
 _DEFAULT_PYTHON_AGENT_BINARY = "intellect-agent"
@@ -87,11 +91,16 @@ def _resolve_binary_path(binary_name: str = _DEFAULT_BINARY, env_var: str = _RUS
     if explicit:
         return explicit
 
-    # Search PATH
-    for dir_candidate in os.environ.get("PATH", "").split(os.pathsep):
-        candidate = Path(dir_candidate) / binary_name
-        if candidate.is_file() and os.access(candidate, os.X_OK):
-            return str(candidate)
+    # Search PATH. 名字优先序（D-22）：新名在任意 PATH 目录命中即用，
+    # 兼容别名仅在所有目录都无新名时回退（直至 2027-06-09）。
+    candidates = [binary_name]
+    if binary_name == _DEFAULT_BINARY:
+        candidates.append(_LEGACY_BINARY)
+    for name in candidates:
+        for dir_candidate in os.environ.get("PATH", "").split(os.pathsep):
+            candidate = Path(dir_candidate) / name
+            if candidate.is_file() and os.access(candidate, os.X_OK):
+                return str(candidate)
 
     return binary_name  # trust the system PATH
 
@@ -190,7 +199,7 @@ def _to_sse_event(raw: dict) -> dict:
 
 
 class RustAgentBridge:
-    """JSON-RPC over stdio proxy for the ``intellect-team-rust`` subprocess.
+    """JSON-RPC over stdio proxy for the ``intellect-agent-rust`` subprocess.
 
     Manages the subprocess lifecycle, sends JSON-RPC requests via stdin,
     and reads responses / streaming events from stdout.
@@ -265,13 +274,13 @@ class RustAgentBridge:
                 self._binary, _RUST_AGENT_BINARY_ENV,
             )
             raise RuntimeError(
-                f"intellect-team-rust binary not found: '{self._binary}'. "
+                f"agent binary not found: '{self._binary}'. "
                 f"Set {_RUST_AGENT_BINARY_ENV} or ensure it is on PATH."
             ) from None
         except OSError as e:
             logger.error("RustAgentBridge: failed to launch %s: %s", self._binary, e)
             raise RuntimeError(
-                f"Failed to launch intellect-team-rust: {e}"
+                f"Failed to launch agent binary: {e}"
             ) from None
 
         # Stderr drainer (best-effort logging)

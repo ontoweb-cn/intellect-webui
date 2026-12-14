@@ -6,7 +6,7 @@ the event sequence during streaming, and the start_streaming API.
 Test categories:
   1. Pure unit tests on ``_to_sse_event()`` — no binary needed.
   2. Mock-responder streaming tests — validate event order and callback wiring.
-  3. Real-binary streaming tests — end-to-end streaming with ``intellect-team-rust``.
+  3. Real-binary streaming tests — end-to-end streaming with the agent stdio binary.
 
 Reference: docs/plans/rust-agent-backend-plan.md §5.5 (event types) and §6 (SSE mapping).
 """
@@ -393,7 +393,7 @@ class TestStreamingWithMock:
 
 
 class TestRealBinaryStreaming:
-    """End-to-end streaming tests with the actual intellect-team-rust binary.
+    """End-to-end streaming tests with the actual agent stdio binary.
 
     These tests validate the real event sequence:
       delta → (tool.start → tool.progress → tool.complete)* → message.complete

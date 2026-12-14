@@ -35,7 +35,7 @@ if TYPE_CHECKING:  # annotation-only: importing agent.* at module load is not al
 # Controls which AI agent implementation is used for chat turns.
 #   remote     — (default) remote Intellect Agent (Gateway) via HTTP/SSE
 #   python     — existing Python AIAgent via run_agent.py (needs a local checkout)
-#   rust       — intellect-team-rust binary via RustAgentBridge
+#   rust       — intellect-agent-rust binary via RustAgentBridge
 #   llm-service — Intellect Gateway LLM API via LlmServiceBridge (Phase 3)
 _AGENT_BACKEND_ENV = "INTELLECT_WEBUI_AGENT_BACKEND"
 _VALID_BACKENDS = frozenset({"python", "rust", "remote", "llm-service"})

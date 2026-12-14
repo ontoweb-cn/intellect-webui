@@ -3899,7 +3899,7 @@ def _run_agent_streaming_rust(
     extra_context="",
     knowledge_base_ids=None,
 ):
-    """Run agent via Rust backend (intellect-team-rust), SSE events to *q*.
+    """Run agent via Rust backend (intellect-agent-rust), SSE events to *q*.
 
     Each turn spawns a fresh Rust subprocess.  Multi-turn conversation
     history is passed via ``session.create`` ``messages`` so the Rust

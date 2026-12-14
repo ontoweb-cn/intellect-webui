@@ -39,8 +39,8 @@ def _exe(path: Path) -> Path:
 
 
 def test_rust_binary_env_override_wins(bridge, monkeypatch):
-    monkeypatch.setenv(bridge._RUST_AGENT_BINARY_ENV, "/opt/custom/intellect-team-rust")
-    assert bridge._resolve_binary_path() == "/opt/custom/intellect-team-rust"
+    monkeypatch.setenv(bridge._RUST_AGENT_BINARY_ENV, "/opt/custom/intellect-agent-rust")
+    assert bridge._resolve_binary_path() == "/opt/custom/intellect-agent-rust"
 
 
 def test_rust_binary_sibling_target_is_ignored(bridge, tmp_path, monkeypatch):
@@ -250,3 +250,32 @@ def test_agent_dir_from_cli_accepts_declared_trusted_root(tmp_path, monkeypatch)
     )
 
     assert bootstrap_mod._agent_dir_from_intellect_cli() == install.resolve()
+
+
+# ── D-22（2026-12-14）：默认名优先新名，兼容别名回退至 2027-06-09 ──────────
+
+def test_default_prefers_new_name_over_legacy_alias(bridge, tmp_path, monkeypatch):
+    """PATH 同时存在旧名（旧包）与新名（新包）时，必须解析到新名。"""
+    old_dir = tmp_path / "old-pkg"
+    new_dir = tmp_path / "new-pkg"
+    old_dir.mkdir()
+    new_dir.mkdir()
+    for d, name in ((old_dir, bridge._LEGACY_BINARY), (new_dir, bridge._DEFAULT_BINARY)):
+        binary = d / name
+        binary.write_text("#!/bin/sh\n")
+        binary.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{old_dir}{os.pathsep}{new_dir}")
+    resolved = bridge._resolve_binary_path()
+    assert resolved == str(new_dir / bridge._DEFAULT_BINARY), resolved
+
+
+def test_legacy_alias_fallback_when_new_name_absent(bridge, tmp_path, monkeypatch):
+    """仅有旧名（旧包）时回退解析成功——旧 webui 版本升级窗口内的兼容语义。"""
+    legacy_dir = tmp_path / "legacy-pkg"
+    legacy_dir.mkdir()
+    binary = legacy_dir / bridge._LEGACY_BINARY
+    binary.write_text("#!/bin/sh\n")
+    binary.chmod(0o755)
+    monkeypatch.setenv("PATH", str(legacy_dir))
+    resolved = bridge._resolve_binary_path()
+    assert resolved == str(legacy_dir / bridge._LEGACY_BINARY), resolved
