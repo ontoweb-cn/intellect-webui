@@ -158,6 +158,8 @@ def _get_ai_agent():
     Delegates to ``api.agent_runtime.get_agent_class()`` so the WebUI has a
     single import boundary; failed imports are not cached, which lets
     ``auto_install_agent_deps()`` in server.py recover without a restart.
+
+    α-1: python backend retired — this returns None and callers must guard.
     """
     global AIAgent
     AIAgent = get_agent_class()
