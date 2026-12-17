@@ -203,8 +203,8 @@ def test_archive_still_rejects_absolute_and_drive_paths():
 
 
 def test_stream_session_context_uses_contextvars_not_global_env(monkeypatch):
-    pytest.importorskip("gateway.session_context")
-    from gateway.session_context import get_session_env
+    pytest.importorskip("intellect_toolkit.session_context")
+    from intellect_toolkit.session_context import get_session_env
     from api.profile_scope import (
         begin_stream_session_context,
         end_stream_session_context,
@@ -243,9 +243,9 @@ def test_streaming_source_has_no_global_session_or_cwd_env_writes():
 
 
 def test_toolkit_get_session_env_reads_contextvar(monkeypatch):
-    pytest.importorskip("gateway.session_context")
+    pytest.importorskip("intellect_toolkit.session_context")
     from intellect_toolkit.intellect_constants import get_session_env
-    from gateway.session_context import set_terminal_cwd, reset_terminal_cwd
+    from intellect_toolkit.session_context import set_terminal_cwd, reset_terminal_cwd
 
     monkeypatch.delenv("TERMINAL_CWD", raising=False)
     token = set_terminal_cwd("/tmp/context-ws")

@@ -6893,7 +6893,7 @@ def _run_agent_streaming(
         )
         _set_thread_env(**_thread_env)
         # C3: per-run terminal cwd / session identity are bound via ContextVars
-        # (gateway.session_context) instead of process-global os.environ writes.
+        # (intellect_toolkit.session_context) instead of process-global os.environ writes.
         _stream_session_ctx = begin_stream_session_context(
             session_id, str(s.workspace),
         )

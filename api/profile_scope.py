@@ -203,6 +203,13 @@ def end_profile_run_scope(state: dict | None) -> None:
 
 
 def _gateway_session_context():
+    """Return the neutral session-context module (legacy name kept for callers)."""
+    try:
+        from intellect_toolkit import session_context
+
+        return session_context
+    except Exception:
+        pass
     try:
         from gateway import session_context
 
@@ -217,7 +224,8 @@ def begin_stream_session_context(session_id: str, workspace: str) -> dict:
     Replaces process-global ``os.environ`` writes for ``TERMINAL_CWD`` and
     ``INTELLECT_SESSION_*`` so concurrent streaming sessions cannot overwrite
     each other's workspace or session identity.  Tools read the values through
-    ``gateway.session_context.get_session_env`` (with os.environ fallback).
+    ``intellect_toolkit.session_context.get_session_env`` (legacy
+    ``gateway.session_context`` shim remains compatible; os.environ fallback).
 
     Capability detection is per function: older/incomplete gateway providers
     that lack a ContextVar setter fall back to a saved-and-restored
