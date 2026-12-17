@@ -1,0 +1,271 @@
+FFFFFFFFFFFFF...FFFFFFFFFFF.F.FFFFF.                                     [100%]
+=================================== FAILURES ===================================
+__________ test_profile_run_scope_isolates_contextvars_across_threads __________
+tests/test_hermes_batch_a_iso1_profile_scope.py:22: in test_profile_run_scope_isolates_contextvars_across_threads
+    ps = _mod()
+         ^^^^^^
+tests/test_hermes_batch_a_iso1_profile_scope.py:17: in _mod
+    return importlib.import_module("api.profile_scope")
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/opt/homebrew/Cellar/python@3.11/3.11.15_1/Frameworks/Python.framework/Versions/3.11/lib/python3.11/importlib/__init__.py:126: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+<frozen importlib._bootstrap>:1204: in _gcd_import
+    ???
+<frozen importlib._bootstrap>:1176: in _find_and_load
+    ???
+<frozen importlib._bootstrap>:1140: in _find_and_load_unlocked
+    ???
+E   ModuleNotFoundError: No module named 'api.profile_scope'
+______________ test_profile_run_scope_does_not_mutate_os_environ _______________
+tests/test_hermes_batch_a_iso1_profile_scope.py:82: in test_profile_run_scope_does_not_mutate_os_environ
+    ps = _mod()
+         ^^^^^^
+tests/test_hermes_batch_a_iso1_profile_scope.py:17: in _mod
+    return importlib.import_module("api.profile_scope")
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/opt/homebrew/Cellar/python@3.11/3.11.15_1/Frameworks/Python.framework/Versions/3.11/lib/python3.11/importlib/__init__.py:126: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+<frozen importlib._bootstrap>:1204: in _gcd_import
+    ???
+<frozen importlib._bootstrap>:1176: in _find_and_load
+    ???
+<frozen importlib._bootstrap>:1140: in _find_and_load_unlocked
+    ???
+E   ModuleNotFoundError: No module named 'api.profile_scope'
+_____________ test_profile_run_scope_restores_skill_module_globals _____________
+tests/test_hermes_batch_a_iso1_profile_scope.py:97: in test_profile_run_scope_restores_skill_module_globals
+    ps = _mod()
+         ^^^^^^
+tests/test_hermes_batch_a_iso1_profile_scope.py:17: in _mod
+    return importlib.import_module("api.profile_scope")
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/opt/homebrew/Cellar/python@3.11/3.11.15_1/Frameworks/Python.framework/Versions/3.11/lib/python3.11/importlib/__init__.py:126: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+<frozen importlib._bootstrap>:1204: in _gcd_import
+    ???
+<frozen importlib._bootstrap>:1176: in _find_and_load
+    ???
+<frozen importlib._bootstrap>:1140: in _find_and_load_unlocked
+    ???
+E   ModuleNotFoundError: No module named 'api.profile_scope'
+_______________ test_memory_status_fail_closed_on_scope_mismatch _______________
+tests/test_hermes_batch_a_iso1_profile_scope.py:118: in test_memory_status_fail_closed_on_scope_mismatch
+    ps = _mod()
+         ^^^^^^
+tests/test_hermes_batch_a_iso1_profile_scope.py:17: in _mod
+    return importlib.import_module("api.profile_scope")
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/opt/homebrew/Cellar/python@3.11/3.11.15_1/Frameworks/Python.framework/Versions/3.11/lib/python3.11/importlib/__init__.py:126: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+<frozen importlib._bootstrap>:1204: in _gcd_import
+    ???
+<frozen importlib._bootstrap>:1176: in _find_and_load
+    ???
+<frozen importlib._bootstrap>:1140: in _find_and_load_unlocked
+    ???
+E   ModuleNotFoundError: No module named 'api.profile_scope'
+___________________ test_memory_status_ok_and_disabled_codes ___________________
+tests/test_hermes_batch_a_iso1_profile_scope.py:143: in test_memory_status_ok_and_disabled_codes
+    ps = _mod()
+         ^^^^^^
+tests/test_hermes_batch_a_iso1_profile_scope.py:17: in _mod
+    return importlib.import_module("api.profile_scope")
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/opt/homebrew/Cellar/python@3.11/3.11.15_1/Frameworks/Python.framework/Versions/3.11/lib/python3.11/importlib/__init__.py:126: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+<frozen importlib._bootstrap>:1204: in _gcd_import
+    ???
+<frozen importlib._bootstrap>:1176: in _find_and_load
+    ???
+<frozen importlib._bootstrap>:1140: in _find_and_load_unlocked
+    ???
+E   ModuleNotFoundError: No module named 'api.profile_scope'
+________________ test_streaming_wires_scope_and_restores_skills ________________
+tests/test_hermes_batch_a_iso1_profile_scope.py:176: in test_streaming_wires_scope_and_restores_skills
+    assert "begin_profile_run_scope(" in src
+E   assert 'begin_profile_run_scope(' in '"""\nIntellect Web UI -- SSE streaming engine and agent thread runner.\nIncludes Sprint 10 cancel support via CANCEL_...\'}))\n        except Exception:\n            logger.debug("Failed to put cancel event to queue")\n\n    return True\n'
+_____________ test_session_memory_status_field_and_compact_payload _____________
+tests/test_hermes_batch_a_iso2_boundary.py:51: in test_session_memory_status_field_and_compact_payload
+    assert hasattr(s, "memory_status"), "Session 缺少 memory_status 字段"
+E   AssertionError: Session 缺少 memory_status 字段
+E   assert False
+E    +  where False = hasattr(<api.models.Session object at 0x10a0a9e90>, 'memory_status')
+___________ test_memory_status_metadata_persisted_and_event_emitted ____________
+tests/test_hermes_batch_a_iso2_boundary.py:62: in test_memory_status_metadata_persisted_and_event_emitted
+    assert "'memory_status'" in models_src or '"memory_status"' in models_src
+E   assert ("'memory_status'" in '"""Intellect Web UI -- Session model and in-memory session store."""\nimport collections\nimport copy\nimport datetim... pass\n    except Exception:\n        logger.debug("delete_cli_session failed", exc_info=True)\n        return False\n' or '"memory_status"' in '"""Intellect Web UI -- Session model and in-memory session store."""\nimport collections\nimport copy\nimport datetim... pass\n    except Exception:\n        logger.debug("delete_cli_session failed", exc_info=True)\n        return False\n')
+__________________ test_frontend_memory_status_hint_contract ___________________
+tests/test_hermes_batch_a_iso2_boundary.py:75: in test_frontend_memory_status_hint_contract
+    assert 'id="memoryStatusHint"' in index
+E   assert 'id="memoryStatusHint"' in '<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width,...onclick="submitKanbanTaskModal()" data-i18n="create">Create</button>\n    </div>\n  </div>\n</div>\n</body>\n</html>\n'
+_ test_explicit_cross_profile_write_rejected_with_403[POST-/api/memory/write-body0] _
+tests/test_hermes_batch_a_iso2_boundary.py:115: in test_explicit_cross_profile_write_rejected_with_403
+    assert status == 403, f"expected 403, got {status}: {data}"
+E   AssertionError: expected 403, got 200: {'ok': True, 'section': 'memory', 'path': '/Users/simon/.intellect/webui-test-ecf007d4/profiles/e2e-batcha-a/memories/MEMORY.md'}
+E   assert 200 == 403
+_ test_explicit_cross_profile_write_rejected_with_403[POST-/api/skills/toggle-body1] _
+tests/test_hermes_batch_a_iso2_boundary.py:115: in test_explicit_cross_profile_write_rejected_with_403
+    assert status == 403, f"expected 403, got {status}: {data}"
+E   AssertionError: expected 403, got 404: {'error': "Skill 'e2e-batcha-skill' not found"}
+E   assert 404 == 403
+_ test_explicit_cross_profile_write_rejected_with_403[PATCH-/api/mcp/servers/e2e-batcha-mcp-body2] _
+tests/test_hermes_batch_a_iso2_boundary.py:115: in test_explicit_cross_profile_write_rejected_with_403
+    assert status == 403, f"expected 403, got {status}: {data}"
+E   AssertionError: expected 403, got 404: {'error': "MCP server 'e2e-batcha-mcp' not found"}
+E   assert 404 == 403
+_ test_explicit_cross_profile_write_rejected_with_403[POST-/api/providers-body3] _
+tests/test_hermes_batch_a_iso2_boundary.py:115: in test_explicit_cross_profile_write_rejected_with_403
+    assert status == 403, f"expected 403, got {status}: {data}"
+E   AssertionError: expected 403, got 400: {'error': "Cannot configure API key for 'e2e-batcha-provider'. This provider does not have a known env var mapping."}
+E   assert 400 == 403
+______________ test_archive_member_limit_default_constant_exists _______________
+tests/test_hermes_batch_a_sec1_archive_limits.py:79: in test_archive_member_limit_default_constant_exists
+    assert getattr(upload, "_MAX_ARCHIVE_MEMBERS", None) == 10000
+E   AssertionError: assert None == 10000
+E    +  where None = getattr(<module 'api.upload' from '/Users/simon/workspace/intellect-webui/api/upload.py'>, '_MAX_ARCHIVE_MEMBERS', None)
+___________ test_zip_member_limit_env_override_rejected_and_cleaned ____________
+tests/test_hermes_batch_a_sec1_archive_limits.py:85: in test_zip_member_limit_env_override_rejected_and_cleaned
+    with pytest.raises(ValueError, match="(?i)member|条目|entry"):
+E   Failed: DID NOT RAISE <class 'ValueError'>
+___________ test_tar_member_limit_env_override_rejected_and_cleaned ____________
+tests/test_hermes_batch_a_sec1_archive_limits.py:93: in test_tar_member_limit_env_override_rejected_and_cleaned
+    with pytest.raises(ValueError, match="(?i)member|条目|entry"):
+E   Failed: DID NOT RAISE <class 'ValueError'>
+_____________________ test_duplicate_zip_entries_rejected ______________________
+tests/test_hermes_batch_a_sec1_archive_limits.py:99: in test_duplicate_zip_entries_rejected
+    with pytest.raises(ValueError, match="(?i)duplicate|重复"):
+E   Failed: DID NOT RAISE <class 'ValueError'>
+_____________________ test_deep_and_long_zip_path_rejected _____________________
+tests/test_hermes_batch_a_sec1_archive_limits.py:105: in test_deep_and_long_zip_path_rejected
+    with pytest.raises(ValueError, match="(?i)depth|path|层级|深度|long|长"):
+E   Failed: DID NOT RAISE <class 'ValueError'>
+_______________________ test_zip_symlink_member_rejected _______________________
+tests/test_hermes_batch_a_sec1_archive_limits.py:111: in test_zip_symlink_member_rejected
+    with pytest.raises(ValueError, match="(?i)symlink|link|符号链接"):
+E   Failed: DID NOT RAISE <class 'ValueError'>
+_____________________ test_tar_special_members_rejected[2] _____________________
+tests/test_hermes_batch_a_sec1_archive_limits.py:121: in test_tar_special_members_rejected
+    with pytest.raises(ValueError):
+E   Failed: DID NOT RAISE <class 'ValueError'>
+_____________________ test_tar_special_members_rejected[1] _____________________
+tests/test_hermes_batch_a_sec1_archive_limits.py:121: in test_tar_special_members_rejected
+    with pytest.raises(ValueError):
+E   Failed: DID NOT RAISE <class 'ValueError'>
+_____________________ test_tar_special_members_rejected[6] _____________________
+tests/test_hermes_batch_a_sec1_archive_limits.py:121: in test_tar_special_members_rejected
+    with pytest.raises(ValueError):
+E   Failed: DID NOT RAISE <class 'ValueError'>
+_____________________ test_tar_special_members_rejected[3] _____________________
+tests/test_hermes_batch_a_sec1_archive_limits.py:121: in test_tar_special_members_rejected
+    with pytest.raises(ValueError):
+E   Failed: DID NOT RAISE <class 'ValueError'>
+________________ test_per_member_quota_rejects_oversized_member ________________
+tests/test_hermes_batch_a_sec1_archive_limits.py:132: in test_per_member_quota_rejects_oversized_member
+    with pytest.raises(ValueError, match="(?i)member|large|big|quota|大小|配额"):
+E   Failed: DID NOT RAISE <class 'ValueError'>
+____________ test_skills_content_hardlink_rejected[e2e-batcha-sec4] ____________
+tests/test_hermes_batch_a_sec4_file_read.py:75: in test_skills_content_hardlink_rejected
+    assert status in (400, 403), f"hardlink should be rejected: {status} {data}"
+E   AssertionError: hardlink should be rejected: 200 {'content': 'OUTSIDE_SECRET', 'path': 'references/hard.txt'}
+E   assert 200 in (400, 403)
+________________ test_skills_content_fifo_and_oversize_rejected ________________
+tests/test_hermes_batch_a_sec4_file_read.py:111: in test_skills_content_fifo_and_oversize_rejected
+    assert status in (400, 403, 415), f"FIFO should be rejected: {status} {data}"
+E   AssertionError: FIFO should be rejected: 404 {'error': 'File not found'}
+E   assert 404 in (400, 403, 415)
+____________ test_skills_content_malformed_paths_return_4xx_not_5xx ____________
+tests/test_hermes_batch_a_sec4_file_read.py:134: in test_skills_content_malformed_paths_return_4xx_not_5xx
+    assert status in (400, 403, 404), f"{bad} -> {status} {data}"
+E   AssertionError: a%00b.txt -> 500 {'error': 'Internal server error'}
+E   assert 500 in (400, 403, 404)
+________ test_safe_read_helper_rejects_symlink_hardlink_fifo_and_large _________
+tests/test_hermes_batch_a_sec4_file_read.py:143: in test_safe_read_helper_rejects_symlink_hardlink_fifo_and_large
+    sfr = _mod()
+          ^^^^^^
+tests/test_hermes_batch_a_sec4_file_read.py:22: in _mod
+    return importlib.import_module("api.safe_file_read")
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/opt/homebrew/Cellar/python@3.11/3.11.15_1/Frameworks/Python.framework/Versions/3.11/lib/python3.11/importlib/__init__.py:126: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+<frozen importlib._bootstrap>:1204: in _gcd_import
+    ???
+<frozen importlib._bootstrap>:1176: in _find_and_load
+    ???
+<frozen importlib._bootstrap>:1140: in _find_and_load_unlocked
+    ???
+E   ModuleNotFoundError: No module named 'api.safe_file_read'
+________________ test_safe_read_helper_detects_post_read_change ________________
+tests/test_hermes_batch_a_sec4_file_read.py:166: in test_safe_read_helper_detects_post_read_change
+    sfr = _mod()
+          ^^^^^^
+tests/test_hermes_batch_a_sec4_file_read.py:22: in _mod
+    return importlib.import_module("api.safe_file_read")
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/opt/homebrew/Cellar/python@3.11/3.11.15_1/Frameworks/Python.framework/Versions/3.11/lib/python3.11/importlib/__init__.py:126: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+<frozen importlib._bootstrap>:1204: in _gcd_import
+    ???
+<frozen importlib._bootstrap>:1176: in _find_and_load
+    ???
+<frozen importlib._bootstrap>:1140: in _find_and_load_unlocked
+    ???
+E   ModuleNotFoundError: No module named 'api.safe_file_read'
+________________ test_workspace_read_rejects_hardlink_and_fifo _________________
+tests/test_hermes_batch_a_sec4_file_read.py:205: in test_workspace_read_rejects_hardlink_and_fifo
+    with pytest.raises(ValueError):
+E   Failed: DID NOT RAISE <class 'ValueError'>
+=============================== warnings summary ===============================
+tests/test_hermes_batch_a_sec1_archive_limits.py::test_duplicate_zip_entries_rejected
+  /opt/homebrew/Cellar/python@3.11/3.11.15_1/Frameworks/Python.framework/Versions/3.11/lib/python3.11/zipfile.py:1580: UserWarning: Duplicate name: 'same.txt'
+    return self._open_to_write(zinfo, force_zip64=force_zip64)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED tests/test_hermes_batch_a_iso1_profile_scope.py::test_profile_run_scope_isolates_contextvars_across_threads - ModuleNotFoundError: No module named 'api.profile_scope'
+FAILED tests/test_hermes_batch_a_iso1_profile_scope.py::test_profile_run_scope_does_not_mutate_os_environ - ModuleNotFoundError: No module named 'api.profile_scope'
+FAILED tests/test_hermes_batch_a_iso1_profile_scope.py::test_profile_run_scope_restores_skill_module_globals - ModuleNotFoundError: No module named 'api.profile_scope'
+FAILED tests/test_hermes_batch_a_iso1_profile_scope.py::test_memory_status_fail_closed_on_scope_mismatch - ModuleNotFoundError: No module named 'api.profile_scope'
+FAILED tests/test_hermes_batch_a_iso1_profile_scope.py::test_memory_status_ok_and_disabled_codes - ModuleNotFoundError: No module named 'api.profile_scope'
+FAILED tests/test_hermes_batch_a_iso1_profile_scope.py::test_streaming_wires_scope_and_restores_skills - assert 'begin_profile_run_scope(' in '"""\nIntellect Web UI -- SSE streaming engine and agent thread runner.\nIncludes Sprint 10 cancel support via CANCEL_...\'}))\n        except Exception:\n            logger.debug("Failed to put cancel event to queue")\n\n    return True\n'
+FAILED tests/test_hermes_batch_a_iso2_boundary.py::test_session_memory_status_field_and_compact_payload - AssertionError: Session 缺少 memory_status 字段
+assert False
+ +  where False = hasattr(<api.models.Session object at 0x10a0a9e90>, 'memory_status')
+FAILED tests/test_hermes_batch_a_iso2_boundary.py::test_memory_status_metadata_persisted_and_event_emitted - assert ("'memory_status'" in '"""Intellect Web UI -- Session model and in-memory session store."""\nimport collections\nimport copy\nimport datetim... pass\n    except Exception:\n        logger.debug("delete_cli_session failed", exc_info=True)\n        return False\n' or '"memory_status"' in '"""Intellect Web UI -- Session model and in-memory session store."""\nimport collections\nimport copy\nimport datetim... pass\n    except Exception:\n        logger.debug("delete_cli_session failed", exc_info=True)\n        return False\n')
+FAILED tests/test_hermes_batch_a_iso2_boundary.py::test_frontend_memory_status_hint_contract - assert 'id="memoryStatusHint"' in '<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width,...onclick="submitKanbanTaskModal()" data-i18n="create">Create</button>\n    </div>\n  </div>\n</div>\n</body>\n</html>\n'
+FAILED tests/test_hermes_batch_a_iso2_boundary.py::test_explicit_cross_profile_write_rejected_with_403[POST-/api/memory/write-body0] - AssertionError: expected 403, got 200: {'ok': True, 'section': 'memory', 'path': '/Users/simon/.intellect/webui-test-ecf007d4/profiles/e2e-batcha-a/memories/MEMORY.md'}
+assert 200 == 403
+FAILED tests/test_hermes_batch_a_iso2_boundary.py::test_explicit_cross_profile_write_rejected_with_403[POST-/api/skills/toggle-body1] - AssertionError: expected 403, got 404: {'error': "Skill 'e2e-batcha-skill' not found"}
+assert 404 == 403
+FAILED tests/test_hermes_batch_a_iso2_boundary.py::test_explicit_cross_profile_write_rejected_with_403[PATCH-/api/mcp/servers/e2e-batcha-mcp-body2] - AssertionError: expected 403, got 404: {'error': "MCP server 'e2e-batcha-mcp' not found"}
+assert 404 == 403
+FAILED tests/test_hermes_batch_a_iso2_boundary.py::test_explicit_cross_profile_write_rejected_with_403[POST-/api/providers-body3] - AssertionError: expected 403, got 400: {'error': "Cannot configure API key for 'e2e-batcha-provider'. This provider does not have a known env var mapping."}
+assert 400 == 403
+FAILED tests/test_hermes_batch_a_sec1_archive_limits.py::test_archive_member_limit_default_constant_exists - AssertionError: assert None == 10000
+ +  where None = getattr(<module 'api.upload' from '/Users/simon/workspace/intellect-webui/api/upload.py'>, '_MAX_ARCHIVE_MEMBERS', None)
+FAILED tests/test_hermes_batch_a_sec1_archive_limits.py::test_zip_member_limit_env_override_rejected_and_cleaned - Failed: DID NOT RAISE <class 'ValueError'>
+FAILED tests/test_hermes_batch_a_sec1_archive_limits.py::test_tar_member_limit_env_override_rejected_and_cleaned - Failed: DID NOT RAISE <class 'ValueError'>
+FAILED tests/test_hermes_batch_a_sec1_archive_limits.py::test_duplicate_zip_entries_rejected - Failed: DID NOT RAISE <class 'ValueError'>
+FAILED tests/test_hermes_batch_a_sec1_archive_limits.py::test_deep_and_long_zip_path_rejected - Failed: DID NOT RAISE <class 'ValueError'>
+FAILED tests/test_hermes_batch_a_sec1_archive_limits.py::test_zip_symlink_member_rejected - Failed: DID NOT RAISE <class 'ValueError'>
+FAILED tests/test_hermes_batch_a_sec1_archive_limits.py::test_tar_special_members_rejected[2] - Failed: DID NOT RAISE <class 'ValueError'>
+FAILED tests/test_hermes_batch_a_sec1_archive_limits.py::test_tar_special_members_rejected[1] - Failed: DID NOT RAISE <class 'ValueError'>
+FAILED tests/test_hermes_batch_a_sec1_archive_limits.py::test_tar_special_members_rejected[6] - Failed: DID NOT RAISE <class 'ValueError'>
+FAILED tests/test_hermes_batch_a_sec1_archive_limits.py::test_tar_special_members_rejected[3] - Failed: DID NOT RAISE <class 'ValueError'>
+FAILED tests/test_hermes_batch_a_sec1_archive_limits.py::test_per_member_quota_rejects_oversized_member - Failed: DID NOT RAISE <class 'ValueError'>
+FAILED tests/test_hermes_batch_a_sec4_file_read.py::test_skills_content_hardlink_rejected[e2e-batcha-sec4] - AssertionError: hardlink should be rejected: 200 {'content': 'OUTSIDE_SECRET', 'path': 'references/hard.txt'}
+assert 200 in (400, 403)
+FAILED tests/test_hermes_batch_a_sec4_file_read.py::test_skills_content_fifo_and_oversize_rejected - AssertionError: FIFO should be rejected: 404 {'error': 'File not found'}
+assert 404 in (400, 403, 415)
+FAILED tests/test_hermes_batch_a_sec4_file_read.py::test_skills_content_malformed_paths_return_4xx_not_5xx - AssertionError: a%00b.txt -> 500 {'error': 'Internal server error'}
+assert 500 in (400, 403, 404)
+FAILED tests/test_hermes_batch_a_sec4_file_read.py::test_safe_read_helper_rejects_symlink_hardlink_fifo_and_large - ModuleNotFoundError: No module named 'api.safe_file_read'
+FAILED tests/test_hermes_batch_a_sec4_file_read.py::test_safe_read_helper_detects_post_read_change - ModuleNotFoundError: No module named 'api.safe_file_read'
+FAILED tests/test_hermes_batch_a_sec4_file_read.py::test_workspace_read_rejects_hardlink_and_fifo - Failed: DID NOT RAISE <class 'ValueError'>
+30 failed, 6 passed, 1 warning in 2.29s

@@ -2326,6 +2326,17 @@ function attachLiveStream(activeSid, streamId, uploaded=[], options={}){
       renderSessionList(); // clear streaming indicator immediately on apperror
     });
 
+    source.addEventListener('memory_status',e=>{
+      // Per-turn memory status projection (code fields only; no paths/secrets).
+      try{
+        const d=JSON.parse(e.data);
+        if(S.session&&S.session.session_id===activeSid){
+          S.session.memory_status={enabled:!!d.enabled,reason:String(d.reason||'')};
+          if(typeof renderMemoryStatusHint==='function') renderMemoryStatusHint(S.session.memory_status);
+        }
+      }catch(_){}
+    });
+
     source.addEventListener('warning',e=>{
       // Non-fatal warning from server (e.g. fallback activated, retrying)
       if(!S.session||S.session.session_id!==activeSid) return;
@@ -2439,7 +2450,7 @@ function attachLiveStream(activeSid, streamId, uploaded=[], options={}){
       _setActivePaneIdleIfOwner();
     });
 
-    for(const _runJournalEventName of ['token','interim_assistant','reasoning','tool','tool_complete','approval','clarify','title','title_status','context_status','retrieval','goal','goal_continue','done','stream_end','pending_steer_leftover','compressing','compressed','metering','apperror','warning','error','cancel','tool_progress','approval_responded']){
+    for(const _runJournalEventName of ['token','interim_assistant','reasoning','tool','tool_complete','approval','clarify','title','title_status','context_status','retrieval','goal','goal_continue','done','stream_end','pending_steer_leftover','compressing','compressed','metering','memory_status','apperror','warning','error','cancel','tool_progress','approval_responded']){
       source.addEventListener(_runJournalEventName,_rememberRunJournalCursor);
     }
   }

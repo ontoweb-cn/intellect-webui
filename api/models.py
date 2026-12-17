@@ -512,6 +512,7 @@ class Session:
                 worktree_created_at=None,
                 enabled_toolsets=None,
                 composer_draft=None,
+                memory_status=None,
                 **kwargs):
         self.session_id = session_id or uuid.uuid4().hex[:12]
         self.title = title
@@ -568,6 +569,13 @@ class Session:
         self.read_only = bool(kwargs.get('read_only', False))
         self.enabled_toolsets = enabled_toolsets  # List[str] or None — per-session toolset override
         self.composer_draft = composer_draft if isinstance(composer_draft, dict) else {}
+        if isinstance(memory_status, dict):
+            self.memory_status = {
+                'enabled': bool(memory_status.get('enabled')),
+                'reason': str(memory_status.get('reason') or ''),
+            }
+        else:
+            self.memory_status = None
         raw_kb_ids = kwargs.get('knowledge_base_ids')
         if isinstance(raw_kb_ids, list):
             self.knowledge_base_ids = [
@@ -668,7 +676,7 @@ class Session:
             'worktree_path', 'worktree_branch', 'worktree_repo_root', 'worktree_created_at',
             'is_cli_session', 'source_tag', 'raw_source', 'session_source', 'source_label', 'read_only',
             'enabled_toolsets', 'composer_draft', 'knowledge_base_ids', 'rag_scope',
-            'remote_worker',
+            'remote_worker', 'memory_status',
         ]
         meta = {k: getattr(self, k, None) for k in METADATA_FIELDS}
         meta['message_count'] = len(self.messages or [])
@@ -888,6 +896,7 @@ class Session:
             'composer_draft': self.composer_draft if isinstance(self.composer_draft, dict) else {},
             'knowledge_base_ids': list(self.knowledge_base_ids or []),
             'remote_worker': self.remote_worker or '',
+            'memory_status': self.memory_status,
             'is_streaming': _is_streaming_session(
                 self.active_stream_id, active_stream_ids
             ) if include_runtime else False,

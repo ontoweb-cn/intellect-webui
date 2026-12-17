@@ -5554,6 +5554,9 @@ def _evict_session_agent(session_id: str, member_id: str | None = None) -> None:
             logger.debug("Failed to close _session_db on eviction for %s", session_id, exc_info=True)
 
 # ── Thread-local env context ─────────────────────────────────────────────────
+# Shared re-entrant lock for process-wide profile env / module-global patches
+# (streaming runs, background workers, profile scope begin/restore).
+PROFILE_ENV_LOCK = threading.RLock()
 _thread_ctx = threading.local()
 
 

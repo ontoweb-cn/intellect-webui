@@ -5740,3 +5740,17 @@ main.main.showing-logs > #mainLogs{display:flex;}
   max-height: 220px;
   overflow: auto;
 }
+
+/* Hermes batch A (ISO-2): per-session memory status hint */
+.memory-status-hint {
+  max-width: 800px;
+  margin: 8px auto 0;
+  padding: 6px 12px;
+  border: 1px solid var(--border2, #3a3a3a);
+  border-radius: 8px;
+  background: rgba(255, 180, 0, 0.08);
+  color: var(--text-muted, #aaa);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.memory-status-hint[hidden] { display: none; }

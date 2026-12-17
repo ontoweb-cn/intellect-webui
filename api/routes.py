@@ -115,6 +115,42 @@ def _session_field(session, field, default=None):
 from api.profiles import _profiles_match  # noqa: F401, E402  (re-export)
 
 
+def _reject_cross_profile_write(handler, parsed, body=None):
+    """Reject writes that explicitly name a profile other than the active one.
+
+    Profile-scoped writes (memory, skills, MCP servers, providers/credentials)
+    must only touch the caller's active profile. A request that includes a
+    mismatching ``profile`` in the JSON body or query string gets 403 with a
+    code-only payload (no filesystem paths or secrets).
+    """
+    from api.profiles import get_active_profile_name
+
+    declared = None
+    if isinstance(body, dict):
+        declared = body.get("profile")
+    if not declared and parsed is not None:
+        vals = parse_qs(parsed.query or "").get("profile") or []
+        declared = vals[0] if vals else None
+    if declared and not _profiles_match(declared, get_active_profile_name()):
+        return j(
+            handler,
+            {
+                "error": "Cross-profile write denied",
+                "code": "cross_profile_write_denied",
+            },
+            status=403,
+        )
+    return None
+
+
+def _skill_file_max_bytes() -> int:
+    raw = os.environ.get("INTELLECT_WEBUI_MAX_SKILL_FILE_BYTES", "1000000")
+    try:
+        return max(1, int(raw))
+    except (TypeError, ValueError):
+        return 1_000_000
+
+
 def _all_profiles_query_flag(parsed_url) -> bool:
     """Return True if the request URL has `?all_profiles=1` (or true/yes).
 
@@ -7183,16 +7219,23 @@ def handle_get(handler, parsed) -> bool:
             )
             if not skill_dir:
                 return bad(handler, "Skill not found", 404)
-            target = (skill_dir / file_path).resolve()
+            from api.safe_file_read import read_text_file
+
             try:
-                target.relative_to(skill_dir.resolve())
-            except ValueError:
-                return bad(handler, "Invalid file path", 400)
-            if not target.exists() or not target.is_file():
+                result = read_text_file(
+                    skill_dir,
+                    file_path,
+                    max_bytes=_skill_file_max_bytes(),
+                )
+            except FileNotFoundError:
                 return bad(handler, "File not found", 404)
+            except ValueError as exc:
+                return bad(handler, str(exc), 400)
+            except OSError:
+                return bad(handler, "Cannot read file", 400)
             return j(
                 handler,
-                {"content": target.read_text(encoding="utf-8"), "path": file_path},
+                {"content": result["content"], "path": file_path},
             )
         data = _skill_view_from_active_dir(name)
         if not isinstance(data.get("linked_files"), dict):
@@ -7788,6 +7831,17 @@ def handle_post(handler, parsed) -> bool:
         from api import message_platforms
         platform_id = (body.get("id") or "").strip().lower()
         return j(handler, message_platforms.test_message_platform(platform_id))
+
+    if parsed.path in (
+        "/api/providers/import",
+        "/api/providers",
+        "/api/providers/delete",
+        "/api/providers/custom",
+        "/api/providers/custom/delete",
+    ):
+        denied = _reject_cross_profile_write(handler, parsed, body)
+        if denied:
+            return denied
 
     if parsed.path == "/api/providers/import":
         # T4 (review G4): explicit, idempotent retry of the first-run import
@@ -8688,7 +8742,17 @@ def handle_post(handler, parsed) -> bool:
         except RuntimeError as e:
             return bad(handler, _sanitize_error(e), 500)
 
-    # ── Skills (POST) ──
+    # ── Skills / Memory (POST) ──
+    if parsed.path in (
+        "/api/skills/save",
+        "/api/skills/delete",
+        "/api/skills/toggle",
+        "/api/memory/write",
+    ):
+        denied = _reject_cross_profile_write(handler, parsed, body)
+        if denied:
+            return denied
+
     if parsed.path == "/api/skills/save":
         return _handle_skill_save(handler, body)
 
@@ -9670,6 +9734,11 @@ def handle_post(handler, parsed) -> bool:
             return bad(handler, str(e), status=500)
 
     # ── Memory Provider API (POST) ──
+    if parsed.path == "/api/memory/providers" or parsed.path.startswith("/api/memory/providers/"):
+        denied = _reject_cross_profile_write(handler, parsed, body)
+        if denied:
+            return denied
+
     if parsed.path == "/api/memory/providers":
         return _handle_memory_provider_set_active(handler, body)
 
@@ -9708,6 +9777,9 @@ def handle_patch(handler, parsed) -> bool:
         return j(handler, {"error": _csrf_rejection_error(handler)}, status=403)
     body = read_body(handler)
     if parsed.path.startswith("/api/mcp/servers/"):
+        denied = _reject_cross_profile_write(handler, parsed, body)
+        if denied:
+            return denied
         name = parsed.path[len("/api/mcp/servers/"):]
         return _handle_mcp_server_toggle(handler, name, body)
     if parsed.path.startswith("/api/kanban/"):
@@ -9731,6 +9803,9 @@ def handle_put(handler, parsed) -> bool:
         from api import oauth_providers as oauth_p_api
         return oauth_p_api.handle_put(handler, parsed, body)
     if parsed.path.startswith("/api/mcp/servers/"):
+        denied = _reject_cross_profile_write(handler, parsed, body)
+        if denied:
+            return denied
         name = parsed.path[len("/api/mcp/servers/"):]
         return _handle_mcp_server_update(handler, name, body)
     m = re.match(r"^/api/rag/kb/([^/]+)$", parsed.path)
@@ -9767,6 +9842,9 @@ def handle_delete(handler, parsed) -> bool:
 
     # ── MCP server management (DELETE) ──
     if parsed.path.startswith("/api/mcp/servers/"):
+        denied = _reject_cross_profile_write(handler, parsed, body)
+        if denied:
+            return denied
         name = unquote(parsed.path[len("/api/mcp/servers/"):])
         if name:
             return _handle_mcp_server_delete(handler, name)

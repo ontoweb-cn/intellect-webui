@@ -40,6 +40,7 @@ from api.config import (
     STREAM_LAST_EVENT_ID,
     LOCK, SESSIONS, SESSION_DIR,
     _get_session_agent_lock, _set_thread_env, _clear_thread_env,
+    PROFILE_ENV_LOCK,
     register_active_run, update_active_run, unregister_active_run,
     SESSION_AGENT_LOCKS, SESSION_AGENT_LOCKS_LOCK,
     resolve_model_provider,
@@ -48,6 +49,13 @@ from api.config import (
     load_settings,
 )
 from api.helpers import redact_session_data, _redact_text
+from api.profile_scope import (
+    begin_profile_run_scope,
+    begin_stream_session_context,
+    end_profile_run_scope,
+    end_stream_session_context,
+    evaluate_memory_status,
+)
 from api.compression_anchor import is_context_compression_marker, visible_messages_for_anchor
 from api.metering import meter
 from api.run_journal import RunJournalWriter
@@ -63,7 +71,7 @@ from api.models import get_state_db_session_messages, reconciled_state_db_messag
 # block re-acquires to atomically restore env vars. See narrow-lock pattern
 # in _run_agent_streaming (line ~2719) and profile_env_for_background_worker
 # (api/profiles.py:715).
-_ENV_LOCK = threading.Lock()
+_ENV_LOCK = PROFILE_ENV_LOCK
 
 _KEYLESS_CUSTOM_API_KEY = "dummy-key"
 
@@ -3501,6 +3509,11 @@ def _resolve_runtime_credentials(model, model_provider):
     """
     resolved = {}
     try:
+        from api.config import _thread_ctx
+        _session_env = dict(getattr(_thread_ctx, "env", {}) or {})
+    except Exception:
+        _session_env = {}
+    try:
         from intellect_cli.runtime_provider import resolve_runtime_provider
         from api.oauth import (
             resolve_runtime_provider_with_anthropic_env_lock,
@@ -3591,7 +3604,9 @@ def _resolve_runtime_credentials(model, model_provider):
         for candidate in (provider_key, model_prefix, config_provider):
             if candidate in provider_env_map:
                 env_var = provider_env_map[candidate]
-                api_key = os.environ.get(env_var, "").strip()
+                api_key = str(
+                    _session_env.get(env_var) or os.environ.get(env_var, "")
+                ).strip()
                 if api_key:
                     env["AGENT_API_KEY"] = api_key
                     break
@@ -3608,10 +3623,26 @@ def _resolve_runtime_credentials(model, model_provider):
             str(model_provider or "").strip().lower(), ()
         )
         for env_var in candidates:
-            base = os.environ.get(env_var, "").strip()
+            base = str(
+                _session_env.get(env_var) or os.environ.get(env_var, "")
+            ).strip()
             if base:
                 env["AGENT_BASE_URL"] = base
                 break
+
+    # Propagate per-run profile/session context to subprocess backends without
+    # mutating process-global os.environ.
+    for _key in (
+        "INTELLECT_HOME",
+        "TERMINAL_CWD",
+        "INTELLECT_EXEC_ASK",
+        "INTELLECT_SESSION_KEY",
+        "INTELLECT_SESSION_ID",
+        "INTELLECT_SESSION_PLATFORM",
+    ):
+        _val = _session_env.get(_key)
+        if _val and _key not in env:
+            env[_key] = str(_val)
 
     return env
 
@@ -4951,7 +4982,10 @@ def _run_agent_streaming_llm_service(
             STREAM_LAST_EVENT_ID.pop(stream_id, None)
 
     # Use shared pool to avoid thread-creation overhead per chat turn.
-    _LLM_SERVICE_POOL.submit(_consume)
+    # Copy the current ContextVar context (profile/session scope) into the
+    # shared worker thread so config/profile lookups resolve the right profile.
+    import contextvars as _contextvars
+    _LLM_SERVICE_POOL.submit(_contextvars.copy_context().run, _consume)
 
 
 _REMOTE_WORKER_POLL_INTERVAL = 2.0
@@ -5995,17 +6029,23 @@ def _start_background_chat_context_prefetch(
     workspace,
 ) -> None:
     """Run RAG/MEM retrieval on a daemon thread without blocking the LLM start."""
+    def _run_prefetch():
+        _scope = _begin_stream_backend_scope(session_id, workspace)
+        try:
+            _prepare_chat_context_async(
+                session_id,
+                stream_id,
+                q,
+                message,
+                kb_ids,
+                identity_headers,
+                workspace,
+            )
+        finally:
+            _end_stream_backend_scope(_scope)
+
     thread = threading.Thread(
-        target=_prepare_chat_context_async,
-        args=(
-            session_id,
-            stream_id,
-            q,
-            message,
-            kb_ids,
-            identity_headers,
-            workspace,
-        ),
+        target=_run_prefetch,
         daemon=True,
         name=f"ragmem-{str(stream_id)[:8]}",
     )
@@ -6104,6 +6144,128 @@ def _prepare_chat_context_async(
             "error": str(exc)[:300],
         })
         return ""
+
+
+_BACKEND_MEMORY_REASONS = {
+    "remote_worker": "backend_external",
+    "rust": "backend_external",
+    "remote": "backend_external",
+    "llm-service": "backend_passthrough",
+    "python_binary": "backend_external",
+}
+
+
+def _resolve_stream_scope_profile(session_id):
+    """Resolve the session's profile home and runtime env (any backend)."""
+    profile_name = None
+    try:
+        from api.models import get_session as _get_session_profile
+        try:
+            _rec = _get_session_profile(session_id)
+            profile_name = getattr(_rec, "profile", None)
+        except Exception:
+            profile_name = None
+        from api.profiles import (
+            get_intellect_home_for_profile,
+            get_profile_runtime_env,
+        )
+        home_path = get_intellect_home_for_profile(profile_name)
+        runtime_env = get_profile_runtime_env(home_path)
+        return home_path, str(home_path), runtime_env
+    except Exception:
+        logger.debug("Failed to resolve stream profile scope", exc_info=True)
+        home = os.environ.get("INTELLECT_HOME", "")
+        return (Path(home) if home else None), home, {}
+
+
+def _begin_stream_backend_scope(session_id, workspace):
+    """Establish profile scope + session context for non-Python backends."""
+    state = {"profile_state": None, "session_ctx": None}
+    try:
+        home_path, home_str, runtime_env = _resolve_stream_scope_profile(session_id)
+        if home_str:
+            # Prewarm BEFORE snapshotting so restore does not unload cached
+            # skill modules at the end of the run (review C5).
+            _prewarm_skill_tool_modules()
+            state["profile_state"] = begin_profile_run_scope(home_path)
+        try:
+            _set_thread_env(
+                **_build_agent_thread_env(
+                    runtime_env, str(workspace), session_id, home_str,
+                )
+            )
+        except Exception:
+            logger.debug("Failed to set stream thread env", exc_info=True)
+        state["session_ctx"] = begin_stream_session_context(
+            session_id, str(workspace),
+        )
+    except Exception:
+        logger.debug("Failed to begin stream backend scope", exc_info=True)
+    return state
+
+
+def _end_stream_backend_scope(state):
+    if not state:
+        return
+    try:
+        end_stream_session_context(state.get("session_ctx"))
+    finally:
+        try:
+            end_profile_run_scope(state.get("profile_state"))
+        finally:
+            try:
+                _clear_thread_env()
+            except Exception:
+                pass
+
+
+def _project_backend_memory_status(session_id, q, backend, *, ephemeral=False):
+    """Emit/persist fail-closed memory_status for backends whose agent loop
+    runs outside this WebUI process (remote, rust, llm-service, binary)."""
+    reason = _BACKEND_MEMORY_REASONS.get(backend, "memory_disabled")
+    status = {"enabled": False, "reason": reason}
+    try:
+        _s = get_session(session_id)
+    except Exception:
+        _s = None
+    if _s is not None:
+        try:
+            _s.memory_status = status
+        except Exception:
+            pass
+        if not ephemeral:
+            try:
+                _s.save()
+            except Exception:
+                logger.debug("Failed to persist backend memory_status", exc_info=True)
+    try:
+        _write_to_queue(q, {
+            "type": "memory_status",
+            "session_id": session_id,
+            "enabled": False,
+            "reason": reason,
+        })
+    except Exception:
+        logger.debug("Failed to emit backend memory_status", exc_info=True)
+
+
+def _run_early_backend_with_scope(
+    session_id,
+    workspace,
+    backend,
+    q,
+    runner,
+    *,
+    ephemeral=False,
+):
+    state = _begin_stream_backend_scope(session_id, workspace)
+    try:
+        _project_backend_memory_status(
+            session_id, q, backend, ephemeral=ephemeral,
+        )
+        runner()
+    finally:
+        _end_stream_backend_scope(state)
 
 
 def _run_agent_streaming(
@@ -6217,77 +6379,92 @@ def _run_agent_streaming(
                 exc_info=True,
             )
         if _routed_worker:
-            _run_agent_streaming_remote_worker(
-                session_id=session_id,
-                msg_text=msg_text,
-                model=model,
-                workspace=workspace,
-                stream_id=stream_id,
-                q=q,
-                attachments=attachments,
-                member_id=member_id,
-                member_team_id=member_team_id,
-                member_project_id=member_project_id,
-                extra_context=extra_context,
-                worker=_routed_worker,
+            _run_early_backend_with_scope(
+                session_id, workspace, "remote_worker", q,
+                lambda: _run_agent_streaming_remote_worker(
+                    session_id=session_id,
+                    msg_text=msg_text,
+                    model=model,
+                    workspace=workspace,
+                    stream_id=stream_id,
+                    q=q,
+                    attachments=attachments,
+                    member_id=member_id,
+                    member_team_id=member_team_id,
+                    member_project_id=member_project_id,
+                    extra_context=extra_context,
+                    worker=_routed_worker,
+                ),
             )
             return
 
     _ab = agent_backend()
     if _ab == "rust":
-        _run_agent_streaming_rust(
-            session_id=session_id,
-            msg_text=msg_text,
-            model=model,
-            model_provider=model_provider,
-            stream_id=stream_id,
-            q=q,
-            member_id=member_id,
-            member_team_id=member_team_id,
-            member_project_id=member_project_id,
+        _run_early_backend_with_scope(
+            session_id, workspace, "rust", q,
+            lambda: _run_agent_streaming_rust(
+                session_id=session_id,
+                msg_text=msg_text,
+                model=model,
+                model_provider=model_provider,
+                stream_id=stream_id,
+                q=q,
+                member_id=member_id,
+                member_team_id=member_team_id,
+                member_project_id=member_project_id,
+                ephemeral=bool(ephemeral),
+                workspace=workspace,
+                attachments=attachments,
+                extra_context=extra_context,
+                knowledge_base_ids=knowledge_base_ids,
+            ),
             ephemeral=bool(ephemeral),
-            workspace=workspace,
-            attachments=attachments,
-            extra_context=extra_context,
-            knowledge_base_ids=knowledge_base_ids,
         )
         return
 
     if _ab == "remote":
-        _run_agent_streaming_remote(
-            session_id=session_id,
-            msg_text=msg_text,
-            model=model,
-            model_provider=model_provider,
-            stream_id=stream_id,
-            q=q,
-            member_id=member_id,
-            member_team_id=member_team_id,
-            member_project_id=member_project_id,
+        _run_early_backend_with_scope(
+            session_id, workspace, "remote", q,
+            lambda: _run_agent_streaming_remote(
+                session_id=session_id,
+                msg_text=msg_text,
+                model=model,
+                model_provider=model_provider,
+                stream_id=stream_id,
+                q=q,
+                member_id=member_id,
+                member_team_id=member_team_id,
+                member_project_id=member_project_id,
+                ephemeral=bool(ephemeral),
+                workspace=workspace,
+                attachments=attachments,
+                extra_context=extra_context,
+                knowledge_base_ids=knowledge_base_ids,
+            ),
             ephemeral=bool(ephemeral),
-            workspace=workspace,
-            attachments=attachments,
-            extra_context=extra_context,
-            knowledge_base_ids=knowledge_base_ids,
         )
         return
 
     if _ab == "llm-service":
-        _run_agent_streaming_llm_service(
-            session_id=session_id,
-            msg_text=msg_text,
-            model=model,
-            model_provider=model_provider,
-            stream_id=stream_id,
-            q=q,
-            member_id=member_id,
-            member_team_id=member_team_id,
-            member_project_id=member_project_id,
+        _run_early_backend_with_scope(
+            session_id, workspace, "llm-service", q,
+            lambda: _run_agent_streaming_llm_service(
+                session_id=session_id,
+                msg_text=msg_text,
+                model=model,
+                model_provider=model_provider,
+                stream_id=stream_id,
+                q=q,
+                member_id=member_id,
+                member_team_id=member_team_id,
+                member_project_id=member_project_id,
+                ephemeral=bool(ephemeral),
+                workspace=workspace,
+                attachments=attachments,
+                extra_context=extra_context,
+                knowledge_base_ids=knowledge_base_ids,
+            ),
             ephemeral=bool(ephemeral),
-            workspace=workspace,
-            attachments=attachments,
-            extra_context=extra_context,
-            knowledge_base_ids=knowledge_base_ids,
         )
         return
 
@@ -6303,19 +6480,23 @@ def _run_agent_streaming(
         except Exception:
             _pybin = ""
         if _pybin and os.path.isfile(_pybin) and os.access(_pybin, os.X_OK):
-            _run_agent_streaming_python_binary(
-                session_id=session_id,
-                msg_text=msg_text,
-                model=model,
-                model_provider=model_provider,
-                stream_id=stream_id,
-                q=q,
-                member_id=member_id,
-                member_team_id=member_team_id,
-                member_project_id=member_project_id,
+            _run_early_backend_with_scope(
+                session_id, workspace, "python_binary", q,
+                lambda: _run_agent_streaming_python_binary(
+                    session_id=session_id,
+                    msg_text=msg_text,
+                    model=model,
+                    model_provider=model_provider,
+                    stream_id=stream_id,
+                    q=q,
+                    member_id=member_id,
+                    member_team_id=member_team_id,
+                    member_project_id=member_project_id,
+                    ephemeral=bool(ephemeral),
+                    workspace=workspace,
+                    attachments=attachments,
+                ),
                 ephemeral=bool(ephemeral),
-                workspace=workspace,
-                attachments=attachments,
             )
             return
 
@@ -6336,13 +6517,9 @@ def _run_agent_streaming(
             logger.debug("Failed to append worker_started turn journal event", exc_info=True)
     s = None
     _rt = {}
-    old_cwd = None
-    old_exec_ask = None
-    old_session_key = None
-    old_session_id = None
-    old_session_platform = None
     old_intellect_home = None
     old_profile_env = {}
+    _stream_session_ctx = None
 
     # MCP discovery moved to AFTER the per-profile INTELLECT_HOME mutation below
     # (was here at v0.51.30) — the previous placement always read the default
@@ -6564,6 +6741,7 @@ def _run_agent_streaming(
     _checkpoint_stop = None
     _ckpt_thread = None
     _agent_lock = None
+    _profile_scope_state = None
     try:
         s = get_session(session_id)
         update_active_run(stream_id, phase="running", session_id=session_id)
@@ -6602,6 +6780,22 @@ def _run_agent_streaming(
             _profile_home = os.environ.get('INTELLECT_HOME', '')
             _profile_runtime_env = {}
             patch_skill_home_modules = None
+            _profile_home_path = Path(_profile_home) if _profile_home else None
+
+        # ISO-1: establish a context-local profile scope for this streaming
+        # thread (WebUI + toolkit home overrides) and snapshot/restore skill
+        # module globals around the run. The legacy os.environ writes below stay
+        # as a fallback for readers that bypass get_intellect_home().
+        #
+        # Prewarm BEFORE begin_profile_run_scope snapshots sys.modules so the
+        # restore path does not unload prewarmed skill modules (review C5).
+        _prewarm_skill_tool_modules()
+        if _profile_home:
+            try:
+                _profile_scope_state = begin_profile_run_scope(_profile_home_path)
+            except Exception:
+                logger.debug("Failed to begin profile run scope", exc_info=True)
+                _profile_scope_state = None
         
         # Capture the resolved profile name now, while profile context is
         # reliable. Used in the compression migration block to stamp s.profile
@@ -6627,10 +6821,22 @@ def _run_agent_streaming(
             _profile_home,
         )
         _set_thread_env(**_thread_env)
-        # Prewarm skill-tool imports *before* acquiring the lock so that
-        # first-time module initialisation (which can be slow) does not
-        # block other concurrent sessions waiting on _ENV_LOCK (#2024).
-        _prewarm_skill_tool_modules()
+        # C3: per-run terminal cwd / session identity are bound via ContextVars
+        # (gateway.session_context) instead of process-global os.environ writes.
+        _stream_session_ctx = begin_stream_session_context(
+            session_id, str(s.workspace),
+        )
+        # Strip per-run workspace/session values from the process-global
+        # fallback env; tools read them through get_session_env().
+        _profile_runtime_env = {
+            key: value for key, value in _profile_runtime_env.items()
+            if key not in (
+                'TERMINAL_CWD',
+                'INTELLECT_SESSION_KEY',
+                'INTELLECT_SESSION_ID',
+                'INTELLECT_SESSION_PLATFORM',
+            )
+        }
         _member_env_snapshot: dict[str, Optional[str]] = {}
         _worker_rt_ctx = None
         # Still set process-level env as fallback for tools that bypass thread-local
@@ -6639,18 +6845,8 @@ def _run_agent_streaming(
         # and preventing a deadlock where the restore would re-enter the same lock.
         with _ENV_LOCK:
             old_profile_env = {key: os.environ.get(key) for key in _profile_runtime_env}
-            old_cwd = os.environ.get('TERMINAL_CWD')
-            old_exec_ask = os.environ.get('INTELLECT_EXEC_ASK')
-            old_session_key = os.environ.get('INTELLECT_SESSION_KEY')
-            old_session_id = os.environ.get('INTELLECT_SESSION_ID')
-            old_session_platform = os.environ.get('INTELLECT_SESSION_PLATFORM')
             old_intellect_home = os.environ.get('INTELLECT_HOME')
             os.environ.update(_profile_runtime_env)
-            os.environ['TERMINAL_CWD'] = str(s.workspace)
-            os.environ['INTELLECT_EXEC_ASK'] = '1'
-            os.environ['INTELLECT_SESSION_KEY'] = session_id
-            os.environ['INTELLECT_SESSION_ID'] = session_id
-            os.environ['INTELLECT_SESSION_PLATFORM'] = 'webui'
             try:
                 # Set member context from the parameter passed by the request
                 # thread.  push_member_runtime_env() reads thread-local storage
@@ -7543,6 +7739,36 @@ def _run_agent_streaming(
                             logger.debug("Failed to close evicted agent for session %s", _evicted_sid, exc_info=True)
                         logger.debug('[webui] Evicted LRU agent from cache: %s', _evicted_sid)
                     logger.debug('[webui] Created new agent for session %s', session_id)
+
+            # ISO-2: project a code-only memory status for this turn/session.
+            # A scope mismatch is fail-closed: memory is disabled and the agent
+            # must not remain cached (it may carry mismatched provider state).
+            _memory_status = evaluate_memory_status(
+                agent,
+                skip_memory=False,
+                expected_home=_profile_home or None,
+            )
+            if _memory_status.get('reason') == 'scope_mismatch':
+                try:
+                    from api.config import SESSION_AGENT_CACHE, SESSION_AGENT_CACHE_LOCK
+
+                    with SESSION_AGENT_CACHE_LOCK:
+                        for _cache_k, _cache_v in list(SESSION_AGENT_CACHE.items()):
+                            _cached_agent = _cache_v[0] if isinstance(_cache_v, tuple) else _cache_v
+                            if _cached_agent is agent:
+                                SESSION_AGENT_CACHE.pop(_cache_k, None)
+                except Exception:
+                    logger.debug("Failed to evict scope-mismatched agent from cache", exc_info=True)
+            try:
+                s.memory_status = _memory_status
+            except Exception:
+                pass
+            put('memory_status', {
+                'type': 'memory_status',
+                'session_id': session_id,
+                'enabled': bool(_memory_status.get('enabled')),
+                'reason': str(_memory_status.get('reason') or ''),
+            })
 
             # Store agent instance for cancel/interrupt propagation
             with STREAMS_LOCK:
@@ -8688,16 +8914,6 @@ def _run_agent_streaming(
                 for _key, _old_value in old_profile_env.items():
                     if _old_value is None: os.environ.pop(_key, None)
                     else: os.environ[_key] = _old_value
-                if old_cwd is None: os.environ.pop('TERMINAL_CWD', None)
-                else: os.environ['TERMINAL_CWD'] = old_cwd
-                if old_exec_ask is None: os.environ.pop('INTELLECT_EXEC_ASK', None)
-                else: os.environ['INTELLECT_EXEC_ASK'] = old_exec_ask
-                if old_session_key is None: os.environ.pop('INTELLECT_SESSION_KEY', None)
-                else: os.environ['INTELLECT_SESSION_KEY'] = old_session_key
-                if old_session_id is None: os.environ.pop('INTELLECT_SESSION_ID', None)
-                else: os.environ['INTELLECT_SESSION_ID'] = old_session_id
-                if old_session_platform is None: os.environ.pop('INTELLECT_SESSION_PLATFORM', None)
-                else: os.environ['INTELLECT_SESSION_PLATFORM'] = old_session_platform
                 if old_intellect_home is None: os.environ.pop('INTELLECT_HOME', None)
                 else: os.environ['INTELLECT_HOME'] = old_intellect_home
                 try:
@@ -8926,6 +9142,16 @@ def _run_agent_streaming(
                 and getattr(s, 'pending_user_message', None)):
             update_active_run(stream_id, phase="finalizing")
             _last_resort_sync_from_core(s, stream_id, _agent_lock)
+        # ISO-1: restore skill-module globals and reset context-local home
+        # overrides for this run (idempotent; safe if scope never started).
+        try:
+            end_stream_session_context(_stream_session_ctx)
+        except Exception:
+            logger.debug("Failed to end stream session context", exc_info=True)
+        try:
+            end_profile_run_scope(_profile_scope_state)
+        except Exception:
+            logger.debug("Failed to end profile run scope", exc_info=True)
         _clear_thread_env()  # TD1: always clear thread-local context
         with STREAMS_LOCK:
             STREAMS.pop(stream_id, None)

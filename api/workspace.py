@@ -797,13 +797,23 @@ def dir_signature(workspace: Path, rel: str = '.', entries: list[dict] | None = 
 
 def read_file_content(workspace: Path, rel: str) -> dict:
     target = safe_resolve_ws(workspace, rel)
-    if not target.is_file():
-        raise FileNotFoundError(f"Not a file: {rel}")
-    size = target.stat().st_size
-    if size > MAX_FILE_BYTES:
-        raise ValueError(f"File too large ({size} bytes, max {MAX_FILE_BYTES})")
-    content = target.read_text(encoding='utf-8', errors='replace')
-    return {'path': rel, 'content': content, 'size': size, 'lines': content.count('\n') + 1}
+    from api.safe_file_read import read_text_file_abs
+
+    try:
+        result = read_text_file_abs(
+            target, max_bytes=MAX_FILE_BYTES, errors='replace', anchor_dir=workspace
+        )
+    except ValueError as exc:
+        if str(exc) == 'File too large':
+            raise ValueError(f'File too large ({target.name}, max {MAX_FILE_BYTES} bytes)') from exc
+        raise
+    content = result['content']
+    return {
+        'path': rel,
+        'content': content,
+        'size': result['size'],
+        'lines': content.count('\n') + 1,
+    }
 
 
 # ── Git detection ──────────────────────────────────────────────────────────

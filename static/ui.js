@@ -3688,6 +3688,36 @@ function setComposerStatus(t){
   el.style.display='';
 }
 
+function renderMemoryStatusHint(status){
+  const el=$('memoryStatusHint');
+  if(!el)return;
+  const ok=status&&typeof status==='object';
+  const reason=ok?String(status.reason||''):'';
+  if(!ok||status.enabled!==false||!reason||reason==='ok'){
+    el.hidden=true;
+    el.textContent='';
+    el.removeAttribute('data-reason');
+    return;
+  }
+  const labelMap={
+    memory_disabled:'memory_status_disabled',
+    provider_unavailable:'memory_status_provider_unavailable',
+    skip_memory:'memory_status_skip_memory',
+    scope_mismatch:'memory_status_scope_mismatch',
+    backend_external:'memory_status_backend_external',
+    backend_passthrough:'memory_status_backend_passthrough',
+  };
+  const key=labelMap[reason]||'memory_status_disabled';
+  let text=key;
+  try{
+    if(typeof t==='function') text=t(key);
+  }catch(_){}
+  if(!text||text===key) text='Memory is off for this session.';
+  el.textContent=text;
+  el.dataset.reason=reason;
+  el.hidden=false;
+}
+
 let _composerLockState=null;
 
 function lockComposerForClarify(placeholderText){
