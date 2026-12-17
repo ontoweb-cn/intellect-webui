@@ -584,7 +584,14 @@ document.addEventListener('DOMContentLoaded', function () {
     try {
       var res = await fetch(_loginApi('api/auth/status'), { credentials: 'include' });
       var data = await res.json();
-      if (data && data.passkeys_enabled) passkeyBtn.style.display = '';
+      if (data && data.passkeys_enabled) {
+        passkeyBtn.style.display = '';
+        if (data.password_auth_enabled === false) {
+          if (form) form.style.display = 'none';
+          var sub = document.querySelector('#login-single .sub');
+          if (sub) sub.textContent = L('login_passkey_only_sub', 'Sign in with your passkey to continue');
+        }
+      }
     } catch (_) {}
   })();
 

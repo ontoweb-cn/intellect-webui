@@ -59,7 +59,18 @@
 `tests/e2e-tests/results/r6-01/`、`tests/e2e-tests/results/r6-07/`）：
 
 - **R6-01**：成员密码登录、会话导入/分支、内容搜索命中高亮跳转、归档列表与谱系字段、浏览器 Fork from here、键盘 Tab 焦点遍历均通过；
-  发现并修复 `static/sessions.js` 内容搜索结果丢 `message_count`/未回退 `match_preview` 的缺陷；Passkey 未配置。
+  发现并修复 `static/sessions.js` 内容搜索结果丢 `message_count`/未回退 `match_preview` 的缺陷。
+  **Passkey（2026-12-17 补跑通过）**：在隔离 Legacy 实例（`:9137`，`INTELLECT_WEBUI_PASSKEY=1`）用真实 Chrome + CDP 虚拟认证器完成注册与登录；
+  发现并修复 F-1：无密码模式下登录页仍显示密码表单与旧副标题，现隐藏密码表单并显示通行密钥副标题；截图
+  `results/r6-followup/TC-R6F-01-0{1..4}-passkey-*.png`。成员认证部署不提供 Passkey 入口，记为 R6 范围注记。
+- **R6-02 记忆提示（2026-12-17 真实浏览器走查通过）**：`e2e-r6f-alpha` 登录 9119 新建会话发送消息，SSE `memory_status`
+  （remote `backend_external`）触发 `#memoryStatusHint`，亮色/暗色/移动端 390px 均可见、无横向溢出；截图
+  `results/r6-followup/TC-R6F-03-01..03-memory-hint-{dark,light,mobile}.png`。
+  **R6-08 双租户/双实例（2026-12-17 补跑通过）**：两个 WebUI 实例（9119/9121）共享 state/PG/Redis，`e2e-r6f-alpha`（team alpha）
+  与 `e2e-r6f-beta`（team beta）双浏览器登录；双方向会话列表互不可见，跨租户 `/api/session` 均 404 `Session not found`；
+  alpha 新建会话触发 Redis 唤醒使 beta `/api/sessions` 拉取 6→7 但不出现 alpha 会话；网关携带不匹配租户头
+  `X-Intellect-Tenant: aaaa...` 访问 `/v1/models` 返回 403 `tenant_mismatch`（无头 200）。证据见
+  `results/r6-followup/r6f-{tenant,gateway-tenant-mismatch}.*`。说明：仅验证共享单网关+双 WebUI 实例，未并行启动第二网关实例。
 - **R6-09（委派 trace 真实浏览器验收，已通过）**：修复 `delegate_task` 工具 schema/参数解析（兼容 MCP `goal`/`tasks` 批量形状）、
   子代理生命周期 `subagent.start`/`subagent.tool`/`subagent.complete` 事件透传（含 `duration_ms`/`tool_name`），以及 WebUI
   `api/streaming.py` SSE 命名帧（`event: subagent_trace`）与 `static/messages.js`/`static/ui.js` 折叠 Activity 分组可见性。
@@ -78,8 +89,11 @@
   `created → status(review) → claimed → heartbeat → commented → completed`，评论与 summary 落库；证据归档
   `results/r6-07/r6-review-task-detail.json`、`r6-review-worker.log`、`r6-review-worker-first-failed.log`。
   验证期间临时为 launchd plist PATH 注入 WebUI `.venv/bin`，结束后已恢复原 plist 并重新 bootstrap。
+  后续（2026-12-17）：`sdlc-review` 正式技能已入仓 `intellect-team/skills/software-development/sdlc-review/SKILL.md` 并同步到
+  `${INTELLECT_HOME}/skills/software-development/sdlc-review/SKILL.md`；Rust/Python 调度器均增加技能可解析性门禁，缺失技能时省略
+  `--skills` 并记录告警，不再让 worker 启动即崩溃（新增 Rust spawn 单测与 Python `test_kanban_spawn_skills.py`）。
 - **R6-08**：真实 Redis `webui.sessions` 最小载荷触发 WebUI 立即 `GET /api/sessions` 并驱动浏览器 SSE 刷新；会话导入后浏览器侧栏
-  自动出现新会话；多租户隔离仍以 Rust 单测覆盖，未做双租户双实例联调。
+  自动出现新会话；双租户/双实例联调已于 2026-12-17 补跑通过（见上条 R6-08 记录）。
 - **R6-10**：真实 Redis（db4）上验证跨实例 claim/wait/complete/replay（响应脱敏）、conflict 409、abort 重领、principal 隔离。
 - **R6-11**：容器 PG 可用后 `test_goal_command.py` + `test_storage_postgresql_smoke.py` 共 15 passed。
 
@@ -89,7 +103,10 @@ venv PATH，验证后已恢复原 plist）。
 
 ## 4. R6 注记
 
-- R6-08：OPS-2 网关侧代码与单测已落地，但真实多实例/租户头下的 SSE 隔离与 `webui.sessions` 唤醒
-  尚待在联调环境以双成员、双租户身份复验（本机无 Redis/多租户环境）。
+- R6-08（已关闭）：真实 Redis/双 WebUI 实例/双成员双团队复验通过：跨租户会话列表互不可见、跨租户读取 404、
+  跨实例唤醒只触发本人作用域刷新、网关租户头不匹配 403；仅保留“共享单网关未并行启动第二网关实例”的范围说明。
 - R6-09（已关闭）：真实浏览器 DOM/截图验收已完成，见 §3；`subagent_trace` 在简化工具调用折叠 Activity 分组时会把进度同步到分组标题，
   顶层委派显示 `subagent 1/1 running → tool: ... → completed · <ms>`，多级嵌套（depth>1）才显示 `↳ subagent L<n>`。
+- Passkey（范围注记）：真实浏览器验收在隔离 Legacy 单用户实例完成；成员认证（多用户）部署不暴露 Passkey 注册/登录入口，
+  该能力仍定位为 Legacy 单用户流程。
+- R6-02（已关闭）：真实浏览器亮/暗/移动端走查通过，见 §3。

@@ -1,0 +1,38 @@
+{
+  "case": "TC-R6F-01-passkey",
+  "environment": "isolated legacy deployment on :9137 (INTELLECT_HOME=/tmp/r6f-passkey/home, state=/tmp/r6f-passkey/state, INTELLECT_WEBUI_PASSKEY=1, isolated config members.enabled=false)",
+  "browser": "Real Chrome headless + CDP WebAuthn virtual authenticator (ctap2/internal, UV verified)",
+  "beforeRegister": {
+    "btnGoPasswordlessVisible": true,
+    "screenshot": "TC-R6F-01-01-passkey-before-register.png"
+  },
+  "afterRegister": {
+    "passkeys_count": 1,
+    "auth_enabled": true,
+    "credentials_count": 1,
+    "screenshot": "TC-R6F-01-02-passkey-registered.png"
+  },
+  "loginPage": {
+    "url": "http://localhost:9137/login",
+    "passkeyVisible": true,
+    "label": "Sign in with a passkey",
+    "passwordFormVisible": false,
+    "subtitle": "Sign in with your passkey to continue",
+    "screenshot": "TC-R6F-01-03-passkey-login-page.png"
+  },
+  "afterLogin": {
+    "status": 200,
+    "logged_in": true,
+    "auth_enabled": true,
+    "passkeys_enabled": true,
+    "passkeys_count": 1,
+    "password_auth_enabled": false,
+    "passwordless_enabled": true,
+    "url": "http://localhost:9137/",
+    "hasComposer": true,
+    "screenshot": "TC-R6F-01-04-passkey-login-home.png"
+  },
+  "defectFound": "passwordless login page still displayed password input and Sign In button with password subtitle after passkey-only registration",
+  "fix": "static/login.js hides password form and switches subtitle when passkeys_enabled && password_auth_enabled===false; i18n key login_passkey_only_sub added (en/zh)",
+  "scopeNote": "Multi-user members deployment (:9119) does not expose passkey registration/login surface; accepted as R6 note (passkey remains legacy single-user flow)"
+}

@@ -835,6 +835,7 @@ const LOCALES = {
   // login page (used server-side via /api/i18n/login endpoint)
   login_title: 'Sign in',
   login_subtitle: 'Enter your password to continue',
+  login_passkey_only_sub: 'Sign in with your passkey to continue',
   login_placeholder: 'Password',
   login_btn: 'Sign in',
   login_invalid_pw: 'Invalid password',
@@ -11462,6 +11463,7 @@ path_copied: '\u6587\u4ef6\u8def\u5f84\u5df2\u590d\u5236\u5230\u526a\u8d34\u677f
   // login page
   login_title: '登录',
   login_subtitle: '输入密码继续使用',
+  login_passkey_only_sub: '使用通行密钥继续登录',
   login_placeholder: '密码',
   login_btn: '登录',
   login_invalid_pw: '密码错误',

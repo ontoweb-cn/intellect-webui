@@ -6,7 +6,7 @@
 
 | 条目 | 状态 | 实现/验证入口 |
 |---|---|---|
-| 一 近期收尾 | 完成 | R6-01/R6-03 由 toolkit `74cb479` + team `9363651b` 关闭；R6-05 两测试固定 python 后端并适配 build_agent/storage_bridge；R6-04 串行约束写入 `run-batch-a.sh`；R6-02 仍受限（见报告） |
+| 一 近期收尾 | 完成 | R6-01/R6-03 由 toolkit `74cb479` + team `9363651b` 关闭；R6-05 两测试固定 python 后端并适配 build_agent/storage_bridge；R6-04 串行约束写入 `run-batch-a.sh`；R6-02 记忆提示已于 2026-12-17 真实浏览器亮/暗/移动端走查通过（`results/r6-followup/TC-R6F-03-*`） |
 | CHAT-1 / SEARCH-1 / OPS-1 | 完成 | `api/idempotency.py`、`api/shutdown_gate.py`、`api/routes.py`、`static/{workspace,messages,sessions,ui}.js` |
 | SEC-2 / SEC-3 / PERF-1 / PERF-2 | 完成 | `api/csp.py`、`api/passkeys.py`、`api/run_journal.py`、`static/sessions.js` |
 | PROJ-1 / INS-1 / INS-2 / QUOTA-1 / MEM-1 / MOD-1 / UX-1 / UX-2 | 完成 | `api/routes.py`、`api/rate_limits.py`、`api/profiles.py`、`api/live_models_guard.py`、`docs/model-identity-contract.md`、前端相应文件 |
@@ -17,11 +17,11 @@
 
 ## 2. 跨仓后续（九步交付 2026-12-17 更新）
 
-- **OPS-2 网关侧（已实现，R6-08 已完成本机真实 Redis/浏览器复验）**：
+- **OPS-2 网关侧（已实现，R6-08 已完成双租户/双 WebUI 实例真实联调）**：2026-12-17 双实例（9119/9121 共享 state/PG/Redis）+ `e2e-r6f-alpha`（team alpha）/`e2e-r6f-beta`（team beta）复验：会话列表与 `/api/sessions` 互不可见、跨租户 `/api/session` 均 404、跨实例 Redis 唤醒触发 B 实例 `/api/sessions` 拉取但不泄露 A 会话、网关 `X-Intellect-Tenant` 不匹配返回 403 `tenant_mismatch`（证据 `results/r6-followup/r6f-tenant-*`）；仅共享单网关未并行第二网关实例（范围注记）。
   - `intellect-team/intellect-gateway/src/platform/run_state.rs`：理由 `RunStatusEnum::can_transition_to` 生命周期状态机，终态幂等（取消后迟到的 completed/failed 不再覆盖）；新增 `last_activity_at`/`cancel_requested_at` 与停滞 watchdog（`stagnation_candidates`/`cancel_stagnant_runs`，`INTELLECT_GATEWAY_RUN_STAGNATION_SECONDS` 默认 0 关闭，工具调用给 grace），并接入 `run_sweep_task`；注册/查询/中断/订阅/审批全部支持租户维度（`register_with_tenant`/`*_with_tenant`，跨租户即使 bypass 也拒绝）。
   - 事件唤醒：`intellect-gateway/src/platform/session_wakeup.rs` 在 run 完成/失败/停止时向 `webui.sessions` 发布最小 `sessions_changed` 载荷；WebUI `api/gateway_watcher.py` 订阅 Redis `webui.sessions` 立即唤醒（5s 轮询仅作兜底）；kanban dispatcher 改为 `Notify` 事件唤醒 + 间隔兜底（`kanban/events.rs`）。
   - 测试：`cargo test -p intellect-gateway --lib platform::run_state`（新增 3 个 OPS-2 用例）、`platform::session_wakeup`、`kanban::events` 全通过；`tests/test_ops2_gateway_watcher_wakeup.py` 通过。
-- **KAN-1 联调（R6-07 已实走含真实审核 worker）**：2026-12-17 在容器 PG/Redis + 真实浏览器下验证：WebUI 看板创建任务 → 网关 `claimed`/`spawn worker` → 看板 SSE 自动更新 RUNNING/心跳/评论 → 浏览器 Done 后 `done/completed` 且终止 worker 后终态不被迟到事件覆盖；另观察 worker 缺 CLI 时的 crashed/gave_up/auto-block 路径。真实审核 worker 流：WebUI API 创建 `status='review'` 任务 → 网关 `spawn_review_workers` 领取并 spawn，发现并补齐本机缺失的 `sdlc-review` 技能后，worker 真实调用 `kanban_show → kanban_comment → kanban_complete`，任务 `review → running → done`，run `done/completed`，事件 `claimed/heartbeat/commented/completed` 落库（证据 `results/r6-07/r6-review-*`）。`cargo test -p intellect-gateway --lib kanban::`（112 passed）已复核；Passkey 登录仍受限，详见 `tests/e2e-tests/reports/REPORT-nine-step-2-4-2026-12-17.md` §7 与 runbook。
+- **KAN-1 联调（R6-07 已实走含真实审核 worker）**：2026-12-17 在容器 PG/Redis + 真实浏览器下验证：WebUI 看板创建任务 → 网关 `claimed`/`spawn worker` → 看板 SSE 自动更新 RUNNING/心跳/评论 → 浏览器 Done 后 `done/completed` 且终止 worker 后终态不被迟到事件覆盖；另观察 worker 缺 CLI 时的 crashed/gave_up/auto-block 路径。真实审核 worker 流：WebUI API 创建 `status='review'` 任务 → 网关 `spawn_review_workers` 领取并 spawn，发现并补齐本机缺失的 `sdlc-review` 技能后，worker 真实调用 `kanban_show → kanban_comment → kanban_complete`，任务 `review → running → done`，run `done/completed`，事件 `claimed/heartbeat/commented/completed` 落库（证据 `results/r6-07/r6-review-*`）。`cargo test -p intellect-gateway --lib kanban::`（112 passed）已复核；`sdlc-review` 正式技能已入仓 `intellect-team/skills/software-development/sdlc-review/SKILL.md`，Rust/Python 调度器新增技能可解析性门禁（缺技能省略 `--skills` 并告警，补 `test_kanban_spawn_skills.py`）。Passkey 已于隔离 Legacy 实例真实浏览器注册/登录通过（修复无密码登录页仍显示密码表单的 F-1；成员模式无 Passkey 入口记范围注记），详见 `REPORT-r6-followup-2026-12-17.md` 与 runbook。
 - **DOCK-1 team 侧**：已核实部署清单 `intellect-team/deploy/helm/intellect/values-aiwust.yaml` 设置了 `security.allow_lazy_installs: false` 及 `intellect_DISABLE_LAZY_INSTALLS=1`/`INTELLECT_DISABLE_LAZY_INSTALLS=1`，部署面已与 WebUI fail-closed 对齐；代码默认 True 为本地开发约定（有既有单测契约），保持不变。
 - **CHAT-1 多副本约束（已实现）**：`api/idempotency.py` 新增 `RedisChatStartIdempotencyStore`（Lua 原子 claim/complete/abort、按 `(principal, profile, session_id, key)` 摘要键、`max_entries` 有界 + 完成项驱逐、Redis pub/sub 唤醒等待者、完成响应白名单脱敏）；后端解析 `INTELLECT_WEBUI_IDEMPOTENCY_BACKEND=memory|redis|auto`（默认 `auto`：`events.backend=redis` 或显式 `INTELLECT_WEBUI_IDEMPOTENCY_REDIS_URL` 时自动切 Redis），Redis 不可用时 `begin` fail-closed 返回 `503 idempotency_store_unavailable`。`intellect-team/agent/webui_ha.py` 多 worker 启动门禁新增共享幂等校验，显式 `memory` 且 `INTELLECT_WEBUI_WORKERS>1` 时拒绝启动。测试：`tests/test_chat_idempotency_redis.py`（7）、`tests/agent/test_webui_ha.py` 通过。
 
@@ -32,6 +32,10 @@
 2. 现有需求的扩展入口数量与交互复杂度未达到需要 iframe/能力令牌隔离的阈值；
 3. 建议触发条件：出现第三方扩展需要按角色渲染不同消息动作，或扩展数量 > 5 且需要独立权限边界时再立项；届时按 plan 中的服务端校验 + 最多 2 个核心动作 + 过期 fail-closed + 能力令牌方案实施。
 4. 2026-12-17 九步交付复审：仍不满足触发条件（无按角色渲染的第三方扩展、扩展数未超阈值），维持不实现，记录于 `intellect-team/docs/plans/2026-12-17-phase-decision-review.md`。
+
+## 3.1 Phase 5 P-4 延后项归档（2026-12-17 复核）
+
+- Phase 5 P-4（§10.1.6 指标看板生产累计样本 / R6-F）维持 D6 无排期；看板脚本与工件已接线，缺口是生产累计观测数据而非代码。归档记录与重启触发条件见 `intellect-team/docs/plans/2026-12-17-phase-decision-review.md` §6；同日 `maintenance` 公告/回滚通道与部署模板默认值切换亦维持无排期，不改变既有决策。
 
 ## 4. Backlog（OPT-1~3，已完成）
 

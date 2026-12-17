@@ -1,0 +1,23 @@
+{
+  "case": "TC-R6F-03-memory-hint",
+  "member": "e2e-r6f-alpha",
+  "sessionId": "701ab27ae58a",
+  "webui": "http://localhost:9119",
+  "model": "Qwen3-30B-A3B-Instruct-2507",
+  "event": "memory_status (remote backend reason=backend_external)",
+  "hint": {
+    "element": "#memoryStatusHint",
+    "text": "Memory is managed by the external agent backend and is not verified by this WebUI.",
+    "visible": true,
+    "display": "block",
+    "fontSize": "12px",
+    "color": "rgb(170, 170, 170)",
+    "background": "rgba(255, 180, 0, 0.08)"
+  },
+  "views": [
+    {"theme": "dark", "themeClass": "dark", "width": 504.45, "height": 30.8, "screenshot": "TC-R6F-03-01-memory-hint-dark.png"},
+    {"theme": "light", "themeClass": "", "width": 504.45, "height": 30.8, "screenshot": "TC-R6F-03-02-memory-hint-light.png"},
+    {"theme": "light-mobile", "viewport": "390x844@2x", "width": 390, "height": 47.59, "noHorizontalOverflow": true, "screenshot": "TC-R6F-03-03-memory-hint-mobile.png"}
+  ],
+  "result": "PASS"
+}

@@ -149,6 +149,99 @@ def test_login_page_has_default_hidden_passkey_button_and_script_wiring():
     assert 'style="display:none"' in routes
     assert "api/auth/passkey/options" in login_js
     assert "navigator.credentials.get" in login_js
+    assert "login_passkey_only_sub" in login_js
+
+
+def test_passwordless_login_page_hides_password_form_and_updates_subtitle():
+    """Execute login.js in a minimal DOM to verify passwordless UI behavior."""
+    import os
+    import shutil
+    import subprocess
+
+    if not shutil.which("node"):
+        return
+    login_js = os.path.abspath(
+        os.path.join(os.path.dirname(__file__), "..", "static", "login.js")
+    )
+    script = r"""
+const fs = require('fs'), vm = require('vm');
+const src = fs.readFileSync(process.env.R6_LOGIN_JS, 'utf8');
+const status = JSON.parse(process.env.R6_AUTH_STATUS);
+function el(id) {
+  return {
+    id, style: {display: ''}, textContent: '', hidden: false, className: '',
+    classList: {add(){}, remove(){}, toggle(){}},
+    addEventListener(){}, getAttribute(){ return null; },
+    querySelector(){ return null; }, focus(){}, click(){},
+  };
+}
+const els = {};
+const sub = {textContent: 'Enter your password to continue'};
+let cb = null;
+const document = {
+  baseURI: 'http://localhost/',
+  addEventListener(ev, fn) { if (ev === 'DOMContentLoaded') cb = fn; },
+  getElementById(id) { return els[id] || (els[id] = el(id)); },
+  querySelector(sel) { return sel === '#login-single .sub' ? sub : null; },
+  createElement() { return el('created'); },
+};
+const window = {
+  location: {search: '', href: 'http://localhost/login', pathname: '/login',
+    hostname: 'localhost', origin: 'http://localhost',
+    assign(){}, replace(){}, reload(){}},
+  history: {replaceState(){}},
+  __LOGIN_I18N__: {login_passkey_only_sub: 'Sign in with your passkey to continue'},
+  __LOGIN_CONTEXT__: {},
+  invalidateMembersStatusCache(){},
+};
+const storage = {getItem(){ return null; }, setItem(){}, removeItem(){}};
+const fetch = async (url) => {
+  const u = String(url);
+  if (u.includes('api/auth/status')) return {ok: true, status: 200, json: async () => status};
+  if (u.includes('api/auth/login-context')) {
+    return {ok: true, status: 200, json: async () => ({auth_enabled: false, members_enabled: false})};
+  }
+  return {ok: true, status: 200, json: async () => ({})};
+};
+const ctx = {window, document, localStorage: storage, sessionStorage: storage,
+  fetch, URL, URLSearchParams, setInterval, clearInterval, setTimeout, clearTimeout, console};
+vm.createContext(ctx);
+vm.runInContext(src, ctx);
+(async () => {
+  await cb();
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  console.log(JSON.stringify({
+    formDisplay: els['login-form'].style.display,
+    passkeyDisplay: els['passkey-login'].style.display,
+    subtitle: sub.textContent,
+  }));
+})();
+"""
+    cases = [
+        (
+            {"passkeys_enabled": True, "password_auth_enabled": False},
+            "none",
+            "Sign in with your passkey to continue",
+        ),
+        (
+            {"passkeys_enabled": True, "password_auth_enabled": True},
+            "",
+            "Enter your password to continue",
+        ),
+    ]
+    for status, expected_form, expected_subtitle in cases:
+        env = dict(os.environ, R6_LOGIN_JS=login_js, R6_AUTH_STATUS=json.dumps(status))
+        proc = subprocess.run(
+            ["node", "-e", script],
+            check=True,
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        result = json.loads(proc.stdout.strip())
+        assert result["formDisplay"] == expected_form
+        assert result["passkeyDisplay"] == ""
+        assert result["subtitle"] == expected_subtitle
 
 
 def test_passwordless_mode_keeps_auth_enabled_with_passkeys(monkeypatch, tmp_path):
