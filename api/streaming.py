@@ -7222,6 +7222,43 @@ def _run_agent_streaming(
                         _emit_metering()
                     return
 
+                # OPT-2: consume structured delegation trace events from
+                # delegate_tool and surface a normalized `subagent_trace`
+                # frame to the browser (ids/counts/timing only).
+                if isinstance(event_type, str) and event_type.startswith('subagent.'):
+                    trace = cb_kwargs.get('trace') if isinstance(cb_kwargs.get('trace'), dict) else {}
+
+                    def _trace_value(key, default=None):
+                        value = cb_kwargs.get(key)
+                        if value is None:
+                            value = trace.get(key, default)
+                        return value
+
+                    trace_payload = {
+                        'event': event_type,
+                        'type': event_type,
+                        'subagent_id': _trace_value('subagent_id', ''),
+                        'parent_id': _trace_value('parent_id'),
+                        'parent_session_id': _trace_value('parent_session_id'),
+                        'task_index': _trace_value('task_index'),
+                        'task_count': _trace_value('task_count'),
+                        'depth': _trace_value('depth'),
+                        'model': _trace_value('model'),
+                        'status': _trace_value('status'),
+                        'started_at': _trace_value('started_at'),
+                        'duration_ms': _trace_value('duration_ms'),
+                        'tool_count': _trace_value('tool_count'),
+                        'tool_name': trace.get('tool_name') or name or '',
+                    }
+                    if preview:
+                        trace_payload['preview'] = str(preview)[:300]
+                    if cb_kwargs.get('summary') is not None:
+                        trace_payload['summary'] = str(cb_kwargs.get('summary'))[:300]
+                    if trace:
+                        trace_payload['trace'] = trace
+                    put('subagent_trace', trace_payload)
+                    return
+
                 args_snap = _tool_args_snapshot(args)
 
                 # Modern Intellect Agent builds can call both tool_progress_callback

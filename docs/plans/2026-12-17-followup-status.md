@@ -15,22 +15,26 @@
 | P2 收尾 | 完成 | Passkey HTTP 路由/登录页/无密码注册接线；`test_kanban_ui_static.py` 既有 2 失败修复（43 passed）；网关重建+plist 修复重启（v0.8.18，kanban dispatcher 运行中） |
 | 评审 26 项修复（2026-12-17 复审） | 完成 | 9 major + 17 minor 全量修复：`api/profile_scope.py`/`api/streaming.py`（fail-closed 作用域、技能栈、ContextVar 能力检测+环境回退）、`api/passkeys.py`/`api/routes.py`（直连 TLS 判断、Passkey 注册鉴权、日期溢出、reasoning_effort、项目 provider 绑定、跨 profile 类型与 OAuth 守卫）、`api/live_models_guard.py`（默认拒绝非全局、元数据/ULA/CGNAT 拒绝）、`api/shutdown_gate.py`/`api/updates.py`/`api/run_journal.py`/`api/idempotency.py`（先 fetch 后排水、取消后持久化、隐藏会话持久化、日志 seq 一致、abort 唤醒、在途 TTL、后台 prune）、`api/kanban_bridge.py`/`api/workspace.py`、前端 `static/{ui,sessions,panels,i18n}.js`/`style.css`；网关补齐 `set_terminal_cwd`/`reset_*` 接口；新增回归 `tests/test_review_fixes_2026_12_17.py`（17 passed），批次 A 36 passed、批次 B–E 161 passed |
 
-## 2. 跨仓后续（未在本期改动）
+## 2. 跨仓后续（九步交付 2026-12-17 更新）
 
-- **OPS-2 网关侧**：通道生命周期契约、停滞 watchdog 接入调度器、事件唤醒替代轮询、租户/认证隔离需在 `intellect-team` 网关实现并在联调环境验证；本期仅落地 WebUI 侧纯函数契约与测试，避免在未验证网关行为前改变线上轮询策略。
-- **KAN-1 联调**：网关已重建并重启至最新二进制（含 `spawn_review_workers`/review 认领），`kanban dispatcher` 与 `kanban notifier` 运行中；端到端联调（真实网关认领→审核→完成）需在带已登录成员会话的联调环境补测（本机认证+成员模式无凭据，记 R6-07）。
+- **OPS-2 网关侧（已实现，R6-08 已完成本机真实 Redis/浏览器复验）**：
+  - `intellect-team/intellect-gateway/src/platform/run_state.rs`：理由 `RunStatusEnum::can_transition_to` 生命周期状态机，终态幂等（取消后迟到的 completed/failed 不再覆盖）；新增 `last_activity_at`/`cancel_requested_at` 与停滞 watchdog（`stagnation_candidates`/`cancel_stagnant_runs`，`INTELLECT_GATEWAY_RUN_STAGNATION_SECONDS` 默认 0 关闭，工具调用给 grace），并接入 `run_sweep_task`；注册/查询/中断/订阅/审批全部支持租户维度（`register_with_tenant`/`*_with_tenant`，跨租户即使 bypass 也拒绝）。
+  - 事件唤醒：`intellect-gateway/src/platform/session_wakeup.rs` 在 run 完成/失败/停止时向 `webui.sessions` 发布最小 `sessions_changed` 载荷；WebUI `api/gateway_watcher.py` 订阅 Redis `webui.sessions` 立即唤醒（5s 轮询仅作兜底）；kanban dispatcher 改为 `Notify` 事件唤醒 + 间隔兜底（`kanban/events.rs`）。
+  - 测试：`cargo test -p intellect-gateway --lib platform::run_state`（新增 3 个 OPS-2 用例）、`platform::session_wakeup`、`kanban::events` 全通过；`tests/test_ops2_gateway_watcher_wakeup.py` 通过。
+- **KAN-1 联调（R6-07 本机真实环境已实走，审核 worker 流待补）**：2026-12-17 在容器 PG/Redis + 真实浏览器下验证：WebUI 看板创建任务 → 网关 `claimed`/`spawn worker` → 看板 SSE 自动更新 RUNNING/心跳/评论 → 浏览器 Done 后 `done/completed` 且终止 worker 后终态不被迟到事件覆盖；另观察 worker 缺 CLI 时的 crashed/gave_up/auto-block 路径。网关侧 `spawn_review_workers`/review 认领代码与 `cargo test -p intellect-gateway --lib kanban::`（112 passed）已复核；真实审核 worker 与 Passkey/委派 trace（provider key 缺失）仍受限，详见 `tests/e2e-tests/reports/REPORT-nine-step-2-4-2026-12-17.md` §7 与 runbook。
 - **DOCK-1 team 侧**：已核实部署清单 `intellect-team/deploy/helm/intellect/values-aiwust.yaml` 设置了 `security.allow_lazy_installs: false` 及 `intellect_DISABLE_LAZY_INSTALLS=1`/`INTELLECT_DISABLE_LAZY_INSTALLS=1`，部署面已与 WebUI fail-closed 对齐；代码默认 True 为本地开发约定（有既有单测契约），保持不变。
-- **CHAT-1 多副本约束**：幂等存储为单进程内存（有界 LRU 1024 / TTL 900s / 在途等待 10s）；多 worker/多副本部署前必须升级为 Redis/PG 共享存储（按 `(principal, profile, session_id, key)` 唯一约束）或明确冻结 `webui_workers=1`。
+- **CHAT-1 多副本约束（已实现）**：`api/idempotency.py` 新增 `RedisChatStartIdempotencyStore`（Lua 原子 claim/complete/abort、按 `(principal, profile, session_id, key)` 摘要键、`max_entries` 有界 + 完成项驱逐、Redis pub/sub 唤醒等待者、完成响应白名单脱敏）；后端解析 `INTELLECT_WEBUI_IDEMPOTENCY_BACKEND=memory|redis|auto`（默认 `auto`：`events.backend=redis` 或显式 `INTELLECT_WEBUI_IDEMPOTENCY_REDIS_URL` 时自动切 Redis），Redis 不可用时 `begin` fail-closed 返回 `503 idempotency_store_unavailable`。`intellect-team/agent/webui_ha.py` 多 worker 启动门禁新增共享幂等校验，显式 `memory` 且 `INTELLECT_WEBUI_WORKERS>1` 时拒绝启动。测试：`tests/test_chat_idempotency_redis.py`（7）、`tests/agent/test_webui_ha.py` 通过。
 
-## 3. 路线图决策（EXT-1）
+## 3. 路线图决策（EXT-1，复审维持）
 
 **决策：暂不实现扩展声明式消息动作模型，维持现静态注入方案。** 理由：
 1. 当前扩展模型全量注入且权限为 session 级，声明式动作需服务端角色校验、核心渲染数量上限、点击重解析与过期 fail-closed，属于新子系统；
 2. 现有需求的扩展入口数量与交互复杂度未达到需要 iframe/能力令牌隔离的阈值；
 3. 建议触发条件：出现第三方扩展需要按角色渲染不同消息动作，或扩展数量 > 5 且需要独立权限边界时再立项；届时按 plan 中的服务端校验 + 最多 2 个核心动作 + 过期 fail-closed + 能力令牌方案实施。
+4. 2026-12-17 九步交付复审：仍不满足触发条件（无按角色渲染的第三方扩展、扩展数未超阈值），维持不实现，记录于 `intellect-team/docs/plans/2026-12-17-phase-decision-review.md`。
 
-## 4. Backlog（OPT-1~3）
+## 4. Backlog（OPT-1~3，已完成）
 
-- **OPT-1 续写谱系（continuation lineage）**：待定。现有 lineage report 已覆盖父子会话，但「同一会话续写/分支」尚无稳定关联字段；建议在会话模型增加 `continuation_of` 并在归档/搜索中展示谱系，需先评估与 CLI 会话同步契约的兼容性。
-- **OPT-2 委派可观测性（delegation observability）**：待定。需要 `intellect-team` 在委派事件中输出结构化 trace（父/子 run、工具调用、耗时）并由 WebUI 消费；建议与 OPS-2 网关改造同批。
-- **OPT-3 INSTANCE 设置文件与环境变量优先级**：待定。建议定义 `INSTANCE` 配置文件优先级（配置 < 环境变量 < 请求级 profile 绑定），需先梳理现有 `config.yaml`/`.env`/profile `.env` 的覆盖顺序，避免破坏现有部署；本期不改变现有加载逻辑。
+- **OPT-1 续写谱系（已完成）**：WebUI `Session` 新增 `continuation_of` 元数据字段（`api/models.py`），随 compact/索引持久化；`/branch` 分支、CLI 续写导入（`import_cli_session`）写入该字段；归档与 `/api/sessions/search` 返回 `continuation_of` 及 `lineage_root_id` 谱系根（`api/routes.py:_attach_search_lineage`），侧栏 lineage 根回退支持 `continuation_of`。与 CLI 会话同步契约兼容：team 侧 `parent_session_id` 列不变，新字段仅是 WebUI 元数据附加，不破坏旧会话读取。测试：`tests/test_opt1_continuation_lineage.py`（5）。
+- **OPT-2 委派可观测性（已完成）**：toolkit `tools/delegate_tool.py` 在 `subagent.start/complete/tool` 事件载荷增加 `started_at`/`duration_ms`/`trace`（`intellect.delegation.trace.v1`：父子 id、task_index/count、depth、model、status、tool_count、tool_name；不含 prompt/goal 文本）；`intellect-team/plugins/platforms/api_server/adapter.py` 转发为统一 `subagent.trace` SSE 帧（不转发工具参数）；WebUI `api/streaming.py` 消费并输出 `subagent_trace` 帧，`static/messages.js` 维护有界 trace 列表并在工具卡片显示紧凑进度。测试：`tests/agent/test_opt2_delegation_trace.py`、`tests/test_ops2_gateway_watcher_wakeup.py`。
+- **OPT-3 INSTANCE 设置文件与环境变量优先级（已完成）**：梳理确认现状为「实例 config.yaml < 实例 .env/进程环境（env > .env） < 请求级 profile 绑定（profile config.yaml < profile .env）」，并在 `api/profiles.py` 以 `RUNTIME_ENV_PRECEDENCE` 与 `merge_runtime_env_layers()` 显式固化；`get_profile_runtime_env()` 改用该合并器，行为与线上一致（不破坏部署）。测试：`tests/test_opt3_config_precedence.py`（3）。

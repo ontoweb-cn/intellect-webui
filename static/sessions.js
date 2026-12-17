@@ -3084,10 +3084,16 @@ function filterSessions(){
         if (!sid || titleIds.has(sid)) continue;
         const existing = sessionMap.get(sid);
         if (!existing || (r.rank || 0) > (existing.rank || 0)) {
+          // Keep the full session row metadata (message_count/archived/lineage/
+          // timestamps) so content matches survive the sidebar's withMessages
+          // guard and render like title matches.
           sessionMap.set(sid, {
+            ...(existing || {}),
+            ...r,
             session_id: sid,
             match_type: 'content',
-            snippet: r.snippet || '',
+            snippet: r.snippet || r.match_preview || existing?.snippet || '',
+            match_preview: r.match_preview || r.snippet || existing?.match_preview || '',
             rank: r.rank || 0,
             // Carry source/model for display
             source: r.source || existing?.source || '',

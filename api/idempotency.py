@@ -19,10 +19,15 @@ Contract (aligned with the Intellect Team gateway ``Idempotency-Key`` semantics)
 * Only successful admissions (2xx with a ``stream_id``) are recorded; failures
   and business rejections are not cached, so retries can proceed.
 
-Deployment note: this store is process-local. Cross-replica deduplication for
-K8s multi-replica / multi-worker deployments requires a shared store (e.g.
-Redis/PG with a UNIQUE(principal, profile, session_id, key) claim row); see the
-Hermes improvement plan §CHAT-1.
+Deployment note (R6-06): the in-memory store is process-local. For K8s
+multi-replica / multi-worker deployments the store switches to a shared Redis
+backend (``INTELLECT_WEBUI_IDEMPOTENCY_BACKEND=redis`` or automatically when
+``events.backend=redis``), keyed by a digest of
+``(principal, profile, session_id, key)``.  The shared backend keeps the same
+claim/replay/conflict/wait contract, is bounded by ``max_entries`` via a Redis
+sorted-set index, and wakes waiters through Redis pub/sub.  Startup validation
+in ``agent.webui_ha`` blocks multi-worker deployments unless the shared backend
+is active (see the Hermes improvement plan §CHAT-1).
 """
 
 from __future__ import annotations
@@ -30,6 +35,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import threading
@@ -38,6 +44,8 @@ import uuid
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 _IDEM_KEY_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
 _MAX_FINGERPRINT_BYTES = 1024 * 1024  # 1 MiB canonical payload ceiling
@@ -351,7 +359,413 @@ class ChatStartIdempotencyStore:
             return len(self._entries)
 
 
-_STORE_SINGLETON: ChatStartIdempotencyStore | None = None
+# ── Shared Redis backend (R6-06 / multi-worker) ──────────────────────────────
+
+_CHAT_IDEM_PREFIX = "intellect:webui:idempotency:chat_start:"
+
+# Atomic begin: inspect existing entry, enforce capacity (evicting only
+# completed entries), and claim in-flight.  ARGV:
+#   1 fingerprint, 2 token, 3 now_ms, 4 ttl_ms, 5 inflight_ms, 6 max_entries
+_LUA_BEGIN = """
+local raw = redis.call('GET', KEYS[1])
+if raw then
+  local ok, cur = pcall(cjson.decode, raw)
+  if not ok or type(cur) ~= 'table' then
+    redis.call('DEL', KEYS[1])
+  elseif tostring(cur['fingerprint']) ~= ARGV[1] then
+    return {'conflict'}
+  elseif cur['state'] == 'done' then
+    return {'done', raw}
+  else
+    return {'inflight'}
+  end
+end
+local now_ms = tonumber(ARGV[3])
+redis.call('ZREMRANGEBYSCORE', KEYS[2], '-inf', now_ms)
+local max_entries = tonumber(ARGV[6])
+local count = redis.call('ZCARD', KEYS[2])
+local evicted = 0
+while count >= max_entries and evicted < 32 do
+  local oldest = redis.call('ZRANGE', KEYS[2], 0, 0)[1]
+  if not oldest then break end
+  local oraw = redis.call('GET', oldest)
+  local can_evict = false
+  if not oraw then
+    can_evict = true
+  else
+    local ok2, oentry = pcall(cjson.decode, oraw)
+    if ok2 and type(oentry) == 'table' and oentry['state'] == 'done' then
+      can_evict = true
+    end
+  end
+  if not can_evict then break end
+  redis.call('ZREM', KEYS[2], oldest)
+  if oraw then redis.call('DEL', oldest) end
+  evicted = evicted + 1
+  count = redis.call('ZCARD', KEYS[2])
+end
+if count >= max_entries then
+  return {'full'}
+end
+local ttl_ms = tonumber(ARGV[4])
+local inflight_ms = tonumber(ARGV[5])
+local entry = {
+  ['fingerprint'] = ARGV[1],
+  ['state'] = 'in_flight',
+  ['token'] = ARGV[2],
+  ['response'] = '',
+  ['expires_at_ms'] = now_ms + ttl_ms,
+  ['inflight_expires_at_ms'] = now_ms + inflight_ms,
+}
+redis.call('SET', KEYS[1], cjson.encode(entry), 'PX', inflight_ms)
+redis.call('ZADD', KEYS[2], now_ms + inflight_ms, KEYS[1])
+return {'claimed', ARGV[2]}
+"""
+
+# Atomic complete (token-checked): ARGV: 1 token, 2 response_json, 3 now_ms, 4 ttl_ms
+_LUA_COMPLETE = """
+local raw = redis.call('GET', KEYS[1])
+if not raw then return 0 end
+local ok, cur = pcall(cjson.decode, raw)
+if not ok or type(cur) ~= 'table' then return 0 end
+if tostring(cur['token']) ~= ARGV[1] or cur['state'] ~= 'in_flight' then return 0 end
+local now_ms = tonumber(ARGV[3])
+local ttl_ms = tonumber(ARGV[4])
+cur['state'] = 'done'
+cur['response'] = ARGV[2]
+cur['expires_at_ms'] = now_ms + ttl_ms
+redis.call('SET', KEYS[1], cjson.encode(cur), 'PX', ttl_ms)
+redis.call('ZADD', KEYS[2], now_ms + ttl_ms, KEYS[1])
+redis.call('PUBLISH', KEYS[3], 'done')
+return 1
+"""
+
+# Atomic abort (token-checked): ARGV: 1 token
+_LUA_ABORT = """
+local raw = redis.call('GET', KEYS[1])
+if not raw then return 0 end
+local ok, cur = pcall(cjson.decode, raw)
+if not ok or type(cur) ~= 'table' then return 0 end
+if tostring(cur['token']) ~= ARGV[1] or cur['state'] ~= 'in_flight' then return 0 end
+redis.call('DEL', KEYS[1])
+redis.call('ZREM', KEYS[2], KEYS[1])
+redis.call('PUBLISH', KEYS[3], 'aborted')
+return 1
+"""
+
+
+def _scope_digest(scope: tuple[str, str, str, str]) -> str:
+    raw = json.dumps(list(scope), separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _as_text(value: Any) -> str:
+    if isinstance(value, bytes):
+        return value.decode("utf-8", "replace")
+    return "" if value is None else str(value)
+
+
+class RedisChatStartIdempotencyStore:
+    """Shared Redis-backed store with the same contract as the memory store.
+
+    ``client_factory`` returns a redis-py client configured with
+    ``decode_responses=True``.  Connection/command failures during ``begin``
+    surface as ``503 idempotency_store_unavailable`` (fail closed instead of
+    silently dropping cross-replica deduplication); failures during
+    ``complete``/``abort`` are logged best-effort.
+    """
+
+    def __init__(
+        self,
+        *,
+        client_factory,
+        prefix: str = _CHAT_IDEM_PREFIX,
+        max_entries: int = 1024,
+        ttl_seconds: float = 900.0,
+        wait_seconds: float = 10.0,
+        max_waiters_per_key: int = 32,
+        max_total_waiters: int = 256,
+        inflight_ttl_seconds: float = 1800.0,
+    ) -> None:
+        self._client_factory = client_factory
+        self._client = None
+        self._client_lock = threading.Lock()
+        self.prefix = prefix
+        self.max_entries = max(1, int(max_entries))
+        self.ttl_seconds = max(0.01, float(ttl_seconds))
+        self.wait_seconds = max(0.0, min(float(wait_seconds), 30.0))
+        self.max_waiters_per_key = max(1, int(max_waiters_per_key))
+        self.max_total_waiters = max(1, int(max_total_waiters))
+        self.inflight_ttl_seconds = max(0.01, float(inflight_ttl_seconds))
+        self._wait_lock = threading.Lock()
+        self._total_waiters = 0
+        self._waiters_by_key: dict[str, int] = {}
+
+    validate_key = staticmethod(ChatStartIdempotencyStore.validate_key)
+
+    def _get_client(self):
+        client = self._client
+        if client is not None:
+            return client
+        with self._client_lock:
+            if self._client is None:
+                try:
+                    client = self._client_factory()
+                except Exception as exc:
+                    raise IdempotencyError(
+                        "Chat idempotency store is unavailable; retry shortly",
+                        code="idempotency_store_unavailable",
+                        status=503,
+                        retry_after=1,
+                    ) from exc
+                self._client = client
+            return self._client
+
+    def _keys(self, scope: tuple[str, str, str, str]) -> tuple[str, str, str]:
+        digest = _scope_digest(scope)
+        return (
+            f"{self.prefix}{digest}",
+            f"{self.prefix}index",
+            f"{self.prefix}events:{digest}",
+        )
+
+    @staticmethod
+    def _decode_done_entry(raw_entry: str) -> IdempotencyReplay:
+        entry = json.loads(raw_entry)
+        response_raw = entry.get("response") or "{}"
+        if isinstance(response_raw, str):
+            try:
+                response = json.loads(response_raw)
+            except (TypeError, ValueError):
+                response = {}
+        elif isinstance(response_raw, dict):
+            response = response_raw
+        else:
+            response = {}
+        return IdempotencyReplay(_sanitize_response(response))
+
+    def _unavailable(self, exc: Exception) -> IdempotencyError:
+        return IdempotencyError(
+            "Chat idempotency store is unavailable; retry shortly",
+            code="idempotency_store_unavailable",
+            status=503,
+            retry_after=1,
+        )
+
+    def begin(
+        self,
+        principal: str,
+        profile: str,
+        session_id: str,
+        key: str,
+        fingerprint: str,
+    ) -> IdempotencyClaim | IdempotencyReplay:
+        key = self.validate_key(key)
+        scope = (str(principal), str(profile), str(session_id), key)
+        entry_key, index_key, event_channel = self._keys(scope)
+        token = uuid.uuid4().hex
+        now_ms = int(time.time() * 1000)
+        ttl_ms = max(1, int(self.ttl_seconds * 1000))
+        inflight_ms = max(1, int(self.inflight_ttl_seconds * 1000))
+        try:
+            client = self._get_client()
+            result = client.eval(
+                _LUA_BEGIN,
+                2,
+                entry_key,
+                index_key,
+                fingerprint,
+                token,
+                now_ms,
+                ttl_ms,
+                inflight_ms,
+                self.max_entries,
+            )
+        except IdempotencyError:
+            raise
+        except Exception as exc:
+            raise self._unavailable(exc) from exc
+
+        status = _as_text(result[0]) if result else ""
+        if status == "conflict":
+            raise IdempotencyError(
+                "Idempotency-Key was reused with different request content",
+                code="idempotency_conflict",
+                status=409,
+            )
+        if status == "full":
+            raise IdempotencyError(
+                "Idempotency store capacity reached; retry shortly",
+                code="idempotency_store_full",
+                status=429,
+                retry_after=1,
+            )
+        if status == "done":
+            try:
+                return self._decode_done_entry(_as_text(result[1]))
+            except Exception as exc:
+                raise self._unavailable(exc) from exc
+        if status == "claimed":
+            return IdempotencyClaim(scope=scope, key=key, fingerprint=fingerprint, token=token)
+        if status == "inflight":
+            return self._wait_for_completion(
+                client, entry_key, event_channel, key, fingerprint
+            )
+        raise IdempotencyError(
+            "Chat idempotency store returned an unexpected reply",
+            code="idempotency_store_unavailable",
+            status=503,
+            retry_after=1,
+        )
+
+    def _wait_for_completion(
+        self,
+        client,
+        entry_key: str,
+        event_channel: str,
+        key: str,
+        fingerprint: str,
+    ) -> IdempotencyReplay:
+        with self._wait_lock:
+            if (
+                self._total_waiters >= self.max_total_waiters
+                or self._waiters_by_key.get(entry_key, 0) >= self.max_waiters_per_key
+            ):
+                raise IdempotencyError(
+                    "Idempotency key is already in flight",
+                    code="idempotency_in_flight",
+                    status=409,
+                    retry_after=1,
+                )
+            self._total_waiters += 1
+            self._waiters_by_key[entry_key] = self._waiters_by_key.get(entry_key, 0) + 1
+
+        deadline = time.monotonic() + self.wait_seconds
+        pubsub = None
+        try:
+            # Subscribe before the first GET so a completion between the GET
+            # and the wait cannot be missed.
+            try:
+                pubsub = client.pubsub(ignore_subscribe_messages=True)
+                pubsub.subscribe(event_channel)
+            except Exception:
+                pubsub = None
+            while True:
+                try:
+                    raw = client.get(entry_key)
+                except Exception as exc:
+                    raise self._unavailable(exc) from exc
+                if not raw:
+                    raise IdempotencyError(
+                        "Idempotency key is already in flight",
+                        code="idempotency_in_flight",
+                        status=409,
+                        retry_after=1,
+                    )
+                try:
+                    entry = json.loads(_as_text(raw))
+                except (TypeError, ValueError):
+                    entry = {}
+                if not hmac.compare_digest(
+                    str(entry.get("fingerprint", "")), fingerprint
+                ):
+                    raise IdempotencyError(
+                        "Idempotency-Key was reused with different request content",
+                        code="idempotency_conflict",
+                        status=409,
+                    )
+                if entry.get("state") == "done":
+                    response_raw = entry.get("response") or "{}"
+                    try:
+                        response = (
+                            json.loads(response_raw)
+                            if isinstance(response_raw, str)
+                            else response_raw
+                        )
+                    except (TypeError, ValueError):
+                        response = {}
+                    if not isinstance(response, dict):
+                        response = {}
+                    return IdempotencyReplay(_sanitize_response(response))
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise IdempotencyError(
+                        "Idempotency key is already in flight",
+                        code="idempotency_in_flight",
+                        status=409,
+                        retry_after=1,
+                    )
+                if pubsub is not None:
+                    try:
+                        # Blocking wait on the pub/sub connection; the short
+                        # timeout is only a safety net, not a busy poll.
+                        pubsub.get_message(timeout=min(remaining, 0.25))
+                    except Exception:
+                        pubsub = None
+                else:
+                    time.sleep(min(remaining, 0.02))
+        finally:
+            if pubsub is not None:
+                try:
+                    pubsub.close()
+                except Exception:
+                    pass
+            with self._wait_lock:
+                self._total_waiters = max(0, self._total_waiters - 1)
+                count = self._waiters_by_key.get(entry_key, 0) - 1
+                if count > 0:
+                    self._waiters_by_key[entry_key] = count
+                else:
+                    self._waiters_by_key.pop(entry_key, None)
+
+    def complete(self, claim: IdempotencyClaim, response: dict[str, Any]) -> None:
+        entry_key, index_key, event_channel = self._keys(claim.scope)
+        payload = json.dumps(
+            _sanitize_response(response), separators=(",", ":"), ensure_ascii=False
+        )
+        ttl_ms = max(1, int(self.ttl_seconds * 1000))
+        try:
+            client = self._get_client()
+            client.eval(
+                _LUA_COMPLETE,
+                3,
+                entry_key,
+                index_key,
+                event_channel,
+                claim.token,
+                payload,
+                int(time.time() * 1000),
+                ttl_ms,
+            )
+        except Exception:
+            logger.warning("Failed to complete Redis idempotency claim", exc_info=True)
+
+    def abort(self, claim: IdempotencyClaim) -> None:
+        entry_key, index_key, event_channel = self._keys(claim.scope)
+        try:
+            client = self._get_client()
+            client.eval(
+                _LUA_ABORT,
+                3,
+                entry_key,
+                index_key,
+                event_channel,
+                claim.token,
+            )
+        except Exception:
+            logger.warning("Failed to abort Redis idempotency claim", exc_info=True)
+
+    def __len__(self) -> int:
+        try:
+            client = self._get_client()
+            now_ms = int(time.time() * 1000)
+            client.zremrangebyscore(f"{self.prefix}index", "-inf", now_ms)
+            return int(client.zcard(f"{self.prefix}index") or 0)
+        except Exception:
+            return 0
+
+
+_STORE_SINGLETON = None
 _STORE_LOCK = threading.Lock()
 
 
@@ -371,24 +785,110 @@ def _env_float(name: str, default: float) -> float:
         return default
 
 
-def get_chat_idempotency_store() -> ChatStartIdempotencyStore:
+def _load_idempotency_config() -> dict:
+    try:
+        from intellect_cli.config import load_config
+
+        return load_config()
+    except Exception:
+        return {}
+
+
+def resolve_chat_idempotency_backend(config: dict | None = None) -> str:
+    """Resolve ``memory`` (process-local) vs ``redis`` (shared, R6-06).
+
+    Precedence:
+    1. ``INTELLECT_WEBUI_IDEMPOTENCY_BACKEND`` = ``memory``/``redis``/``auto``
+       (``auto`` or empty defers to the rules below).
+    2. ``INTELLECT_WEBUI_IDEMPOTENCY_REDIS_URL`` set → ``redis``.
+    3. ``events.backend=redis`` (also required by the multi-worker HA gate)
+       → ``redis`` so multi-worker/multi-replica deployments dedupe across
+       processes automatically.
+    4. Otherwise → ``memory`` (unchanged single-process default).
+    """
+    raw = os.environ.get("INTELLECT_WEBUI_IDEMPOTENCY_BACKEND", "").strip().lower()
+    if raw in ("memory", "redis"):
+        return raw
+    if raw not in ("", "auto"):
+        raise ValueError(
+            "INTELLECT_WEBUI_IDEMPOTENCY_BACKEND must be one of: memory, redis, auto"
+        )
+    if os.environ.get("INTELLECT_WEBUI_IDEMPOTENCY_REDIS_URL", "").strip():
+        return "redis"
+    try:
+        from agent.events.factory import get_events_backend_name
+
+        cfg = _load_idempotency_config() if config is None else config
+        if get_events_backend_name(cfg) == "redis":
+            return "redis"
+    except Exception:
+        pass
+    return "memory"
+
+
+def _resolve_idempotency_redis_url(config: dict | None = None) -> str:
+    url = os.environ.get("INTELLECT_WEBUI_IDEMPOTENCY_REDIS_URL", "").strip()
+    if url:
+        return url
+    try:
+        from agent.events.redis_url import resolve_events_redis_url
+
+        cfg = _load_idempotency_config() if config is None else config
+        return resolve_events_redis_url(cfg)
+    except Exception:
+        return "redis://localhost:6379/1"
+
+
+def _idempotency_limit_kwargs() -> dict[str, Any]:
+    return {
+        "max_entries": _env_int("INTELLECT_WEBUI_IDEMPOTENCY_MAX_ENTRIES", 1024),
+        "ttl_seconds": _env_float("INTELLECT_WEBUI_IDEMPOTENCY_TTL_SECONDS", 900.0),
+        "wait_seconds": _env_float("INTELLECT_WEBUI_IDEMPOTENCY_WAIT_SECONDS", 10.0),
+        "max_waiters_per_key": _env_int(
+            "INTELLECT_WEBUI_IDEMPOTENCY_MAX_WAITERS_PER_KEY", 32
+        ),
+        "max_total_waiters": _env_int(
+            "INTELLECT_WEBUI_IDEMPOTENCY_MAX_TOTAL_WAITERS", 256
+        ),
+        "inflight_ttl_seconds": _env_float(
+            "INTELLECT_WEBUI_IDEMPOTENCY_INFLIGHT_TTL_SECONDS", 1800.0
+        ),
+    }
+
+
+def _build_chat_idempotency_store():
+    try:
+        backend = resolve_chat_idempotency_backend()
+    except ValueError as exc:
+        raise IdempotencyError(
+            str(exc),
+            code="idempotency_store_unavailable",
+            status=503,
+            retry_after=1,
+        ) from exc
+    limits = _idempotency_limit_kwargs()
+    if backend != "redis":
+        return ChatStartIdempotencyStore(**limits)
+    url = _resolve_idempotency_redis_url()
+
+    def _client_factory():
+        import redis
+
+        return redis.Redis.from_url(
+            url,
+            decode_responses=True,
+            socket_timeout=2.0,
+            socket_connect_timeout=2.0,
+        )
+
+    return RedisChatStartIdempotencyStore(client_factory=_client_factory, **limits)
+
+
+def get_chat_idempotency_store():
     """Return the process-wide store, configured from environment once."""
     global _STORE_SINGLETON
     if _STORE_SINGLETON is None:
         with _STORE_LOCK:
             if _STORE_SINGLETON is None:
-                _STORE_SINGLETON = ChatStartIdempotencyStore(
-                    max_entries=_env_int("INTELLECT_WEBUI_IDEMPOTENCY_MAX_ENTRIES", 1024),
-                    ttl_seconds=_env_float("INTELLECT_WEBUI_IDEMPOTENCY_TTL_SECONDS", 900.0),
-                    wait_seconds=_env_float("INTELLECT_WEBUI_IDEMPOTENCY_WAIT_SECONDS", 10.0),
-                    max_waiters_per_key=_env_int(
-                        "INTELLECT_WEBUI_IDEMPOTENCY_MAX_WAITERS_PER_KEY", 32
-                    ),
-                    max_total_waiters=_env_int(
-                        "INTELLECT_WEBUI_IDEMPOTENCY_MAX_TOTAL_WAITERS", 256
-                    ),
-                    inflight_ttl_seconds=_env_float(
-                        "INTELLECT_WEBUI_IDEMPOTENCY_INFLIGHT_TTL_SECONDS", 1800.0
-                    ),
-                )
+                _STORE_SINGLETON = _build_chat_idempotency_store()
     return _STORE_SINGLETON

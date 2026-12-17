@@ -8845,6 +8845,7 @@ def handle_post(handler, parsed) -> bool:
             context_engine=getattr(source, "context_engine", None),
             context_engine_state=copy.deepcopy(getattr(source, "context_engine_state", None) or {}),
             parent_session_id=source.session_id,
+            continuation_of=source.session_id,
             session_source="fork",
             member_id=getattr(source, "member_id", None),
             team_id=getattr(source, "team_id", None),
@@ -8867,6 +8868,7 @@ def handle_post(handler, parsed) -> bool:
             "session_id": branch.session_id,
             "title": branch_title,
             "parent_session_id": source.session_id,
+            "continuation_of": source.session_id,
         })
 
     if parsed.path == "/api/session/compress/start":
@@ -9652,6 +9654,7 @@ def handle_post(handler, parsed) -> bool:
                     profile=cli_meta.get("profile"),
                     created_at=cli_meta.get("created_at"),
                     updated_at=cli_meta.get("updated_at"),
+                    parent_session_id=cli_meta.get("parent_session_id"),
                 )
                 s.is_cli_session = True
                 s.source_tag = cli_meta.get("source_tag")
@@ -10781,6 +10784,33 @@ def _handle_sessions_search_substring_rows(
     return results
 
 
+def _attach_search_lineage(items, all_rows):
+    """OPT-1: expose continuation/parent lineage in archive + search rows."""
+    by_id = {str(r.get("session_id") or ""): r for r in all_rows if isinstance(r, dict)}
+    out = []
+    for raw in items:
+        item = dict(raw)
+        sid = str(item.get("session_id") or "")
+        row = by_id.get(sid) or item
+        parent = row.get("parent_session_id") or row.get("continuation_of")
+        if parent:
+            root = sid
+            seen = {sid}
+            cur = parent
+            while cur and cur not in seen and cur in by_id:
+                root = str(cur)
+                seen.add(root)
+                cur_node = by_id.get(root, {})
+                cur = cur_node.get("parent_session_id") or cur_node.get("continuation_of")
+            item["lineage_root_id"] = root
+            if row.get("parent_session_id"):
+                item.setdefault("parent_session_id", row.get("parent_session_id"))
+            if row.get("continuation_of"):
+                item.setdefault("continuation_of", row.get("continuation_of"))
+        out.append(item)
+    return out
+
+
 def _handle_sessions_search(handler, parsed):
     from api.session_visibility import apply_member_scope_to_session_rows
 
@@ -10792,18 +10822,20 @@ def _handle_sessions_search(handler, parsed):
     q = q_raw.lower()
     content_search = qs.get("content", ["1"])[0] == "1"
     depth = int(qs.get("depth", ["5"])[0])
+    scoped_all = apply_member_scope_to_session_rows(all_sessions())
     if not q:
         safe_sessions = []
-        for s in apply_member_scope_to_session_rows(all_sessions()):
+        for s in _attach_search_lineage(scoped_all, scoped_all):
             item = dict(s)
             if isinstance(item.get("title"), str):
                 item["title"] = _redact_text(item["title"])
             safe_sessions.append(item)
         return j(handler, {"sessions": safe_sessions})
-    scoped = apply_member_scope_to_session_rows(all_sessions())
+    scoped = scoped_all
     results = _handle_sessions_search_substring_rows(
         q, content_search=content_search, depth=depth, scoped_rows=scoped,
     )
+    results = _attach_search_lineage(results, scoped_all)
     return j(handler, {"sessions": results, "query": q, "count": len(results)})
 
 
@@ -18709,6 +18741,7 @@ def _handle_session_import_cli(handler, body):
             "session_source": cli_session_source,
             "source_label": cli_source_label,
             "parent_session_id": cli_parent_session_id,
+            "continuation_of": cli_parent_session_id,
             "read_only": True,
             "messages": msgs,
             "tool_calls": [],
@@ -18724,6 +18757,7 @@ def _handle_session_import_cli(handler, body):
         created_at=created_at,
         updated_at=updated_at,
         parent_session_id=cli_parent_session_id,
+        continuation_of=cli_parent_session_id,
     )
     if cron_project_id:
         s.project_id = cron_project_id

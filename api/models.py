@@ -506,6 +506,7 @@ class Session:
                  gateway_routing=None, gateway_routing_history=None,
                  llm_title_generated: bool=False,
                 parent_session_id: str=None,
+                continuation_of: str=None,
                 worktree_path=None,
                 worktree_branch=None,
                 worktree_repo_root=None,
@@ -558,6 +559,11 @@ class Session:
         self.gateway_routing_history = gateway_routing_history if isinstance(gateway_routing_history, list) else []
         self.llm_title_generated = bool(llm_title_generated)
         self.parent_session_id = parent_session_id
+        # OPT-1: stable association for the session this one continues/branches
+        # from (WebUI fork, CLI continuation import).  Distinct from
+        # parent_session_id only in that it is emitted in compact/index rows
+        # for archive + search lineage display.
+        self.continuation_of = str(continuation_of).strip() if continuation_of else None
         self.worktree_path = str(Path(worktree_path).expanduser().resolve()) if worktree_path else None
         self.worktree_branch = str(worktree_branch) if worktree_branch else None
         self.worktree_repo_root = str(Path(worktree_repo_root).expanduser().resolve()) if worktree_repo_root else None
@@ -678,7 +684,7 @@ class Session:
             'context_length', 'threshold_tokens', 'last_prompt_tokens',
             'truncation_watermark',
             'gateway_routing', 'gateway_routing_history', 'llm_title_generated',
-            'parent_session_id',
+            'parent_session_id', 'continuation_of',
             'worktree_path', 'worktree_branch', 'worktree_repo_root', 'worktree_created_at',
             'is_cli_session', 'source_tag', 'raw_source', 'session_source', 'source_label', 'read_only',
             'enabled_toolsets', 'composer_draft', 'knowledge_base_ids', 'rag_scope',
@@ -878,9 +884,11 @@ class Session:
             'last_prompt_tokens': self.last_prompt_tokens,
             'gateway_routing': self.gateway_routing,
             'gateway_routing_history': self.gateway_routing_history,
-            # Only emit 'parent_session_id' when set (the /branch fork link, #1342).
-            # Sessions without a fork must not leak None — see test_session_lineage_metadata_api.
+            # Only emit lineage fields when set (the /branch fork link, #1342;
+            # OPT-1 continuation_of). Sessions without lineage must not leak
+            # None — see test_session_lineage_metadata_api.
             **({'parent_session_id': self.parent_session_id} if self.parent_session_id else {}),
+            **({'continuation_of': self.continuation_of} if self.continuation_of else {}),
             **({
                 'worktree_path': self.worktree_path,
                 'worktree_branch': self.worktree_branch,
@@ -2183,12 +2191,15 @@ def _sidebar_message_count(session: dict) -> int:
 def _sidebar_lineage_root_id(session: dict, sessions_by_id: dict[str, dict]) -> str:
     sid = str(session.get('session_id') or '')
     root = sid
-    parent = session.get('parent_session_id')
+    parent = session.get('parent_session_id') or session.get('continuation_of')
     seen = {sid}
     while parent and parent not in seen and parent in sessions_by_id:
         root = str(parent)
         seen.add(root)
-        parent = sessions_by_id.get(root, {}).get('parent_session_id')
+        parent = (
+            sessions_by_id.get(root, {}).get('parent_session_id')
+            or sessions_by_id.get(root, {}).get('continuation_of')
+        )
     return root
 
 
@@ -2773,12 +2784,14 @@ def import_cli_session(
     created_at=None,
     updated_at=None,
     parent_session_id=None,
+    continuation_of=None,
 ):
     """Create a new WebUI session populated with CLI/agent messages.
 
     Preserve parent_session_id from the session store so imported continuation segments
     keep their lineage in the WebUI store and sidebar instead of reappearing as
-    detached orphan chats.
+    detached orphan chats.  OPT-1: continuation_of mirrors the same link in the
+    compact/index lineage fields (defaults to parent_session_id when omitted).
     """
     s = Session(
         session_id=session_id,
@@ -2790,6 +2803,7 @@ def import_cli_session(
         created_at=created_at,
         updated_at=updated_at,
         parent_session_id=parent_session_id,
+        continuation_of=continuation_of or parent_session_id,
     )
     s.save(touch_updated_at=False)
     return s

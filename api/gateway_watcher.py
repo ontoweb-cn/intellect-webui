@@ -13,7 +13,6 @@ import json
 import logging
 import queue
 import threading
-import time
 
 from api.agent_sessions import read_importable_agent_session_rows_for_profile
 
@@ -84,15 +83,66 @@ class GatewayWatcher:
         self._subscribers: list[queue.Queue] = []
         self._sub_lock = threading.Lock()
         self._stop_event = threading.Event()
+        # OPS-2: event wakeup replaces fixed-interval polling as the primary
+        # trigger; POLL_INTERVAL stays as a safety-net fallback.
+        self._wake = threading.Event()
+        self._redis_sub = None
         self._thread: threading.Thread | None = None
         self._last_hash: str = ''
         self._last_sessions: list = []
+
+    def wake(self):
+        """Trigger an immediate poll (called by Redis wakeup events)."""
+        self._wake.set()
+
+    def _on_redis_wakeup(self, message):
+        if not isinstance(message, dict):
+            return
+        action = message.get('action') or message.get('type')
+        if action == 'sessions_changed':
+            self.wake()
+
+    def _start_wakeup_subscriber(self):
+        """Subscribe to ``webui.sessions`` wakeups when Redis events are on."""
+        if self._redis_sub is not None:
+            return
+        try:
+            from agent.events.factory import get_events_backend_name
+            from intellect_cli.config import load_config
+
+            config = load_config()
+            if get_events_backend_name(config) != 'redis':
+                return
+            from agent.events.channels import WEBUI_SESSIONS
+            from agent.events.redis_sync import RedisSubscriberThread
+
+            sub = RedisSubscriberThread(
+                WEBUI_SESSIONS,
+                self._on_redis_wakeup,
+                config=config,
+                name='gateway-watcher-wakeup',
+            )
+            sub.start()
+            self._redis_sub = sub
+        except Exception:
+            logger.debug("Gateway watcher Redis wakeup subscriber unavailable", exc_info=True)
+
+    def _stop_wakeup_subscriber(self):
+        sub = self._redis_sub
+        self._redis_sub = None
+        if sub is not None:
+            try:
+                sub.stop()
+            except Exception:
+                logger.debug("Failed to stop gateway watcher wakeup subscriber", exc_info=True)
 
     def start(self):
         """Start the watcher daemon thread."""
         if self._thread and self._thread.is_alive():
             return
         self._stop_event.clear()
+        self._wake.clear()
+        self._start_wakeup_subscriber()
         self._thread = threading.Thread(target=self._poll_loop, daemon=True, name='gateway-watcher')
         self._thread.start()
 
@@ -112,6 +162,8 @@ class GatewayWatcher:
     def stop(self):
         """Stop the watcher thread."""
         self._stop_event.set()
+        self._wake.set()
+        self._stop_wakeup_subscriber()
         # Wake up any subscribers
         with self._sub_lock:
             for q in self._subscribers:
@@ -169,7 +221,7 @@ class GatewayWatcher:
                     logger.debug("Failed to send sentinel to dead subscriber")
 
     def _poll_loop(self):
-        """Main polling loop. Runs in a daemon thread."""
+        """Main loop: event-woken polling with a bounded fallback interval."""
         while not self._stop_event.is_set():
             try:
                 sessions = _get_agent_sessions_from_db()
@@ -182,11 +234,12 @@ class GatewayWatcher:
             except Exception:
                 logger.debug("Error in gateway watcher poll loop", exc_info=True)
 
-            # Sleep in small increments so we can stop promptly
-            for _ in range(self.POLL_INTERVAL * 10):
-                if self._stop_event.is_set():
-                    return
-                time.sleep(0.1)
+            if self._stop_event.is_set():
+                return
+            # OPS-2: sleep until a wakeup event arrives or the fallback
+            # interval elapses (instead of a fixed 5s polling cadence).
+            self._wake.wait(timeout=self.POLL_INTERVAL)
+            self._wake.clear()
 
 
 # ── Module-level singleton ─────────────────────────────────────────────────

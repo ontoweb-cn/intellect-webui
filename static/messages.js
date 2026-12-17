@@ -1780,6 +1780,42 @@ function attachLiveStream(activeSid, streamId, uploaded=[], options={}){
       scrollIfPinned();
     });
 
+    // OPT-2: structured delegation trace (start / tool / complete). Keep a
+    // bounded per-stream trace list for diagnostics and mirror a compact
+    // progress line on the current tool card.
+    source.addEventListener('subagent_trace',e=>{
+      if(_terminalStateReached||_streamFinalized) return;
+      if(!S.session||S.session.session_id!==activeSid) return;
+      let d=null;
+      try{ d=JSON.parse(e.data); }catch(_){ return; }
+      if(!d||typeof d!=='object') return;
+      const inflight=INFLIGHT[activeSid];
+      if(inflight){
+        if(!Array.isArray(inflight.subagentTraces)) inflight.subagentTraces=[];
+        inflight.subagentTraces.push(d);
+        if(inflight.subagentTraces.length>200){
+          inflight.subagentTraces.splice(0,inflight.subagentTraces.length-200);
+        }
+        if(typeof persistInflightState==='function') persistInflightState();
+      }
+      const turn=document.getElementById('liveAssistantTurn');
+      const cards=turn?turn.querySelectorAll('.tool-card-row'):null;
+      const card=cards&&cards.length?cards[cards.length-1]:null;
+      if(!card||typeof _showToolProgressOnCard!=='function') return;
+      const idx=(d.task_index!=null)?(Number(d.task_index)+1):'';
+      const count=(d.task_count!=null)?('/'+d.task_count):'';
+      let label='running';
+      if(d.type==='subagent.complete'){
+        const status=d.status||'completed';
+        const dur=(d.duration_ms!=null)?` · ${Math.round(Number(d.duration_ms))}ms`:'';
+        label=status+dur;
+      }else if(d.type==='subagent.tool'){
+        label='tool: '+(d.tool_name||'');
+      }
+      const depthPrefix=(d.depth!=null&&Number(d.depth)>0)?`↳ subagent L${d.depth}`:'subagent';
+      _showToolProgressOnCard(card, `${depthPrefix} ${idx}${count} ${label}`.trim());
+    });
+
     // T1: Gateway emits tool_progress after ToolCallStart, before tool execution.
     // IMPORTANT: Gateway sends tool_progress BEFORE the "tool" NDJSON event
     // (agent_api.rs:430→435), so the tool card DOM may not exist yet.  We use
@@ -2465,7 +2501,7 @@ function attachLiveStream(activeSid, streamId, uploaded=[], options={}){
       _setActivePaneIdleIfOwner();
     });
 
-    for(const _runJournalEventName of ['token','interim_assistant','reasoning','tool','tool_complete','approval','clarify','title','title_status','context_status','retrieval','goal','goal_continue','done','stream_end','pending_steer_leftover','compressing','compressed','metering','memory_status','apperror','warning','error','cancel','tool_progress','approval_responded']){
+    for(const _runJournalEventName of ['token','interim_assistant','reasoning','tool','tool_complete','subagent_trace','approval','clarify','title','title_status','context_status','retrieval','goal','goal_continue','done','stream_end','pending_steer_leftover','compressing','compressed','metering','memory_status','apperror','warning','error','cancel','tool_progress','approval_responded']){
       source.addEventListener(_runJournalEventName,_rememberRunJournalCursor);
     }
   }

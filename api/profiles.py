@@ -662,6 +662,52 @@ def _stringify_env_value(value) -> str:
     return str(value)
 
 
+# OPT-3: documented INSTANCE settings precedence (lowest → highest).
+# 1. instance config.yaml            (base defaults)
+# 2. process environment / .env      (operator overrides; env > .env via
+#                                     toolkit `get_env_value`)
+# 3. request-level profile binding:  selected profile's config.yaml
+# 4.                                  then the profile's .env
+# `get_profile_runtime_env` produces layers 3+4 and streaming applies them on
+# top of the process environment for the duration of the request, so request-
+# level profile binding always wins without mutating deployment defaults.
+RUNTIME_ENV_PRECEDENCE = (
+    "instance_config",
+    "process_env",
+    "profile_config",
+    "profile_dotenv",
+)
+
+
+def merge_runtime_env_layers(
+    *,
+    instance_config_env: Optional[dict[str, str]] = None,
+    process_env: Optional[dict[str, str]] = None,
+    profile_config_env: Optional[dict[str, str]] = None,
+    profile_dotenv_env: Optional[dict[str, str]] = None,
+) -> dict[str, str]:
+    """Merge INSTANCE env layers in OPT-3 precedence order (later wins).
+
+    Empty strings are treated as "unset" so a blank layer entry never wipes a
+    meaningful lower-layer value.
+    """
+    layers = (
+        instance_config_env or {},
+        process_env or {},
+        profile_config_env or {},
+        profile_dotenv_env or {},
+    )
+    merged: dict[str, str] = {}
+    for layer in layers:
+        for key, value in layer.items():
+            if key is None or value is None:
+                continue
+            text = _stringify_env_value(value).strip()
+            if text:
+                merged[str(key)] = text
+    return merged
+
+
 def get_profile_runtime_env(home: Path) -> dict[str, str]:
     """Return env vars needed to run an agent turn for a profile home.
 
@@ -671,9 +717,13 @@ def get_profile_runtime_env(home: Path) -> dict[str, str]:
     environment variables (matching ``intellect -p <profile>``), so streaming must
     apply the selected profile's terminal config and ``.env`` for the duration
     of that run.
+
+    Precedence (OPT-3): profile ``config.yaml`` < profile ``.env`` inside this
+    request-level binding; the returned dict is applied on top of the process
+    environment by streaming (see :data:`RUNTIME_ENV_PRECEDENCE`).
     """
     home = Path(home).expanduser()
-    env: dict[str, str] = {}
+    profile_config_env: dict[str, str] = {}
 
     try:
         import yaml as _yaml
@@ -689,8 +739,9 @@ def get_profile_runtime_env(home: Path) -> dict[str, str]:
     if isinstance(terminal_cfg, dict):
         for key, env_key in _TERMINAL_ENV_MAPPINGS.items():
             if key in terminal_cfg and terminal_cfg[key] is not None:
-                env[env_key] = _stringify_env_value(terminal_cfg[key])
+                profile_config_env[env_key] = _stringify_env_value(terminal_cfg[key])
 
+    profile_dotenv_env: dict[str, str] = {}
     env_path = home / '.env'
     if env_path.exists():
         try:
@@ -701,11 +752,14 @@ def get_profile_runtime_env(home: Path) -> dict[str, str]:
                     k = k.strip()
                     v = v.strip().strip('"').strip("'")
                     if k and v:
-                        env[k] = v
+                        profile_dotenv_env[k] = v
         except Exception:
             logger.debug("Failed to read runtime env from %s", env_path)
 
-    return env
+    return merge_runtime_env_layers(
+        profile_config_env=profile_config_env,
+        profile_dotenv_env=profile_dotenv_env,
+    )
 
 
 @contextmanager
