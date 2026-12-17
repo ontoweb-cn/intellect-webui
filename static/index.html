@@ -172,6 +172,9 @@
             <input type="password" class="user-profile-input" id="userProfilePassword" autocomplete="new-password" data-i18n-placeholder="password_placeholder" placeholder="Enter new password…">
             <button type="button" class="sm-btn user-profile-save-btn" id="userProfileSavePassword" data-i18n="profile_save_password">Save password</button>
           </div>
+          <div class="user-profile-field-row" style="margin-top:6px">
+            <button type="button" class="sm-btn" id="btnGoPasswordless" onclick="goPasswordless()">Use passkey (passwordless)</button>
+          </div>
           <div class="user-profile-hint" id="userProfilePasswordEnvLock" hidden data-i18n="password_env_var_locked">The INTELLECT_WEBUI_PASSWORD environment variable is currently set and takes precedence. Unset it and restart the server to manage the password from here.</div>
         </div>
         <div class="user-profile-field">

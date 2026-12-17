@@ -11,12 +11,15 @@
 | SEC-2 / SEC-3 / PERF-1 / PERF-2 | 完成 | `api/csp.py`、`api/passkeys.py`、`api/run_journal.py`、`static/sessions.js` |
 | PROJ-1 / INS-1 / INS-2 / QUOTA-1 / MEM-1 / MOD-1 / UX-1 / UX-2 | 完成 | `api/routes.py`、`api/rate_limits.py`、`api/profiles.py`、`api/live_models_guard.py`、`docs/model-identity-contract.md`、前端相应文件 |
 | KAN-1 / DOCK-1 / OPS-2(WebUI) | 完成 | `api/kanban_bridge.py`、`api/remote_channel_contract.py`、`docker_init.bash` |
+| 评审 8 项修复 + 回归 | 完成 | 8 项修复补 `tests/test_hermes_batch_b_e_review_fixes.py`（20 例）；批次 A 36 passed、批次 B–E 160 passed；已提交推送 |
+| P2 收尾 | 完成 | Passkey HTTP 路由/登录页/无密码注册接线；`test_kanban_ui_static.py` 既有 2 失败修复（43 passed）；网关重建+plist 修复重启（v0.8.18，kanban dispatcher 运行中） |
 
 ## 2. 跨仓后续（未在本期改动）
 
 - **OPS-2 网关侧**：通道生命周期契约、停滞 watchdog 接入调度器、事件唤醒替代轮询、租户/认证隔离需在 `intellect-team` 网关实现并在联调环境验证；本期仅落地 WebUI 侧纯函数契约与测试，避免在未验证网关行为前改变线上轮询策略。
-- **KAN-1 联调**：网关 `spawn_review_workers` 已能在任务状态为 `review` 时认领；WebUI 已支持 review 列与送审；端到端联调（真实网关认领→审核→完成）需在运行网关重启后手工/集成环境验证，受当前无浏览器会话限制记入 R6。
-- **DOCK-1 team 侧**：`tools/lazy_deps.py::_allow_lazy_installs` 现有测试契约固定默认允许且配置读取失败 fail-open；改为容器默认禁用需同步调整 team 单测与部署配置，留待安全基线专项。WebUI 侧已 fail-closed `.deps_installed`。
+- **KAN-1 联调**：网关已重建并重启至最新二进制（含 `spawn_review_workers`/review 认领），`kanban dispatcher` 与 `kanban notifier` 运行中；端到端联调（真实网关认领→审核→完成）需在带已登录成员会话的联调环境补测（本机认证+成员模式无凭据，记 R6-07）。
+- **DOCK-1 team 侧**：已核实部署清单 `intellect-team/deploy/helm/intellect/values-aiwust.yaml` 设置了 `security.allow_lazy_installs: false` 及 `intellect_DISABLE_LAZY_INSTALLS=1`/`INTELLECT_DISABLE_LAZY_INSTALLS=1`，部署面已与 WebUI fail-closed 对齐；代码默认 True 为本地开发约定（有既有单测契约），保持不变。
+- **CHAT-1 多副本约束**：幂等存储为单进程内存（有界 LRU 1024 / TTL 900s / 在途等待 10s）；多 worker/多副本部署前必须升级为 Redis/PG 共享存储（按 `(principal, profile, session_id, key)` 唯一约束）或明确冻结 `webui_workers=1`。
 
 ## 3. 路线图决策（EXT-1）
 

@@ -50,6 +50,7 @@ def _resolve_session_ttl() -> int:
 PUBLIC_PATHS = frozenset({
     '/login', '/register', '/health', '/favicon.ico', '/sw.js',
     '/api/auth/login', '/api/auth/logout', '/api/auth/status', '/api/auth/login-context',
+    '/api/auth/passkey/options', '/api/auth/passkey/login',
     '/api/auth/register-context',
     '/api/members/status',
     '/api/members/oauth/providers',

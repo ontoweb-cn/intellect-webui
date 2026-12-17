@@ -3300,6 +3300,7 @@ a.oauth-provider-btn{box-sizing:border-box}
       <input type="password" id="pw" placeholder="{{LOGIN_PLACEHOLDER}}" autocomplete="current-password">
       <button type="submit">{{LOGIN_BTN}}</button>
     </form>
+    <button type="button" id="passkey-login" style="display:none" class="oauth-btn">Sign in with a passkey</button>
   </div>
   <div id="login-multi" class="hidden">
     <h1 id="login-multi-title">{{LOGIN_MEMBER_TITLE}}</h1>
@@ -6263,13 +6264,33 @@ def handle_get(handler, parsed) -> bool:
         return True
 
     if parsed.path == "/api/auth/status":
-        from api.auth import is_auth_enabled, parse_cookie, verify_session
+        from api.auth import (
+            are_passkeys_enabled,
+            is_auth_enabled,
+            is_password_auth_enabled,
+            parse_cookie,
+            verify_session,
+        )
+        from api.passkeys import registered_credentials
 
+        auth_enabled = is_auth_enabled()
         logged_in = False
-        if is_auth_enabled():
+        if auth_enabled:
             cv = parse_cookie(handler)
             logged_in = bool(cv and verify_session(cv))
-        return j(handler, {"auth_enabled": is_auth_enabled(), "logged_in": logged_in})
+        credentials = registered_credentials()
+        passkeys_enabled = are_passkeys_enabled()
+        password_auth_enabled = is_password_auth_enabled()
+        return j(handler, {
+            "auth_enabled": auth_enabled,
+            "logged_in": logged_in,
+            "passkeys_enabled": passkeys_enabled,
+            "passkeys_count": len(credentials),
+            "password_auth_enabled": password_auth_enabled,
+            "passwordless_enabled": bool(
+                auth_enabled and passkeys_enabled and not password_auth_enabled
+            ),
+        })
 
     if parsed.path in ("/manifest.json", "/manifest.webmanifest"):
         return _serve_manifest(handler)
@@ -9861,6 +9882,104 @@ def handle_post(handler, parsed) -> bool:
         return _handle_session_import_cli(handler, body)
 
     # ── Auth endpoints (POST) ──
+    if parsed.path == "/api/auth/passkey/options":
+        from api.auth import _passkey_feature_flag_enabled
+        from api.passkeys import PasskeyError, authentication_options
+
+        if not _passkey_feature_flag_enabled():
+            return j(
+                handler,
+                {"ok": False, "error": "Passkey support is disabled", "passkeys_enabled": False},
+                status=403,
+            )
+        try:
+            options = authentication_options(handler)
+        except PasskeyError as exc:
+            return j(handler, {"ok": False, "error": str(exc)}, status=exc.status)
+        return j(handler, {"ok": True, **options})
+
+    if parsed.path == "/api/auth/passkey/login":
+        from api.auth import (
+            _passkey_feature_flag_enabled,
+            create_session,
+            webui_auth_cookie_lines,
+        )
+        from api.helpers import j_with_cookies
+        from api.passkeys import PasskeyError, finish_login
+
+        if not _passkey_feature_flag_enabled():
+            return j(
+                handler,
+                {"ok": False, "error": "Passkey support is disabled"},
+                status=403,
+            )
+        try:
+            result = finish_login(body, handler)
+        except PasskeyError as exc:
+            return j(handler, {"ok": False, "error": str(exc)}, status=exc.status)
+        cookies = webui_auth_cookie_lines(handler, create_session())
+        j_with_cookies(
+            handler,
+            {"ok": True, "credential_id": result.get("credential_id")},
+            cookies=cookies,
+        )
+        return True
+
+    if parsed.path == "/api/auth/passkey/register/options":
+        from api.auth import _passkey_feature_flag_enabled
+        from api.passkeys import PasskeyError, registration_options
+
+        if not _passkey_feature_flag_enabled():
+            return j(
+                handler,
+                {"ok": False, "error": "Passkey support is disabled"},
+                status=403,
+            )
+        try:
+            options = registration_options(handler)
+        except PasskeyError as exc:
+            return j(handler, {"ok": False, "error": str(exc)}, status=exc.status)
+        return j(handler, {"ok": True, **options})
+
+    if parsed.path == "/api/auth/passkey/register":
+        from api.auth import _passkey_feature_flag_enabled
+        from api.passkeys import PasskeyError, finish_registration
+
+        if not _passkey_feature_flag_enabled():
+            return j(
+                handler,
+                {"ok": False, "error": "Passkey support is disabled"},
+                status=403,
+            )
+        try:
+            result = finish_registration(body, handler)
+        except PasskeyError as exc:
+            return j(handler, {"ok": False, "error": str(exc)}, status=exc.status)
+        return j(handler, result)
+
+    if parsed.path == "/api/auth/passkeys":
+        from api.passkeys import PasskeyError, delete_credential, registered_credentials
+
+        credential_id = str(body.get("id") or "").strip()
+        if not credential_id:
+            return bad(handler, "id is required")
+        creds = registered_credentials()
+        remaining = [c for c in creds if c.get("id") != credential_id]
+        if not remaining:
+            from api.auth import is_auth_enabled, is_password_auth_enabled
+
+            if is_auth_enabled() and not is_password_auth_enabled():
+                return bad(
+                    handler,
+                    "Set a password or disable auth before removing the last passkey.",
+                    409,
+                )
+        try:
+            result = delete_credential(credential_id)
+        except PasskeyError as exc:
+            return j(handler, {"ok": False, "error": str(exc)}, status=exc.status)
+        return j(handler, result)
+
     if parsed.path == "/api/auth/login":
         from api.auth import (
             verify_password,

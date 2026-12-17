@@ -32,8 +32,11 @@
 - **预期结果**：页面默认只加载同源、`data:` 与 `blob:` 图片，任意第三方 https 图片被浏览器拦截。
 - **运维配置**：`INTELLECT_WEBUI_CSP_IMG_EXTRA="https://cdn.example.com"` 显式放行；非法条目（分号、路径、超范围端口等）整条配置被忽略并记录告警。紧急回滚可设 `INTELLECT_WEBUI_CSP_IMG_ALLOW_HTTPS=1`。
 
-### 3.2 通行密钥（Passkey）上下文（SEC-3）
+### 3.2 通行密钥（Passkey）上下文与密码登录（SEC-3 / P2 接线）
+- **入口**：登录页「Sign in with a passkey」按钮（仅当已注册通行密钥时显示）；设置 → 用户资料 → 密码区域的「Use passkey (passwordless)」按钮。
+- **操作**：在登录页点击通行密钥按钮完成 WebAuthn 登录；在用户资料点击密码无感按钮先注册当前设备通行密钥，再切换为无密码登录模式。
 - **预期结果**：通行密钥的 RP ID/Origin 基于可信请求地址；仅当直接连接方是受信代理时，才采信 `X-Forwarded-Proto/Host`，伪造头被忽略。畸形注册/登录数据返回 400/401 而非服务器 500。
+- **错误路径**：浏览器不支持 WebAuthn 时提示不支持；未开启通行密钥功能时接口返回 403；已开启认证且未设置密码时删除最后一个通行密钥被拒绝（提示先设置密码或关闭认证）。
 - **运维配置**：`INTELLECT_WEBUI_PASSKEY_RP_ID` 固定 RP ID；`INTELLECT_WEBUI_PASSKEY_ORIGINS` 逗号分隔允许的 Origin；配置全部非法时拒绝所有来源（失败关闭）。升级后已注册凭证沿用原 RP ID/Origin；若此前依赖非受信代理的转发头，请正确配置 `INTELLECT_WEBUI_TRUSTED_PROXIES` 或显式允许列表。
 
 ### 3.3 运行日志保留（PERF-1）

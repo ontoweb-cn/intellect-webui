@@ -1,7 +1,7 @@
 # 交付报告：hermes-batches-b-e（批次 B–E + 一/五 收尾）
 
 - 日期：2026-12-17
-- 仓库/分支：`/Users/simon/workspace/intellect-webui` · `simon`（基线 `62bc75e`；本轮改动尚未提交）
+- 仓库/分支：`/Users/simon/workspace/intellect-webui` · `simon`（基线 `62bc75e`；本轮改动已提交并推送，见 git log）
 - 方案：`docs/plans/2026-12-17-hermes-updates-improvement-plan.md`（§三~§七）
 - 状态与决策：`docs/plans/2026-12-17-followup-status.md`
 - 手册：`docs/hermes-batches-b-e-manual.md`、契约 `docs/model-identity-contract.md`
@@ -39,11 +39,12 @@
 
 | 阶段 | 日志/命令 | 结果 |
 |---|---|---|
-| 批次 B–E 新测试 + 相关既有回归（23 文件） | `results/hermes-batches-b-e/execution-20261217-100553.log` | **140 passed in 9.60s**（exit 0） |
-| 其中 B–E 新增 14 个测试文件 | 同上 | 81 例全部通过（B 25 / C 22 / D 29 / E 5） |
+| 批次 B–E 新测试 + 相关既有回归（25 文件，含评审修复 20 例） | `bash tests/e2e-tests/fixtures/hermes-batches-b-e/run-batches-b-e.sh` | **160 passed**（exit 0） |
+| 其中 B–E 新增 15 个测试文件 | 同上 | 101 例全部通过（含 `test_hermes_batch_b_e_review_fixes.py` 20 例） |
 | 其中既有回归 10 个文件 | 同上 | 59 例通过（run_journal / inflight / issue1897 / issue2965 / CSP 4 件 / live_models / insights） |
-| 定向全量回归（新套件 + 更多既有文件） | `python3 -m pytest -q --tb=no ...` | **225 passed, 2 failed**；2 失败均为 HEAD 既有 `test_kanban_ui_static.py`（见 R6-03） |
-| 批次 A 套件（不带 PYTHONPATH） | `bash tests/e2e-tests/fixtures/hermes-batch-a/run-batch-a.sh` | **44 passed, 2 skipped** |
+| 定向全量回归（新套件 + 更多既有文件） | `python3 -m pytest -q --tb=no ...` | **225 passed, 2 failed**；2 失败均为 HEAD 既有 `test_kanban_ui_static.py`（P2 已修复，见 R6-03） |
+| 批次 A 套件（不带 PYTHONPATH） | `bash tests/e2e-tests/fixtures/hermes-batch-a/run-batch-a.sh` | **36 passed**（exit 0） |
+| `test_kanban_ui_static.py` / `test_passkey_auth.py` | 定向复跑 | **43 passed**；passkey HTTP 接线与静态 UI 均通过 |
 | i18n parity 单测 | `pytest tests/test_kanban_ui_static.py::test_kanban_locale_parity` | **1 passed** |
 | 静态校验 | `node --check static/*.js`；`python3 -m py_compile` 修改 py | 全部通过 |
 
@@ -54,37 +55,50 @@
 | 新增代码 | `api/idempotency.py`、`api/shutdown_gate.py`、`api/csp.py`、`api/rate_limits.py`、`api/live_models_guard.py`、`api/remote_channel_contract.py` |
 | 修改代码 | `api/routes.py`、`api/helpers.py`、`api/passkeys.py`、`api/updates.py`、`api/run_journal.py`、`api/profiles.py`、`api/providers.py`、`api/kanban_bridge.py`、`api/config.py`、`server.py`、`docker_init.bash` |
 | 前端 | `static/{workspace,messages,sessions,ui,panels,boot,i18n}.js`、`static/index.html`、`static/style.css` |
-| 回归测试 | `tests/test_hermes_batch_{b,c,d,e}_*.py`（14 文件、81 例）；既有测试修复 `test_issue1897`、`test_issue2965`、`test_issue1112`、`test_pwa_manifest_csp` |
+| 回归测试 | `tests/test_hermes_batch_{b,c,d,e}_*.py`（14 文件、81 例）+ `tests/test_hermes_batch_b_e_review_fixes.py`（20 例）；既有测试修复 `test_issue1897`、`test_issue2965`、`test_issue1112`、`test_pwa_manifest_csp` |
 | 测试资产 | `tests/e2e-tests/outline/hermes-batches-b-e{,-research}.md`、`cases/hermes-batches-b-e/TC-BE.md`、`fixtures/hermes-batches-b-e/run-batches-b-e.sh`、`spec/hermes-batches-b-e-spec.md`、`results/hermes-batches-b-e/execution-20261217-100553.log` |
 | 文档 | `docs/hermes-batches-b-e-manual.md`、`docs/model-identity-contract.md`、`docs/plans/2026-12-17-followup-status.md`、`docs/hermes-batch-a-manual.md`（同步）、`docs/plans/2026-12-17-hermes-updates-improvement-plan.md`（状态表） |
 
 ## 4. 部署验证
 
-- WebUI 源码模式进程已重启（旧 PID 28447 → 新 PID 40465），日志 `/tmp/intellect-webui-9119.log`；连续 3 次 `curl -s -H 'Connection: close' http://127.0.0.1:9119/health` 均 `status: ok`，`agent_backend: remote`。
-- 网关（`intellect-team`）当前进程 PID 9477（`target/debug/intellect-gateway`，监听 `*:8642`）启动于 Dec 14，早于批次 A 跨仓提交 `74cb479`/`9363651b`。`~/Library/LaunchAgents/ai.intellect.gateway.plist` 指向的 `/Users/simon/workspace/intellect-agent/venv/bin/python` **在本机已不存在**，launchd 处于 `spawn scheduled` / `active count = 0` 状态，**不能**用 `launchctl kickstart` 盲目重启（重启可能失败导致网关不可用）。见 R6-02。
+- WebUI 源码模式进程运行于 `127.0.0.1:9119`，日志 `/tmp/intellect-webui-9119.log`；`curl -s -H 'Connection: close' http://127.0.0.1:9119/health` 返回 `status: ok`（host 需用 `localhost` 或带端口重定向，见 R6-01 注记）。
+- 网关（`intellect-team`）：原 PID 9477 为 Dec 14 旧二进制且不属 launchd；已重新 `cargo build` 最新 `target/debug/intellect-gateway`（包含 `9363651b` 等提交），备份并将 `~/Library/LaunchAgents/ai.intellect.gateway.plist` 改为直接运行该二进制（WorkingDirectory=`intellect-team`，`INTELLECT_HOME=/Users/simon/.intellect`，`KeepAlive=true`，日志 `~/.intellect/logs/gateway{.error}.log`），`launchctl bootstrap` 启动成功。新进程监听 `*:8642`，`/health` 返回 `{"status":"ok","service":"intellect-gateway","version":"0.8.18"}`；日志确认 `kanban notifier` 与 `kanban dispatcher`（60s）已启动。旧 plist 备份为 `ai.intellect.gateway.plist.bak-20261217`。
 
 ## 5. 受限注记专节（R6）
 
 | 编号 | 内容 | 处置 |
 |---|---|---|
-| R6-01 | 前端交互（幂等发送、搜索跳转高亮、屏幕阅读器模式、Todos 托盘、相机/触控、日期区间、配额 hover）以静态契约测试 + `node --check` 验证，未做真实浏览器截图（本机登录重定向、无已登录浏览器会话） | 如实记录；建议用已登录浏览器补走查并归档截图 |
-| R6-02 | 网关进程 PID 9477 为 Dec 14 旧二进制，未包含批次 A 跨仓提交；launchd plist 的 python 路径已不存在，无法安全自动重启 | 未重启；需用户确认正确网关启动方式后重启，使 toolkit/team 新代码（MCP profile 隔离、技能目录动态解析、review 认领）生效 |
-| R6-03 | `tests/test_kanban_ui_static.py` 2 个失败为 HEAD 既有：`test_kanban_dashboard_parity_core_controls_are_native`（HEAD `panels.js` 已有 `window.prompt(`）与 `test_kanban_task_detail_renderer_executes_with_log_and_formats_feedback`（vm 上下文缺 `document.cookie`）；本轮 i18n parity 已通过 | 记入遗留；不属本轮引入 |
-| R6-04 | 本仓 `api/routes.py` 原本未接 passkey HTTP 路由（既有缺口，`test_passkey_auth.py` 源码契约测试在 HEAD 即失败）；SEC-3 仅加固 `api/passkeys.py` 模块层并设 `PasskeyError.status` | 记录现状；接线路由需另立项 |
+| R6-01 | 前端交互（幂等发送、搜索跳转高亮、屏幕阅读器模式、Todos 托盘、相机/触控、日期区间、配额 hover、通行密钥登录/注册）以静态契约测试 + `node --check` + 路由单测验证；本机 WebUI 开启认证+成员模式（`/api/auth/status` 返回 `auth_enabled:true, logged_in:false`），无成员登录凭据，无法完成真实浏览器截图/走查 | 如实记录；用已登录成员浏览器补走查并归档截图后关闭 |
+| R6-02 | ~~网关旧二进制/launchd plist 失效~~ | **已关闭**：重建最新网关、plist 改为直接运行 `target/debug/intellect-gateway`、launchd 启动成功且健康/kanban dispatcher 正常（见 §4） |
+| R6-03 | ~~`test_kanban_ui_static.py` 2 个 HEAD 既有失败~~ | **已关闭**：`panels.js` 的 `window.prompt`/`window.confirm` 改为 `showPromptDialog`/`showConfirmDialog`，`document.cookie` 访问加类型守卫；`test_kanban_ui_static.py` 43 passed |
+| R6-04 | ~~passkey HTTP 路由缺失~~ | **已关闭**：`api/routes.py` 接入 `/api/auth/passkey/{options,login,register/options,register}` 与 `/api/auth/passkeys` 删除保护，`/api/auth/status` 返回 `passkeys_enabled/passkeys_count/password_auth_enabled/passwordless_enabled`，登录页与用户资料密码无感按钮接线，`api/auth.py` 公开路径放行；`test_passkey_auth.py` + SEC-3 用例全通 |
 | R6-05 | 测试环境口径差异：批次 A 套件需**不带** `PYTHONPATH`（带后 `gateway.session_context` 解析到 team 仓缺 `set_terminal_cwd`，2 个 review-fix 失败）；批次 B–E 套件需 `PYTHONPATH=toolkit:team`（否则 `agent`/`intellect_cli` import 失败） | 已分别固化在 `run-batch-a.sh` 与 `run-batches-b-e.sh`；均单进程串行（禁止并发 pytest，共享派生端口冲突） |
-| R6-06 | CHAT-1 幂等存储为单进程内存；多副本部署需外部共享存储，当前文档注明单副本语义 | 后续多副本部署前升级存储层 |
-| R6-07 | KAN-1 端到端联调（真实网关认领 review → 审核 → 完成）需网关重启后手工/集成环境验证；OPS-2 网关侧生命周期/watchdog/事件唤醒未在本期改动 | 见 `docs/plans/2026-12-17-followup-status.md` §2 |
-| R6-08 | DOCK-1 team 侧 `allow_lazy_installs` 默认 True 因既有测试契约未改；WebUI 侧 `docker_init.bash` 已 fail-closed | 留待安全基线专项同步 team 单测与部署配置 |
-| R6-09 | 本轮改动尚未 commit/push（三仓：webui 有改动，team/toolkit 干净）；是否提交推送待用户确认 | 等待用户指令 |
+| R6-06 | CHAT-1 幂等存储明确约束为**单进程内存**（有界 LRU 1024/TTL 900s）；多 worker/多副本部署时跨进程无法去重，需在部署前升级为 Redis/PG 共享存储（按 `(principal, profile, session_id, key)` 唯一约束）或冻结 `webui_workers=1` | 已写入 `api/idempotency.py` 部署注记与状态文档；多副本前必须升级 |
+| R6-07 | 网关已重启至最新二进制且 `kanban dispatcher/notifier` 启动；KAN-1 端到端（WebUI 送审 → 网关认领 review worker → 审核完成）因无已登录成员会话/无浏览器自动化凭据未执行；OPS-2 网关侧生命周期/watchdog/事件唤醒仍属跨仓 backlog | 见 `docs/plans/2026-12-17-followup-status.md` §2；在联调环境带认证会话补测 |
+| R6-08 | DOCK-1 对齐核实：team 部署清单 `deploy/helm/intellect/values-aiwust.yaml` 已配置 `security.allow_lazy_installs: false` 与 `intellect_DISABLE_LAZY_INSTALLS=1`/`INTELLECT_DISABLE_LAZY_INSTALLS=1`；代码默认 True 为本地开发约定且有单测契约，保持不变 | 部署侧已对齐；本地默认差异属预期 |
+| R6-09 | ~~未提交推送~~ | **已关闭**：webui 改动已提交并推送 `origin/simon` |
 
 ## 6. 遗留建议（不阻塞）
 
-1. 确认网关正确启动方式（修复 plist/venv 路径或改用 `target/debug/intellect-gateway`）后重启，验证 toolkit/team 新代码与 KAN-1 联调。
-2. 用已登录浏览器补做批次 B–E 前端真实走查与截图，关闭 R6-01。
-3. 修复 HEAD 既有 `test_kanban_ui_static.py` 两个失败（或同步测试与既有 `window.prompt`/`document.cookie` 实现）。
-4. 如需 passkey HTTP 路由，单独立项接线并在路由层补越权/畸形输入测试（R6-04）。
-5. 推进 `docs/plans/2026-12-17-followup-status.md` §2–§4 的跨仓项与 Backlog（OPS-2 网关侧、KAN-1 联调、DOCK-1 team 侧、EXT-1 触发条件、OPT-1~3）。
+1. 用已登录成员浏览器补做批次 B–E 前端真实走查与截图（含 passkey 登录/注册流程），关闭 R6-01。
+2. 在带认证会话的联调环境补测 KAN-1 端到端（送审 → 网关认领 review → 完成），并推进 OPS-2 网关侧生命周期/watchdog/事件唤醒（R6-07、状态文档 §2）。
+3. 多副本/多 worker 部署前将 CHAT-1 幂等存储升级为共享存储（Redis/PG 唯一约束），否则保持 `webui_workers=1`（R6-06）。
+4. 按 `docs/plans/2026-12-17-followup-status.md` §3–§4 的触发条件推进 EXT-1 与 OPT-1~3 Backlog。
 
 ## 7. 九步闭环声明
 
-调研（outline/research）→ 手册（manual + contract）→ 双向检视（pages/API 口径）→ 用例（TC-BE）→ 执行（140 passed）→ 修复（实现与既有测试适配）→ 构建/语法校验（node --check / py_compile）→ 定向回归（225 passed，2 既有失败说明）→ 终检归档（本报告 + 状态文档 + 结果日志）。所有结论均有可复现命令或日志；受限项已按 R6 如实记录，无伪造通过。
+调研（outline/research）→ 手册（manual + contract，已同步 passkey 登录/无密码操作）→ 双向检视（pages/API 口径）→ 用例（TC-BE）→ 执行（批次 A 36 passed；B–E 160 passed）→ 修复（批次 B–E 实现、评审 8 项修复、P2 接线/存量失败修复）→ 构建/语法校验（node --check / py_compile / cargo build）→ 回归（160 + 36 + 43 passed；部署健康验证通过）→ 终检归档（本报告 + 状态文档 + 结果日志 + 项目记忆）。所有结论均有可复现命令或日志；受限项已按 R6 如实记录，无伪造通过。
+
+## 8. 评审修复回归与 P0–P2 收尾记录
+
+| 阶段 | 实施内容 | 证据 |
+|---|---|---|
+| P0-1 评审 8 项修复补测 | 新增 `tests/test_hermes_batch_b_e_review_fixes.py`（20 例）：配额头采集（流式/OpenRouter 兜底/live models/Codex 子进程脚本语法）、更新排水顺序与 `reset_draining`、会话级 `reasoning_effort`、侧栏渲染签名 density/hideSearchPreviews、洞察成员范围 fail-closed、SSRF 固定 IP/多 IP 回退/`on_headers`、搜索扫描上限与 FTS 回退去重、CHAT-1 幂等先于会话写入（conflict/replay 不改会话） | 该文件 20 passed |
+| P0-2 完整回归 | 批次 A（无 PYTHONPATH）36 passed；批次 B–E（`PYTHONPATH=toolkit:team`，25 文件）160 passed；均串行执行 | `results/hermes-batches-b-e/regression-20261217-review-fixes.log` |
+| P0-3 提交推送 | webui 改动提交并推送 `origin/simon` | `0dade21` 及收尾提交 |
+| P1-1 网关修复重启 | 定位旧 PID 9477 非 launchd 且 plist 指向不存在 venv；重建最新二进制、备份并重写 plist、`launchctl bootstrap` 成功 | `launchctl print` active、8642 `/health` ok（v0.8.18）、kanban dispatcher/notifier 启动日志 |
+| P1-2 浏览器验收 | 探测 `/api/auth/status`：认证开启且成员模式，未登录；无成员凭据无法进入应用页 | R6-01（受限） |
+| P1-3 KAN-1 联调 | 网关侧最新版已含 `spawn_review_workers`/review 状态；重启后 dispatcher 运行中；端到端认领需登录会话 | R6-07（部分受限） |
+| P2-1 Passkey 路由接线 | `api/routes.py` 新增 passkey options/login/register/delete 路由与状态字段、`api/auth.py` 公开路径、`static/login.js` + 登录页按钮、`static/index.html` + `panels.js` 无密码注册流程；删除最后凭据保护 | `test_passkey_auth.py` + `test_hermes_batch_c_sec3_passkeys.py` 全通 |
+| P2-2 存量失败修复 | `panels.js` 原生 `prompt/confirm` 改为自定义对话框、`document.cookie` 守卫 | `test_kanban_ui_static.py` 43 passed |
+| P2-3 遗留处置 | CHAT-1 明确单进程约束（R6-06）；DOCK-1 核实部署清单已禁用 lazy installs（R6-08）；OPS-2 网关侧/EXT-1/OPT-1~3 保持状态文档 Backlog；手册/报告/状态/记忆同步 | 本文档、`docs/plans/2026-12-17-followup-status.md`、项目记忆 |

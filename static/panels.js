@@ -3383,13 +3383,21 @@ async function initLlmWiki() {
     pathHint = (st && st.target_path_hint) || '';
   } catch (_) {}
   var confirmTpl = (typeof t === 'function' ? t('wiki_init_confirm_body') : 'Create wiki at {path}?');
-  if (!window.confirm(confirmTpl.replace('{path}', pathHint || 'this location'))) return;
+  if (!(await showConfirmDialog({
+    title: (typeof t === 'function' ? t('wiki_init_btn') : 'Initialize Knowledge Base'),
+    message: confirmTpl.replace('{path}', pathHint || 'this location'),
+    confirmLabel: (typeof t === 'function' ? t('wiki_init_btn') : 'Initialize Knowledge Base'),
+  }))) return;
   var domain = '';
-  if (typeof window.prompt === 'function') {
-    var prompted = window.prompt((typeof t === 'function' ? t('wiki_init_domain_prompt') : 'Domain (optional):'), '');
-    if (prompted === null) return;
-    domain = String(prompted).trim();
-  }
+  var prompted = await showPromptDialog({
+    title: (typeof t === 'function' ? t('wiki_init_btn') : 'Initialize Knowledge Base'),
+    message: (typeof t === 'function' ? t('wiki_init_domain_prompt') : 'Domain (optional):'),
+    value: '',
+    defaultValue: '',
+    confirmLabel: (typeof t === 'function' ? t('wiki_init_btn') : 'Initialize Knowledge Base'),
+  });
+  if (prompted === null) return;
+  domain = String(prompted).trim();
   try {
     var body = { trigger_build: true };
     if (domain) body.domain = domain;
@@ -6332,7 +6340,7 @@ function _syncMemberTabsVisibility(status){
 // without waiting for the slow /api/members/status call
 (function(){
   if (typeof document === 'undefined') return;
-  var hasMemberCookie = document.cookie.indexOf('intellect_member') >= 0;
+  var hasMemberCookie = (typeof document.cookie === 'string' ? document.cookie : '').indexOf('intellect_member') >= 0;
   if (hasMemberCookie) {
     document.querySelectorAll('[data-panel="members"]').forEach(function(el){
       el.classList.remove('nav-tab-hidden');
@@ -7966,7 +7974,7 @@ function _buildProviderCard(p){
       });
 
       delBtn.addEventListener('click', async ()=>{
-        if(!confirm(t('custom_providers_confirm_delete')||'Delete this provider?')) return;
+        if(!(await showConfirmDialog({title:t('custom_providers_confirm_delete')||'Delete this provider?',message:'',confirmLabel:t('delete_title')||'Delete',danger:true,focusCancel:true}))) return;
         delBtn.disabled=true;
         try{
           const r=await api('/api/providers/custom/delete',{method:'POST',body:JSON.stringify({name:p.display_name})});
@@ -8590,6 +8598,68 @@ async function signOut(){
     await api('/api/auth/logout',{method:'POST',body:'{}'});
   }catch(e){/* ignore — redirect regardless */}
   window.location.replace(new URL('login',document.baseURI||location.href).href);
+}
+
+function _passkeyB64uToBuf(value){
+  var s=String(value||'').replace(/-/g,'+').replace(/_/g,'/');
+  while(s.length%4) s+='=';
+  var bin=atob(s);
+  var out=new Uint8Array(bin.length);
+  for(var i=0;i<bin.length;i++) out[i]=bin.charCodeAt(i);
+  return out.buffer;
+}
+function _passkeyBufToB64u(buf){
+  var bytes=new Uint8Array(buf||new ArrayBuffer(0));
+  var bin='';
+  for(var i=0;i<bytes.length;i++) bin+=String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+}
+
+async function goPasswordless(){
+  try{
+    if(!window.PublicKeyCredential||!navigator.credentials||!navigator.credentials.create){
+      showToast('Passkeys are not supported in this browser');
+      return;
+    }
+    const optRes=await api('/api/auth/passkey/register/options',{method:'POST',body:'{}'});
+    if(!optRes||!optRes.ok){
+      showToast((optRes&&optRes.error)||'Passkey registration unavailable','error');
+      return;
+    }
+    const pk=optRes.publicKey||optRes;
+    const publicKey={
+      challenge:_passkeyB64uToBuf(pk.challenge),
+      rp:pk.rp,
+      user:Object.assign({},pk.user,{id:_passkeyB64uToBuf(pk.user&&pk.user.id)}),
+      pubKeyCredParams:pk.pubKeyCredParams||[{type:'public-key',alg:-7}],
+      authenticatorSelection:pk.authenticatorSelection||{residentKey:'preferred',userVerification:'preferred'},
+      timeout:pk.timeout||60000,
+      attestation:pk.attestation||'none',
+      excludeCredentials:(pk.excludeCredentials||[]).map(function(c){
+        return {type:c.type||'public-key',id:_passkeyB64uToBuf(c.id)};
+      }),
+    };
+    const cred=await navigator.credentials.create({publicKey});
+    if(!cred) return;
+    const resp=cred.response;
+    const payload={
+      label:'This device',
+      response:{
+        clientDataJSON:_passkeyBufToB64u(resp.clientDataJSON),
+        attestationObject:_passkeyBufToB64u(resp.attestationObject),
+      },
+    };
+    const reg=await api('/api/auth/passkey/register',{method:'POST',body:JSON.stringify(payload)});
+    if(!reg||!reg.ok){
+      showToast((reg&&reg.error)||'Passkey registration failed','error');
+      return;
+    }
+    await api('/api/settings',{method:'POST',body:JSON.stringify({_passwordless:true})});
+    showToast(t('settings_saved'));
+    if(typeof refreshUserProfileChrome==='function') void refreshUserProfileChrome();
+  }catch(e){
+    showToast((e&&e.message)||String(e),'error');
+  }
 }
 
 async function disableAuth(){
