@@ -1279,10 +1279,19 @@ def _apply_oidc_role_mapping(cfg, claims: dict[str, Any], member_id: str, store)
     mapping = tenant.get("role_mapping")
     if not isinstance(mapping, dict) or not mapping.get("enabled"):
         return
-    groups = claims.get("groups") or []
+    claim_name = str(
+        tenant.get("claim_groups") or mapping.get("claim") or "groups"
+    ).strip() or "groups"
+    groups = claims.get(claim_name)
+    if groups is None:
+        groups = claims.get("groups")
+    if groups is None:
+        groups = claims.get("roles")
+    if groups is None:
+        groups = []
     if isinstance(groups, str):
         groups = [g.strip() for g in groups.split(",") if g.strip()]
-    groups = [str(g) for g in groups if str(g).strip()]
+    groups = [str(g).strip() for g in groups if str(g).strip()]
     rules = mapping.get("rules") or []
     target = ""
     matched: list[str] = []
@@ -1311,6 +1320,7 @@ def _apply_oidc_role_mapping(cfg, claims: dict[str, Any], member_id: str, store)
         actor=f"oidc:{getattr(cfg, 'id', '') or 'unknown'}",
         groups=matched,
         provider_id=str(getattr(cfg, "id", "") or ""),
+        lock_manual=bool(mapping.get("lock_manual", True)),
     )
 
 
@@ -3659,7 +3669,11 @@ def _handle_oauth_callback(handler, parsed) -> bool:
                     provider_id,
                     claims,
                     config=config,
-                    db=store,
+                    # 本地修复（未提交）：_NoCloseStore 委托包装导致
+                    # isinstance(db, MembershipDB) 恒 False，OAuth auto_provision
+                    # 被静默跳过（members_oauth.py 按该 isinstance 决定是否
+                    # create_member）。传底层真实 store 使 isinstance 合同成立。
+                    db=getattr(store, "_delegate", store),
                     invite_code=payload.get("invite"),
                 )
             try:
@@ -3809,9 +3823,22 @@ def _post_session(handler, parsed, body: dict[str, Any]) -> bool:
 
 
 def _member_login_provider_id(store, member_id: str) -> str:
-    """Return the ``oauth:<provider>`` id of the member's latest active session."""
+    """Return the ``oauth:<provider>`` id of the member's latest active session.
+
+    D-AM-05（2026-12-17）：member_sessions.platform 写值恒为 ``webui``（SSO
+    登录同样写 webui，见 build_runtime_context 默认值），按 ``oauth:`` 前缀
+    查会话永远为空 → 推理身份注入（B4/B5）永不生效。改从持久 identity 绑定
+    反查（SSO 登录即 bind_identity(oauth:<provider>)），会话查询保留兜底。
+    """
     if not member_id:
         return ""
+    try:
+        for row in store.list_identities(member_id) or []:
+            pid = str(getattr(row, "platform", "") or "")
+            if pid.startswith("oauth:"):
+                return pid[len("oauth:"):]
+    except Exception:
+        logger.debug("member identity provider lookup failed", exc_info=True)
     try:
         row = store._conn.execute(
             "SELECT platform FROM member_sessions "
