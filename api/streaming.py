@@ -5300,7 +5300,7 @@ def _run_agent_streaming_remote(
         )
         run_journal = None
 
-    def _put(event_name: str, data: dict) -> None:
+    def _put(event_name: str, data: dict, sse_event_name: str | None = None) -> None:
         """Write an SSE event to the queue *and* the run journal."""
         if run_journal is not None:
             try:
@@ -5317,6 +5317,11 @@ def _run_agent_streaming_remote(
                     "Failed to append run journal event %s for stream %s",
                     event_name, stream_id, exc_info=True,
                 )
+        if sse_event_name is not None:
+            # Transport-level SSE event name distinct from payload inner "type"
+            # (e.g. event=subagent_trace with type=subagent.tool).
+            _write_named_to_queue(q, sse_event_name, data)
+            return
         if "type" not in data:
             data = dict(data, type=event_name)
         _write_to_queue(q, data)
@@ -5464,6 +5469,33 @@ def _run_agent_streaming_remote(
                 _completed["done"] = raw_event
             elif event_type == "stream_end":
                 _completed["_stream_end_seen"] = True
+            elif event_type == "subagent.progress":
+                # OPT-2 / R6-09: normalize the Gateway's structured sub-agent
+                # lifecycle frames into the `subagent_trace` SSE event the
+                # browser listens for. Only ids/counts/timing/tool names are
+                # forwarded (never prompts or tool arguments).
+                status = str(raw_event.get("status") or "")
+                tool_name = str(raw_event.get("tool_name") or "")
+                if status in ("completed", "failed", "incomplete"):
+                    inner_type = "subagent.complete"
+                elif tool_name:
+                    inner_type = "subagent.tool"
+                else:
+                    inner_type = "subagent.start"
+                trace_payload = {
+                    "event": inner_type,
+                    "type": inner_type,
+                    "subagent_id": raw_event.get("subagent_id") or "",
+                    "task_index": raw_event.get("task_index"),
+                    "task_count": raw_event.get("task_count"),
+                    "depth": raw_event.get("depth"),
+                    "status": status or None,
+                    "duration_ms": raw_event.get("duration_ms"),
+                    "tool_name": tool_name,
+                    "preview": str(raw_event.get("text") or "")[:120],
+                }
+                _put("subagent_trace", trace_payload, sse_event_name="subagent_trace")
+                return
 
             # ── P0: detect Gateway-side cancellation ────────────────────
             # Cancellation (user cancel, client disconnect, orphan sweep)
@@ -5924,6 +5956,21 @@ def _to_sse_event(raw: dict) -> dict:
     # Lightweight inline conversion — reuses the bridge module's mapping.
     from api.agent_bridge import _to_sse_event as _bridge_convert
     return _bridge_convert(raw)
+
+
+def _write_named_to_queue(q, event_name: str, event: dict) -> None:
+    """Write an SSE event whose transport event name differs from ``event["type"]``.
+
+    ``StreamChannel.put_nowait`` accepts ``(event_type, data)`` so the browser
+    gets ``event: <event_name>`` while ``data`` keeps its own inner ``type``.
+    """
+    try:
+        if hasattr(q, "put_nowait"):
+            q.put_nowait((event_name, event))
+        else:
+            q.put(json.dumps(dict(event, type=event_name)) + "\n")
+    except Exception:
+        logger.exception("Failed to write named SSE event to queue")
 
 
 def _write_to_queue(q, event: dict) -> None:

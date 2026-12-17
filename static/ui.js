@@ -7516,6 +7516,8 @@ function _activityLiveProgressLabel(group){
   if(!group||group.getAttribute('data-live-tool-call-group')!=='1') return '';
   const idleAge=_activityLastObservedAge(group);
   if(idleAge!==null&&idleAge>=90) return `No recent activity for ${_formatActiveElapsedTimer(idleAge)}`;
+  const subagentTrace=String(group.dataset.subagentTrace||'').trim();
+  if(subagentTrace) return subagentTrace;
   const running=group.querySelector('.tool-card.tool-card-running .tool-card-name');
   const latest=running || Array.from(group.querySelectorAll('.tool-card-name')).pop();
   const waiting=group.querySelector('.agent-activity-status-waiting .agent-activity-status-label');
@@ -7611,6 +7613,7 @@ function appendLiveToolCard(tc){
       return;
     }
   }
+  delete group.dataset.subagentTrace;
   const row=buildToolCard(tc);
   if(tid) row.dataset.liveTid=tid;
   body.appendChild(row);

@@ -59,12 +59,25 @@
 `tests/e2e-tests/results/r6-01/`、`tests/e2e-tests/results/r6-07/`）：
 
 - **R6-01**：成员密码登录、会话导入/分支、内容搜索命中高亮跳转、归档列表与谱系字段、浏览器 Fork from here、键盘 Tab 焦点遍历均通过；
-  发现并修复 `static/sessions.js` 内容搜索结果丢 `message_count`/未回退 `match_preview` 的缺陷；Passkey 未配置，真实 `delegate_task`
-  trace 受 provider key 缺失阻塞（`No API key configured for any provider backend`），R6-09 仍待有可用模型环境补跑。
+  发现并修复 `static/sessions.js` 内容搜索结果丢 `message_count`/未回退 `match_preview` 的缺陷；Passkey 未配置。
+- **R6-09（委派 trace 真实浏览器验收，已通过）**：修复 `delegate_task` 工具 schema/参数解析（兼容 MCP `goal`/`tasks` 批量形状）、
+  子代理生命周期 `subagent.start`/`subagent.tool`/`subagent.complete` 事件透传（含 `duration_ms`/`tool_name`），以及 WebUI
+  `api/streaming.py` SSE 命名帧（`event: subagent_trace`）与 `static/messages.js`/`static/ui.js` 折叠 Activity 分组可见性。
+  真实 Chrome 经 `http://localhost:9119/login?local=1` 登录（模型 `Qwen3-30B-A3B-Instruct-2507`）发起 `delegate_task`，
+  DOM 依次捕获 `subagent 1/1 running → tool: read_file → completed · 3799ms`，最终回复含 `r6-trace-ok-42`，trace 文本不含
+  prompt/参数；截图 `results/r6-01/TC-R6-01-04-subagent-{running,tool,complete,final}.png`（`TC-R6-01-04-subagent-trace.png`
+  为完成态截图）；`cargo test -p intellect-core subagent::` 10 passed、`node --check static/{messages,ui}.js` 通过。
 - **R6-07**：通过 WebUI 看板创建任务，网关 `claimed` + `spawn worker`，看板 SSE 实时更新 RUNNING/评论/心跳，浏览器点击 Done 后
   `done/completed` 且终止 worker 后终态不被迟到事件覆盖；网关初版 launchd PATH 缺 venv 导致 worker 报
-  `ModuleNotFoundError: intellect_cli` 并触发 crashed/gave_up/auto-block（已观察异常路径）；review 认领流仍需在真实审核 worker 环境
-  补跑（Rust `kanban::` 112 用例覆盖）。
+  `ModuleNotFoundError: intellect_cli` 并触发 crashed/gave_up/auto-block（已观察异常路径）。
+  **真实审核 worker 流程（已通过，2026-12-17 补跑）**：经 WebUI API 创建 `status='review'` 的 `e2e-kanban-review-*` 任务，网关
+  `spawn_review_workers` 以 `--skills sdlc-review` 领取并 spawn worker。首次暴露本机 `~/.intellect/skills` 缺少 `sdlc-review`
+  技能，worker 启动报 `Unknown skill(s): sdlc-review` 并以 exit 1 退出，触发 `crashed` 事件与重试；本机补装最小
+  `~/.intellect/skills/software-development/sdlc-review/SKILL.md` 后重试成功：worker 真实调用 `kanban_show` → `kanban_comment`
+  → `kanban_complete`，任务 `review → running → done`，运行记录 `status=done/outcome=completed`，事件序列
+  `created → status(review) → claimed → heartbeat → commented → completed`，评论与 summary 落库；证据归档
+  `results/r6-07/r6-review-task-detail.json`、`r6-review-worker.log`、`r6-review-worker-first-failed.log`。
+  验证期间临时为 launchd plist PATH 注入 WebUI `.venv/bin`，结束后已恢复原 plist 并重新 bootstrap。
 - **R6-08**：真实 Redis `webui.sessions` 最小载荷触发 WebUI 立即 `GET /api/sessions` 并驱动浏览器 SSE 刷新；会话导入后浏览器侧栏
   自动出现新会话；多租户隔离仍以 Rust 单测覆盖，未做双租户双实例联调。
 - **R6-10**：真实 Redis（db4）上验证跨实例 claim/wait/complete/replay（响应脱敏）、conflict 409、abort 重领、principal 隔离。
@@ -78,5 +91,5 @@ venv PATH，验证后已恢复原 plist）。
 
 - R6-08：OPS-2 网关侧代码与单测已落地，但真实多实例/租户头下的 SSE 隔离与 `webui.sessions` 唤醒
   尚待在联调环境以双成员、双租户身份复验（本机无 Redis/多租户环境）。
-- R6-09：WebUI `tests/test_opt2_delegation_trace_consumption` 类断言当前以源码守卫+单元测试形式覆盖，
-  未在真实浏览器中对 `subagent_trace` 的 DOM 进度条做截图层级验收，归入 R6-01 待执行项。
+- R6-09（已关闭）：真实浏览器 DOM/截图验收已完成，见 §3；`subagent_trace` 在简化工具调用折叠 Activity 分组时会把进度同步到分组标题，
+  顶层委派显示 `subagent 1/1 running → tool: ... → completed · <ms>`，多级嵌套（depth>1）才显示 `↳ subagent L<n>`。

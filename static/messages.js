@@ -1812,8 +1812,17 @@ function attachLiveStream(activeSid, streamId, uploaded=[], options={}){
       }else if(d.type==='subagent.tool'){
         label='tool: '+(d.tool_name||'');
       }
-      const depthPrefix=(d.depth!=null&&Number(d.depth)>0)?`↳ subagent L${d.depth}`:'subagent';
-      _showToolProgressOnCard(card, `${depthPrefix} ${idx}${count} ${label}`.trim());
+      const depthPrefix=(d.depth!=null&&Number(d.depth)>1)?`↳ subagent L${d.depth}`:'subagent';
+      const traceLabel=`${depthPrefix} ${idx}${count} ${label}`.trim();
+      _showToolProgressOnCard(card, traceLabel);
+      // Simplified tool calling keeps the card inside a collapsed Activity
+      // group; mirror the trace label onto the group so it stays visible in
+      // the header while collapsed.
+      const group=card.closest('.tool-call-group');
+      if(group){
+        group.dataset.subagentTrace=traceLabel;
+        if(typeof _syncToolCallGroupSummary==='function') _syncToolCallGroupSummary(group);
+      }
     });
 
     // T1: Gateway emits tool_progress after ToolCallStart, before tool execution.
