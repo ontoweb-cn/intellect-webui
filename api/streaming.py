@@ -5346,6 +5346,17 @@ def _run_agent_streaming_remote(
         from api.config import resolve_agent_config_params, get_config
         _cfg = get_config()
         _params = resolve_agent_config_params(_cfg, session_id=session_id)
+        try:
+            from api.models import get_session as _get_session_for_effort
+            _sess_effort_raw = getattr(_get_session_for_effort(session_id), "reasoning_effort", None)
+            if _sess_effort_raw:
+                from api.config import parse_reasoning_effort as _parse_sess_effort
+
+                _sess_reasoning = _parse_sess_effort(_sess_effort_raw)
+                if _sess_reasoning is not None:
+                    _params["reasoning_config"] = _sess_reasoning
+        except Exception:
+            logger.debug("Session reasoning_effort override failed", exc_info=True)
         if knowledge_base_ids is not None and "rag" not in _params["toolsets"]:
             _params["toolsets"] = list(_params["toolsets"]) + ["rag"]
 
@@ -7488,6 +7499,15 @@ def _run_agent_streaming(
                 _reasoning_config = _parse_reff(_effort_raw)
             except Exception:
                 _reasoning_config = None
+            try:
+                from api.models import get_session as _get_session_for_effort
+                _sess_effort_raw = getattr(_get_session_for_effort(session_id), "reasoning_effort", None)
+                if _sess_effort_raw and _parse_reff is not None:
+                    _sess_reasoning = _parse_reff(_sess_effort_raw)
+                    if _sess_reasoning is not None:
+                        _reasoning_config = _sess_reasoning
+            except Exception:
+                logger.debug("Session reasoning_effort override failed", exc_info=True)
 
             _agent_kwargs = dict(
                 model=resolved_model,

@@ -10,6 +10,7 @@ Skips repos that are not git checkouts (e.g. Docker baked images where
 """
 import hashlib
 import json
+import logging
 import os
 import re
 import subprocess
@@ -22,6 +23,8 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from api.config import REPO_ROOT, STREAMS, STREAMS_LOCK
+
+logger = logging.getLogger(__name__)
 
 # Lazy -- may be None if agent not found
 try:
@@ -945,7 +948,7 @@ def _schedule_restart(delay: float = 2.0) -> None:
     threading.Thread(target=_do, daemon=True).start()
 
 
-def apply_force_update(target: str) -> dict:
+def apply_force_update(target: str, *, drain: bool = False) -> dict:
     """Force-reset the target repo to the latest remote HEAD.
 
     Unlike apply_update() which requires a clean working tree and refuses
@@ -956,13 +959,26 @@ def apply_force_update(target: str) -> dict:
     Should only be called when apply_update() has already returned a
     response with ``conflict: True`` or ``diverged: True`` and the user
     has confirmed they want to discard local changes.
-    """
-    active_streams = _active_stream_count()
-    if active_streams:
-        return _restart_blocked_response(target, active_streams)
 
+    OPS-1: when active streams are present the update stays blocked unless
+    the caller explicitly opts into the drain flow (``drain=True``), which
+    closes admissions, waits/bounds the drain, persists leftover runs as
+    interrupted, and writes an audit log line.
+    """
     if not _apply_lock.acquire(blocking=False):
         return {'ok': False, 'message': 'Update already in progress'}
+    drain_started = False
+
+    def _abort_drain() -> None:
+        if not drain_started:
+            return
+        try:
+            from api.shutdown_gate import reset_draining
+
+            reset_draining(f"force update {target} aborted")
+        except Exception:
+            logger.warning("Failed to re-open run admission after aborted drain", exc_info=True)
+
     try:
         if target == 'webui':
             path = REPO_ROOT
@@ -974,11 +990,34 @@ def apply_force_update(target: str) -> dict:
         if path is None or not (path / '.git').exists():
             return {'ok': False, 'message': 'Not a git repository'}
 
+        active_streams = _active_stream_count()
+        drain_report = None
+        if active_streams:
+            if not drain:
+                return _restart_blocked_response(target, active_streams)
+            logger.warning(
+                'AUDIT self-update force drain: target=%s active_streams=%d',
+                target,
+                active_streams,
+            )
+            from api.shutdown_gate import begin_draining, drain_active_runs
+
+            begin_draining(f"force update {target}")
+            drain_started = True
+            drain_report = drain_active_runs()
+            logger.warning(
+                'AUDIT self-update force drain complete: target=%s remaining=%d interrupted_sessions=%d',
+                target,
+                len(drain_report.get('remaining_stream_ids') or []),
+                len(drain_report.get('interrupted_sessions') or []),
+            )
+
         # --force so a remote re-tag (e.g. squash-merge that re-points an
         # existing release tag) doesn't jam the apply path with "would clobber
         # existing tag". See #2756.
         _, fetch_ok = _run_git(['fetch', 'origin', '--quiet', '--tags', '--force'], path, timeout=15)
         if not fetch_ok:
+            _abort_drain()
             return {
                 'ok': False,
                 'message': 'Could not reach the remote repository. Check your connection.',
@@ -990,6 +1029,7 @@ def apply_force_update(target: str) -> dict:
         _run_git(['checkout', '.'], path)
         _, ok = _run_git(['reset', '--hard', compare_ref], path)
         if not ok:
+            _abort_drain()
             return {'ok': False, 'message': f'Force reset to {compare_ref} failed'}
 
         with _cache_lock:
@@ -997,12 +1037,18 @@ def apply_force_update(target: str) -> dict:
 
         _schedule_restart()
 
-        return {
+        result = {
             'ok': True,
             'message': f'{target} force-updated to {compare_ref}',
             'target': target,
             'restart_scheduled': True,
         }
+        if drain_report is not None:
+            result['drain_report'] = drain_report
+        return result
+    except Exception:
+        _abort_drain()
+        raise
     finally:
         _apply_lock.release()
 

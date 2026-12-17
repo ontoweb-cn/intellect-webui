@@ -513,6 +513,7 @@ class Session:
                 enabled_toolsets=None,
                 composer_draft=None,
                 memory_status=None,
+                reasoning_effort=None,
                 **kwargs):
         self.session_id = session_id or uuid.uuid4().hex[:12]
         self.title = title
@@ -587,6 +588,9 @@ class Session:
         # 空串/None = 缺省(auto);随 knowledge_base_ids 一起持久化。
         raw_rag_scope = kwargs.get('rag_scope')
         self.rag_scope = str(raw_rag_scope).strip() if raw_rag_scope else ''
+        raw_reasoning_effort = reasoning_effort or kwargs.get('reasoning_effort')
+        if raw_reasoning_effort:
+            self.reasoning_effort = str(raw_reasoning_effort).strip().lower() or None
         # Remote-worker routing: when set, chat turns in this session are
         # submitted as kanban tasks for that worker (remote_worker_bridge).
         # Empty string = local execution (default).
@@ -2087,7 +2091,7 @@ def _profile_default_model_state(profile=None):
     return default_model or get_effective_default_model(), default_provider
 
 
-def new_session(workspace=None, model=None, profile=None, model_provider=None, project_id=None, worktree_info=None):
+def new_session(workspace=None, model=None, profile=None, model_provider=None, project_id=None, worktree_info=None, reasoning_effort=None):
     """Create a new in-memory session.
 
     The session lives in the SESSIONS dict only — no disk write happens until
@@ -2135,6 +2139,7 @@ def new_session(workspace=None, model=None, profile=None, model_provider=None, p
         model_provider=effective_model_provider,
         profile=profile,
         project_id=project_id,
+        reasoning_effort=reasoning_effort,
         personality=None,
         worktree_path=wt.get('path') if wt else None,
         worktree_branch=wt.get('branch') if wt else None,

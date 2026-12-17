@@ -15,12 +15,8 @@ class TestManifestSrcCSP:
     """manifest-src must be explicitly declared in the Content-Security-Policy."""
 
     def _csp(self) -> str:
-        text = (ROOT / "api" / "helpers.py").read_text(encoding="utf-8")
-        start = text.find("Content-Security-Policy")
-        assert start != -1, "Content-Security-Policy not found in helpers.py"
-        # Grab the full CSP string (up to the closing paren of send_header)
-        chunk = text[start:start + 600]
-        return chunk
+        # SEC-2: CSP policy strings moved to the unified builder api/csp.py.
+        return (ROOT / "api" / "csp.py").read_text(encoding="utf-8")
 
     def test_manifest_src_self_present(self):
         """CSP must contain an explicit manifest-src 'self' directive."""

@@ -3,7 +3,8 @@ import re
 
 
 def _helpers_src() -> str:
-    with open("api/helpers.py") as f:
+    # SEC-2: CSP policy strings moved to the unified builder api/csp.py.
+    with open("api/csp.py") as f:
         return f.read()
 
 
@@ -35,6 +36,9 @@ class TestCSPGoogleFonts:
     def test_existing_csp_directives_preserved(self):
         """All pre-existing CSP directives must still be present after the fix."""
         src = _helpers_src()
+        from api.csp import build_app_csp, build_report_only_policy
+
+        policy = build_app_csp() + " " + build_report_only_policy()
         for directive in (
             "default-src 'self'",
             "script-src 'self' 'unsafe-inline'",
@@ -46,4 +50,4 @@ class TestCSPGoogleFonts:
             "base-uri 'self'",
             "form-action 'self'",
         ):
-            assert directive in src, f"CSP must still contain: {directive}"
+            assert directive in src or directive in policy, f"CSP must still contain: {directive}"

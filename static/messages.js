@@ -593,10 +593,16 @@ async function send(){
     S.activeStreamId=null;
   }
 
-  // Start the agent via POST, get a stream_id back
+  // Start the agent via POST, get a stream_id back.
+  // CHAT-1: one Idempotency-Key per logical send; api() reuses it across
+  // bounded retries (network/timeout/5xx/in-flight) so a retried send is
+  // replayed instead of creating a second turn.
+  const _chatStartIdempotencyKey=(typeof crypto!=='undefined'&&typeof crypto.randomUUID==='function')
+    ?crypto.randomUUID()
+    :('cs-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,12));
   let streamId;
   try{
-    const startData=await api('/api/chat/start',{method:'POST',body:JSON.stringify({
+    const startData=await api('/api/chat/start',{method:'POST',idempotencyKey:_chatStartIdempotencyKey,body:JSON.stringify({
       session_id:activeSid,message:msgText,
       model:S.session.model||$('modelSelect').value,workspace:S.session.workspace,
       model_provider:S.session.model_provider||null,
@@ -661,7 +667,16 @@ async function send(){
       void renderSessionList();
     }
   }catch(e){
-    const errMsg=String((e&&e.message)||'');
+    let errMsg=String((e&&e.message)||'');
+    if(e&&e.status===409){
+      let _errCode='';
+      try{_errCode=(JSON.parse(e.body||'{}').code)||'';}catch(_){ }
+      if(_errCode==='idempotency_conflict'){
+        errMsg='This message was already sent with different content. Refresh the session and send again.';
+      }else if(_errCode==='idempotency_in_flight'){
+        errMsg='This message is still being sent. Please wait a moment and retry.';
+      }
+    }
     const conflictActiveStream=/session already has an active stream/i.test(errMsg);
     if(conflictActiveStream){
       delete INFLIGHT[activeSid];

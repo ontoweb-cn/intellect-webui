@@ -38,6 +38,55 @@ from urllib import request, error as urllib_error
 
 logger = logging.getLogger(__name__)
 
+
+def _record_stream_rate_limit_headers(headers: Any, params: dict[str, Any]) -> None:
+    """Capture provider rate-limit headers forwarded on a streaming response."""
+    try:
+        if not headers:
+            return
+        header_keys = {str(k).lower() for k in headers.keys()}
+        if not any(
+            key.startswith(("x-ratelimit-", "anthropic-ratelimit-")) or key == "retry-after"
+            for key in header_keys
+        ):
+            return
+        provider = ""
+        session_id = params.get("session_id") if isinstance(params, dict) else None
+        if session_id:
+            try:
+                from api.models import get_session
+
+                sess = get_session(str(session_id))
+                provider = str(
+                    getattr(sess, "model_provider", "")
+                    or getattr(sess, "provider", "")
+                    or ""
+                ).strip().lower()
+            except Exception:
+                provider = ""
+        if not provider:
+            try:
+                from api.config import get_config
+
+                provider = str(get_config().get("model", {}).get("provider") or "").strip().lower()
+            except Exception:
+                provider = ""
+        if not provider:
+            return
+        credential = None
+        try:
+            from api.providers import _get_provider_api_key
+
+            credential = _get_provider_api_key(provider) or None
+        except Exception:
+            credential = None
+        from api.rate_limits import record_provider_rate_limit_headers
+
+        record_provider_rate_limit_headers(provider, headers, credential=credential)
+    except Exception:
+        logger.debug("Failed to capture stream rate-limit headers", exc_info=True)
+
+
 # ── Constants ──────────────────────────────────────────────────────────────────
 
 _REMOTE_AGENT_URL_ENV = "INTELLECT_REMOTE_AGENT_URL"
@@ -1139,6 +1188,7 @@ class RemoteAgentClient:
             # the persistent opener's keep-alive pool can interfere with
             # long-lived streaming responses.
             resp = request.urlopen(req, timeout=self._timeout)  # nosec B310
+            _record_stream_rate_limit_headers(getattr(resp, "headers", None), params)
         except urllib_error.HTTPError as e:
             try:
                 err_body = e.read().decode("utf-8", errors="replace")

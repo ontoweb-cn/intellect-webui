@@ -8,33 +8,42 @@ async function api(path,opts={}){
   if(teamId&&!headers['X-Intellect-Team'])headers['X-Intellect-Team']=teamId;
   const projectId=typeof getWebuiActiveProjectId==='function'?getWebuiActiveProjectId():'';
   if(projectId&&!headers['X-Intellect-Project'])headers['X-Intellect-Project']=projectId;
+  const idempotent=!!opts.idempotencyKey;
+  if(idempotent&&!headers['Idempotency-Key'])headers['Idempotency-Key']=String(opts.idempotencyKey);
   // Timeout support via AbortController + race with timeout promise.
   // The timeout promise ensures the api() rejects even when fetch() doesn't
   // respect the abort signal (e.g. test mocks, edge-case browser behaviour).
   // Default 30s timeout for browser API calls; callers can override via timeoutMs.
   const timeoutMs=opts.timeoutMs||30000;
-  let controller;
-  let timeoutId;
-  let timeoutReject;
-  const timeoutPromise=timeoutMs?new Promise((_,reject)=>{
-    timeoutReject=reject;
-  }):null;
-  if(timeoutMs&&typeof AbortController!=='undefined'){
-    controller=new AbortController();
-    timeoutId=setTimeout(()=>{
-      controller.abort();
-      if(timeoutReject)timeoutReject(new DOMException('The operation was aborted.','AbortError'));
-    },timeoutMs);
-  }
   const fetchOpts={...opts,headers};
   delete fetchOpts.timeoutMs;
-  if(controller)fetchOpts.signal=controller.signal;
-  // Retry up to 2 times on network errors (e.g. stale keep-alive after long idle).
-  // Server errors (4xx/5xx) are NOT retried — only connection failures.
+  delete fetchOpts.idempotencyKey;
+  // Retry policy:
+  // - default: up to 3 attempts, retry only network TypeErrors (existing behavior).
+  // - idempotencyKey mode: bounded retries on network/timeout/5xx and
+  //   409 idempotency_in_flight, reusing the same Idempotency-Key for every
+  //   attempt. 409 idempotency_conflict and other 4xx are never retried.
+  const maxAttempts=idempotent?5:3;
   let lastErr;
-  for(let attempt=0;attempt<3;attempt++){
+  for(let attempt=0;attempt<maxAttempts;attempt++){
+    let controller;
+    let timeoutId;
+    let timeoutPromise=null;
+    const attemptOpts={...fetchOpts};
+    if(timeoutMs){
+      timeoutPromise=new Promise((_,reject)=>{
+        timeoutId=setTimeout(()=>{
+          if(controller)controller.abort();
+          reject(new DOMException('The operation was aborted.','AbortError'));
+        },timeoutMs);
+      });
+      if(typeof AbortController!=='undefined'){
+        controller=new AbortController();
+        attemptOpts.signal=controller.signal;
+      }
+    }
     try{
-      const fetchPromise=fetch(url.href,{credentials:'include',...fetchOpts});
+      const fetchPromise=fetch(url.href,{credentials:'include',...attemptOpts});
       const res=timeoutPromise?await Promise.race([fetchPromise,timeoutPromise]):await fetchPromise;
       if(!res.ok){
         // 401 means the auth session expired. Redirect to login so the user can
@@ -92,17 +101,34 @@ async function api(path,opts={}){
       return result;
     }catch(e){
       lastErr=e;
+      if(timeoutId)clearTimeout(timeoutId);
       // Handle timeout abort
-      if(e.name==='AbortError'){
-        if(timeoutId)clearTimeout(timeoutId);
+      if(e&&e.name==='AbortError'){
+        if(idempotent&&attempt<maxAttempts-1){
+          await new Promise(r=>setTimeout(r,Math.min(4000,400*Math.pow(2,attempt))));
+          continue;
+        }
         const msg='Request timed out';
         if(typeof showToast==='function')showToast(msg,5000,'error');
         throw new Error(msg);
       }
+      // Re-throw 401 redirects immediately.
+      if(e&&e.message&&/401/.test(e.message)) throw e;
+      if(idempotent){
+        const status=e&&typeof e.status==='number'?e.status:0;
+        let code='';
+        try{code=(JSON.parse(e&&e.body||'{}').code)||'';}catch(_){ }
+        const retryableHttp=status>=500||(status===409&&code==='idempotency_in_flight');
+        if(attempt<maxAttempts-1&&(e instanceof TypeError||retryableHttp)){
+          const delay=(status===409&&code==='idempotency_in_flight')?1200:Math.min(4000,300*Math.pow(2,attempt))+Math.floor(Math.random()*150);
+          await new Promise(r=>setTimeout(r,delay));
+          continue;
+        }
+        throw e;
+      }
       // Only retry on network errors (TypeError from fetch), not on HTTP errors
-      // that were already thrown above. Re-throw 401 redirects immediately.
-      if(e.message&&/401/.test(e.message)) throw e;
-      if(attempt<2 && e instanceof TypeError) continue;
+      // that were already thrown above.
+      if(attempt<maxAttempts-1 && e instanceof TypeError) continue;
       throw e;
     }
   }

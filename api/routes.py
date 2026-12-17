@@ -923,28 +923,66 @@ _OPENAI_COMPAT_ENDPOINTS = {
 # specific model filtering happens downstream in intellect_cli.
 #
 _LIVE_MODELS_CACHE_TTL = 60.0
-_LIVE_MODELS_CACHE: dict[tuple[str, str], tuple[float, dict]] = {}
+_LIVE_MODELS_CACHE: dict[tuple, tuple[float, dict]] = {}
 _LIVE_MODELS_CACHE_LOCK = threading.RLock()
 
 
-def _active_profile_for_live_models_cache() -> str:
+def _active_profile_for_live_models_cache() -> str | None:
+    """Resolve active profile for the cache; fail-closed (None) on error.
+
+    MOD-1: a resolution error must not silently reuse another profile's
+    cached model list under the "default" key — callers skip caching instead.
+    """
     try:
         from api.profiles import get_active_profile_name
 
-        return get_active_profile_name() or "default"
+        name = get_active_profile_name()
+        if not name:
+            raise ValueError("empty active profile name")
+        return str(name)
     except Exception as _e:
-        # A transient profile-resolution error mis-scopes the cache for up to
-        # 60s ("default" gets the wrong payload). Log so we can detect it; the
-        # blast radius stays small because the TTL caps the bad-cache window.
-        logger.debug("_active_profile_for_live_models_cache fell back to 'default': %s", _e)
+        logger.warning("Live models cache disabled: active profile unresolved: %s", _e)
+        return None
+
+
+def _live_models_credential_fingerprint(provider: str, cfg: dict | None = None) -> str:
+    """Hash the credential that scopes a provider's live-model list."""
+    import hashlib as _hashlib
+
+    raw_key = ""
+    try:
+        config = cfg if isinstance(cfg, dict) else {}
+        providers_cfg = config.get("providers", {})
+        prov_cfg = (
+            providers_cfg.get(provider, {}) if isinstance(providers_cfg, dict) else {}
+        )
+        if isinstance(prov_cfg, dict):
+            raw_key = str(prov_cfg.get("api_key") or "").strip()
+        if not raw_key:
+            model_cfg = config.get("model", {})
+            if isinstance(model_cfg, dict):
+                if str(model_cfg.get("provider") or "").strip().lower() == provider:
+                    raw_key = str(model_cfg.get("api_key") or "").strip()
+        if raw_key.startswith("${") and raw_key.endswith("}") and len(raw_key) > 3:
+            raw_key = os.getenv(raw_key[2:-1], "").strip()
+    except Exception:
+        raw_key = ""
+    if not raw_key:
         return "default"
+    return _hashlib.sha256(raw_key.encode("utf-8")).hexdigest()[:16]
 
 
-def _live_models_cache_key(provider: str) -> tuple[str, str]:
-    return (_active_profile_for_live_models_cache(), provider)
+def _live_models_cache_key(provider: str, cfg: dict | None = None, member_id: str = "local") -> tuple | None:
+    profile = _active_profile_for_live_models_cache()
+    if profile is None:
+        return None
+    cred = _live_models_credential_fingerprint(provider, cfg)
+    return (profile, str(member_id or "local"), provider, cred)
 
 
-def _get_cached_live_models(key: tuple[str, str]) -> dict | None:
+def _get_cached_live_models(key: tuple | None) -> dict | None:
+    if key is None:
+        return None
     now = time.monotonic()
     with _LIVE_MODELS_CACHE_LOCK:
         cached = _LIVE_MODELS_CACHE.get(key)
@@ -957,7 +995,9 @@ def _get_cached_live_models(key: tuple[str, str]) -> dict | None:
         return copy.deepcopy(payload)
 
 
-def _set_cached_live_models(key: tuple[str, str], payload: dict) -> None:
+def _set_cached_live_models(key: tuple | None, payload: dict) -> None:
+    if key is None:
+        return
     with _LIVE_MODELS_CACHE_LOCK:
         _LIVE_MODELS_CACHE[key] = (time.monotonic(), copy.deepcopy(payload))
 
@@ -5021,12 +5061,43 @@ def _handle_insights(handler, parsed) -> bool:
     except (ValueError, TypeError):
         days = 30
 
+    import datetime as _dt
+
     now = _time.time()
     today = _time.localtime(now)
     today_midnight = _time.mktime((today.tm_year, today.tm_mon, today.tm_mday, 0, 0, 0, today.tm_wday, today.tm_yday, today.tm_isdst))
     day_secs = 86400
     first_day_ts = today_midnight - ((days - 1) * day_secs)
     cutoff = first_day_ts
+
+    # INS-1: absolute start/end date range (inclusive calendar days, server
+    # local timezone). Both endpoints must be valid YYYY-MM-DD, ordered, and
+    # within 10 years; otherwise the request falls back to the `days` window.
+    range_start_date = None
+    range_end_date = None
+    end_exclusive_ts = None
+    days_start_raw = (query.get("start") or [""])[0].strip()
+    days_end_raw = (query.get("end") or [""])[0].strip()
+    if days_start_raw and days_end_raw:
+        try:
+            _sd = _dt.date.fromisoformat(days_start_raw)
+            _ed = _dt.date.fromisoformat(days_end_raw)
+            if _sd <= _ed and (_ed - _sd).days <= 3660:
+                range_start_date, range_end_date = _sd, _ed
+        except (ValueError, TypeError):
+            range_start_date = range_end_date = None
+    period_mode = "days"
+    if range_start_date is not None and range_end_date is not None:
+        period_mode = "range"
+        days = (range_end_date - range_start_date).days + 1
+        first_day_ts = _time.mktime(
+            _dt.datetime.combine(range_start_date, _dt.time.min).timetuple()
+        )
+        end_exclusive_dt = _dt.datetime.combine(
+            range_end_date + _dt.timedelta(days=1), _dt.time.min
+        )
+        end_exclusive_ts = _time.mktime(end_exclusive_dt.timetuple())
+        cutoff = first_day_ts
 
     def _safe_usage_int(value) -> int:
         try:
@@ -5060,11 +5131,23 @@ def _handle_insights(handler, parsed) -> bool:
     else:
         idx = []
 
+    # INS-1: enforce member/tenant scope before aggregation (admins see all;
+    # regular members only see their own scoped sessions).
+    idx = [entry for entry in idx if isinstance(entry, dict)]
+    # Fail-closed: if member scoping cannot be applied, let the error surface
+    # instead of aggregating unfiltered rows for non-admin members.
+    from api.session_visibility import apply_member_scope_to_session_rows
+
+    idx = apply_member_scope_to_session_rows(idx)
+
     for entry in idx:
         created = entry.get("created_at", 0) or 0
         updated = entry.get("updated_at", 0) or 0
-        # Session is relevant if it was created or updated within the calendar window.
-        if max(created, updated) < cutoff:
+        ts_for_window = max(created, updated)
+        # Session is relevant if it was created or updated within the window.
+        if ts_for_window < cutoff:
+            continue
+        if end_exclusive_ts is not None and ts_for_window >= end_exclusive_ts:
             continue
         sessions_data.append(entry)
 
@@ -5073,6 +5156,8 @@ def _handle_insights(handler, parsed) -> bool:
     total_messages = 0
     total_input_tokens = 0
     total_output_tokens = 0
+    total_cache_read_tokens = 0
+    total_cache_write_tokens = 0
     total_cost = 0.0
     model_stats: dict[str, dict] = {}
     daily_tokens: dict[str, dict] = {}
@@ -5084,10 +5169,14 @@ def _handle_insights(handler, parsed) -> bool:
     for s in sessions_data:
         input_tokens = _safe_usage_int(s.get("input_tokens"))
         output_tokens = _safe_usage_int(s.get("output_tokens"))
+        cache_read_tokens = _safe_usage_int(s.get("cache_read_tokens"))
+        cache_write_tokens = _safe_usage_int(s.get("cache_write_tokens"))
         cost_value = _safe_cost_float(s.get("estimated_cost"))
         total_messages += _safe_usage_int(s.get("message_count"))
         total_input_tokens += input_tokens
         total_output_tokens += output_tokens
+        total_cache_read_tokens += cache_read_tokens
+        total_cache_write_tokens += cache_write_tokens
         total_cost += cost_value
 
         model = s.get("model") or "unknown"
@@ -5095,11 +5184,15 @@ def _handle_insights(handler, parsed) -> bool:
             "sessions": 0,
             "input_tokens": 0,
             "output_tokens": 0,
+            "cache_read_tokens": 0,
+            "cache_write_tokens": 0,
             "cost": 0.0,
         })
         bucket["sessions"] += 1
         bucket["input_tokens"] += input_tokens
         bucket["output_tokens"] += output_tokens
+        bucket["cache_read_tokens"] += cache_read_tokens
+        bucket["cache_write_tokens"] += cache_write_tokens
         bucket["cost"] += cost_value
 
         # Activity patterns
@@ -5125,15 +5218,37 @@ def _handle_insights(handler, parsed) -> bool:
 
     # Build model breakdown
     total_tokens = total_input_tokens + total_output_tokens
+    # INS-2: prompt tokens follow the team log口径: input + cache_read + cache_write.
+    total_prompt_tokens = (
+        total_input_tokens + total_cache_read_tokens + total_cache_write_tokens
+    )
+    cache_hit_percent = (
+        round((total_cache_read_tokens / total_prompt_tokens) * 100, 1)
+        if total_prompt_tokens
+        else 0.0
+    )
     models_breakdown = []
     for model, stats in model_stats.items():
         row_total_tokens = stats["input_tokens"] + stats["output_tokens"]
+        row_prompt_tokens = (
+            stats["input_tokens"]
+            + stats["cache_read_tokens"]
+            + stats["cache_write_tokens"]
+        )
         row_cost = round(stats["cost"], 6)
         models_breakdown.append({
             "model": model,
             "sessions": stats["sessions"],
             "input_tokens": stats["input_tokens"],
             "output_tokens": stats["output_tokens"],
+            "cache_read_tokens": stats["cache_read_tokens"],
+            "cache_write_tokens": stats["cache_write_tokens"],
+            "prompt_tokens": row_prompt_tokens,
+            "cache_hit_percent": (
+                round((stats["cache_read_tokens"] / row_prompt_tokens) * 100, 1)
+                if row_prompt_tokens
+                else 0.0
+            ),
             "total_tokens": row_total_tokens,
             "cost": row_cost,
             "session_share": int(round((stats["sessions"] / total_sessions) * 100)) if total_sessions else 0,
@@ -5143,9 +5258,17 @@ def _handle_insights(handler, parsed) -> bool:
     models_breakdown.sort(key=lambda r: (-r["cost"], -r["sessions"], r["model"]))
 
     daily_series = []
-    for i in range(days):
-        day_ts = first_day_ts + (i * day_secs)
-        day_key = _time.strftime("%Y-%m-%d", _time.localtime(day_ts))
+    if period_mode == "range" and range_start_date is not None:
+        day_keys = [
+            (range_start_date + _dt.timedelta(days=i)).isoformat()
+            for i in range(days)
+        ]
+    else:
+        day_keys = [
+            _time.strftime("%Y-%m-%d", _time.localtime(first_day_ts + (i * day_secs)))
+            for i in range(days)
+        ]
+    for day_key in day_keys:
         bucket = daily_tokens.get(day_key, {
             "input_tokens": 0,
             "output_tokens": 0,
@@ -5169,10 +5292,18 @@ def _handle_insights(handler, parsed) -> bool:
 
     return j(handler, {
         "period_days": days,
+        "period_mode": period_mode,
+        "range_start": range_start_date.isoformat() if range_start_date else None,
+        "range_end": range_end_date.isoformat() if range_end_date else None,
+        "timezone": _time.tzname[0] if _time.tzname else "local",
         "total_sessions": total_sessions,
         "total_messages": total_messages,
         "total_input_tokens": total_input_tokens,
         "total_output_tokens": total_output_tokens,
+        "total_cache_read_tokens": total_cache_read_tokens,
+        "total_cache_write_tokens": total_cache_write_tokens,
+        "total_prompt_tokens": total_prompt_tokens,
+        "cache_hit_percent": cache_hit_percent,
         "total_tokens": total_tokens,
         "total_cost": round(total_cost, 6),
         "models": models_breakdown,
@@ -7465,6 +7596,91 @@ def handle_get(handler, parsed) -> bool:
 # ── GET route helpers
 
 
+_PROJECT_BINDING_KEYS = (
+    "workspaces",
+    "default_workspace",
+    "model",
+    "model_provider",
+    "reasoning_effort",
+)
+
+
+def _apply_project_binding_fields(proj: dict, body: dict) -> None:
+    """PROJ-1: validate and apply project workspace/model/reasoning binding."""
+    from api.config import VALID_REASONING_EFFORTS
+
+    if "workspaces" in body:
+        raw_workspaces = body.get("workspaces")
+        if raw_workspaces in (None, ""):
+            proj["workspaces"] = []
+        elif not isinstance(raw_workspaces, list) or len(raw_workspaces) > 32:
+            raise ValueError("workspaces must be a list of at most 32 paths")
+        else:
+            normalized: list[str] = []
+            for raw in raw_workspaces:
+                if not isinstance(raw, str) or not raw.strip() or len(raw.strip()) > 1024:
+                    raise ValueError("Invalid workspace path")
+                resolved = str(resolve_trusted_workspace(raw.strip()))
+                if resolved not in normalized:
+                    normalized.append(resolved)
+            proj["workspaces"] = normalized
+
+    if "default_workspace" in body:
+        raw_default = body.get("default_workspace")
+        if raw_default in (None, ""):
+            proj["default_workspace"] = None
+        elif not isinstance(raw_default, str) or len(raw_default.strip()) > 1024:
+            raise ValueError("Invalid default_workspace")
+        else:
+            resolved_default = str(resolve_trusted_workspace(raw_default.strip()))
+            workspaces = list(proj.get("workspaces") or [])
+            if resolved_default not in workspaces:
+                workspaces.append(resolved_default)
+            proj["workspaces"] = workspaces
+            proj["default_workspace"] = resolved_default
+
+    # Keep default_workspace consistent if workspaces were replaced without it.
+    current_default = proj.get("default_workspace")
+    if "workspaces" in body and current_default and current_default not in (proj.get("workspaces") or []):
+        if not proj.get("workspaces"):
+            proj["default_workspace"] = None
+        else:
+            proj["default_workspace"] = proj["workspaces"][0]
+
+    for field, max_len in (("model", 128), ("model_provider", 64)):
+        if field in body:
+            value = body.get(field)
+            if value in (None, ""):
+                proj[field] = None
+            elif not isinstance(value, str) or len(value.strip()) > max_len:
+                raise ValueError(f"Invalid {field}")
+            else:
+                proj[field] = value.strip()
+
+    if "reasoning_effort" in body:
+        effort = body.get("reasoning_effort")
+        if effort in (None, "", "default"):
+            proj["reasoning_effort"] = None
+        else:
+            cleaned = str(effort).strip().lower()
+            if cleaned not in VALID_REASONING_EFFORTS:
+                raise ValueError(
+                    "reasoning_effort must be one of: " + ", ".join(VALID_REASONING_EFFORTS)
+                )
+            proj["reasoning_effort"] = cleaned
+
+
+_SHUTDOWN_GATED_POST_PATHS = frozenset(
+    {
+        "/api/chat/start",
+        "/api/chat",
+        "/api/background",
+        "/api/goal",
+        "/api/crons/run",
+    }
+)
+
+
 def handle_post(handler, parsed) -> bool:
     """Handle all POST routes. Returns True if handled, False for 404."""
     diag = RequestDiagnostics.maybe_start("POST", parsed.path, logger=logger)
@@ -7499,6 +7715,18 @@ def handle_post(handler, parsed) -> bool:
         finally:
             if diag:
                 diag.finish()
+
+    # OPS-1: during graceful shutdown, reject new run admissions with 503.
+    if parsed.path in _SHUTDOWN_GATED_POST_PATHS:
+        from api.shutdown_gate import admission_rejection
+
+        rejection = admission_rejection()
+        if rejection is not None:
+            try:
+                return j(handler, rejection, status=503)
+            finally:
+                if diag:
+                    diag.finish()
 
     if parsed.path.startswith("/api/oauth/providers"):
         from api import oauth_providers as oauth_p_api
@@ -7596,8 +7824,31 @@ def handle_post(handler, parsed) -> bool:
         return j(handler, suggestions_api.refresh_suggestions())
 
     if parsed.path == "/api/session/new":
+        # PROJ-1: resolve active-profile project binding for workspace/model/effort prefills.
+        _project_binding = None
+        _project_id = body.get("project_id") or None
+        if _project_id:
+            try:
+                from api.profiles import get_active_profile_name
+
+                _active_profile = get_active_profile_name()
+                _project_binding = next(
+                    (
+                        p
+                        for p in load_projects()
+                        if p.get("project_id") == _project_id
+                        and _profiles_match(p.get("profile"), _active_profile)
+                    ),
+                    None,
+                )
+            except Exception:
+                logger.debug("Project binding lookup failed", exc_info=True)
+                _project_binding = None
+        _requested_workspace = body.get("workspace") or (
+            (_project_binding or {}).get("default_workspace") or None
+        )
         try:
-            workspace = str(resolve_trusted_workspace(body.get("workspace"))) if body.get("workspace") else None
+            workspace = str(resolve_trusted_workspace(_requested_workspace)) if _requested_workspace else None
         except (TypeError, ValueError) as e:
             return bad(handler, str(e))
         worktree_info = None
@@ -7618,10 +7869,30 @@ def handle_post(handler, parsed) -> bool:
             except Exception as e:
                 logger.exception("failed to create worktree-backed session")
                 return bad(handler, f"Failed to create worktree: {e}", status=500)
+        _requested_model = body.get("model")
+        _requested_model_provider = body.get("model_provider")
+        if _project_binding and not _requested_model and _project_binding.get("model"):
+            _requested_model = _project_binding.get("model")
+            _requested_model_provider = (
+                _project_binding.get("model_provider") or _requested_model_provider
+            )
         model, model_provider = _session_model_state_from_request(
-            body.get("model"),
-            body.get("model_provider"),
+            _requested_model,
+            _requested_model_provider,
         )
+        _prefill_effort = None
+        from api.config import VALID_REASONING_EFFORTS
+        _raw_project_effort = body.get("reasoning_effort") or (
+            (_project_binding or {}).get("reasoning_effort") or None
+        )
+        if _raw_project_effort is not None:
+            _effort_text = str(_raw_project_effort).strip().lower()
+            if _effort_text in ("", "default"):
+                _prefill_effort = None
+            elif _effort_text in VALID_REASONING_EFFORTS:
+                _prefill_effort = _effort_text
+            elif body.get("reasoning_effort"):
+                return bad(handler, "Invalid reasoning_effort", status=400)
         # Use the profile sent by the client tab (if any) so that two tabs on
         # different profiles never clobber each other via the process-level global.
         # ── Memory lifecycle: commit the previous session before starting a new one ──
@@ -7658,6 +7929,7 @@ def handle_post(handler, parsed) -> bool:
             profile=body.get("profile") or None,
             project_id=body.get("project_id") or None,
             worktree_info=worktree_info,
+            reasoning_effort=_prefill_effort,
         )
         from api.session_visibility import ensure_session_owner
 
@@ -7888,6 +8160,7 @@ def handle_post(handler, parsed) -> bool:
         result = set_provider_key(provider_id, api_key, base_url=base_url)
         if not result.get("ok"):
             return bad(handler, result.get("error", "Unknown error"))
+        _clear_live_models_cache()
         return j(handler, result)
 
     if parsed.path == "/api/providers/delete":
@@ -7912,6 +8185,7 @@ def handle_post(handler, parsed) -> bool:
         result = remove_provider_key(provider_id)
         if not result.get("ok"):
             return bad(handler, result.get("error", "Unknown error"))
+        _clear_live_models_cache()
         return j(handler, result)
 
     # T099 F2: 本地（OpenAI 兼容）provider 增删 — 用于 LMStudio 等本地推理服务
@@ -7927,6 +8201,7 @@ def handle_post(handler, parsed) -> bool:
                                        models=models if isinstance(models, list) else None)
         if not result.get("ok"):
             return bad(handler, result.get("error", "Unknown error"))
+        _clear_live_models_cache()
         return j(handler, result)
 
     if parsed.path == "/api/providers/custom/delete":
@@ -7936,6 +8211,7 @@ def handle_post(handler, parsed) -> bool:
         result = delete_custom_provider(name)
         if not result.get("ok"):
             return bad(handler, result.get("error", "Unknown error"))
+        _clear_live_models_cache()
         return j(handler, result)
 
     if parsed.path == "/api/reasoning":
@@ -9349,7 +9625,35 @@ def handle_post(handler, parsed) -> bool:
             "profile": get_active_profile_name() or 'default',
             "created_at": time.time(),
         }
+        try:
+            _apply_project_binding_fields(proj, body)
+        except (TypeError, ValueError) as e:
+            return bad(handler, str(e))
         projects.append(proj)
+        save_projects(projects)
+        return j(handler, {"ok": True, "project": proj})
+
+    if parsed.path == "/api/projects/bind":
+        # PROJ-1: bind workspace/model/reasoning to a project (active profile only).
+        try:
+            require(body, "project_id")
+        except ValueError as e:
+            return bad(handler, str(e))
+        from api.profiles import get_active_profile_name
+
+        projects = load_projects()
+        proj = next(
+            (p for p in projects if p.get("project_id") == body["project_id"]), None
+        )
+        if not proj:
+            return bad(handler, "Project not found", 404)
+        active_profile = get_active_profile_name()
+        if not _profiles_match(proj.get("profile"), active_profile):
+            return bad(handler, "Project not found", 404)
+        try:
+            _apply_project_binding_fields(proj, body)
+        except (TypeError, ValueError) as e:
+            return bad(handler, str(e))
         save_projects(projects)
         return j(handler, {"ok": True, "project": proj})
 
@@ -9377,6 +9681,11 @@ def handle_post(handler, parsed) -> bool:
             if color and not _re.match(r"^#[0-9a-fA-F]{3,8}$", color):
                 return bad(handler, "Invalid color format")
             proj["color"] = color
+        if any(key in body for key in _PROJECT_BINDING_KEYS):
+            try:
+                _apply_project_binding_fields(proj, body)
+            except (TypeError, ValueError) as e:
+                return bad(handler, str(e))
         save_projects(projects)
         return j(handler, {"ok": True, "project": proj})
 
@@ -9433,7 +9742,11 @@ def handle_post(handler, parsed) -> bool:
             return bad(handler, 'target must be "webui" or "agent"')
         from api.updates import apply_force_update
 
-        return j(handler, apply_force_update(target))
+        _drain_flag = body.get("drain")
+        _drain = _drain_flag is True or (
+            isinstance(_drain_flag, str) and _drain_flag.strip().lower() in ("1", "true", "yes")
+        )
+        return j(handler, apply_force_update(target, drain=_drain))
 
     if parsed.path == "/api/updates/summary":
         from api.updates import summarize_update_payload
@@ -10056,6 +10369,33 @@ def _session_search_preview(body, query: str, *, max_len: int = 92) -> str:
     return snippet
 
 
+def _session_search_message_index(session, *, message_id=None, query=None):
+    """Return the 0-based index of the matched message in session.messages.
+
+    SEARCH-1: gives the frontend a stable target for jump-and-highlight after
+    opening a search hit. Falls back to the first message containing *query*
+    when the store does not expose a message id.
+    """
+    msgs = getattr(session, "messages", None) or []
+    if message_id not in (None, ""):
+        mid = str(message_id)
+        for idx, m in enumerate(msgs):
+            if not isinstance(m, dict):
+                continue
+            for key in ("id", "message_id", "msg_id"):
+                if key in m and str(m.get(key)) == mid:
+                    return idx
+    q = str(query or "").strip().lower()
+    if q:
+        for idx, m in enumerate(msgs):
+            try:
+                if q in _session_search_message_text(m).lower():
+                    return idx
+            except Exception:
+                continue
+    return None
+
+
 def _handle_sessions_search_fts(handler, parsed, q: str):
     """PG FTS via SessionDB.search_messages() (tsvector + pg_trgm) + JSON hybrid fallback."""
     from api.session_visibility import apply_member_scope_to_session_rows
@@ -10095,6 +10435,14 @@ def _handle_sessions_search_fts(handler, parsed, q: str):
                         item["snippet"] = snippet  # preserved for frontend highlighting
                     item["match_type"] = "content"
                     item["match_message_id"] = hit.get("id")
+                    try:
+                        _match_idx = _session_search_message_index(
+                            get_session(sid), message_id=hit.get("id"), query=q
+                        )
+                    except Exception:
+                        _match_idx = None
+                    if _match_idx is not None:
+                        item["match_message_idx"] = _match_idx
                     item["matched_role"] = hit.get("role")
                     item["rank"] = hit.get("rank")
                     if isinstance(item.get("title"), str):
@@ -10105,11 +10453,15 @@ def _handle_sessions_search_fts(handler, parsed, q: str):
 
     # Hybrid: WebUI-native JSON sessions may lack bodies in the session store.
     if len(results) < limit:
+        fallback_rows = [
+            row for sid, row in scoped.items() if sid and sid not in seen
+        ]
         substring = _handle_sessions_search_substring_rows(
             q,
             content_search=True,
             depth=5,
-            scoped_rows=list(scoped.values()),
+            scoped_rows=fallback_rows,
+            max_results=limit - len(results),
         )
         for item in substring:
             sid = item.get("session_id")
@@ -10129,19 +10481,49 @@ def _handle_sessions_search_fts(handler, parsed, q: str):
     })
 
 
+def _session_search_scan_limits() -> tuple[int, int]:
+    """Return bounded message-scan limits for substring search fallback."""
+    try:
+        per_session = int(
+            os.environ.get("INTELLECT_WEBUI_SESSION_SEARCH_MAX_MESSAGES_PER_SESSION", "500")
+        )
+    except (TypeError, ValueError):
+        per_session = 500
+    try:
+        total = int(
+            os.environ.get("INTELLECT_WEBUI_SESSION_SEARCH_MAX_MESSAGES", "20000")
+        )
+    except (TypeError, ValueError):
+        total = 20000
+    return max(1, min(per_session, 10000)), max(1, min(total, 200000))
+
+
 def _handle_sessions_search_substring_rows(
     q: str,
     *,
     content_search: bool,
     depth: int,
     scoped_rows: list,
+    max_results: int | None = None,
 ):
-    """Option A substring search over pre-scoped session rows."""
+    """Option A substring search over pre-scoped session rows.
+
+    ``depth`` is retained for API compatibility but scans are bounded by
+    INTELLECT_WEBUI_SESSION_SEARCH_MAX_MESSAGES_PER_SESSION (default 500)
+    and INTELLECT_WEBUI_SESSION_SEARCH_MAX_MESSAGES (default 20000) to avoid
+    unbounded full-history scans on search.
+    """
     q_lower = q.lower().strip()
     if not q_lower:
         return list(scoped_rows)
+    per_session_limit, total_budget = _session_search_scan_limits()
+    scanned = 0
     results = []
     for s in scoped_rows:
+        if max_results is not None and len(results) >= max_results:
+            break
+        if scanned >= total_budget:
+            break
         title_match = q_lower in (s.get("title") or "").lower()
         if title_match:
             item = dict(s, match_type="title")
@@ -10150,16 +10532,29 @@ def _handle_sessions_search_substring_rows(
             results.append(item)
             continue
         if content_search:
+            message_count = s.get("message_count")
+            if isinstance(message_count, int) and message_count <= 0:
+                continue
             try:
                 sess = get_session(s["session_id"])
-                msgs = sess.messages[:depth] if depth else sess.messages
-                for m in msgs:
+                msgs = sess.messages or []
+                remaining_budget = total_budget - scanned
+                scan_count = min(len(msgs), per_session_limit, remaining_budget)
+                for idx in range(max(0, scan_count)):
+                    scanned += 1
+                    m = msgs[idx]
                     c = _session_search_message_text(m)
                     if q_lower in str(c).lower():
                         item = dict(s, match_type="content")
                         preview = _session_search_preview(c, q_lower)
                         if preview:
                             item["match_preview"] = _redact_text(preview)
+                        item["match_message_idx"] = idx
+                        if isinstance(m, dict):
+                            for key in ("id", "message_id", "msg_id"):
+                                if key in m and m.get(key) is not None:
+                                    item["match_message_id"] = m.get(key)
+                                    break
                         if isinstance(item.get("title"), str):
                             item["title"] = _redact_text(item["title"])
                         results.append(item)
@@ -11022,7 +11417,9 @@ def _handle_media(handler, parsed):
         )
     ) else "attachment"
     # _serve_file_bytes sends Content-Security-Policy when csp is set.
-    csp = "sandbox allow-scripts" if html_inline_ok else None
+    from api.csp import build_sandbox_csp
+
+    csp = build_sandbox_csp(allow_popups=False) if html_inline_ok else None
     return _serve_file_bytes(handler, target, mime, disposition, "private, max-age=3600", csp=csp)
 
 
@@ -11229,7 +11626,9 @@ def _handle_file_raw(handler, parsed):
     # CSP sandbox directive applies the same isolation server-side: without
     # allow-same-origin, the document is treated as a unique opaque origin and
     # cannot read WebUI cookies, localStorage, or postMessage to the parent.
-    csp = "sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox" if html_inline_ok else None
+    from api.csp import build_sandbox_csp
+
+    csp = build_sandbox_csp(allow_popups=True) if html_inline_ok else None
     # _serve_file_bytes sends Content-Security-Policy when csp is set.
     if html_inline_ok:
         return _serve_inline_html_preview(handler, target, "no-store", csp=csp)
@@ -11523,7 +11922,16 @@ def _handle_live_models(handler, parsed):
         from api.config import _resolve_provider_alias
         provider = _resolve_provider_alias(provider)
 
-        cache_key = _live_models_cache_key(provider)
+        _member_id_for_cache = "local"
+        try:
+            from api.members import resolve_member_id as _resolve_live_models_member
+
+            _resolved_member = _resolve_live_models_member(handler, parsed)
+            if _resolved_member:
+                _member_id_for_cache = str(_resolved_member)
+        except Exception:
+            pass
+        cache_key = _live_models_cache_key(provider, cfg=cfg, member_id=_member_id_for_cache)
         cached = _get_cached_live_models(cache_key)
         if cached is not None:
             return j(handler, cached)
@@ -11531,6 +11939,18 @@ def _handle_live_models(handler, parsed):
         def _finish(payload: dict):
             _set_cached_live_models(cache_key, payload)
             return j(handler, payload)
+
+        def _capture_live_rate_limit_headers(_pid, _headers, _credential=None):
+            try:
+                from api.rate_limits import record_provider_rate_limit_headers
+
+                record_provider_rate_limit_headers(
+                    _pid,
+                    _headers,
+                    credential=_credential,
+                )
+            except Exception:
+                logger.debug("Failed to capture live-model rate-limit headers", exc_info=True)
 
         # Delegate to the agent's live-fetch + fallback resolver.
         # provider_model_ids() tries live endpoints first and falls back to
@@ -11629,9 +12049,10 @@ def _handle_live_models(handler, parsed):
                     _api_key = _model_cfg.get("api_key")
                 if _base_url and _api_key:
                     try:
-                        import urllib.request
-                        import json
-                        
+                        # MOD-1: custom base_url fetches go through the SSRF
+                        # guard (scheme/host validation, no redirects, bounded).
+                        from api.live_models_guard import safe_models_fetch_json
+
                         # Build the models endpoint URL
                         # AxonHub and similar OpenAI-compat endpoints serve /v1/models
                         _ep = _base_url.rstrip("/")
@@ -11640,14 +12061,13 @@ def _handle_live_models(handler, parsed):
                             _models_url = f"{_ep}/models"
                         else:
                             _models_url = f"{_ep}/v1/models"
-                        
-                        _req = urllib.request.Request(
+
+                        _body = safe_models_fetch_json(
                             _models_url,
                             headers={"Authorization": f"Bearer {_api_key}"},
+                            timeout=8,
+                            on_headers=lambda _h, _p=provider, _k=_api_key: _capture_live_rate_limit_headers(_p, _h, _k),
                         )
-                        
-                        with urllib.request.urlopen(_req, timeout=8) as _resp:  # nosec B310
-                            _body = json.loads(_resp.read())
                         
                         # Parse response: {"data": [{"id": "model1", ...}, ...]}
                         if isinstance(_body, dict):
@@ -11689,12 +12109,14 @@ def _handle_live_models(handler, parsed):
                     if not _key:
                         _key = cfg.get("model", {}).get("api_key")
                     if _key:
-                        _req = urllib.request.Request(
+                        from api.live_models_guard import safe_models_fetch_json
+
+                        _body = safe_models_fetch_json(
                             f"{_ep}/models",
                             headers={"Authorization": f"Bearer {_key}"},
+                            timeout=8,
+                            on_headers=lambda _h, _p=provider, _k=_key: _capture_live_rate_limit_headers(_p, _h, _k),
                         )
-                        with urllib.request.urlopen(_req, timeout=8) as _resp:  # nosec B310
-                            _body = json.loads(_resp.read())
                         ids = [m.get("id", "") for m in _body.get("data", []) if m.get("id")]
                         logger.debug("Live-fetched %d models from %s /v1/models", len(ids), provider)
                 except Exception as _fetch_err:
@@ -14031,6 +14453,12 @@ def _start_chat_stream_for_session(
     retrieval_identity_headers=None,
 ):
     """Persist pending state, register an SSE channel, and start an agent turn."""
+    # OPS-1: also fence internal/goal-driven starts (not only the HTTP route).
+    from api.shutdown_gate import admission_rejection
+
+    rejection = admission_rejection()
+    if rejection is not None:
+        return {**rejection, "_status": 503}
     attachments = attachments or []
     # Prevent duplicate runs in the same session while a stream is still active.
     # This commonly happens after page refresh/reconnect races and can produce
@@ -14360,6 +14788,8 @@ def _handle_goal_command(handler, body):
 
 
 def _handle_chat_start(handler, body, diag=None):
+    _idem_store = None
+    _idem_claim = None
     try:
         diag.stage("validate_session_id") if diag else None
         try:
@@ -14379,12 +14809,7 @@ def _handle_chat_start(handler, body, diag=None):
             _request_member_id = resolve_member_id(handler, urlsplit(handler.path))
         except Exception:
             pass
-        if _request_member_id and not getattr(s, "member_id", None):
-            try:
-                s.member_id = _request_member_id
-                s.save()
-            except Exception:
-                logger.debug("failed to stamp session member_id", exc_info=True)
+        _needs_member_stamp = bool(_request_member_id and not getattr(s, "member_id", None))
         diag.stage("validate_profile") if diag else None
         requested_profile = str(body.get("profile") or "").strip()
         if requested_profile:
@@ -14395,6 +14820,7 @@ def _handle_chat_start(handler, body, diag=None):
                     return bad(handler, "invalid profile", 400)
             except ImportError:
                 requested_profile = ""
+        _requested_profile_switch = False
         if requested_profile and not _profiles_match(getattr(s, "profile", None), requested_profile):
             has_persisted_turns = bool(
                 getattr(s, "messages", None)
@@ -14405,8 +14831,8 @@ def _handle_chat_start(handler, body, diag=None):
                 # Empty sessions are placeholders. If the user switches profiles
                 # before sending the first turn, run the placeholder under the
                 # currently-selected profile instead of the stale one stamped at
-                # creation time.
-                s.profile = requested_profile
+                # creation time. Applied after idempotency admission below.
+                _requested_profile_switch = True
         diag.stage("normalize_message") if diag else None
         msg = str(body.get("message", "")).strip()
         if not msg:
@@ -14421,28 +14847,26 @@ def _handle_chat_start(handler, body, diag=None):
             )
         else:
             knowledge_base_ids = _normalize_knowledge_base_ids(requested_kb_ids)
-            s.knowledge_base_ids = knowledge_base_ids
-            try:
-                s.save()
-            except Exception:
-                logger.debug("Failed to persist session knowledge_base_ids", exc_info=True)
         # PR-5(D1):显式检索 scope。「不限制」= auto;空值清空(回缺省 auto);
         # 非法非空值 → 400 拒绝整个请求(与 /api/session/update 同口径)。
         requested_rag_scope = body.get("rag_scope")
+        _rag_scope_update = None
         if requested_rag_scope is not None:
-            rag_scope = str(requested_rag_scope or "").strip().lower()
-            if rag_scope and rag_scope not in ("auto", "tenant", "team", "project"):
+            _rag_scope_value = str(requested_rag_scope or "").strip().lower()
+            if _rag_scope_value and _rag_scope_value not in ("auto", "tenant", "team", "project"):
                 return bad(handler, "rag_scope must be one of auto|tenant|team|project")
-            s.rag_scope = rag_scope
-            try:
-                s.save()
-            except Exception:
-                logger.debug("Failed to persist session rag_scope", exc_info=True)
+            _rag_scope_update = _rag_scope_value
         diag.stage("resolve_workspace") if diag else None
         try:
-            workspace = _resolve_chat_workspace_with_recovery(s, body.get("workspace"))
+            workspace = _resolve_chat_workspace_with_recovery(
+                s, body.get("workspace"), persist=False
+            )
         except ValueError as e:
             return bad(handler, str(e))
+        _workspace_needs_persist = (
+            body.get("workspace") in (None, "")
+            and workspace != getattr(s, "workspace", None)
+        )
         diag.stage("resolve_retrieval_identity") if diag else None
         retrieval_identity_headers = None
         try:
@@ -14460,6 +14884,104 @@ def _handle_chat_start(handler, body, diag=None):
             requested_model,
             requested_provider,
         )
+        # CHAT-1: idempotent admission. Lookup happens only after session
+        # access control (get_session above) and member resolution, so a
+        # caller cannot probe other members' session/key state.
+        _raw_idem_key = None
+        try:
+            if getattr(handler, "headers", None) is not None:
+                _raw_idem_key = handler.headers.get("Idempotency-Key")
+        except Exception:
+            _raw_idem_key = None
+        if _raw_idem_key is not None:
+            try:
+                from api.idempotency import (
+                    IdempotencyClaim,
+                    IdempotencyError,
+                    IdempotencyReplay,
+                    build_chat_start_fingerprint,
+                    get_chat_idempotency_store,
+                )
+
+                _idem_key = str(_raw_idem_key).strip()
+                _idem_store = get_chat_idempotency_store()
+                _idem_store.validate_key(_idem_key)
+                _idem_principal = (
+                    ("member:" + str(_request_member_id)).strip()
+                    if _request_member_id
+                    else "local"
+                )
+                _effective_profile = str(
+                    requested_profile
+                    if _requested_profile_switch
+                    else (getattr(s, "profile", None) or requested_profile or "default")
+                )
+                _idem_rag_scope = (
+                    _rag_scope_update
+                    if _rag_scope_update is not None
+                    else (getattr(s, "rag_scope", "") or "")
+                ) or "auto"
+                _idem_fp = build_chat_start_fingerprint(
+                    {
+                        "session_id": s.session_id,
+                        "message": msg,
+                        "profile": _effective_profile,
+                        "model": model,
+                        "model_provider": model_provider,
+                        "workspace": workspace,
+                        "attachments": attachments,
+                        "knowledge_base_ids": knowledge_base_ids,
+                        "rag_scope": _idem_rag_scope,
+                    }
+                )
+                _idem_outcome = _idem_store.begin(
+                    _idem_principal,
+                    _effective_profile,
+                    s.session_id,
+                    _idem_key,
+                    _idem_fp,
+                )
+            except IdempotencyError as _idem_err:
+                _idem_headers = (
+                    {"Retry-After": str(_idem_err.retry_after)}
+                    if _idem_err.retry_after
+                    else None
+                )
+                return j(
+                    handler,
+                    {"error": _idem_err.message, "code": _idem_err.code},
+                    status=_idem_err.status,
+                    extra_headers=_idem_headers,
+                )
+            if isinstance(_idem_outcome, IdempotencyReplay):
+                _replayed = dict(_idem_outcome.response)
+                _replayed["replayed_from_idempotency_key"] = True
+                diag.stage("idempotent_replay") if diag else None
+                return j(handler, _replayed, status=200)
+            if isinstance(_idem_outcome, IdempotencyClaim):
+                _idem_claim = _idem_outcome
+        # CHAT-1: only mutate the session after the idempotency key has been
+        # admitted; replay/conflict requests must not leave persisted changes.
+        _session_mutated = False
+        if _needs_member_stamp:
+            s.member_id = _request_member_id
+            _session_mutated = True
+        if _requested_profile_switch:
+            s.profile = requested_profile
+        if requested_kb_ids is not None:
+            s.knowledge_base_ids = knowledge_base_ids
+            _session_mutated = True
+        if _rag_scope_update is not None:
+            s.rag_scope = _rag_scope_update
+            _session_mutated = True
+        if _workspace_needs_persist:
+            s.workspace = workspace
+            _session_mutated = True
+        if _session_mutated:
+            try:
+                s.save()
+            except Exception:
+                logger.debug("Failed to persist chat-start session updates", exc_info=True)
         from api.runtime_adapter import (
             LegacyJournalRuntimeAdapter,
             StartRunRequest,
@@ -14527,15 +15049,23 @@ def _handle_chat_start(handler, body, diag=None):
                 retrieval_identity_headers=retrieval_identity_headers,
             )
         status = int(response.pop("_status", 200) or 200)
+        if _idem_claim is not None:
+            if status == 200 and response.get("stream_id"):
+                _idem_store.complete(_idem_claim, response)
+            else:
+                _idem_store.abort(_idem_claim)
+            _idem_claim = None
         diag.stage("response_write") if diag else None
         return j(handler, response, status=status)
     finally:
+        if _idem_claim is not None and _idem_store is not None:
+            _idem_store.abort(_idem_claim)
         if diag:
             diag.finish()
 
 
 
-def _resolve_chat_workspace_with_recovery(s, requested_workspace) -> str:
+def _resolve_chat_workspace_with_recovery(s, requested_workspace, *, persist: bool = True) -> str:
     """Recover stale implicit session workspaces without hiding explicit errors."""
     explicit = requested_workspace not in (None, "")
     candidate = requested_workspace if explicit else getattr(s, "workspace", None)
@@ -14545,11 +15075,12 @@ def _resolve_chat_workspace_with_recovery(s, requested_workspace) -> str:
         if explicit:
             raise
     fallback = str(resolve_trusted_workspace(get_last_workspace()))
-    s.workspace = fallback
-    try:
-        s.save()
-    except Exception:
-        pass
+    if persist:
+        s.workspace = fallback
+        try:
+            s.save()
+        except Exception:
+            pass
     return fallback
 
 

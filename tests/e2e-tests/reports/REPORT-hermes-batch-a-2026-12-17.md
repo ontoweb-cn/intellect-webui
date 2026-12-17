@@ -23,6 +23,8 @@
 
 代码自审补强（P0/P1 清零）：① workspace 打开 fd 后追加 `_fd_real_path`（macOS F_GETPATH/Linux procfs）校验仍在工作区内，防父目录符号链接替换；② 新建会话/登出重置记忆提示避免跨会话残留；③ 修复测试自身误判（TC-106/305 口径修订，见用例文件修订注记）。
 
+评审 C1–C5 修复已随 `4d58ac4` 合入并回归通过（`tests/test_hermes_batch_a_review_fixes.py` + 原四组套件：44 passed / 2 skipped）。跨仓收尾（R6-01/R6-03）：`intellect-toolkit` `74cb479`、`intellect-team` `9363651b`。遗留 R6-05 已随 2026-12-17 收尾修复两测试并复跑通过。
+
 基线已验证项（回归保护）：TC-205（当前 profile 写入隔离）、TC-206（错误脱敏）、TC-207（切换 profile 失效模型缓存）、TC-309（合法归档）、TC-402（技能外链已 400）、TC-408（工作区符号链接）。
 
 ## 2. 用例执行结果
@@ -62,11 +64,11 @@
 
 | 编号 | 内容 | 处置 |
 |---|---|---|
-| R6-01 | 上游 MCP 连接表 `tools/mcp_tool.py::_servers` 进程级按名建键，跨 profile 同名服务器可能复用；属 `intellect-team`/`intellect-toolkit` 跨仓范围 | 保留 `streaming.py` 既有说明，不在本仓修改；待跨仓按 `(profile_home, name)` 建键 |
+| R6-01 | 上游 MCP 连接表 `tools/mcp_tool.py::_servers` 进程级按名建键，跨 profile 同名服务器可能复用；属 `intellect-team`/`intellect-toolkit` 跨仓范围 | **已关闭**：`intellect-toolkit` `74cb479`（MCP 按 `(profile_home, name)` 建键、凭据/环境隔离）+ `intellect-team` `9363651b`（适配与测试）；本仓 `streaming.py` 说明已同步；运行进程重启后生效 |
 | R6-02 | 前端记忆提示采用静态资源契约（DOM 容器/事件监听/i18n 键）+ `node --check` 语法校验，未做真实浏览器截图；本机运行库开启登录重定向且无可用浏览器会话 | 报告如实记录；后续可用已登录浏览器补走查（hint：`memoryStatusHint`、`memory_status` 事件） |
-| R6-03 | `tools/skills_tool.py` 的 `INTELLECT_HOME/SKILLS_DIR` 仍为模块级全局；本期通过 ContextVar 作用域 + 快照/恢复修复顺序泄漏，**重叠运行的跨 profile 技能目录竞争**仍需 toolkit 侧改为动态解析 | 建议跨仓后续（ISO-1 第 3 点）；手册 §1.3 已注明 |
-| R6-04 | 仓库 `.venv` 未安装 pytest；测试进程用系统 `python3 -m pytest`，test server 子进程用 `.venv/bin/python`。并发执行两个 pytest 进程会因共享派生端口导致连接拒绝（已复现并改顺序执行） | 复跑口令已固化在 `run-batch-a.sh`；勿并行跑该套件 |
-| R6-05 | 既有测试 `test_issue2965_streaming_sessiondb_profile_home.py::test_streaming_sessiondb_uses_session_profile_state_db` 与 `test_issue1897_profile_switch_agent_cache.py::test_same_session_profile_switch_rebuilds_agent_under_new_soul_home` 在当前 shell 失败：仓库 `.env` 设 `INTELLECT_WEBUI_AGENT_BACKEND=remote`，`_run_agent_streaming` 在进入本次改动代码前即走 remote 分支（打印 `[remote-stream]`），非批次 A 引入 | 未修改既有测试；记录为环境口径差异，建议后续测试用 monkeypatch 锁定 backend |
+| R6-03 | `tools/skills_tool.py` 的 `INTELLECT_HOME/SKILLS_DIR` 仍为模块级全局；本期通过 ContextVar 作用域 + 快照/恢复修复顺序泄漏，**重叠运行的跨 profile 技能目录竞争**仍需 toolkit 侧改为动态解析 | **已关闭**：`intellect-toolkit` `74cb479` 将技能目录与 `TERMINAL_CWD` 改为调用期 ContextVar 动态解析；`intellect-team` `9363651b` 适配；手册 §1 已同步 |
+| R6-04 | 仓库 `.venv` 未安装 pytest；测试进程用系统 `python3 -m pytest`，test server 子进程用 `.venv/bin/python`。并发执行两个 pytest 进程会因共享派生端口导致连接拒绝（已复现并改顺序执行） | 复跑口令已固化在 `run-batch-a.sh`（单进程串行）；脚本注释已明确禁止并行跑本套件；CI 按单进程串行执行 |
+| R6-05 | 既有测试 `test_issue2965_streaming_sessiondb_profile_home.py::test_streaming_sessiondb_uses_session_profile_state_db` 与 `test_issue1897_profile_switch_agent_cache.py::test_same_session_profile_switch_rebuilds_agent_under_new_soul_home` 在当前 shell 失败：仓库 `.env` 设 `INTELLECT_WEBUI_AGENT_BACKEND=remote`，`_run_agent_streaming` 在进入本次改动代码前即走 remote 分支（打印 `[remote-stream]`），非批次 A 引入 | **已关闭**：两测试已用 `monkeypatch.setattr(cfg, "agent_backend", lambda: "python")` 锁定后端，并适配 W-2 `build_agent` 边界与 W-1 `intellect_state`/`storage_bridge` 契约；2026-12-17 复跑 `5 passed` |
 | R6-06 | 运行库重启后前端静态资源受登录重定向保护，无法直接 curl 反查 JS 新串；已确认进程为源码模式重启（PID 11842→13575，08:45:03），仓库文件含新增符号（`renderMemoryStatusHint`/`memory_status`），`/health` 200 且 uptime 归零 | 部署生效结论基于源码真源 + 重启时间 + 仓库 grep + 健康检查 |
 | R6-07 | 用例口径修订 2 处：TC-106（技能恢复封装在 `end_profile_run_scope` 内，静态断言调整到 `profile_scope.py`）；TC-305（原深度 12/长度 501B 未超阈值 32/1024，改为 40 层深与 20 层 >1KB 两样本） | 已在对应 `TC-BATCHA-*.md` 末尾追加「回归修订日期」 |
 | R6-08 | 首轮基线日志 `execution-20261217-081938.log`/`081949`/`082006` 含运行器切换与测试自身修正过程（venv 无 pytest、tar 夹具复用目录命名冲突、已验证项静态窗口误定位） | 保留原始日志可追溯；最终基线口径以 `082022.log`（30 FAIL/6 PASS）为准 |

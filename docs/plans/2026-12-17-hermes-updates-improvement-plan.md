@@ -6,6 +6,18 @@
 > 说明：文中行号基于 HEAD `62bc75e`，实施时以符号/函数名为准；跨仓项标注 `intellect-team` 依赖。
 > 数值约定：文中 `10000 / 15 分钟 / 1024 条 / 90s / 40 run / 256MB` 等默认值来自 Hermes 参考实现，实施前需按本仓容量与压测结果确认。
 
+## 实施状态（滚动更新）
+
+| 批次 | 条目 | 状态 | 证据 |
+|---|---|---|---|
+| A | ISO-1 / ISO-2 / SEC-1 / SEC-4 | 已完成 | WebUI `4d58ac4`；报告 `tests/e2e-tests/reports/REPORT-hermes-batch-a-2026-12-17.md` |
+| A 跨仓 | MCP 按 profile 建键 / 技能目录动态解析 / 终端 cwd ContextVar | 已完成 | toolkit `74cb479`、team `9363651b`（R6-01/R6-03 关闭） |
+| A 收尾 | R6-05 既有测试固定 backend；R6-04 串行说明 | 已完成 | 2026-12-17 收尾提交；`5 passed` |
+| B | CHAT-1 / SEARCH-1 / OPS-1 | 已完成 | 报告 `tests/e2e-tests/reports/REPORT-hermes-batches-b-e-2026-12-17.md`；140 passed |
+| C | SEC-2 / SEC-3 / PERF-1 / PERF-2 | 已完成（SEC-3 路由接线为既有缺口，见 R6-04） | 同上；手册 `docs/hermes-batches-b-e-manual.md` |
+| D | PROJ-1 / UX-1 / UX-2 / INS-1 / INS-2 / QUOTA-1 / MEM-1 / MOD-1 | 已完成（前端真实浏览器走查受限，见 R6-01） | 同上；契约 `docs/model-identity-contract.md` |
+| E | KAN-1 / OPS-2 / DOCK-1 / EXT-1 / OPT-1~3 | KAN-1/OPS-2(WebUI)/DOCK-1(WebUI) 已完成；网关联调待跨仓；EXT-1 暂不做；OPT-1~3 入 Backlog | 同上；`docs/plans/2026-12-17-followup-status.md` |
+
 ## 一、结论摘要
 
 Intellect WebUI 与 Hermes WebUI 在 2026-05 前后分叉，各自演进。Hermes 本期主线是 **profile 级隔离 + fail-closed + 幂等发送契约 + 性能/无障碍专项**；其中 **并发 profile 隔离** 恰好命中 Intellect WebUI 当前最痛的架构点：WebUI 以 `os.environ` 全局变量 + 模块级缓存承载 per-profile 运行时，只有 `_ENV_LOCK` 短临界区保护，且 `_set_thread_env` 在仓内无消费者、技能模块全局变量未在运行结束恢复。

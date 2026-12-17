@@ -379,6 +379,11 @@
           <option value="90">90 days</option>
           <option value="365">365 days</option>
         </select>
+        <div style="display:flex;gap:6px;margin-top:6px;align-items:center;font-size:11px;color:var(--muted)">
+          <input type="date" id="insightsStart" onchange="loadInsights()" aria-label="Start date" style="flex:1;min-width:0;background:var(--input-bg);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:3px 6px;font-size:11px">
+          <span>–</span>
+          <input type="date" id="insightsEnd" onchange="loadInsights()" aria-label="End date" style="flex:1;min-width:0;background:var(--input-bg);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:3px 6px;font-size:11px">
+        </div>
       </div>
     </div>
     <!-- Workspaces panel -->
@@ -550,6 +555,8 @@
   <main class="main">
     <div id="mainChat" class="main-view">
     <div id="memoryStatusHint" class="memory-status-hint" role="status" hidden></div>
+    <div id="srLiveRegion" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+    <div id="chatTodosTray" class="chat-todos-tray" role="region" aria-label="Current todos" hidden></div>
     <div class="messages-shell">
       <nav id="turnNavigator" class="turn-nav" hidden role="navigation" aria-label="Questions in this chat" data-i18n-aria-label="turn_nav_label">
         <div class="turn-nav-track" id="turnNavTrack"></div>
@@ -725,8 +732,12 @@
         <div class="composer-footer">
           <div class="composer-left">
             <input type="file" id="fileInput" class="file-input-visually-hidden" multiple accept="image/*,text/*,application/pdf,application/json,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,.md,.py,.js,.ts,.yaml,.yml,.toml,.csv,.sh,.txt,.log,.env,.xls,.xlsx,.doc,.docx,.zip,.tar,.gz,.tgz,.bz2,.xz">
-            <button type="button" class="icon-btn has-tooltip" id="btnAttach" data-tooltip="Attach files">
+            <input type="file" id="cameraInput" class="file-input-visually-hidden" accept="image/*" capture="environment">
+            <button type="button" class="icon-btn has-tooltip" id="btnAttach" data-tooltip="Attach files" aria-label="Attach files">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+            </button>
+            <button type="button" class="icon-btn has-tooltip" id="btnCamera" data-tooltip="Take photo" aria-label="Take photo">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
             </button>
             <button class="icon-btn mic-btn has-tooltip" id="btnMic" data-tooltip="Dictate" data-i18n-title="voice_dictate" style="display:none">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -1253,6 +1264,20 @@
                 <span data-i18n="settings_label_session_endless_scroll">Load older messages while scrolling up</span>
               </label>
               <div style="font-size:11px;color:var(--muted);margin-top:4px" data-i18n="settings_desc_session_endless_scroll">When enabled, older messages load automatically as you scroll upward. When disabled, use the older-messages button.</div>
+            </div>
+            <div class="settings-field">
+              <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
+                <input type="checkbox" id="settingsScreenReaderMode" style="width:15px;height:15px;accent-color:var(--accent)">
+                <span>Screen reader mode</span>
+              </label>
+              <div style="font-size:11px;color:var(--muted);margin-top:4px">Opt into enhanced focus outlines and live-region announcements for assistive technology.</div>
+            </div>
+            <div class="settings-field">
+              <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
+                <input type="checkbox" id="settingsChatTodosTray" style="width:15px;height:15px;accent-color:var(--accent)">
+                <span>Show todos tray above chat</span>
+              </label>
+              <div style="font-size:11px;color:var(--muted);margin-top:4px">Embeds the current todo list at the top of the chat area and hides the sidebar Todos tab to avoid duplicate entry points.</div>
             </div>
             <div class="settings-field">
               <label id="tabVisibilityLabel" data-i18n="settings_label_tab_visibility">Sidebar tabs</label>
@@ -1856,6 +1881,7 @@
           <option value="triage" data-i18n="kanban_status_triage">Triage</option>
           <option value="todo" data-i18n="kanban_status_todo">Todo</option>
           <option value="ready" data-i18n="kanban_status_ready">Ready</option>
+          <option value="review" data-i18n="kanban_status_review">Review</option>
         </select>
       </div>
       <div class="kanban-modal-row">

@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Hermes 批次 A（ISO-1 / ISO-2 / SEC-1 / SEC-4）回归口令
 # 用法：bash tests/e2e-tests/fixtures/hermes-batch-a/run-batch-a.sh [pytest 额外参数]
+# R6-04 串行约束：本套件在单个 pytest 进程内串行执行（会话夹具共享派生端口）；
+# 禁止与其他 pytest 进程并发运行本套件，否则测试服务器端口冲突导致连接拒绝。
 set -u
 cd "$(dirname "$0")/../../../.."
 TS="$(date +%Y%m%d-%H%M%S)"

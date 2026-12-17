@@ -21,6 +21,18 @@ _TERMINAL_SSE_EVENTS = {"done", "cancel", "apperror", "error", "stream_end"}
 _FSYNC_MODE_ENV = "INTELLECT_WEBUI_RUN_JOURNAL_FSYNC"
 _FSYNC_MODE_EAGER = "eager"
 _FSYNC_MODE_TERMINAL_ONLY = "terminal-only"
+_RETENTION_TTL_ENV = "INTELLECT_WEBUI_RUN_JOURNAL_TTL_SECONDS"
+_RETENTION_MAX_RUNS_ENV = "INTELLECT_WEBUI_RUN_JOURNAL_MAX_PER_SESSION"
+_RETENTION_MAX_BYTES_ENV = "INTELLECT_WEBUI_RUN_JOURNAL_MAX_BYTES_PER_SESSION"
+_DEFAULT_RETENTION_TTL_SECONDS = 7 * 24 * 3600.0
+_DEFAULT_MAX_RUNS_PER_SESSION = 40
+_DEFAULT_MAX_BYTES_PER_SESSION = 256 * 1024 * 1024
+_ARCHIVE_DIR_NAME = "_archive"
+_PRUNE_INTERVAL_SECONDS = 60.0
+_LAST_PRUNE_BY_ROOT: dict[str, float] = {}
+_PRUNE_GUARD = threading.Lock()
+_OFFSET_INDEX: dict[str, dict] = {}
+_OFFSET_INDEX_GUARD = threading.Lock()
 
 
 def _default_session_dir() -> Path:
@@ -75,10 +87,126 @@ def _read_jsonl(path: Path) -> tuple[list[dict], list[dict]]:
     return events, malformed
 
 
+def _env_float(name: str, default: float) -> float:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return float(default)
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return float(default)
+
+
+def _env_int(name: str, default: int) -> int:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return int(default)
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return int(default)
+
+
+def run_journal_retention_config() -> dict:
+    """PERF-1 retention settings; ``<= 0`` disables that dimension."""
+    return {
+        "ttl_seconds": _env_float(_RETENTION_TTL_ENV, _DEFAULT_RETENTION_TTL_SECONDS),
+        "max_runs_per_session": _env_int(
+            _RETENTION_MAX_RUNS_ENV, _DEFAULT_MAX_RUNS_PER_SESSION
+        ),
+        "max_bytes_per_session": _env_int(
+            _RETENTION_MAX_BYTES_ENV, _DEFAULT_MAX_BYTES_PER_SESSION
+        ),
+    }
+
+
+def _drop_offset_index(path: Path) -> None:
+    with _OFFSET_INDEX_GUARD:
+        _OFFSET_INDEX.pop(str(path), None)
+
+
+def _build_or_update_offset_index(path: Path) -> dict:
+    """Maintain a byte-offset index for a live JSONL journal.
+
+    Only complete newline-terminated lines are indexed; a partially written
+    trailing line is left unscanned so the next call re-reads it once the
+    writer finishes. The index is refreshed incrementally when the file grows
+    in place and rebuilt when the inode changes.
+    """
+    key = str(path)
+    st = path.stat()
+    with _OFFSET_INDEX_GUARD:
+        cached = _OFFSET_INDEX.get(key)
+    if (
+        cached
+        and cached.get("ino") == st.st_ino
+        and cached.get("file_size") == st.st_size
+        and cached.get("mtime_ns") == st.st_mtime_ns
+    ):
+        return cached
+
+    offsets: list[tuple[int, int]] = []
+    last_seq = 0
+    scanned_size = 0
+    malformed_count = 0
+    if (
+        cached
+        and cached.get("ino") == st.st_ino
+        and cached.get("scanned_size", 0) <= st.st_size
+        and not (
+            cached.get("file_size") == st.st_size
+            and cached.get("mtime_ns") != st.st_mtime_ns
+        )
+    ):
+        offsets = list(cached.get("offsets") or [])
+        last_seq = int(cached.get("last_seq") or 0)
+        scanned_size = int(cached.get("scanned_size") or 0)
+        malformed_count = int(cached.get("malformed_count") or 0)
+
+    with path.open("rb") as fh:
+        fh.seek(scanned_size)
+        while True:
+            line_start = fh.tell()
+            raw = fh.readline()
+            if not raw:
+                break
+            if not raw.endswith(b"\n"):
+                # Partial trailing line: do not advance scanned_size.
+                break
+            try:
+                parsed = json.loads(raw.decode("utf-8"))
+            except Exception:
+                malformed_count += 1
+            else:
+                if isinstance(parsed, dict):
+                    seq = parsed.get("seq")
+                    if isinstance(seq, int):
+                        offsets.append((seq, line_start))
+                        last_seq = max(last_seq, seq)
+                else:
+                    malformed_count += 1
+            scanned_size = fh.tell()
+
+    index = {
+        "ino": st.st_ino,
+        "file_size": st.st_size,
+        "mtime_ns": st.st_mtime_ns,
+        "scanned_size": scanned_size,
+        "offsets": offsets,
+        "last_seq": last_seq,
+        "malformed_count": malformed_count,
+    }
+    with _OFFSET_INDEX_GUARD:
+        _OFFSET_INDEX[key] = index
+    return index
+
+
 def _next_seq(path: Path) -> int:
-    events, _malformed = _read_jsonl(path)
-    seqs = [int(event.get("seq") or 0) for event in events if isinstance(event.get("seq"), int)]
-    return (max(seqs) + 1) if seqs else 1
+    try:
+        index = _build_or_update_offset_index(path)
+    except OSError:
+        return 1
+    return (index["last_seq"] + 1) if index["last_seq"] else 1
 
 
 def _terminal_state_for_event(event_name: str, payload) -> str | None:
@@ -165,7 +293,169 @@ def append_run_event(
                 os.fsync(fh.fileno())
         if created_file:
             _fsync_parent_dir(path)
-        return event
+        _drop_offset_index(path)
+    if terminal_state:
+        _maybe_prune_after_terminal(path)
+    return event
+
+
+def _is_run_active(run_id: str, path: Path) -> bool:
+    lock = _lock_for(path)
+    if not lock.acquire(blocking=False):
+        return True
+    lock.release()
+    try:
+        from api import config as cfg
+
+        with cfg.ACTIVE_RUNS_LOCK:
+            active = set(cfg.ACTIVE_RUNS.keys())
+        with cfg.STREAMS_LOCK:
+            active.update(cfg.STREAMS.keys())
+        if run_id in active:
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def _archive_journal_file(path: Path, root: Path) -> Path:
+    archive_dir = root / RUN_JOURNAL_DIR_NAME / _ARCHIVE_DIR_NAME / path.parent.name
+    archive_dir.mkdir(parents=True, exist_ok=True)
+    dest = archive_dir / path.name
+    if dest.exists():
+        dest = archive_dir / f"{path.stem}.{int(time.time() * 1000)}{path.suffix}"
+    os.replace(path, dest)
+    _drop_offset_index(path)
+    return dest
+
+
+def prune_run_journals(
+    session_id: str | None = None,
+    *,
+    session_dir: Path | None = None,
+    now: float | None = None,
+) -> dict:
+    """Apply TTL / per-session run count / byte budgets to run journals.
+
+    Only completed (terminal) journals are archived; journals with an active
+    writer (held lock or registered in ACTIVE_RUNS/STREAMS) and non-terminal
+    journals (needed for crash bookkeeping) are always retained. Archived
+    files are moved to ``_run_journal/_archive/<session_id>/`` instead of
+    being deleted so operators can still inspect them.
+    """
+    root = Path(session_dir) if session_dir is not None else _default_session_dir()
+    config = run_journal_retention_config()
+    now_ts = time.time() if now is None else float(now)
+    report: dict = {
+        "archived": [],
+        "scanned": 0,
+        "skipped_active": [],
+        "skipped_non_terminal": [],
+        "config": config,
+    }
+    journal_root = root / RUN_JOURNAL_DIR_NAME
+    try:
+        if session_id is not None:
+            session_dirs = [journal_root / _validate_id(session_id, "session_id")]
+        else:
+            session_dirs = sorted(
+                p
+                for p in journal_root.iterdir()
+                if p.is_dir() and p.name != _ARCHIVE_DIR_NAME
+            ) if journal_root.exists() else []
+    except OSError:
+        return report
+
+    for sdir in session_dirs:
+        if not sdir.is_dir():
+            continue
+        files = sorted(p for p in sdir.glob("*.jsonl") if p.is_file())
+        entries = []
+        active_sizes = 0
+        for path in files:
+            report["scanned"] += 1
+            if _is_run_active(path.stem, path):
+                report["skipped_active"].append(f"{sdir.name}/{path.name}")
+                try:
+                    active_sizes += path.stat().st_size
+                except OSError:
+                    pass
+                continue
+            try:
+                stat = path.stat()
+                events, _malformed = _read_jsonl(path)
+            except OSError:
+                continue
+            summary = _summary_from_events(sdir.name, path.stem, events)
+            entry = {
+                "path": path,
+                "name": f"{sdir.name}/{path.name}",
+                "mtime": stat.st_mtime,
+                "size": stat.st_size,
+                "terminal": bool(summary.get("terminal")),
+            }
+            if not entry["terminal"]:
+                report["skipped_non_terminal"].append(entry["name"])
+            entries.append(entry)
+
+        terminal = []
+        for entry in entries:
+            # TTL applies only to completed journals.
+            if (
+                entry["terminal"]
+                and config["ttl_seconds"] > 0
+                and (now_ts - entry["mtime"]) > config["ttl_seconds"]
+            ):
+                _archive_journal_file(entry["path"], root)
+                report["archived"].append(entry["name"])
+            else:
+                terminal.append(entry)
+
+        terminal_candidates = sorted(
+            (e for e in terminal if e["terminal"]),
+            key=lambda e: e["mtime"],
+            reverse=True,
+        )
+        non_terminal = [e for e in terminal if not e["terminal"]]
+        total_bytes = (
+            active_sizes
+            + sum(e["size"] for e in non_terminal)
+            + sum(e["size"] for e in terminal_candidates)
+        )
+        kept_terminal = []
+        for entry in terminal_candidates:
+            over_count = (
+                config["max_runs_per_session"] > 0
+                and len(kept_terminal) >= config["max_runs_per_session"]
+            )
+            over_bytes = (
+                config["max_bytes_per_session"] > 0
+                and total_bytes > config["max_bytes_per_session"]
+                and len(kept_terminal) > 0
+            )
+            if over_count or over_bytes:
+                _archive_journal_file(entry["path"], root)
+                report["archived"].append(entry["name"])
+                total_bytes -= entry["size"]
+            else:
+                kept_terminal.append(entry)
+    return report
+
+
+def _maybe_prune_after_terminal(path: Path) -> None:
+    """Throttled opportunistic retention pass after a terminal event."""
+    try:
+        root = path.parent.parent.parent
+        key = str(root)
+        now = time.monotonic()
+        with _PRUNE_GUARD:
+            last = _LAST_PRUNE_BY_ROOT.get(key)
+            if last is not None and (now - last) < _PRUNE_INTERVAL_SECONDS:
+                return
+            _LAST_PRUNE_BY_ROOT[key] = now
+        prune_run_journals(None, session_dir=root)
+    except Exception:
+        pass
 
 
 class RunJournalWriter:
@@ -202,9 +492,62 @@ def read_run_events(
     session_dir: Path | None = None,
 ) -> dict:
     path = _run_path(session_id, run_id, session_dir=session_dir)
-    events, malformed = _read_jsonl(path)
-    if after_seq is not None:
-        events = [event for event in events if int(event.get("seq") or 0) > int(after_seq)]
+    if after_seq is None:
+        events, malformed = _read_jsonl(path)
+        return {
+            "session_id": str(session_id),
+            "run_id": str(run_id),
+            "events": events,
+            "malformed": malformed,
+        }
+    try:
+        path.stat()
+    except FileNotFoundError:
+        return {
+            "session_id": str(session_id),
+            "run_id": str(run_id),
+            "events": [],
+            "malformed": [],
+        }
+    try:
+        index = _build_or_update_offset_index(path)
+    except Exception:
+        events, malformed = _read_jsonl(path)
+        cursor = int(after_seq)
+        events = [event for event in events if int(event.get("seq") or 0) > cursor]
+        return {
+            "session_id": str(session_id),
+            "run_id": str(run_id),
+            "events": events,
+            "malformed": malformed,
+        }
+    cursor = int(after_seq)
+    start_offset = None
+    for seq, offset in index["offsets"]:
+        if seq > cursor:
+            start_offset = offset
+            break
+    events: list[dict] = []
+    malformed: list[dict] = []
+    if start_offset is not None:
+        try:
+            with path.open("r", encoding="utf-8") as fh:
+                fh.seek(start_offset)
+                for line_no, raw in enumerate(fh, start=1):
+                    if not raw.strip():
+                        continue
+                    try:
+                        parsed = json.loads(raw)
+                    except json.JSONDecodeError:
+                        malformed.append({"line": line_no, "raw": raw.rstrip("\n")})
+                        continue
+                    if isinstance(parsed, dict):
+                        if int(parsed.get("seq") or 0) > cursor:
+                            events.append(parsed)
+                    else:
+                        malformed.append({"line": line_no, "raw": raw.rstrip("\n")})
+        except OSError:
+            pass
     return {
         "session_id": str(session_id),
         "run_id": str(run_id),

@@ -3729,6 +3729,13 @@ def invalidate_models_cache():
     # Also delete the disk cache so the next cold build starts fresh.
     # Disk delete is outside the lock — file I/O shouldn't block other readers.
     _delete_models_cache_on_disk()
+    # MOD-1: editing/deleting a provider key or config invalidates the live
+    # /api/models/live cache as well (cache key includes credential hash).
+    try:
+        from api import routes as _routes_mod
+        _routes_mod._clear_live_models_cache()
+    except Exception:
+        pass
 
 
 def invalidate_credential_pool_cache(provider_id: str):
