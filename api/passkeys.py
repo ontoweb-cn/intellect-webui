@@ -181,10 +181,26 @@ def _peer_is_trusted_proxy(handler) -> bool:
 def _direct_tls(handler) -> bool:
     try:
         request = getattr(handler, "request", None)
-        cert = getattr(request, "getpeercert", None)
-        if cert is None:
+        if request is None:
             return False
-        return bool(cert())
+        try:
+            import ssl
+
+            if isinstance(request, ssl.SSLSocket):
+                return True
+        except Exception:
+            pass
+        cert = getattr(request, "getpeercert", None)
+        if not callable(cert):
+            return False
+        # A TLS socket exposes getpeercert() even when no client certificate
+        # was requested; in that case it returns None but the connection is
+        # still direct TLS.  Plain sockets have no getpeercert attribute.
+        try:
+            cert()
+        except Exception:
+            return False
+        return True
     except Exception:
         return False
 

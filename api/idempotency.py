@@ -159,12 +159,14 @@ class ChatStartIdempotencyStore:
         wait_seconds: float = 10.0,
         max_waiters_per_key: int = 32,
         max_total_waiters: int = 256,
+        inflight_ttl_seconds: float = 1800.0,
     ) -> None:
         self.max_entries = max(1, int(max_entries))
         self.ttl_seconds = max(0.01, float(ttl_seconds))
         self.wait_seconds = max(0.0, min(float(wait_seconds), 30.0))
         self.max_waiters_per_key = max(1, int(max_waiters_per_key))
         self.max_total_waiters = max(1, int(max_total_waiters))
+        self.inflight_ttl_seconds = max(0.01, float(inflight_ttl_seconds))
         self._cond = threading.Condition()
         self._entries: OrderedDict[tuple[str, str, str, str], dict[str, Any]] = OrderedDict()
         self._total_waiters = 0
@@ -181,13 +183,26 @@ class ChatStartIdempotencyStore:
         return value
 
     def _purge_locked(self, now: float) -> None:
-        expired = [
-            scope
-            for scope, entry in self._entries.items()
-            if entry["state"] == "done" and entry["expires_at"] <= now
-        ]
-        for scope in expired:
+        expired_done = []
+        expired_inflight = []
+        for scope, entry in self._entries.items():
+            if entry["state"] == "done" and entry["expires_at"] <= now:
+                expired_done.append(scope)
+            elif (
+                entry["state"] == "in_flight"
+                and float(entry.get("inflight_expires_at", float("inf"))) <= now
+            ):
+                expired_inflight.append(scope)
+        for scope in expired_done:
             self._entries.pop(scope, None)
+        if expired_inflight:
+            for scope in expired_inflight:
+                entry = self._entries.pop(scope, None)
+                if entry is not None:
+                    # Wake any waiters immediately instead of letting them sleep
+                    # until their own deadline against a leaked claim.
+                    entry["state"] = "aborted"
+            self._cond.notify_all()
 
     def begin(
         self,
@@ -236,6 +251,7 @@ class ChatStartIdempotencyStore:
                 "state": "in_flight",
                 "response": None,
                 "expires_at": now + self.ttl_seconds,
+                "inflight_expires_at": now + self.inflight_ttl_seconds,
                 "token": claim.token,
                 "waiters": 0,
             }
@@ -261,7 +277,10 @@ class ChatStartIdempotencyStore:
         self._total_waiters += 1
         deadline = time.monotonic() + self.wait_seconds
         try:
-            while entry["state"] == "in_flight":
+            while (
+                entry["state"] == "in_flight"
+                and self._entries.get(scope) is entry
+            ):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise IdempotencyError(
@@ -321,6 +340,9 @@ class ChatStartIdempotencyStore:
                 or entry["state"] != "in_flight"
             ):
                 return
+            # Mark aborted before notifying so waiters exit promptly and observe
+            # the in-flight rejection instead of sleeping to their deadline.
+            entry["state"] = "aborted"
             self._entries.pop(claim.scope, None)
             self._cond.notify_all()
 
@@ -364,6 +386,9 @@ def get_chat_idempotency_store() -> ChatStartIdempotencyStore:
                     ),
                     max_total_waiters=_env_int(
                         "INTELLECT_WEBUI_IDEMPOTENCY_MAX_TOTAL_WAITERS", 256
+                    ),
+                    inflight_ttl_seconds=_env_float(
+                        "INTELLECT_WEBUI_IDEMPOTENCY_INFLIGHT_TTL_SECONDS", 1800.0
                     ),
                 )
     return _STORE_SINGLETON

@@ -115,6 +115,48 @@ def _session_field(session, field, default=None):
 from api.profiles import _profiles_match  # noqa: F401, E402  (re-export)
 
 
+def _passkey_registration_forbidden(handler, parsed=None) -> bool:
+    """Return True when passkey registration must be rejected.
+
+    Registration installs new login credential material, so the feature flag
+    alone is not sufficient: with auth enabled it requires a valid logged-in
+    session; with auth disabled (first bootstrap) it is limited to loopback
+    clients unless the operator explicitly opens onboarding.
+    """
+    try:
+        from api.auth import (
+            is_auth_enabled,
+            is_loopback_client,
+            parse_cookie,
+            verify_session,
+        )
+    except Exception:
+        return True
+    try:
+        if is_auth_enabled():
+            cookie = parse_cookie(handler)
+            if cookie and verify_session(cookie):
+                return False
+            try:
+                from api.members import resolve_member_id
+
+                if parsed is not None and resolve_member_id(handler, parsed):
+                    return False
+            except Exception:
+                pass
+            return True
+        if os.getenv("INTELLECT_WEBUI_ONBOARDING_OPEN", "").strip().lower() in (
+            "1",
+            "true",
+            "yes",
+            "on",
+        ):
+            return False
+        return not bool(is_loopback_client(handler))
+    except Exception:
+        return True
+
+
 def _reject_cross_profile_write(handler, parsed, body=None):
     """Reject writes that explicitly name a profile other than the active one.
 
@@ -131,8 +173,10 @@ def _reject_cross_profile_write(handler, parsed, body=None):
     if not declared and parsed is not None:
         vals = parse_qs(parsed.query or "").get("profile") or []
         declared = vals[0] if vals else None
-    if declared and not _profiles_match(declared, get_active_profile_name()):
-        return j(
+    if declared is not None and not isinstance(declared, str):
+        # Non-string profile values are never valid profile identifiers;
+        # reject without passing unhashable objects into profile matching.
+        j(
             handler,
             {
                 "error": "Cross-profile write denied",
@@ -140,6 +184,17 @@ def _reject_cross_profile_write(handler, parsed, body=None):
             },
             status=403,
         )
+        return True
+    if declared and not _profiles_match(declared, get_active_profile_name()):
+        j(
+            handler,
+            {
+                "error": "Cross-profile write denied",
+                "code": "cross_profile_write_denied",
+            },
+            status=403,
+        )
+        return True
     return None
 
 
@@ -5089,16 +5144,25 @@ def _handle_insights(handler, parsed) -> bool:
             range_start_date = range_end_date = None
     period_mode = "days"
     if range_start_date is not None and range_end_date is not None:
-        period_mode = "range"
-        days = (range_end_date - range_start_date).days + 1
-        first_day_ts = _time.mktime(
-            _dt.datetime.combine(range_start_date, _dt.time.min).timetuple()
-        )
-        end_exclusive_dt = _dt.datetime.combine(
-            range_end_date + _dt.timedelta(days=1), _dt.time.min
-        )
-        end_exclusive_ts = _time.mktime(end_exclusive_dt.timetuple())
-        cutoff = first_day_ts
+        try:
+            _range_first_ts = _time.mktime(
+                _dt.datetime.combine(range_start_date, _dt.time.min).timetuple()
+            )
+            end_exclusive_dt = _dt.datetime.combine(
+                range_end_date + _dt.timedelta(days=1), _dt.time.min
+            )
+            _range_end_ts = _time.mktime(end_exclusive_dt.timetuple())
+        except (OverflowError, ValueError, OSError, TypeError):
+            # Extremely early/late dates (e.g. 0001-01-01 or 9999-12-31 + 1 day)
+            # cannot be converted to timestamps safely; fall back to days mode.
+            range_start_date = range_end_date = None
+            end_exclusive_dt = None
+        else:
+            period_mode = "range"
+            days = (range_end_date - range_start_date).days + 1
+            first_day_ts = _range_first_ts
+            end_exclusive_ts = _range_end_ts
+            cutoff = first_day_ts
 
     def _safe_usage_int(value) -> int:
         try:
@@ -7892,11 +7956,14 @@ def handle_post(handler, parsed) -> bool:
                 return bad(handler, f"Failed to create worktree: {e}", status=500)
         _requested_model = body.get("model")
         _requested_model_provider = body.get("model_provider")
-        if _project_binding and not _requested_model and _project_binding.get("model"):
-            _requested_model = _project_binding.get("model")
-            _requested_model_provider = (
-                _project_binding.get("model_provider") or _requested_model_provider
-            )
+        # Apply project defaults independently for model and model_provider:
+        # explicit request values always win, and a provider-only binding must
+        # still be honoured when the request doesn't specify a provider.
+        if _project_binding:
+            if not _requested_model and _project_binding.get("model"):
+                _requested_model = _project_binding.get("model")
+            if not _requested_model_provider and _project_binding.get("model_provider"):
+                _requested_model_provider = _project_binding.get("model_provider")
         model, model_provider = _session_model_state_from_request(
             _requested_model,
             _requested_model_provider,
@@ -7988,6 +8055,7 @@ def handle_post(handler, parsed) -> bool:
                 archived=False,
                 project_id=session.project_id,
                 profile=session.profile,
+                reasoning_effort=getattr(session, "reasoning_effort", None),
                 member_id=getattr(session, "member_id", None),
                 team_id=getattr(session, "team_id", None),
                 knowledge_base_ids=copy.deepcopy(
@@ -8761,6 +8829,7 @@ def handle_post(handler, parsed) -> bool:
             model=source.model,
             model_provider=getattr(source, "model_provider", None),
             profile=getattr(source, "profile", None),
+            reasoning_effort=getattr(source, "reasoning_effort", None),
             title=branch_title,
             messages=forked_messages,
             project_id=getattr(source, "project_id", None),
@@ -9309,6 +9378,9 @@ def handle_post(handler, parsed) -> bool:
         return j(handler, {"ok": True, "key": key, "value": value})
 
     if parsed.path == "/api/onboarding/oauth/start":
+        denied = _reject_cross_profile_write(handler, parsed, body)
+        if denied:
+            return denied
         from api.auth import _onboarding_needs_local, is_auth_enabled
         import os as _os
         if not _os.getenv("INTELLECT_WEBUI_ONBOARDING_OPEN") and _onboarding_needs_local():
@@ -9337,6 +9409,10 @@ def handle_post(handler, parsed) -> bool:
             return bad(handler, str(e))
 
     # ── OAuth provider management (POST) ──
+    if parsed.path.startswith("/api/providers/oauth/"):
+        denied = _reject_cross_profile_write(handler, parsed, body)
+        if denied:
+            return denied
     if parsed.path.endswith("/start") and parsed.path.startswith("/api/providers/oauth/"):
         provider_id = parsed.path[len("/api/providers/oauth/"):].rstrip("/").rsplit("/start")[0]
         # ── T8b: remote mode — proxy to Gateway POST /oauth/login ──────
@@ -9935,6 +10011,12 @@ def handle_post(handler, parsed) -> bool:
                 {"ok": False, "error": "Passkey support is disabled"},
                 status=403,
             )
+        if _passkey_registration_forbidden(handler, parsed):
+            return j(
+                handler,
+                {"ok": False, "error": "Passkey registration is not allowed for this request."},
+                status=403,
+            )
         try:
             options = registration_options(handler)
         except PasskeyError as exc:
@@ -9949,6 +10031,12 @@ def handle_post(handler, parsed) -> bool:
             return j(
                 handler,
                 {"ok": False, "error": "Passkey support is disabled"},
+                status=403,
+            )
+        if _passkey_registration_forbidden(handler, parsed):
+            return j(
+                handler,
+                {"ok": False, "error": "Passkey registration is not allowed for this request."},
                 status=403,
             )
         try:
@@ -10232,6 +10320,9 @@ def handle_put(handler, parsed) -> bool:
         return j(handler, {"error": _csrf_rejection_error(handler)}, status=403)
     body = read_body(handler)
     if parsed.path.startswith("/api/oauth/providers/"):
+        denied = _reject_cross_profile_write(handler, parsed, body)
+        if denied:
+            return denied
         from api import oauth_providers as oauth_p_api
         return oauth_p_api.handle_put(handler, parsed, body)
     if parsed.path.startswith("/api/mcp/servers/"):
@@ -10256,6 +10347,10 @@ def handle_delete(handler, parsed) -> bool:
         if ontology.handle_post(handler, parsed):
             return True
     if parsed.path.startswith("/api/oauth/providers/"):
+        body_for_guard = read_body(handler)
+        denied = _reject_cross_profile_write(handler, parsed, body_for_guard)
+        if denied:
+            return denied
         from api import oauth_providers as oauth_p_api
         return oauth_p_api.handle_delete(handler, parsed)
     if parsed.path.startswith("/api/members"):
@@ -10293,6 +10388,9 @@ def handle_delete(handler, parsed) -> bool:
 
     # ── OAuth provider management (DELETE) ──
     if parsed.path.startswith("/api/providers/oauth/"):
+        denied = _reject_cross_profile_write(handler, parsed, body)
+        if denied:
+            return denied
         from api.oauth import disconnect_oauth_provider, _cancel_oauth_session
         rest = parsed.path[len("/api/providers/oauth/"):]
         # DELETE /api/providers/oauth/sessions/{session_id}

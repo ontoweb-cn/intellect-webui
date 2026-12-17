@@ -30,7 +30,8 @@
 - SEC-2：默认收紧图片远程源；`INTELLECT_WEBUI_CSP_IMG_ALLOW_HTTPS=1` 一键回滚；`INTELLECT_WEBUI_CSP_IMG_EXTRA` 显式加白。
 - OPS-1：`INTELLECT_WEBUI_SHUTDOWN_DRAIN_SECONDS=0` 可立即退出；仍会持久化 interrupted。
 - PERF-1：`INTELLECT_WEBUI_RUN_JOURNAL_TTL_SECONDS=0` 等置 0 可关闭对应清理维度；归档为移动非删除。
-- MOD-1：`INTELLECT_WEBUI_MODELS_ALLOW_PRIVATE=0` 可关闭私网模型端点；缓存失败自动回退静态模型列表。
+- MOD-1：模型端点默认只允许全局可路由地址；私网/本地推理需显式 `INTELLECT_WEBUI_MODELS_ALLOW_PRIVATE=1`，且仅放行 loopback/RFC1918（元数据 ULA、CGNAT 等仍拒绝）；缓存失败自动回退静态模型列表。
+- 复审修复（2026-12-17）：Passkey 注册需已认证会话或本机引导；自更新先 fetch 校验再排水，排水超时先取消流再持久化；幂等 abort 立即唤醒等待者、在途声明按 TTL 回收；搜索跳转按 `_oldestIdx` 换算并加载历史；关停持久化覆盖隐藏会话且先取消写线程；看板 review 状态拒绝 ready/todo/triage/blocked/done 直改；工作区列表标记越界符号链接为不可预览。
 - KAN-1：`review` 列由后端列表现驱动；无需数据迁移；已存在任务状态不受影响。
 
 ## 3. 归档路径

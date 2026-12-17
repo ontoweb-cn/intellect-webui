@@ -6043,6 +6043,8 @@ def _start_background_chat_context_prefetch(
     def _run_prefetch():
         _scope = _begin_stream_backend_scope(session_id, workspace)
         try:
+            if _scope.get("error"):
+                return
             _prepare_chat_context_async(
                 session_id,
                 stream_id,
@@ -6166,32 +6168,38 @@ _BACKEND_MEMORY_REASONS = {
 }
 
 
+class _StreamProfileScopeError(RuntimeError):
+    """Raised when a stream's profile scope cannot be resolved safely."""
+
+
 def _resolve_stream_scope_profile(session_id):
-    """Resolve the session's profile home and runtime env (any backend)."""
-    profile_name = None
+    """Resolve the session's profile home and runtime env (any backend).
+
+    Fail-closed: if the session (and therefore its profile) cannot be read,
+    raising is preferred over silently running under the root profile.
+    """
+    from api.models import get_session as _get_session_profile
+
     try:
-        from api.models import get_session as _get_session_profile
-        try:
-            _rec = _get_session_profile(session_id)
-            profile_name = getattr(_rec, "profile", None)
-        except Exception:
-            profile_name = None
-        from api.profiles import (
-            get_intellect_home_for_profile,
-            get_profile_runtime_env,
-        )
-        home_path = get_intellect_home_for_profile(profile_name)
-        runtime_env = get_profile_runtime_env(home_path)
-        return home_path, str(home_path), runtime_env
-    except Exception:
-        logger.debug("Failed to resolve stream profile scope", exc_info=True)
-        home = os.environ.get("INTELLECT_HOME", "")
-        return (Path(home) if home else None), home, {}
+        _rec = _get_session_profile(session_id)
+    except Exception as exc:
+        raise _StreamProfileScopeError(
+            "session profile scope could not be resolved"
+        ) from exc
+    profile_name = getattr(_rec, "profile", None)
+    from api.profiles import (
+        get_intellect_home_for_profile,
+        get_profile_runtime_env,
+    )
+
+    home_path = get_intellect_home_for_profile(profile_name)
+    runtime_env = get_profile_runtime_env(home_path)
+    return home_path, str(home_path), runtime_env
 
 
 def _begin_stream_backend_scope(session_id, workspace):
     """Establish profile scope + session context for non-Python backends."""
-    state = {"profile_state": None, "session_ctx": None}
+    state = {"profile_state": None, "session_ctx": None, "error": None}
     try:
         home_path, home_str, runtime_env = _resolve_stream_scope_profile(session_id)
         if home_str:
@@ -6211,7 +6219,12 @@ def _begin_stream_backend_scope(session_id, workspace):
             session_id, str(workspace),
         )
     except Exception:
-        logger.debug("Failed to begin stream backend scope", exc_info=True)
+        logger.warning(
+            "Failed to resolve stream profile scope for session %s; refusing to run under default profile",
+            session_id,
+            exc_info=True,
+        )
+        state["error"] = "profile_scope_unavailable"
     return state
 
 
@@ -6268,9 +6281,38 @@ def _run_early_backend_with_scope(
     runner,
     *,
     ephemeral=False,
+    stream_id=None,
 ):
     state = _begin_stream_backend_scope(session_id, workspace)
     try:
+        if state.get("error"):
+            # Fail-closed: never execute a non-default-profile session under
+            # the root profile when scope resolution failed.
+            try:
+                _write_to_queue(q, {
+                    "type": "error",
+                    "code": state["error"],
+                    "session_id": session_id,
+                    "stream_id": stream_id,
+                    "message": "Unable to resolve the session profile scope; the run was aborted.",
+                })
+                _write_to_queue(q, {"type": "done", "text": ""})
+                _write_to_queue(q, {"type": "stream_end"})
+            except Exception:
+                logger.debug("Failed to emit profile scope error event", exc_info=True)
+            if stream_id:
+                try:
+                    unregister_active_run(stream_id)
+                except Exception:
+                    pass
+                try:
+                    with STREAMS_LOCK:
+                        STREAMS.pop(stream_id, None)
+                        CANCEL_FLAGS.pop(stream_id, None)
+                        AGENT_INSTANCES.pop(stream_id, None)
+                except Exception:
+                    pass
+            return
         _project_backend_memory_status(
             session_id, q, backend, ephemeral=ephemeral,
         )
@@ -6316,6 +6358,19 @@ def _run_agent_streaming(
         provider=model_provider,
         ephemeral=bool(ephemeral),
     )
+    # Bind the worker member/session scope before any backend branch resolves
+    # the session (early backends return before the Python path below). Without
+    # this, member-mode get_session() raises and could fall back to root profile.
+    try:
+        from api.members import bind_worker_session_scope
+        from api.session_visibility import capture_worker_session_scope
+
+        bind_worker_session_scope(
+            session_scope
+            or capture_worker_session_scope(member_id=member_id)
+        )
+    except Exception:
+        logger.debug("Failed to bind worker session scope", exc_info=True)
     # ── Async RAG/MEM context prefetch (non-blocking chat start) ─────────
     # Retrieval runs whenever the chat request carried a knowledge-base
     # selection; an empty selection means "no restriction (all knowledge
@@ -6406,6 +6461,7 @@ def _run_agent_streaming(
                     extra_context=extra_context,
                     worker=_routed_worker,
                 ),
+                stream_id=stream_id,
             )
             return
 
@@ -6430,6 +6486,7 @@ def _run_agent_streaming(
                 knowledge_base_ids=knowledge_base_ids,
             ),
             ephemeral=bool(ephemeral),
+            stream_id=stream_id,
         )
         return
 
@@ -6453,6 +6510,7 @@ def _run_agent_streaming(
                 knowledge_base_ids=knowledge_base_ids,
             ),
             ephemeral=bool(ephemeral),
+            stream_id=stream_id,
         )
         return
 
@@ -6476,6 +6534,7 @@ def _run_agent_streaming(
                 knowledge_base_ids=knowledge_base_ids,
             ),
             ephemeral=bool(ephemeral),
+            stream_id=stream_id,
         )
         return
 
@@ -6508,6 +6567,7 @@ def _run_agent_streaming(
                     attachments=attachments,
                 ),
                 ephemeral=bool(ephemeral),
+                stream_id=stream_id,
             )
             return
 

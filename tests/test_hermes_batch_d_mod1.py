@@ -118,16 +118,45 @@ def test_ssrf_guard_rejects_metadata_redirects_and_bad_schemes(monkeypatch):
     assert guard.validate_models_endpoint("https://api.example.com/v1/models") == (
         "https://api.example.com/v1/models"
     )
-    # Loopback allowed for local inference by default.
+    # Private/loopback endpoints are denied by default and require explicit
+    # opt-in for local inference.
     monkeypatch.setattr(
         guard.socket,
         "getaddrinfo",
         lambda host, port, type=None: [(2, 1, 6, "", ("127.0.0.1", port))],
     )
+    monkeypatch.delenv("INTELLECT_WEBUI_MODELS_ALLOW_PRIVATE", raising=False)
+    with pytest.raises(guard.ModelEndpointError):
+        guard.validate_models_endpoint("http://localhost:1234/v1/models")
+    monkeypatch.setenv("INTELLECT_WEBUI_MODELS_ALLOW_PRIVATE", "1")
     assert guard.validate_models_endpoint("http://localhost:1234/v1/models").startswith("http://localhost")
     monkeypatch.setenv("INTELLECT_WEBUI_MODELS_ALLOW_PRIVATE", "0")
     with pytest.raises(guard.ModelEndpointError):
         guard.validate_models_endpoint("http://localhost:1234/v1/models")
+
+    # Metadata IPv6 ULA and CGNAT/shared address space are always rejected,
+    # even when private endpoints are explicitly allowed.
+    monkeypatch.setenv("INTELLECT_WEBUI_MODELS_ALLOW_PRIVATE", "1")
+    for addr, verdict in (
+        ("fd00:ec2::254", True),
+        ("100.64.0.1", True),
+        ("fd00::1", True),
+        ("10.1.2.3", False),
+        ("192.168.1.10", False),
+    ):
+        family = 10 if ":" in addr else 2
+        monkeypatch.setattr(
+            guard.socket,
+            "getaddrinfo",
+            lambda host, port, type=None, _a=addr, _f=family: [(_f, 1, 6, "", (_a, port))],
+        )
+        if verdict:
+            with pytest.raises(guard.ModelEndpointError):
+                guard.validate_models_endpoint("http://internal.example/v1/models")
+        else:
+            assert guard.validate_models_endpoint(
+                "http://internal.example/v1/models"
+            ) == "http://internal.example/v1/models"
 
 
 def test_safe_fetch_refuses_redirects(monkeypatch):

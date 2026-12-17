@@ -36,7 +36,8 @@ def test_ux1_middle_click_and_camera_and_touch_targets():
     assert "onauxclick" in sessions
     assert "e.button===1" in sessions
     assert "e.metaKey||e.ctrlKey" in sessions
-    assert "'/session/'+encodeURIComponent(s.session_id)" in sessions
+    assert "_sessionUrlForSid(s.session_id)" in sessions
+    assert "'/session/'+encodeURIComponent" not in sessions
     assert "window.open(" in sessions
 
     assert 'id="cameraInput"' in html and 'capture="environment"' in html

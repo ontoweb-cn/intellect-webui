@@ -13,6 +13,7 @@
 | KAN-1 / DOCK-1 / OPS-2(WebUI) | 完成 | `api/kanban_bridge.py`、`api/remote_channel_contract.py`、`docker_init.bash` |
 | 评审 8 项修复 + 回归 | 完成 | 8 项修复补 `tests/test_hermes_batch_b_e_review_fixes.py`（20 例）；批次 A 36 passed、批次 B–E 160 passed；已提交推送 |
 | P2 收尾 | 完成 | Passkey HTTP 路由/登录页/无密码注册接线；`test_kanban_ui_static.py` 既有 2 失败修复（43 passed）；网关重建+plist 修复重启（v0.8.18，kanban dispatcher 运行中） |
+| 评审 26 项修复（2026-12-17 复审） | 完成 | 9 major + 17 minor 全量修复：`api/profile_scope.py`/`api/streaming.py`（fail-closed 作用域、技能栈、ContextVar 能力检测+环境回退）、`api/passkeys.py`/`api/routes.py`（直连 TLS 判断、Passkey 注册鉴权、日期溢出、reasoning_effort、项目 provider 绑定、跨 profile 类型与 OAuth 守卫）、`api/live_models_guard.py`（默认拒绝非全局、元数据/ULA/CGNAT 拒绝）、`api/shutdown_gate.py`/`api/updates.py`/`api/run_journal.py`/`api/idempotency.py`（先 fetch 后排水、取消后持久化、隐藏会话持久化、日志 seq 一致、abort 唤醒、在途 TTL、后台 prune）、`api/kanban_bridge.py`/`api/workspace.py`、前端 `static/{ui,sessions,panels,i18n}.js`/`style.css`；网关补齐 `set_terminal_cwd`/`reset_*` 接口；新增回归 `tests/test_review_fixes_2026_12_17.py`（17 passed），批次 A 36 passed、批次 B–E 161 passed |
 
 ## 2. 跨仓后续（未在本期改动）
 

@@ -134,31 +134,32 @@ def _persist_interrupted_runs(stream_ids: list[str]) -> list[str]:
         return interrupted
 
     try:
-        rows = list(all_sessions() or [])
+        # Include hidden sessions (cron / pre-compression snapshots) so their
+        # active_stream_id is cleared too; sidebar listing filters them out.
+        try:
+            rows = list(all_sessions(include_hidden=True) or [])
+        except TypeError:
+            # Backwards-compatible with monkeypatched/fake all_sessions().
+            rows = list(all_sessions() or [])
     except Exception:
         logger.warning("Shutdown persistence: all_sessions failed", exc_info=True)
         rows = []
 
     seen_sessions: set[str] = set()
-    for row in rows:
-        if not isinstance(row, dict):
-            continue
-        sid = str(row.get("session_id") or "")
-        sid_stream = str(row.get("active_stream_id") or "")
-        if not sid or sid in seen_sessions or sid_stream not in remaining:
-            continue
-        seen_sessions.add(sid)
+    targets: list[tuple[str, str]] = []
+
+    def _persist_one(sid: str, sid_stream: str) -> None:
         try:
             session = get_session(sid)
         except Exception:
             logger.debug("Shutdown persistence: session %s unavailable", sid, exc_info=True)
-            continue
+            return
         if session is None:
-            continue
+            return
         lock = cfg._get_session_agent_lock(sid)
         with lock:
             if str(getattr(session, "active_stream_id", "") or "") not in remaining:
-                continue
+                return
             try:
                 # Append a terminal journal event first so a journal-derived
                 # replay cannot treat the run as still active.
@@ -233,7 +234,67 @@ def _persist_interrupted_runs(stream_ids: list[str]) -> list[str]:
                 logger.warning(
                     "Shutdown persistence failed for session %s", sid, exc_info=True
                 )
+
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        sid = str(row.get("session_id") or "")
+        sid_stream = str(row.get("active_stream_id") or "")
+        if not sid or sid in seen_sessions or sid_stream not in remaining:
+            continue
+        seen_sessions.add(sid)
+        targets.append((sid, sid_stream))
+
+    # Also resolve session ids from ACTIVE_RUNS metadata for runs whose session
+    # was not returned by all_sessions (e.g. index lag or hidden rows).
+    try:
+        with cfg.ACTIVE_RUNS_LOCK:
+            active_meta = {
+                str(k): dict(v or {})
+                for k, v in cfg.ACTIVE_RUNS.items()
+                if str(k) in remaining
+            }
+    except Exception:
+        active_meta = {}
+    for sid_stream, meta in active_meta.items():
+        sid = str(meta.get("session_id") or "")
+        if sid and sid not in seen_sessions:
+            seen_sessions.add(sid)
+            targets.append((sid, sid_stream))
+
+    for sid, sid_stream in targets:
+        _persist_one(sid, sid_stream)
     return interrupted
+
+
+def _request_remaining_cancellation(stream_ids: list[str]) -> None:
+    """Best-effort cancel/interrupt for runs still alive after the drain deadline."""
+    if not stream_ids:
+        return
+    try:
+        from api import config as cfg
+
+        with cfg.STREAMS_LOCK:
+            for sid in stream_ids:
+                flag = cfg.CANCEL_FLAGS.get(sid)
+                if flag is not None:
+                    try:
+                        flag.set()
+                    except Exception:
+                        pass
+                agent = cfg.AGENT_INSTANCES.get(sid)
+                if agent is not None:
+                    try:
+                        if hasattr(agent, "interrupt"):
+                            agent.interrupt("Server draining")
+                        elif hasattr(agent, "cancel"):
+                            agent.cancel(sid, "Server draining")
+                    except Exception:
+                        logger.debug(
+                            "Failed to interrupt agent for %s during drain", sid, exc_info=True
+                        )
+    except Exception:
+        logger.debug("Failed to cancel remaining runs during drain", exc_info=True)
 
 
 def drain_active_runs(timeout: float | None = None, poll_interval: float = 0.2) -> dict[str, Any]:
@@ -253,6 +314,14 @@ def drain_active_runs(timeout: float | None = None, poll_interval: float = 0.2) 
             break
         time.sleep(min(max(0.01, poll_interval), max(0.0, deadline - now)))
     remaining = _active_run_ids()
+    if remaining:
+        # Stop live writer threads before mutating sessions/journals, then give
+        # them a short bounded grace to unwind so terminal events don't race.
+        _request_remaining_cancellation(remaining)
+        grace_deadline = time.monotonic() + min(1.0, max(0.05, poll_interval * 10))
+        while remaining and time.monotonic() < grace_deadline:
+            time.sleep(min(max(0.01, poll_interval), max(0.0, grace_deadline - time.monotonic())))
+            remaining = [sid for sid in _active_run_ids() if sid in set(remaining)]
     interrupted = _persist_interrupted_runs(remaining) if remaining else []
     report = {
         "timed_out": bool(remaining),

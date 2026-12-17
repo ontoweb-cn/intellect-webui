@@ -722,6 +722,11 @@ def list_dir(workspace: Path, rel: str='.'):
             # Block symlinks that resolve to system directories.
             if _is_blocked_system_path(link_target):
                 continue
+            outside_workspace = False
+            try:
+                link_target.relative_to(ws_resolved)
+            except ValueError:
+                outside_workspace = True
             is_dir = link_target.is_dir()
             # Keep the display path relative to workspace (don't follow the link)
             display_path = str(Path(item.name))
@@ -745,6 +750,12 @@ def list_dir(workspace: Path, rel: str='.'):
                     entry['size'] = link_target.stat().st_size
                 except OSError:
                     entry['size'] = None
+            if outside_workspace:
+                # SEC-4: read_file_content anchors reads to the workspace and
+                # rejects escaping symlinks; flag them here so the UI can show
+                # them as non-previewable instead of offering a broken preview.
+                entry['outside_workspace'] = True
+                entry['previewable'] = False
             entries.append(entry)
         else:
             # Use rel-based path so entries under symlink targets (outside

@@ -4,11 +4,14 @@
 and a fixed set of OpenAI-compatible endpoints. This guard:
 
 * allows only http/https URLs without userinfo, bounded length;
-* resolves hostnames and rejects link-local/metadata/unspecified/multicast/
-  reserved addresses (cloud metadata endpoints included); loopback and
-  RFC1918 addresses remain allowed for local inference servers (LMStudio,
-  Ollama-compatible proxies) and can be disabled via
-  ``INTELLECT_WEBUI_MODELS_ALLOW_PRIVATE=0``;
+* resolves hostnames and only allows globally routable addresses by default;
+  link-local/metadata/unspecified/multicast/reserved/CGNAT/ULA addresses are
+  rejected (cloud metadata endpoints included, e.g. 169.254.169.254 and
+  fd00:ec2::254);
+* local inference servers (LMStudio, Ollama-compatible proxies) can be opted
+  in explicitly via ``INTELLECT_WEBUI_MODELS_ALLOW_PRIVATE=1``, which allows
+  only loopback and RFC1918 addresses (never metadata or other non-global
+  ranges);
 * refuses HTTP redirects (no redirect-based SSRF pivot);
 * bounds response size (2 MiB) and timeout.
 """
@@ -34,6 +37,20 @@ METADATA_HOSTS = {
     "metadata",
     "instance-data",
 }
+# Explicit cloud metadata / special-purpose endpoints rejected even when
+# private endpoints are opted in.
+_METADATA_NETWORKS = (
+    ipaddress.ip_network("169.254.169.254/32"),
+    ipaddress.ip_network("fd00:ec2::254/128"),
+)
+# Non-global ranges allowed ONLY when the operator explicitly opts in.
+_LOCAL_INFERENCE_NETWORKS = (
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("::1/128"),
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+)
 
 
 class ModelEndpointError(ValueError):
@@ -41,10 +58,9 @@ class ModelEndpointError(ValueError):
 
 
 def _allow_private_endpoints() -> bool:
+    """Private/LAN model endpoints are denied unless explicitly opted in."""
     raw = os.getenv("INTELLECT_WEBUI_MODELS_ALLOW_PRIVATE", "").strip().lower()
-    if raw in ("0", "false", "no", "off"):
-        return False
-    return True
+    return raw in ("1", "true", "yes", "on")
 
 
 def _host_ip_classes(hostname: str, port: int) -> list[ipaddress._BaseAddress]:
@@ -98,9 +114,17 @@ def _resolve_validated_endpoint(url: str) -> dict:
     for ip in addresses:
         if ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified:
             raise ModelEndpointError("Model endpoint address is not allowed")
-        if ip.is_loopback or ip.is_private:
-            if not allow_private:
-                raise ModelEndpointError("Private model endpoint addresses are disabled")
+        if any(ip in network for network in _METADATA_NETWORKS):
+            raise ModelEndpointError("Model endpoint address is not allowed")
+        if ip.is_global:
+            continue
+        # Any non-global address needs an explicit opt-in and must be one of
+        # the local-inference ranges (loopback/RFC1918); CGNAT 100.64/10,
+        # IPv6 ULA, documentation, benchmarking ranges etc. stay rejected.
+        if not allow_private:
+            raise ModelEndpointError("Private model endpoint addresses are disabled")
+        if not any(ip in network for network in _LOCAL_INFERENCE_NETWORKS):
+            raise ModelEndpointError("Model endpoint address is not allowed")
     return {
         "cleaned": cleaned,
         "parsed": parsed,

@@ -204,7 +204,7 @@ def _build_or_update_offset_index(path: Path) -> dict:
 def _next_seq(path: Path) -> int:
     try:
         index = _build_or_update_offset_index(path)
-    except OSError:
+    except FileNotFoundError:
         return 1
     return (index["last_seq"] + 1) if index["last_seq"] else 1
 
@@ -268,35 +268,58 @@ def append_run_event(
         raise ValueError("event_name is required")
     with _lock_for(path):
         assigned_seq = int(seq) if seq is not None else _next_seq(path)
-        terminal_state = _terminal_state_for_event(event_name, payload)
-        event = {
-            "version": 1,
-            "event_id": f"{run_id}:{assigned_seq}",
-            "seq": assigned_seq,
-            "run_id": str(run_id),
-            "session_id": str(session_id),
-            "event": event_name,
-            "type": event_name,
-            "created_at": float(created_at if created_at is not None else time.time()),
-            "terminal": bool(terminal_state),
-            "terminal_state": terminal_state,
-            "payload": payload,
-        }
-        path.parent.mkdir(parents=True, exist_ok=True)
-        created_file = not path.exists()
-        line = json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n"
-        fd = os.open(path, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
-        with os.fdopen(fd, "a", encoding="utf-8") as fh:
-            fh.write(line)
-            fh.flush()
-            if _should_fsync_event(terminal_state):
-                os.fsync(fh.fileno())
-        if created_file:
-            _fsync_parent_dir(path)
-        _drop_offset_index(path)
+        event, terminal_state = _append_event_file(
+            path,
+            session_id=session_id,
+            run_id=run_id,
+            event_name=event_name,
+            payload=payload,
+            assigned_seq=assigned_seq,
+            created_at=created_at,
+        )
     if terminal_state:
         _maybe_prune_after_terminal(path)
     return event
+
+
+def _append_event_file(
+    path: Path,
+    *,
+    session_id: str,
+    run_id: str,
+    event_name: str,
+    payload,
+    assigned_seq: int,
+    created_at: float | None = None,
+) -> tuple[dict, str | None]:
+    """Write one journal event line; caller must hold the per-file lock."""
+    terminal_state = _terminal_state_for_event(event_name, payload)
+    event = {
+        "version": 1,
+        "event_id": f"{run_id}:{assigned_seq}",
+        "seq": assigned_seq,
+        "run_id": str(run_id),
+        "session_id": str(session_id),
+        "event": event_name,
+        "type": event_name,
+        "created_at": float(created_at if created_at is not None else time.time()),
+        "terminal": bool(terminal_state),
+        "terminal_state": terminal_state,
+        "payload": payload,
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    created_file = not path.exists()
+    line = json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n"
+    fd = os.open(path, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
+    with os.fdopen(fd, "a", encoding="utf-8") as fh:
+        fh.write(line)
+        fh.flush()
+        if _should_fsync_event(terminal_state):
+            os.fsync(fh.fileno())
+    if created_file:
+        _fsync_parent_dir(path)
+    _drop_offset_index(path)
+    return event, terminal_state
 
 
 def _is_run_active(run_id: str, path: Path) -> bool:
@@ -443,7 +466,12 @@ def prune_run_journals(
 
 
 def _maybe_prune_after_terminal(path: Path) -> None:
-    """Throttled opportunistic retention pass after a terminal event."""
+    """Throttled opportunistic retention pass after a terminal event.
+
+    Pruning scans and may rewrite/archive journals on disk, so it must not run
+    synchronously on the streaming thread that just closed a run.  Dispatch a
+    daemon worker after recording the throttle timestamp atomically.
+    """
     try:
         root = path.parent.parent.parent
         key = str(root)
@@ -453,7 +481,18 @@ def _maybe_prune_after_terminal(path: Path) -> None:
             if last is not None and (now - last) < _PRUNE_INTERVAL_SECONDS:
                 return
             _LAST_PRUNE_BY_ROOT[key] = now
-        prune_run_journals(None, session_dir=root)
+
+        def _prune() -> None:
+            try:
+                prune_run_journals(None, session_dir=root)
+            except Exception:
+                pass
+
+        threading.Thread(
+            target=_prune,
+            name="run-journal-prune",
+            daemon=True,
+        ).start()
     except Exception:
         pass
 
@@ -471,17 +510,28 @@ class RunJournalWriter:
             self._next_seq = _next_seq(self._path)
 
     def append_sse_event(self, event_name: str, payload=None) -> dict:
+        # Allocate the next seq atomically under the shared per-file lock by
+        # re-reading the offset index instead of trusting a cached counter:
+        # external writers (shutdown persistence, repairs) may append to the
+        # same journal between two stream events.
+        name = str(event_name or "").strip()
+        if not name:
+            raise ValueError("event_name is required")
+        body = payload if payload is not None else {}
         with self._lock:
-            seq = self._next_seq
-            self._next_seq += 1
-        return append_run_event(
-            self.session_id,
-            self.run_id,
-            event_name,
-            payload or {},
-            session_dir=self.session_dir,
-            seq=seq,
-        )
+            seq = _next_seq(self._path)
+            self._next_seq = seq + 1
+            event, terminal_state = _append_event_file(
+                self._path,
+                session_id=self.session_id,
+                run_id=self.run_id,
+                event_name=name,
+                payload=body,
+                assigned_seq=seq,
+            )
+        if terminal_state:
+            _maybe_prune_after_terminal(self._path)
+        return event
 
 
 def read_run_events(

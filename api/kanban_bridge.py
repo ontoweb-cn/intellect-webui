@@ -342,13 +342,17 @@ def _patch_task(conn, task_id: str, body: dict, repo=None):
     if status == "review" or _request_review_flag:
         _request_review_transition(conn, task_id, body, repo, current=current)
         return
+    # KAN-1: a task parked in review must go through the reviewer claim flow
+    # (claim_review_task → running → done/blocked); reject every direct status
+    # transition that would bypass it (including ready/todo/triage/blocked/done).
+    if (
+        str(getattr(current, "status", "") or "").strip().lower() == "review"
+        and status in {"ready", "triage", "todo", "blocked", "done"}
+    ):
+        raise ValueError(
+            "Task is awaiting review; a reviewer must claim it before changing its status"
+        )
     if status == "done":
-        # KAN-1: a task parked in review must be completed by a reviewer
-        # (claim_review_task → running → done/blocked), not bypassed from the UI.
-        if str(getattr(current, "status", "") or "").lower() == "review":
-            raise ValueError(
-                "Task is awaiting review; a reviewer must claim it before it can be marked done"
-            )
         if not repo.complete_task(conn, task_id, result=body.get("result"), summary=body.get("summary")):
             raise LookupError("task not found")
     elif status == "blocked":

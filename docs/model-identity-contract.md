@@ -19,8 +19,8 @@
 - **失效时机**：`/api/providers`（key 新增/编辑）、`/api/providers/delete`、`/api/providers/custom`（新增/删除）、`/api/config` 保存、`/api/models/refresh`、profile 切换均调用 `invalidate_models_cache()`，其中会联动 `_clear_live_models_cache()`。
 - **SSRF 防护**（`api/live_models_guard.py`）：
   - 仅允许 `http/https`，禁止 userinfo，URL 长度 ≤ 2048；
-  - DNS 解析后拒绝 link-local / metadata（`169.254.169.254`、`metadata.google.internal`）/ multicast / reserved / unspecified；
-  - loopback 与 RFC1918 默认允许以支持本地推理服务，可用 `INTELLECT_WEBUI_MODELS_ALLOW_PRIVATE=0` 关闭；
+  - DNS 解析后默认只允许全局可路由（`ip.is_global`）地址；link-local / metadata（`169.254.169.254`、`fd00:ec2::254`、`metadata.google.internal`）/ multicast / reserved / unspecified / CGNAT（`100.64.0.0/10`）/ IPv6 ULA 等非全局地址一律拒绝；
+  - 本地推理服务需显式设置 `INTELLECT_WEBUI_MODELS_ALLOW_PRIVATE=1` 开启；开启后仅额外允许 loopback（`127.0.0.0/8`、`::1`）与 RFC1918（`10/8`、`172.16/12`、`192.168/16`），元数据段与 CGNAT/ULA 等仍拒绝；
   - 禁止 3xx 重定向；响应字节上限 2 MiB；超时 8s；
   - 校验/抓取失败 fail-closed：记录 debug 日志并回退静态模型列表。
 

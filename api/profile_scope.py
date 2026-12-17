@@ -29,6 +29,14 @@ from api.config import PROFILE_ENV_LOCK
 _MEMORY_STATUS_KEYS = ("enabled", "reason")
 _PROVIDER_HOME_ATTRS = ("profile_home", "intellect_home", "_profile_home", "_intellect_home")
 
+# Active profile run scopes, ordered by begin time. Module globals patched by
+# patch_skill_home_modules() are process-wide, so concurrent run scopes must be
+# restored in stack order: only the outermost scope restores the baseline
+# snapshot, and ending an inner scope re-applies the remaining top-of-stack
+# profile instead of clobbering it with its own old snapshot.
+_SKILL_SCOPE_STACK: list[dict] = []
+_SKILL_SCOPE_BASELINE: Any = None
+
 
 def _norm_home(value: Any) -> str:
     try:
@@ -99,9 +107,17 @@ def _current_homes() -> tuple[str | None, str | None]:
 
 
 def profile_scope_matches(expected_home) -> bool:
-    """Return True when both WebUI and toolkit home resolution match *expected_home*."""
+    """Return True when both WebUI and toolkit home resolution match *expected_home*.
+
+    Fail-closed: a missing/empty expected home or an environment where neither
+    home can be resolved is treated as a mismatch rather than a match.
+    """
+    if not expected_home:
+        return False
     expected = _norm_home(expected_home)
     webui, toolkit = _current_homes()
+    if webui is None and toolkit is None:
+        return False
     if webui is not None and webui != expected:
         return False
     if toolkit is not None and toolkit != expected:
@@ -113,8 +129,8 @@ def begin_profile_run_scope(home) -> dict:
     """Enter a per-run profile scope on the calling thread.
 
     Sets context-local home overrides for WebUI + toolkit and patches imported
-    skill-module globals from a snapshot.  Does not write ``os.environ`` — the
-    caller keeps its legacy env fallback separate.
+    skill-module globals from a stack-maintained baseline snapshot.  Does not
+    write ``os.environ`` — the caller keeps its legacy env fallback separate.
     """
     from api.profiles import patch_skill_home_modules, snapshot_skill_home_modules
 
@@ -124,6 +140,7 @@ def begin_profile_run_scope(home) -> dict:
         "webui_token": None,
         "toolkit_token": None,
         "skill_snapshot": None,
+        "skill_entry": None,
     }
     try:
         state["webui_token"] = _set_webui_override(home_path)
@@ -131,7 +148,17 @@ def begin_profile_run_scope(home) -> dict:
         state["webui_token"] = None
     state["toolkit_token"] = _set_toolkit_override(home_path)
     with PROFILE_ENV_LOCK:
-        state["skill_snapshot"] = snapshot_skill_home_modules()
+        global _SKILL_SCOPE_BASELINE
+        entry = {"home": home_path}
+        if not _SKILL_SCOPE_STACK:
+            # Outermost scope captures the process-wide baseline restored when
+            # the last concurrent scope ends.
+            _SKILL_SCOPE_BASELINE = snapshot_skill_home_modules()
+        _SKILL_SCOPE_STACK.append(entry)
+        state["skill_entry"] = entry
+        state["skill_snapshot"] = _SKILL_SCOPE_BASELINE
+        # Patch to this scope's home; when nested/concurrent scopes overlap,
+        # the most recently started scope wins until it ends.
         try:
             patch_skill_home_modules(home_path)
         except Exception:
@@ -143,15 +170,24 @@ def end_profile_run_scope(state: dict | None) -> None:
     """Exit a per-run profile scope, restoring skill globals and overrides."""
     if not state:
         return
-    from api.profiles import restore_skill_home_modules
+    from api.profiles import patch_skill_home_modules, restore_skill_home_modules
 
-    snapshot = state.get("skill_snapshot")
-    if snapshot is not None:
+    entry = state.get("skill_entry")
+    if entry is not None:
+        global _SKILL_SCOPE_BASELINE
         with PROFILE_ENV_LOCK:
             try:
-                restore_skill_home_modules(snapshot)
+                _SKILL_SCOPE_STACK[:] = [e for e in _SKILL_SCOPE_STACK if e is not entry]
+                if _SKILL_SCOPE_STACK:
+                    top_home = _SKILL_SCOPE_STACK[-1].get("home")
+                    if top_home is not None:
+                        patch_skill_home_modules(top_home)
+                elif _SKILL_SCOPE_BASELINE is not None:
+                    restore_skill_home_modules(_SKILL_SCOPE_BASELINE)
+                    _SKILL_SCOPE_BASELINE = None
             except Exception:
                 pass
+        state["skill_entry"] = None
     state["skill_snapshot"] = None
     token = state.get("toolkit_token")
     if token is not None:
@@ -166,6 +202,15 @@ def end_profile_run_scope(state: dict | None) -> None:
         state["webui_token"] = None
 
 
+def _gateway_session_context():
+    try:
+        from gateway import session_context
+
+        return session_context
+    except Exception:
+        return None
+
+
 def begin_stream_session_context(session_id: str, workspace: str) -> dict:
     """Bind per-run session id / platform / terminal cwd via ContextVars.
 
@@ -174,64 +219,127 @@ def begin_stream_session_context(session_id: str, workspace: str) -> dict:
     each other's workspace or session identity.  Tools read the values through
     ``gateway.session_context.get_session_env`` (with os.environ fallback).
 
+    Capability detection is per function: older/incomplete gateway providers
+    that lack a ContextVar setter fall back to a saved-and-restored
+    ``os.environ`` entry for that value instead of silently dropping it.
+
     Returns a state dict for :func:`end_stream_session_context`.
     """
     state: dict = {
         "tokens": None,
         "session_id_token": None,
         "terminal_cwd_token": None,
+        "session_id_var_set": False,
+        "env_fallback": {},
+        "context_module": None,
+        "cleared": False,
     }
-    try:
-        from gateway.session_context import (
-            set_session_id_contextvar,
-            set_session_vars,
-            set_terminal_cwd,
-        )
-
-        state["tokens"] = set_session_vars(
-            platform="webui",
-            session_key=str(session_id),
-        )
-        state["session_id_token"] = set_session_id_contextvar(str(session_id))
-        state["terminal_cwd_token"] = set_terminal_cwd(str(workspace))
-    except Exception:
-        pass
+    sid = str(session_id)
+    gsc = _gateway_session_context()
+    state["context_module"] = gsc
+    env_keys = {
+        "TERMINAL_CWD": str(workspace),
+        "INTELLECT_SESSION_KEY": sid,
+        "INTELLECT_SESSION_ID": sid,
+        "INTELLECT_SESSION_PLATFORM": "webui",
+        "intellect_SESSION_KEY": sid,
+        "intellect_SESSION_ID": sid,
+        "intellect_SESSION_PLATFORM": "webui",
+    }
+    covered: set[str] = set()
+    if gsc is not None:
+        set_session_vars = getattr(gsc, "set_session_vars", None)
+        if callable(set_session_vars):
+            try:
+                state["tokens"] = set_session_vars(platform="webui", session_key=sid)
+                covered.update(
+                    {
+                        "intellect_SESSION_PLATFORM",
+                        "INTELLECT_SESSION_PLATFORM",
+                        "INTELLECT_SESSION_KEY",
+                        "intellect_SESSION_KEY",
+                    }
+                )
+            except Exception:
+                state["tokens"] = None
+        set_sid = getattr(gsc, "set_session_id_contextvar", None)
+        if callable(set_sid):
+            try:
+                state["session_id_token"] = set_sid(sid)
+                state["session_id_var_set"] = True
+                covered.update({"intellect_SESSION_ID", "INTELLECT_SESSION_ID"})
+            except Exception:
+                state["session_id_token"] = None
+                state["session_id_var_set"] = False
+        set_cwd = getattr(gsc, "set_terminal_cwd", None)
+        if callable(set_cwd):
+            try:
+                state["terminal_cwd_token"] = set_cwd(str(workspace))
+                covered.add("TERMINAL_CWD")
+            except Exception:
+                state["terminal_cwd_token"] = None
+    fallback: dict[str, str | None] = {}
+    for key, value in env_keys.items():
+        if key in covered:
+            continue
+        fallback[key] = os.environ.get(key)
+        os.environ[key] = value
+    state["env_fallback"] = fallback
     return state
 
 
 def end_stream_session_context(state: dict | None) -> None:
     """Clear per-run ContextVars started by :func:`begin_stream_session_context`."""
-    if not state:
+    if not state or state.get("cleared"):
         return
-    try:
-        from gateway.session_context import (
-            clear_session_vars,
-            reset_session_id_contextvar,
-            reset_terminal_cwd,
-        )
-    except Exception:
-        return
+    state["cleared"] = True
+    gsc = state.get("context_module") or _gateway_session_context()
     token = state.get("terminal_cwd_token")
     if token is not None:
-        try:
-            reset_terminal_cwd(token)
-        except Exception:
-            pass
+        reset = getattr(gsc, "reset_terminal_cwd", None) if gsc is not None else None
+        if callable(reset):
+            try:
+                reset(token)
+            except Exception:
+                pass
         state["terminal_cwd_token"] = None
     token = state.get("session_id_token")
-    if token is not None:
-        try:
-            reset_session_id_contextvar(token)
-        except Exception:
-            pass
+    if token is not None or state.get("session_id_var_set"):
+        reset = getattr(gsc, "reset_session_id_contextvar", None) if gsc is not None else None
+        if token is not None and callable(reset):
+            try:
+                reset(token)
+            except Exception:
+                pass
+        else:
+            setter = getattr(gsc, "set_session_id_contextvar", None) if gsc is not None else None
+            if callable(setter):
+                try:
+                    setter("")
+                except Exception:
+                    pass
         state["session_id_token"] = None
+        state["session_id_var_set"] = False
     tokens = state.get("tokens")
     if tokens is not None:
-        try:
-            clear_session_vars(tokens)
-        except Exception:
-            pass
+        clear = getattr(gsc, "clear_session_vars", None) if gsc is not None else None
+        if callable(clear):
+            try:
+                clear(tokens)
+            except Exception:
+                pass
         state["tokens"] = None
+    fallback = state.get("env_fallback") or {}
+    if isinstance(fallback, dict):
+        for key, previous in fallback.items():
+            try:
+                if previous is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = previous
+            except Exception:
+                pass
+    state["env_fallback"] = {}
 
 
 def _provider_scope_mismatch(agent, expected: str) -> bool:
@@ -265,11 +373,14 @@ def evaluate_memory_status(
     """
     expected = _norm_home(expected_home) if expected_home else None
     mismatch = False
-    if expected is not None:
-        if not profile_scope_matches(expected):
-            mismatch = True
-        elif agent is not None and _provider_scope_mismatch(agent, expected):
-            mismatch = True
+    if expected is None:
+        # Fail-closed: without a resolvable expected profile home we cannot
+        # prove the run is inside the intended scope.
+        mismatch = True
+    elif not profile_scope_matches(expected):
+        mismatch = True
+    elif agent is not None and _provider_scope_mismatch(agent, expected):
+        mismatch = True
     if mismatch:
         if agent is not None:
             try:

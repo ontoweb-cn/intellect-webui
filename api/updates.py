@@ -992,9 +992,24 @@ def apply_force_update(target: str, *, drain: bool = False) -> dict:
 
         active_streams = _active_stream_count()
         drain_report = None
+        if active_streams and not drain:
+            return _restart_blocked_response(target, active_streams)
+
+        # Fetch/validate remote BEFORE closing admission or draining: a
+        # connectivity failure must not interrupt active runs or persist
+        # interrupted session state.  --force so a remote re-tag (e.g.
+        # squash-merge that re-points an existing release tag) doesn't jam the
+        # apply path with "would clobber existing tag". See #2756.
+        _, fetch_ok = _run_git(['fetch', 'origin', '--quiet', '--tags', '--force'], path, timeout=15)
+        if not fetch_ok:
+            return {
+                'ok': False,
+                'message': 'Could not reach the remote repository. Check your connection.',
+            }
+
+        compare_ref = _select_apply_compare_ref(path)
+
         if active_streams:
-            if not drain:
-                return _restart_blocked_response(target, active_streams)
             logger.warning(
                 'AUDIT self-update force drain: target=%s active_streams=%d',
                 target,
@@ -1011,19 +1026,6 @@ def apply_force_update(target: str, *, drain: bool = False) -> dict:
                 len(drain_report.get('remaining_stream_ids') or []),
                 len(drain_report.get('interrupted_sessions') or []),
             )
-
-        # --force so a remote re-tag (e.g. squash-merge that re-points an
-        # existing release tag) doesn't jam the apply path with "would clobber
-        # existing tag". See #2756.
-        _, fetch_ok = _run_git(['fetch', 'origin', '--quiet', '--tags', '--force'], path, timeout=15)
-        if not fetch_ok:
-            _abort_drain()
-            return {
-                'ok': False,
-                'message': 'Could not reach the remote repository. Check your connection.',
-            }
-
-        compare_ref = _select_apply_compare_ref(path)
 
         # Discard local modifications then reset to remote HEAD
         _run_git(['checkout', '.'], path)

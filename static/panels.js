@@ -1399,7 +1399,7 @@ function _kanbanCardStalenessClass(task){
 function _kanbanCardQuickActions(task){
   const id = esc(task.id || '');
   const status = task.status || '';
-  const complete = status !== 'done' && status !== 'archived' ? `<button type="button" class="kanban-card-action" onclick="quickKanbanCardAction(event,'${id}','done')">${esc(t('kanban_card_complete'))}</button>` : '';
+  const complete = status !== 'done' && status !== 'archived' && status !== 'review' ? `<button type="button" class="kanban-card-action" onclick="quickKanbanCardAction(event,'${id}','done')">${esc(t('kanban_card_complete'))}</button>` : '';
   const archive = status !== 'archived' ? `<button type="button" class="kanban-card-action danger" onclick="quickKanbanCardAction(event,'${id}','archived')">${esc(t('kanban_card_archive'))}</button>` : '';
   return `<div class="kanban-card-actions" onclick="event.stopPropagation()">${complete}${archive}</div>`;
 }
@@ -2480,14 +2480,19 @@ function _kanbanRenderTaskDetail(data){
   // bridge rejects PATCH status='running' with HTTP 400 to match the agent
   // dashboard plugin's contract. UI users want to claim/promote a ready task
   // via the dispatcher Nudge button, not flip it to running by hand.
-  const _reviewAllowed = !['review', 'running', 'done', 'archived'].includes(String(task.status || ''));
-  const statusButtons = [
-    ...['triage', 'todo', 'ready'],
-    ...(_reviewAllowed ? ['review'] : []),
-    ...['blocked', 'done', 'archived'],
-  ].map(status =>
+  const _taskStatus = String(task.status || '');
+  const _inReview = _taskStatus === 'review';
+  const _reviewAllowed = !['review', 'running', 'done', 'archived'].includes(_taskStatus);
+  // Tasks parked in review must go through the reviewer claim flow; hide
+  // direct status buttons that the backend state machine now rejects.
+  const _reviewBypassStatuses = new Set(['triage', 'todo', 'ready', 'blocked', 'done']);
+  const _visibleStatuses = _inReview
+    ? ['archived']
+    : ['triage', 'todo', 'ready', ...(_reviewAllowed ? ['review'] : []), 'blocked', 'done', 'archived']
+        .filter(status => !_reviewBypassStatuses.has(status) || _taskStatus !== 'review');
+  const statusButtons = _visibleStatuses.map(status =>
     `<button class="btn secondary" onclick="updateKanbanTask('${esc(task.id)}',${status === 'review' ? "{status:'review'}" : "{status:'" + status + "'}"})">${esc(_kanbanColumnLabel(status))}</button>`
-  ).join('') + `<button class="btn secondary" onclick="blockKanbanTask('${esc(task.id)}')">${esc(t('kanban_block'))}</button><button class="btn secondary" onclick="unblockKanbanTask('${esc(task.id)}')">${esc(t('kanban_unblock'))}</button>`;
+  ).join('') + (_inReview ? '' : `<button class="btn secondary" onclick="blockKanbanTask('${esc(task.id)}')">${esc(t('kanban_block'))}</button><button class="btn secondary" onclick="unblockKanbanTask('${esc(task.id)}')">${esc(t('kanban_unblock'))}</button>`);
   return `<div class="kanban-task-preview-header">
       <button class="btn secondary kanban-back-btn" onclick="closeKanbanTaskDetail()">${esc(t('kanban_back_to_board'))}</button>
       <div class="kanban-task-preview-title">${esc(title)}</div>
@@ -2556,9 +2561,9 @@ function _extractLatestTodos(){
 function _syncTodosNavVisibility(){
   const enabled=isChatTodosTrayEnabled();
   document.querySelectorAll('[data-panel="todos"]').forEach(el=>{
-    // Keep user-hidden tabs hidden; only toggle our own class for the tray mode.
-    if(enabled)el.classList.add('nav-tab-hidden');
-    else el.classList.remove('nav-tab-hidden');
+    // Use a dedicated class so toggling tray mode never clears the shared
+    // nav-tab-hidden class that stores the user's own hidden-tab preference.
+    el.classList.toggle('todos-tray-nav-hidden',enabled);
   });
 }
 function renderChatTodosTray(){
@@ -2569,7 +2574,8 @@ function renderChatTodosTray(){
   if(!todos.length){tray.hidden=true;tray.innerHTML='';return;}
   const done=todos.filter(x=>x&&x.status==='completed').length;
   tray.hidden=false;
-  tray.innerHTML=`<div class="chat-todos-tray-head"><strong>${esc(t('todos_active')||'Todos')}</strong><span>${esc(String(done)+'/'+String(todos.length))}</span></div>`+
+  const _todosTitle=t('todos_active');
+  tray.innerHTML=`<div class="chat-todos-tray-head"><strong>${esc(_todosTitle&&_todosTitle!=='todos_active'?_todosTitle:'Todos')}</strong><span>${esc(String(done)+'/'+String(todos.length))}</span></div>`+
     todos.map(x=>`<div class="chat-todos-tray-item chat-todos-tray-item--${esc(String((x&&x.status)||'pending'))}"><span class="chat-todos-tray-status" aria-hidden="true">${x&&x.status==='completed'?'✓':x&&x.status==='in_progress'?'◐':'○'}</span><span>${esc((x&&x.content)||'')}</span></div>`).join('');
 }
 function setChatTodosTrayEnabled(enabled){

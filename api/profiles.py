@@ -192,7 +192,7 @@ def _is_root_profile(name: str) -> bool:
     after mutating profile metadata.
     """
     global _root_profile_name_cache_loaded
-    if not name:
+    if not name or not isinstance(name, str):
         return False
     if name == 'default':
         return True

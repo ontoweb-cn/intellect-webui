@@ -406,19 +406,46 @@ function _msgHasSearchQuery(m, query){
 }
 async function jumpToMessageIndex(idx, query){
   // SEARCH-1: jump to + highlight a search hit in the current transcript.
-  // Before jumping, verify the target still matches the active query; stale
-  // search responses must never drive the live transcript.
+  // Search returns an absolute index into the full server-side message array,
+  // while S.messages may only hold the loaded tail window starting at
+  // _oldestIdx. Load full history when the hit is outside the window, then
+  // translate the absolute index into the local window index used by
+  // data-msg-idx. Before jumping, verify the target still matches the active
+  // query; stale search responses must never drive the live transcript.
   const sid=S.session&&S.session.session_id;
   const q=String(query||'').trim();
   if(!sid||!q) return false;
-  const msgs=S.messages||[];
-  let targetIdx=Number.isInteger(idx)?idx:-1;
+  const targetAbs=Number.isInteger(idx)?idx:-1;
+  if(targetAbs<0) return false;
+  const localFromAbs=(abs)=>abs-(typeof _oldestIdx==='number'?_oldestIdx:0);
+  let msgs=S.messages||[];
+  let targetIdx=localFromAbs(targetAbs);
+  if(typeof _messagesTruncated!=='undefined'&&_messagesTruncated){
+    const oldest=(typeof _oldestIdx==='number')?_oldestIdx:0;
+    if(targetAbs<oldest||targetIdx>=msgs.length){
+      if(typeof _ensureAllMessagesLoaded==='function'){
+        try{ await _ensureAllMessagesLoaded(); }catch(_){}
+      }
+      if(!S.session||S.session.session_id!==sid) return false;
+      msgs=S.messages||[];
+      targetIdx=localFromAbs(targetAbs);
+    }
+  }
   if(targetIdx<0||targetIdx>=msgs.length||!_msgHasSearchQuery(msgs[targetIdx],q)){
-    targetIdx=msgs.findIndex(m=>_msgHasSearchQuery(m,q));
-    if(targetIdx<0){
+    let found=msgs.findIndex(m=>_msgHasSearchQuery(m,q));
+    if(found<0&&typeof _messagesTruncated!=='undefined'&&_messagesTruncated&&typeof _ensureAllMessagesLoaded==='function'){
+      try{ await _ensureAllMessagesLoaded(); }catch(_){}
+      if(!S.session||S.session.session_id!==sid) return false;
+      msgs=S.messages||[];
+      targetIdx=localFromAbs(targetAbs);
+      if(targetIdx>=0&&targetIdx<msgs.length&&_msgHasSearchQuery(msgs[targetIdx],q)) found=targetIdx;
+      else found=msgs.findIndex(m=>_msgHasSearchQuery(m,q));
+    }
+    if(found<0){
       if(typeof showToast==='function') showToast('The match is no longer in this conversation.',2600);
       return false;
     }
+    targetIdx=found;
   }
   try{
     if(typeof _currentMessageRenderWindowSize==='function'&&typeof _messageRenderableMessageCount==='function'){
@@ -4326,7 +4353,7 @@ function setScreenReaderMode(enabled){
 }
 function _setModalBackgroundInert(inert){
   try{
-    document.querySelectorAll('body > .sidebar, body > main.main, body > .workspace-panel').forEach(el=>{
+    document.querySelectorAll('.layout > aside.sidebar, .layout > main.main, .layout > aside.rightpanel, .layout > .rail, .layout > .workspace-panel').forEach(el=>{
       if(inert)el.setAttribute('inert','');else el.removeAttribute('inert');
     });
   }catch(_){}

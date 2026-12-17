@@ -4462,7 +4462,7 @@ function renderSessionListFromCache(){
     // UX-1: middle-click / Cmd(Ctrl)-click opens the conversation in a new tab.
     const _openSessionNewTab=()=>{
       if(_sessionSelectMode||readOnly)return;
-      try{window.open('/session/'+encodeURIComponent(s.session_id),'_blank','noopener');}catch(_){}
+      try{window.open(_sessionUrlForSid(s.session_id),'_blank','noopener');}catch(_){}
     };
     el.addEventListener('click',(e)=>{
       if(e.metaKey||e.ctrlKey){e.preventDefault();e.stopPropagation();clearTimeout(_tapTimer);_tapTimer=null;_lastTapTime=0;_openSessionNewTab();}

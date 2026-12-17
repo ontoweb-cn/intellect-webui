@@ -591,6 +591,8 @@ class Session:
         raw_reasoning_effort = reasoning_effort or kwargs.get('reasoning_effort')
         if raw_reasoning_effort:
             self.reasoning_effort = str(raw_reasoning_effort).strip().lower() or None
+        else:
+            self.reasoning_effort = None
         # Remote-worker routing: when set, chat turns in this session are
         # submitted as kanban tasks for that worker (remote_worker_bridge).
         # Empty string = local execution (default).
@@ -680,7 +682,7 @@ class Session:
             'worktree_path', 'worktree_branch', 'worktree_repo_root', 'worktree_created_at',
             'is_cli_session', 'source_tag', 'raw_source', 'session_source', 'source_label', 'read_only',
             'enabled_toolsets', 'composer_draft', 'knowledge_base_ids', 'rag_scope',
-            'remote_worker', 'memory_status',
+            'remote_worker', 'memory_status', 'reasoning_effort',
         ]
         meta = {k: getattr(self, k, None) for k in METADATA_FIELDS}
         meta['message_count'] = len(self.messages or [])
@@ -844,6 +846,7 @@ class Session:
             'workspace': self.workspace,
             'model': self.model,
             'model_provider': self.model_provider,
+            'reasoning_effort': getattr(self, 'reasoning_effort', None),
             'message_count': message_count,
             'created_at': self.created_at,
             'updated_at': self.updated_at,
@@ -2459,7 +2462,7 @@ def _diag_stage(diag, name: str) -> None:
             pass
 
 
-def all_sessions(diag=None):
+def all_sessions(diag=None, *, include_hidden=False):
     _diag_stage(diag, "all_sessions.active_streams")
     active_stream_ids = _active_stream_ids()
     # Phase C: try index first for O(1) read; fall back to full scan
@@ -2545,8 +2548,9 @@ def all_sessions(diag=None):
                 and not s.get('has_pending_user_message')
                 and not s.get('worktree_path')
             )]
-            result = _prefer_fuller_snapshots_for_sidebar(result)
-            result = [s for s in result if not _hide_from_default_sidebar(s)]
+            if not include_hidden:
+                result = _prefer_fuller_snapshots_for_sidebar(result)
+                result = [s for s in result if not _hide_from_default_sidebar(s)]
             _strip_sidebar_internal_flags(result)
             # Backfill: sessions created before Sprint 22 have no profile tag.
             # Attribute them to 'default' so the client profile filter works correctly.
@@ -2583,8 +2587,9 @@ def all_sessions(diag=None):
         and not s.pending_user_message
         and not getattr(s, 'worktree_path', None)
     )]
-    result = _prefer_fuller_snapshots_for_sidebar(result)
-    result = [s for s in result if not _hide_from_default_sidebar(s)]
+    if not include_hidden:
+        result = _prefer_fuller_snapshots_for_sidebar(result)
+        result = [s for s in result if not _hide_from_default_sidebar(s)]
     _strip_sidebar_internal_flags(result)
     for s in result:
         if not s.get('profile'):

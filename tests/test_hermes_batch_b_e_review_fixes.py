@@ -133,7 +133,7 @@ def test_force_update_blocked_without_drain_when_streams_active(monkeypatch, tmp
     assert not isolated_shutdown_gate.is_draining()
 
 
-def test_force_update_aborted_drain_resets_gate(monkeypatch, tmp_path, isolated_shutdown_gate):
+def test_force_update_fetch_failure_aborts_before_drain(monkeypatch, tmp_path, isolated_shutdown_gate):
     from api import updates
 
     repo = tmp_path / "repo"
@@ -143,6 +143,48 @@ def test_force_update_aborted_drain_resets_gate(monkeypatch, tmp_path, isolated_
     monkeypatch.setattr(updates, "_apply_lock", threading.Lock())
     monkeypatch.setattr(updates, "_active_stream_count", lambda: 1)
     monkeypatch.setattr(updates, "_run_git", lambda *a, **k: (None, False))
+    monkeypatch.setattr(
+        isolated_shutdown_gate,
+        "begin_draining",
+        lambda reason="": (events.append("begin"), isolated_shutdown_gate.__dict__.__setitem__("_DRAINING", True)),
+    )
+    monkeypatch.setattr(
+        isolated_shutdown_gate,
+        "drain_active_runs",
+        lambda: (events.append("drain"), {"remaining_stream_ids": [], "interrupted_sessions": []})[1],
+    )
+    monkeypatch.setattr(
+        isolated_shutdown_gate,
+        "reset_draining",
+        lambda reason="": (events.append("reset"), isolated_shutdown_gate.__dict__.__setitem__("_DRAINING", False)),
+    )
+    result = updates.apply_force_update("webui", drain=True)
+    assert result["ok"] is False
+    # Connectivity is validated before closing admission or draining, so a
+    # failed fetch never persists interrupted sessions or interrupts live runs.
+    assert events == []
+    assert not isolated_shutdown_gate.is_draining()
+
+
+def test_force_update_reset_failure_resets_gate(monkeypatch, tmp_path, isolated_shutdown_gate):
+    from api import updates
+
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    events = []
+    git_calls = []
+
+    def fake_git(args, cwd, timeout=10):
+        git_calls.append(list(args))
+        if args and args[0] == "fetch":
+            return ("", True)
+        return (None, False)
+
+    monkeypatch.setattr(updates, "REPO_ROOT", repo)
+    monkeypatch.setattr(updates, "_apply_lock", threading.Lock())
+    monkeypatch.setattr(updates, "_active_stream_count", lambda: 1)
+    monkeypatch.setattr(updates, "_run_git", fake_git)
+    monkeypatch.setattr(updates, "_select_apply_compare_ref", lambda path: "origin/simon")
     monkeypatch.setattr(
         isolated_shutdown_gate,
         "begin_draining",
