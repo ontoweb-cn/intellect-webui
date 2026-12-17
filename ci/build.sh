@@ -201,7 +201,12 @@ else
     docker push "$WEBUI_PYDEPS_BASE"
 fi
 
-docker buildx build --pull --load \
+# KB_FORCE_CLASSIC_BUILDER=1（arm64 发版节点缺 docker-init，#21 实测同
+# kb-app build-rag-go #80 族）：DOCKER_BUILDKIT=0 走经典 builder——
+# docker28 的 docker build=buildx 别名会引导 container driver（需 docker-init，
+# build-arm64-4 实测缺失）。经典 builder 不经 BuildKit，直接写本地镜像库。
+if [ "${KB_FORCE_CLASSIC_BUILDER:-0}" = "1" ]; then
+  DOCKER_BUILDKIT=0 docker build --pull -t "$IMAGE_REF" \
     --build-arg "RUNTIME_BASE_IMAGE=$runtime_image" \
     --build-arg "WEBUI_PYDEPS_BASE=$WEBUI_PYDEPS_BASE" \
     --build-arg "INTELLECT_VERSION=$webui_sha" \
@@ -213,6 +218,20 @@ docker buildx build --pull --load \
     --label "ai.intellect.build-profile=source" \
     -f "$context/Dockerfile.Jenkins-source" \
     -t "$IMAGE_REF" "$context"
+else
+  docker buildx build --pull --load \
+    --build-arg "RUNTIME_BASE_IMAGE=$runtime_image" \
+    --build-arg "WEBUI_PYDEPS_BASE=$WEBUI_PYDEPS_BASE" \
+    --build-arg "INTELLECT_VERSION=$webui_sha" \
+    --build-arg "TEAM_SOURCE_SHA=$TEAM_SOURCE_SHA" \
+    --build-arg "PIP_FIND_LINKS=${PIP_FIND_LINKS:-}" \
+    "${release_labels[@]}" \
+    --label "org.opencontainers.image.revision=$webui_sha" \
+    --label "ai.intellect.team-source-sha=$TEAM_SOURCE_SHA" \
+    --label "ai.intellect.build-profile=source" \
+    -f "$context/Dockerfile.Jenkins-source" \
+    -t "$IMAGE_REF" "$context"
+fi
 # F-11：工具层已不在上下文目录里，只在 venv（intellect_team[all] 拉入的 toolkit wheel）。
 # 用镜像内解释器做导入断言，避免「目录断言删掉后工具层真缺」时静默放过
 # （与 team ci/build.sh dev 分支的 venv 导入断言同口径）。
