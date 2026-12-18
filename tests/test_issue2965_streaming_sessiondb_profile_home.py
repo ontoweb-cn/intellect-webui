@@ -28,6 +28,7 @@ def test_streaming_sessiondb_uses_session_profile_state_db(tmp_path, monkeypatch
 
     profile_home = tmp_path / "hermes-home" / "profiles" / "zhangtingban"
     profile_home.mkdir(parents=True)
+    (profile_home / "state.db").write_text("", encoding="utf-8")
 
     class FakeSession:
         session_id = "issue2965-session"
@@ -119,8 +120,19 @@ def test_streaming_sessiondb_uses_session_profile_state_db(tmp_path, monkeypatch
     }
     fake_hermes_cli = types.ModuleType("hermes_cli")
     fake_hermes_cli.runtime_provider = fake_runtime_module
+    fake_intellect_config = types.ModuleType("intellect_cli.config")
+    fake_intellect_config.load_config = lambda: {}
+    fake_intellect_cli = types.ModuleType("intellect_cli")
+    fake_intellect_cli.runtime_provider = fake_runtime_module
+    fake_intellect_cli.config = fake_intellect_config
     fake_hermes_state = types.ModuleType("hermes_state")
     fake_hermes_state.SessionDB = fake_session_db
+    fake_intellect_state = types.ModuleType("intellect_state")
+    fake_intellect_state.SessionDB = fake_session_db
+    fake_constants = types.ModuleType("intellect_constants")
+    fake_constants.set_intellect_home_override = lambda _home: None
+    fake_constants.reset_intellect_home_override = lambda _token: None
+    from api import storage_bridge
 
     fake_session = FakeSession()
 
@@ -133,6 +145,10 @@ def test_streaming_sessiondb_uses_session_profile_state_db(tmp_path, monkeypatch
     )
     monkeypatch.setattr(streaming, "_maybe_schedule_title_refresh", lambda *args, **kwargs: None)
     monkeypatch.setattr(profiles, "get_intellect_home_for_profile", lambda _profile: profile_home)
+    monkeypatch.setattr(
+        profiles, "_resolve_profile_home_for_name", lambda _name: profile_home
+    )
+    monkeypatch.setattr(storage_bridge, "resolve_storage_backend_name", lambda _profile=None: "sqlite")
     monkeypatch.setattr(profiles, "get_profile_runtime_env", lambda _home: {})
     monkeypatch.setattr(
         oauth,
@@ -143,12 +159,19 @@ def test_streaming_sessiondb_uses_session_profile_state_db(tmp_path, monkeypatch
             "base_url": None,
         },
     )
+    monkeypatch.setattr(cfg, "agent_backend", lambda: "python")
+    monkeypatch.setattr(streaming, "build_agent", lambda **kwargs: CapturingAgent(**kwargs))
     monkeypatch.setattr("api.config.get_config", lambda: {})
     monkeypatch.setattr("api.config._resolve_cli_toolsets", lambda _cfg: [])
     monkeypatch.setattr("api.config.load_settings", lambda: {})
     monkeypatch.setitem(sys.modules, "hermes_cli", fake_hermes_cli)
     monkeypatch.setitem(sys.modules, "hermes_cli.runtime_provider", fake_runtime_module)
+    monkeypatch.setitem(sys.modules, "intellect_cli", fake_intellect_cli)
+    monkeypatch.setitem(sys.modules, "intellect_cli.runtime_provider", fake_runtime_module)
+    monkeypatch.setitem(sys.modules, "intellect_cli.config", fake_intellect_config)
     monkeypatch.setitem(sys.modules, "hermes_state", fake_hermes_state)
+    monkeypatch.setitem(sys.modules, "intellect_state", fake_intellect_state)
+    monkeypatch.setitem(sys.modules, "intellect_constants", fake_constants)
 
     with cfg.SESSION_AGENT_CACHE_LOCK:
         cfg.SESSION_AGENT_CACHE.clear()

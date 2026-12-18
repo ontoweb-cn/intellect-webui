@@ -122,6 +122,7 @@ _CSP_EXTRA_CONNECT_RE = re.compile(
 
 
 def _valid_csp_extra_connect_source(source: str) -> bool:
+    # Backward-compatible helper; validation lives in api.csp (SEC-2).
     match = _CSP_EXTRA_CONNECT_RE.fullmatch(source)
     if not match:
         return False
@@ -135,31 +136,16 @@ def _valid_csp_extra_connect_source(source: str) -> bool:
 
 
 def _csp_extra_connect_src() -> str:
-    raw = os.getenv("INTELLECT_WEBUI_CSP_CONNECT_EXTRA", "").strip()
-    if not raw:
-        return ""
-    sources = raw.split()
-    if not sources or any(not _valid_csp_extra_connect_source(src) for src in sources):
-        logger.warning("Ignoring invalid INTELLECT_WEBUI_CSP_CONNECT_EXTRA value")
-        return ""
-    return " " + " ".join(sources)
+    from api.csp import csp_connect_extra_sources
+
+    sources = csp_connect_extra_sources()
+    return (" " + " ".join(sources)) if sources else ""
 
 
 def _build_csp_report_only_policy() -> str:
-    connect_src = _CSP_CONNECT_BASE + _csp_extra_connect_src()
-    return (
-        "default-src 'self'; "
-        "base-uri 'self'; "
-        "object-src 'none'; "
-        "frame-ancestors 'self'; "
-        "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
-        "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
-        "img-src 'self' data: blob:; "
-        "font-src 'self' data: https://fonts.gstatic.com https://cdn.jsdelivr.net; "
-        "media-src 'self' data: blob:; "
-        f"connect-src {connect_src}; "
-        "report-uri /api/csp-report; report-to csp-endpoint"
-    )
+    from api.csp import build_report_only_policy
+
+    return build_report_only_policy()
 
 from api.auth import check_auth
 from api.config import (
@@ -860,6 +846,16 @@ def main() -> None:
 
     httpd = QuietHTTPServer((HOST, PORT), Handler)
 
+    # OPS-1: install idempotent SIGTERM/SIGINT handlers that close run
+    # admission first, then ask serve_forever() to unwind so the finally block
+    # can drain active runs with a bounded timeout.
+    try:
+        from api.shutdown_gate import install_signal_handlers
+
+        install_signal_handlers(httpd.shutdown)
+    except Exception as _sig_err:
+        print(f'[!!] WARNING: shutdown signal handlers not installed: {_sig_err}', flush=True)
+
     # ── TLS/HTTPS setup (optional) ─────────────────────────────────────────
     from api.config import TLS_ENABLED, TLS_CERT, TLS_KEY
     scheme = 'https' if TLS_ENABLED else 'http'
@@ -883,6 +879,16 @@ def main() -> None:
     try:
         httpd.serve_forever()
     finally:
+        # OPS-1: close admission, drain active WebUI runs (bounded), then
+        # persist any leftovers as interrupted before tearing down helpers.
+        try:
+            from api.shutdown_gate import begin_draining, drain_active_runs
+
+            begin_draining("server shutdown")
+            _drain_report = drain_active_runs()
+            logger.info("Shutdown drain completed: %s", _drain_report)
+        except Exception:
+            logger.debug("Shutdown drain failed", exc_info=True)
         # Stop the gateway watcher on shutdown
         try:
             from api.gateway_watcher import stop_watcher

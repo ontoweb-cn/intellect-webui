@@ -15,6 +15,7 @@ import re
 import shutil
 import sys
 import threading
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Optional
@@ -191,7 +192,7 @@ def _is_root_profile(name: str) -> bool:
     after mutating profile metadata.
     """
     global _root_profile_name_cache_loaded
-    if not name:
+    if not name or not isinstance(name, str):
         return False
     if name == 'default':
         return True
@@ -661,6 +662,52 @@ def _stringify_env_value(value) -> str:
     return str(value)
 
 
+# OPT-3: documented INSTANCE settings precedence (lowest → highest).
+# 1. instance config.yaml            (base defaults)
+# 2. process environment / .env      (operator overrides; env > .env via
+#                                     toolkit `get_env_value`)
+# 3. request-level profile binding:  selected profile's config.yaml
+# 4.                                  then the profile's .env
+# `get_profile_runtime_env` produces layers 3+4 and streaming applies them on
+# top of the process environment for the duration of the request, so request-
+# level profile binding always wins without mutating deployment defaults.
+RUNTIME_ENV_PRECEDENCE = (
+    "instance_config",
+    "process_env",
+    "profile_config",
+    "profile_dotenv",
+)
+
+
+def merge_runtime_env_layers(
+    *,
+    instance_config_env: Optional[dict[str, str]] = None,
+    process_env: Optional[dict[str, str]] = None,
+    profile_config_env: Optional[dict[str, str]] = None,
+    profile_dotenv_env: Optional[dict[str, str]] = None,
+) -> dict[str, str]:
+    """Merge INSTANCE env layers in OPT-3 precedence order (later wins).
+
+    Empty strings are treated as "unset" so a blank layer entry never wipes a
+    meaningful lower-layer value.
+    """
+    layers = (
+        instance_config_env or {},
+        process_env or {},
+        profile_config_env or {},
+        profile_dotenv_env or {},
+    )
+    merged: dict[str, str] = {}
+    for layer in layers:
+        for key, value in layer.items():
+            if key is None or value is None:
+                continue
+            text = _stringify_env_value(value).strip()
+            if text:
+                merged[str(key)] = text
+    return merged
+
+
 def get_profile_runtime_env(home: Path) -> dict[str, str]:
     """Return env vars needed to run an agent turn for a profile home.
 
@@ -670,9 +717,13 @@ def get_profile_runtime_env(home: Path) -> dict[str, str]:
     environment variables (matching ``intellect -p <profile>``), so streaming must
     apply the selected profile's terminal config and ``.env`` for the duration
     of that run.
+
+    Precedence (OPT-3): profile ``config.yaml`` < profile ``.env`` inside this
+    request-level binding; the returned dict is applied on top of the process
+    environment by streaming (see :data:`RUNTIME_ENV_PRECEDENCE`).
     """
     home = Path(home).expanduser()
-    env: dict[str, str] = {}
+    profile_config_env: dict[str, str] = {}
 
     try:
         import yaml as _yaml
@@ -688,8 +739,9 @@ def get_profile_runtime_env(home: Path) -> dict[str, str]:
     if isinstance(terminal_cfg, dict):
         for key, env_key in _TERMINAL_ENV_MAPPINGS.items():
             if key in terminal_cfg and terminal_cfg[key] is not None:
-                env[env_key] = _stringify_env_value(terminal_cfg[key])
+                profile_config_env[env_key] = _stringify_env_value(terminal_cfg[key])
 
+    profile_dotenv_env: dict[str, str] = {}
     env_path = home / '.env'
     if env_path.exists():
         try:
@@ -700,11 +752,14 @@ def get_profile_runtime_env(home: Path) -> dict[str, str]:
                     k = k.strip()
                     v = v.strip().strip('"').strip("'")
                     if k and v:
-                        env[k] = v
+                        profile_dotenv_env[k] = v
         except Exception:
             logger.debug("Failed to read runtime env from %s", env_path)
 
-    return env
+    return merge_runtime_env_layers(
+        profile_config_env=profile_config_env,
+        profile_dotenv_env=profile_dotenv_env,
+    )
 
 
 @contextmanager
@@ -930,6 +985,13 @@ def switch_profile(name: str, *, process_wide: bool = True) -> dict:
         # Reload config.yaml from the new profile
         reload_config()
 
+    # MEM-1: keep per-profile stats cached across switches; refresh in the
+    # background so the next list call stays fast (single-flight).
+    try:
+        _schedule_profile_skills_refresh(force=False)
+    except Exception:
+        logger.debug("Failed to schedule profile skills refresh", exc_info=True)
+
     # Return profile-specific defaults so frontend can apply them.
     # For process_wide=False (per-client switch), read the target profile's
     # config.yaml directly from disk rather than from _cfg_cache (process-global),
@@ -1011,29 +1073,139 @@ def switch_profile(name: str, *, process_wide: bool = True) -> dict:
     }
 
 
-def list_profiles_api() -> list:
-    """List all profiles with metadata, serialized for JSON response."""
+# MEM-1: per-profile skills stats cache (stale-while-revalidate).
+# Keyed by profile name so profile switches reuse their own cached stats and
+# never leak another profile's skill_count. Expired entries are returned
+# immediately while a single background refresh repopulates the cache.
+_PROFILE_SKILLS_CACHE: dict[str, dict] = {}
+_PROFILE_SKILLS_CACHE_LOCK = threading.Lock()
+_PROFILE_SKILLS_REFRESH_INFLIGHT = False
+_PROFILE_SKILLS_TTL_ENV = "INTELLECT_WEBUI_PROFILE_SKILLS_TTL_SECONDS"
+
+
+def _profile_skills_ttl_seconds() -> float:
+    raw = os.environ.get(_PROFILE_SKILLS_TTL_ENV, "").strip()
+    try:
+        value = float(raw) if raw else 300.0
+    except (TypeError, ValueError):
+        value = 300.0
+    return max(5.0, min(value, 3600.0))
+
+
+def _serialize_profile_info(p, active: str) -> dict:
+    return {
+        'name': p.name,
+        'path': str(p.path),
+        'is_default': p.is_default,
+        'is_active': p.name == active,
+        'gateway_running': p.gateway_running,
+        'model': p.model,
+        'provider': p.provider,
+        'has_env': p.has_env,
+        'skill_count': p.skill_count,
+    }
+
+
+def _upstream_profile_infos():
     try:
         from intellect_cli.profiles import list_profiles
-        infos = list_profiles()
+        return list_profiles()
     except ImportError:
+        return None
+
+
+def invalidate_profile_skills_cache() -> None:
+    with _PROFILE_SKILLS_CACHE_LOCK:
+        _PROFILE_SKILLS_CACHE.clear()
+
+
+def _profile_skills_cache_is_stale_locked(now: float) -> bool:
+    ttl = _profile_skills_ttl_seconds()
+    return any(
+        (now - float(entry.get('cached_at') or 0)) > ttl
+        for entry in _PROFILE_SKILLS_CACHE.values()
+    )
+
+
+def _schedule_profile_skills_refresh(force: bool = False) -> bool:
+    """Start at most one background refresh; returns True if started."""
+    global _PROFILE_SKILLS_REFRESH_INFLIGHT
+    with _PROFILE_SKILLS_CACHE_LOCK:
+        if _PROFILE_SKILLS_REFRESH_INFLIGHT:
+            return False
+        if not force and not _profile_skills_cache_is_stale_locked(time.time()):
+            return False
+        _PROFILE_SKILLS_REFRESH_INFLIGHT = True
+
+    def _worker():
+        global _PROFILE_SKILLS_REFRESH_INFLIGHT
+        try:
+            infos = _upstream_profile_infos()
+            if infos is not None:
+                active_name = get_active_profile_name()
+                now_ts = time.time()
+                with _PROFILE_SKILLS_CACHE_LOCK:
+                    names = set()
+                    for p in infos:
+                        names.add(p.name)
+                        _PROFILE_SKILLS_CACHE[p.name] = {
+                            'data': _serialize_profile_info(p, active_name),
+                            'cached_at': now_ts,
+                        }
+                    for stale_name in set(_PROFILE_SKILLS_CACHE) - names:
+                        _PROFILE_SKILLS_CACHE.pop(stale_name, None)
+        except Exception:
+            logger.debug("Background profile skills refresh failed", exc_info=True)
+        finally:
+            with _PROFILE_SKILLS_CACHE_LOCK:
+                _PROFILE_SKILLS_REFRESH_INFLIGHT = False
+
+    try:
+        threading.Thread(
+            target=_worker, name="profile-skills-refresh", daemon=True
+        ).start()
+    except Exception:
+        with _PROFILE_SKILLS_CACHE_LOCK:
+            _PROFILE_SKILLS_REFRESH_INFLIGHT = False
+        return False
+    return True
+
+
+def list_profiles_api() -> list:
+    """List all profiles with metadata, serialized for JSON response.
+
+    MEM-1: serves cached per-profile stats immediately; when the cache is
+    stale, triggers a single background refresh (stale-while-revalidate).
+    """
+    active = get_active_profile_name()
+    now = time.time()
+    with _PROFILE_SKILLS_CACHE_LOCK:
+        cached_rows = [
+            (name, dict(entry['data']))
+            for name, entry in _PROFILE_SKILLS_CACHE.items()
+        ]
+        stale = bool(cached_rows) and _profile_skills_cache_is_stale_locked(now)
+    if cached_rows:
+        if stale:
+            _schedule_profile_skills_refresh(force=True)
+        result = []
+        for name, row in cached_rows:
+            row['is_active'] = name == active
+            result.append(row)
+        return result
+
+    infos = _upstream_profile_infos()
+    if infos is None:
         # intellect_cli not available -- return just the default
         return [_default_profile_dict()]
 
-    active = get_active_profile_name()
     result = []
-    for p in infos:
-        result.append({
-            'name': p.name,
-            'path': str(p.path),
-            'is_default': p.is_default,
-            'is_active': p.name == active,
-            'gateway_running': p.gateway_running,
-            'model': p.model,
-            'provider': p.provider,
-            'has_env': p.has_env,
-            'skill_count': p.skill_count,
-        })
+    with _PROFILE_SKILLS_CACHE_LOCK:
+        _PROFILE_SKILLS_CACHE.clear()
+        for p in infos:
+            row = _serialize_profile_info(p, active)
+            result.append(row)
+            _PROFILE_SKILLS_CACHE[p.name] = {'data': dict(row), 'cached_at': now}
     return result
 
 
@@ -1350,6 +1522,7 @@ def create_profile_api(name: str, clone_from: str = None,
     # Invalidate cached root-profile-name lookup; create_profile may have added
     # a new profile that flips is_default semantics on the agent side (#1612).
     _invalidate_root_profile_cache()
+    invalidate_profile_skills_cache()
 
     # Find and return the newly created profile info.
     # When intellect_cli is not importable, list_profiles_api() also falls back
@@ -1403,4 +1576,6 @@ def delete_profile_api(name: str) -> dict:
 
     # Drop cached root-profile-name lookup — list_profiles_api() shape changed.
     _invalidate_root_profile_cache()
+    with _PROFILE_SKILLS_CACHE_LOCK:
+        _PROFILE_SKILLS_CACHE.pop(name, None)
     return {'ok': True, 'name': name}

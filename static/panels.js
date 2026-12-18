@@ -1399,7 +1399,7 @@ function _kanbanCardStalenessClass(task){
 function _kanbanCardQuickActions(task){
   const id = esc(task.id || '');
   const status = task.status || '';
-  const complete = status !== 'done' && status !== 'archived' ? `<button type="button" class="kanban-card-action" onclick="quickKanbanCardAction(event,'${id}','done')">${esc(t('kanban_card_complete'))}</button>` : '';
+  const complete = status !== 'done' && status !== 'archived' && status !== 'review' ? `<button type="button" class="kanban-card-action" onclick="quickKanbanCardAction(event,'${id}','done')">${esc(t('kanban_card_complete'))}</button>` : '';
   const archive = status !== 'archived' ? `<button type="button" class="kanban-card-action danger" onclick="quickKanbanCardAction(event,'${id}','archived')">${esc(t('kanban_card_archive'))}</button>` : '';
   return `<div class="kanban-card-actions" onclick="event.stopPropagation()">${complete}${archive}</div>`;
 }
@@ -2221,7 +2221,7 @@ function _kanbanEditableStatusFor(status){
   // states).  blocked/running/done/archived are reached via the detail-view
   // status buttons or the dispatcher.  Map non-editable states to a sensible
   // default so the user can still change them via the buttons after saving.
-  const editable = new Set(['triage', 'todo', 'ready']);
+  const editable = new Set(['triage', 'todo', 'ready', 'review']);
   return editable.has(status) ? status : 'triage';
 }
 
@@ -2480,9 +2480,19 @@ function _kanbanRenderTaskDetail(data){
   // bridge rejects PATCH status='running' with HTTP 400 to match the agent
   // dashboard plugin's contract. UI users want to claim/promote a ready task
   // via the dispatcher Nudge button, not flip it to running by hand.
-  const statusButtons = ['triage', 'todo', 'ready', 'blocked', 'done', 'archived'].map(status =>
-    `<button class="btn secondary" onclick="updateKanbanTask('${esc(task.id)}',{status:'${status}'})">${esc(_kanbanColumnLabel(status))}</button>`
-  ).join('') + `<button class="btn secondary" onclick="blockKanbanTask('${esc(task.id)}')">${esc(t('kanban_block'))}</button><button class="btn secondary" onclick="unblockKanbanTask('${esc(task.id)}')">${esc(t('kanban_unblock'))}</button>`;
+  const _taskStatus = String(task.status || '');
+  const _inReview = _taskStatus === 'review';
+  const _reviewAllowed = !['review', 'running', 'done', 'archived'].includes(_taskStatus);
+  // Tasks parked in review must go through the reviewer claim flow; hide
+  // direct status buttons that the backend state machine now rejects.
+  const _reviewBypassStatuses = new Set(['triage', 'todo', 'ready', 'blocked', 'done']);
+  const _visibleStatuses = _inReview
+    ? ['archived']
+    : ['triage', 'todo', 'ready', ...(_reviewAllowed ? ['review'] : []), 'blocked', 'done', 'archived']
+        .filter(status => !_reviewBypassStatuses.has(status) || _taskStatus !== 'review');
+  const statusButtons = _visibleStatuses.map(status =>
+    `<button class="btn secondary" onclick="updateKanbanTask('${esc(task.id)}',${status === 'review' ? "{status:'review'}" : "{status:'" + status + "'}"})">${esc(_kanbanColumnLabel(status))}</button>`
+  ).join('') + (_inReview ? '' : `<button class="btn secondary" onclick="blockKanbanTask('${esc(task.id)}')">${esc(t('kanban_block'))}</button><button class="btn secondary" onclick="unblockKanbanTask('${esc(task.id)}')">${esc(t('kanban_unblock'))}</button>`);
   return `<div class="kanban-task-preview-header">
       <button class="btn secondary kanban-back-btn" onclick="closeKanbanTaskDetail()">${esc(t('kanban_back_to_board'))}</button>
       <div class="kanban-task-preview-title">${esc(title)}</div>
@@ -2526,9 +2536,11 @@ async function loadKanbanTask(taskId){
   } catch(e) { showToast(t('kanban_unavailable') + ': ' + (e.message || e), 'error'); }
 }
 
-function loadTodos() {
-  const panel = $('todoPanel');
-  if (!panel) return;
+const CHAT_TODOS_TRAY_KEY='intellect-chat-todos-tray';
+function isChatTodosTrayEnabled(){
+  try{return localStorage.getItem(CHAT_TODOS_TRAY_KEY)==='1';}catch(_){return false;}
+}
+function _extractLatestTodos(){
   const sourceMessages = (S.session && Array.isArray(S.session.messages) && S.session.messages.length) ? S.session.messages : S.messages;
   // Parse the most recent todo state from message history
   let todos = [];
@@ -2544,6 +2556,45 @@ function loadTodos() {
       } catch(e) {}
     }
   }
+  return todos;
+}
+function _syncTodosNavVisibility(){
+  const enabled=isChatTodosTrayEnabled();
+  document.querySelectorAll('[data-panel="todos"]').forEach(el=>{
+    // Use a dedicated class so toggling tray mode never clears the shared
+    // nav-tab-hidden class that stores the user's own hidden-tab preference.
+    el.classList.toggle('todos-tray-nav-hidden',enabled);
+  });
+}
+function renderChatTodosTray(){
+  const tray=$('chatTodosTray');
+  if(!tray)return;
+  if(!isChatTodosTrayEnabled()){tray.hidden=true;tray.innerHTML='';return;}
+  const todos=_extractLatestTodos();
+  if(!todos.length){tray.hidden=true;tray.innerHTML='';return;}
+  const done=todos.filter(x=>x&&x.status==='completed').length;
+  tray.hidden=false;
+  const _todosTitle=t('todos_active');
+  tray.innerHTML=`<div class="chat-todos-tray-head"><strong>${esc(_todosTitle&&_todosTitle!=='todos_active'?_todosTitle:'Todos')}</strong><span>${esc(String(done)+'/'+String(todos.length))}</span></div>`+
+    todos.map(x=>`<div class="chat-todos-tray-item chat-todos-tray-item--${esc(String((x&&x.status)||'pending'))}"><span class="chat-todos-tray-status" aria-hidden="true">${x&&x.status==='completed'?'✓':x&&x.status==='in_progress'?'◐':'○'}</span><span>${esc((x&&x.content)||'')}</span></div>`).join('');
+}
+function setChatTodosTrayEnabled(enabled){
+  try{localStorage.setItem(CHAT_TODOS_TRAY_KEY,enabled?'1':'0');}catch(_){}
+  _syncTodosNavVisibility();
+  renderChatTodosTray();
+  if(typeof _syncAccessibilityPrefsUI==='function')_syncAccessibilityPrefsUI();
+}
+function _syncAccessibilityPrefsUI(){
+  const srCb=$('settingsScreenReaderMode');
+  if(srCb&&typeof isScreenReaderModeEnabled==='function')srCb.checked=isScreenReaderModeEnabled();
+  const todosCb=$('settingsChatTodosTray');
+  if(todosCb)todosCb.checked=isChatTodosTrayEnabled();
+}
+function loadTodos() {
+  const panel = $('todoPanel');
+  renderChatTodosTray();
+  if (!panel) return;
+  const todos = _extractLatestTodos();
   if (!todos.length) {
     panel.innerHTML = `<div style="color:var(--muted);font-size:12px;padding:4px 0">${esc(t('todos_no_active'))}</div>`;
     return;
@@ -3081,9 +3132,16 @@ async function loadInsights(animate) {
     refreshBtn.disabled = true;
   }
   const period = ($('insightsPeriod') || {}).value || '30';
+  const _rangeStart = (($('insightsStart') || {}).value || '').trim();
+  const _rangeEnd = (($('insightsEnd') || {}).value || '').trim();
+  const _validDate = v => /^\d{4}-\d{2}-\d{2}$/.test(v);
+  const _useRange = _validDate(_rangeStart) && _validDate(_rangeEnd) && _rangeStart <= _rangeEnd;
+  const _insightsUrl = _useRange
+    ? `/api/insights?start=${encodeURIComponent(_rangeStart)}&end=${encodeURIComponent(_rangeEnd)}`
+    : `/api/insights?days=${period}`;
   try {
     const [data, wikiStatus, buildStatus, analytics] = await Promise.all([
-      api(`/api/insights?days=${period}`),
+      api(_insightsUrl),
       api('/api/wiki/status').catch(err => ({status:'error', error: err.message || String(err)})),
       api('/api/wiki/build/status').catch(() => ({})),
       api('/api/analytics').catch(() => null),
@@ -3331,13 +3389,21 @@ async function initLlmWiki() {
     pathHint = (st && st.target_path_hint) || '';
   } catch (_) {}
   var confirmTpl = (typeof t === 'function' ? t('wiki_init_confirm_body') : 'Create wiki at {path}?');
-  if (!window.confirm(confirmTpl.replace('{path}', pathHint || 'this location'))) return;
+  if (!(await showConfirmDialog({
+    title: (typeof t === 'function' ? t('wiki_init_btn') : 'Initialize Knowledge Base'),
+    message: confirmTpl.replace('{path}', pathHint || 'this location'),
+    confirmLabel: (typeof t === 'function' ? t('wiki_init_btn') : 'Initialize Knowledge Base'),
+  }))) return;
   var domain = '';
-  if (typeof window.prompt === 'function') {
-    var prompted = window.prompt((typeof t === 'function' ? t('wiki_init_domain_prompt') : 'Domain (optional):'), '');
-    if (prompted === null) return;
-    domain = String(prompted).trim();
-  }
+  var prompted = await showPromptDialog({
+    title: (typeof t === 'function' ? t('wiki_init_btn') : 'Initialize Knowledge Base'),
+    message: (typeof t === 'function' ? t('wiki_init_domain_prompt') : 'Domain (optional):'),
+    value: '',
+    defaultValue: '',
+    confirmLabel: (typeof t === 'function' ? t('wiki_init_btn') : 'Initialize Knowledge Base'),
+  });
+  if (prompted === null) return;
+  domain = String(prompted).trim();
   try {
     var body = { trigger_build: true };
     if (domain) body.domain = domain;
@@ -3622,6 +3688,9 @@ function _renderInsights(d, box, wikiStatus, buildStatus, analytics) {
   }
 
   // Token breakdown
+  const cacheRead = Number(d.total_cache_read_tokens || 0);
+  const cacheWrite = Number(d.total_cache_write_tokens || 0);
+  const cacheHit = Number(d.cache_hit_percent || 0);
   const tokenCards = `
     <div class="insights-card">
       <div class="insights-card-title">${esc(t('insights_token_breakdown'))}</div>
@@ -3632,6 +3701,18 @@ function _renderInsights(d, box, wikiStatus, buildStatus, analytics) {
       <div class="insights-token-row">
         <span class="insights-token-label">${esc(t('insights_output_tokens'))}</span>
         <span class="insights-token-value">${fmtTokens(d.total_output_tokens)}</span>
+      </div>
+      <div class="insights-token-row">
+        <span class="insights-token-label">Cache read</span>
+        <span class="insights-token-value">${fmtTokens(cacheRead)}</span>
+      </div>
+      <div class="insights-token-row">
+        <span class="insights-token-label">Cache write</span>
+        <span class="insights-token-value">${fmtTokens(cacheWrite)}</span>
+      </div>
+      <div class="insights-token-row">
+        <span class="insights-token-label">Cache hit rate</span>
+        <span class="insights-token-value">${cacheHit.toFixed(1)}%</span>
       </div>
       <div class="insights-token-row insights-token-total">
         <span class="insights-token-label">${esc(t('insights_total'))}</span>
@@ -3654,7 +3735,11 @@ function _renderInsights(d, box, wikiStatus, buildStatus, analytics) {
     ${dowHtml}
     ${hodHtml}
     ${_renderSkillsAnalytics(analytics)}
-    <div style="text-align:center;color:var(--muted);font-size:10px;margin-top:12px;opacity:.6">${esc(t('insights_footer').replace('{days}', d.period_days))}</div>
+    <div style="text-align:center;color:var(--muted);font-size:10px;margin-top:12px;opacity:.6">${esc(
+      d.period_mode === 'range' && d.range_start && d.range_end
+        ? `${d.range_start} → ${d.range_end} (${d.period_days} days${d.timezone ? ', ' + d.timezone : ''})`
+        : t('insights_footer').replace('{days}', d.period_days)
+    )}</div>
   `;
 }
 
@@ -6261,7 +6346,7 @@ function _syncMemberTabsVisibility(status){
 // without waiting for the slow /api/members/status call
 (function(){
   if (typeof document === 'undefined') return;
-  var hasMemberCookie = document.cookie.indexOf('intellect_member') >= 0;
+  var hasMemberCookie = (typeof document.cookie === 'string' ? document.cookie : '').indexOf('intellect_member') >= 0;
   if (hasMemberCookie) {
     document.querySelectorAll('[data-panel="members"]').forEach(function(el){
       el.classList.remove('nav-tab-hidden');
@@ -6713,6 +6798,18 @@ async function loadSettingsPanel(){
         _scheduleAppearanceAutosave();
       };
     }
+    // UX-1 / UX-2: localStorage-backed accessibility + chat todos tray prefs.
+    _syncAccessibilityPrefsUI();
+    const srCb=$('settingsScreenReaderMode');
+    if(srCb){
+      srCb.onchange=function(){if(typeof setScreenReaderMode==='function')setScreenReaderMode(this.checked);};
+    }
+    const chatTodosCb=$('settingsChatTodosTray');
+    if(chatTodosCb){
+      chatTodosCb.onchange=function(){setChatTodosTrayEnabled(this.checked);};
+    }
+    _syncTodosNavVisibility();
+    renderChatTodosTray();
     const resolvedLanguage=(typeof resolvePreferredLocale==='function')
       ? resolvePreferredLocale(settings.language, localStorage.getItem('intellect-lang'))
       : (settings.language || localStorage.getItem('intellect-lang') || (typeof navigator!=='undefined'&&(navigator.language||(Array.isArray(navigator.languages)?navigator.languages[0]:''))) || 'en');
@@ -7447,6 +7544,21 @@ function _buildProviderQuotaCard(status){
     const poolHtml=_buildProviderQuotaPoolBreakdown(accountLimits);
     body=windowHtml+detailHtml+poolHtml;
     if(!body) body=`<div class="provider-quota-message">${esc(status.message||t('provider_quota_account_limits_loaded'))}</div>`;
+  }else if((status.status==='available'||status.status==='exhausted')&&quota&&Array.isArray(quota.rate_limits)&&quota.rate_limits.length){
+    // QUOTA-1: rate-limit headers captured from provider responses; hover
+    // title shows window/limit/reset details.
+    body=quota.rate_limits.map(w=>{
+      const name=String((w&&w.name)||'window').replace(/_/g,' ');
+      const rem=(w&&w.remaining!==undefined&&w.remaining!==null)?String(w.remaining):'—';
+      const lim=(w&&w.limit!==undefined&&w.limit!==null)?String(w.limit):'';
+      const reset=_formatProviderQuotaReset(w&&w.reset_at);
+      const pct=(w&&w.remaining_percent!==undefined&&w.remaining_percent!==null)?Number(w.remaining_percent):null;
+      const titleParts=[`${name}: ${rem}${lim?' / '+lim:''}`];
+      if(reset) titleParts.push(`resets ${reset}`);
+      if(w&&w.reset_after_seconds!==undefined) titleParts.push(`in ${Math.round(Number(w.reset_after_seconds))}s`);
+      if(pct!==null) titleParts.push(`${pct.toFixed(1)}% remaining`);
+      return `<div class="provider-quota-metric provider-quota-window" title="${esc(titleParts.join(' · '))}"><span>${esc(name)}</span><strong>${esc(rem+(lim?' / '+lim:''))}</strong>${reset?`<small>${esc(reset)}</small>`:''}${pct!==null?`<small>${esc(pct.toFixed(1)+'% remaining')}</small>`:''}</div>`;
+    }).join('') + (quota.retry_after_seconds?`<div class="provider-quota-details"><span>${esc('Retry after '+Math.round(Number(quota.retry_after_seconds))+'s')}</span></div>`:'');
   }else if(status.status==='available'&&quota){
     body=`
       <div class="provider-quota-metric"><span>${esc(t('provider_quota_metric_remaining'))}</span><strong>${esc(_formatProviderQuotaMoney(quota.limit_remaining))}</strong></div>
@@ -7868,7 +7980,7 @@ function _buildProviderCard(p){
       });
 
       delBtn.addEventListener('click', async ()=>{
-        if(!confirm(t('custom_providers_confirm_delete')||'Delete this provider?')) return;
+        if(!(await showConfirmDialog({title:t('custom_providers_confirm_delete')||'Delete this provider?',message:'',confirmLabel:t('delete_title')||'Delete',danger:true,focusCancel:true}))) return;
         delBtn.disabled=true;
         try{
           const r=await api('/api/providers/custom/delete',{method:'POST',body:JSON.stringify({name:p.display_name})});
@@ -8492,6 +8604,68 @@ async function signOut(){
     await api('/api/auth/logout',{method:'POST',body:'{}'});
   }catch(e){/* ignore — redirect regardless */}
   window.location.replace(new URL('login',document.baseURI||location.href).href);
+}
+
+function _passkeyB64uToBuf(value){
+  var s=String(value||'').replace(/-/g,'+').replace(/_/g,'/');
+  while(s.length%4) s+='=';
+  var bin=atob(s);
+  var out=new Uint8Array(bin.length);
+  for(var i=0;i<bin.length;i++) out[i]=bin.charCodeAt(i);
+  return out.buffer;
+}
+function _passkeyBufToB64u(buf){
+  var bytes=new Uint8Array(buf||new ArrayBuffer(0));
+  var bin='';
+  for(var i=0;i<bytes.length;i++) bin+=String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+}
+
+async function goPasswordless(){
+  try{
+    if(!window.PublicKeyCredential||!navigator.credentials||!navigator.credentials.create){
+      showToast('Passkeys are not supported in this browser');
+      return;
+    }
+    const optRes=await api('/api/auth/passkey/register/options',{method:'POST',body:'{}'});
+    if(!optRes||!optRes.ok){
+      showToast((optRes&&optRes.error)||'Passkey registration unavailable','error');
+      return;
+    }
+    const pk=optRes.publicKey||optRes;
+    const publicKey={
+      challenge:_passkeyB64uToBuf(pk.challenge),
+      rp:pk.rp,
+      user:Object.assign({},pk.user,{id:_passkeyB64uToBuf(pk.user&&pk.user.id)}),
+      pubKeyCredParams:pk.pubKeyCredParams||[{type:'public-key',alg:-7}],
+      authenticatorSelection:pk.authenticatorSelection||{residentKey:'preferred',userVerification:'preferred'},
+      timeout:pk.timeout||60000,
+      attestation:pk.attestation||'none',
+      excludeCredentials:(pk.excludeCredentials||[]).map(function(c){
+        return {type:c.type||'public-key',id:_passkeyB64uToBuf(c.id)};
+      }),
+    };
+    const cred=await navigator.credentials.create({publicKey});
+    if(!cred) return;
+    const resp=cred.response;
+    const payload={
+      label:'This device',
+      response:{
+        clientDataJSON:_passkeyBufToB64u(resp.clientDataJSON),
+        attestationObject:_passkeyBufToB64u(resp.attestationObject),
+      },
+    };
+    const reg=await api('/api/auth/passkey/register',{method:'POST',body:JSON.stringify(payload)});
+    if(!reg||!reg.ok){
+      showToast((reg&&reg.error)||'Passkey registration failed','error');
+      return;
+    }
+    await api('/api/settings',{method:'POST',body:JSON.stringify({_passwordless:true})});
+    showToast(t('settings_saved'));
+    if(typeof refreshUserProfileChrome==='function') void refreshUserProfileChrome();
+  }catch(e){
+    showToast((e&&e.message)||String(e),'error');
+  }
 }
 
 async function disableAuth(){
@@ -9440,3 +9614,12 @@ function _renderSkillsAnalytics(analytics) {
       }).join('')
     + '</div></div>';
 }
+
+// UX-1/UX-2: hydrate accessibility & todos tray prefs on load.
+try{
+  if(typeof document!=='undefined'){
+    const _initA11yPrefs=()=>{try{_syncTodosNavVisibility();renderChatTodosTray();_syncAccessibilityPrefsUI();}catch(_){}};
+    if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',_initA11yPrefs);
+    else _initA11yPrefs();
+  }
+}catch(_){}

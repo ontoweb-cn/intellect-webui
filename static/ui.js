@@ -398,6 +398,105 @@ async function jumpToSessionStart(){
   }
 }
 
+function _msgHasSearchQuery(m, query){
+  try{
+    const raw=typeof msgContent==='function'?String(msgContent(m)||''):String((m&&m.content)||'');
+    return raw.toLowerCase().includes(String(query||'').trim().toLowerCase());
+  }catch(_){return false;}
+}
+async function jumpToMessageIndex(idx, query){
+  // SEARCH-1: jump to + highlight a search hit in the current transcript.
+  // Search returns an absolute index into the full server-side message array,
+  // while S.messages may only hold the loaded tail window starting at
+  // _oldestIdx. Load full history when the hit is outside the window, then
+  // translate the absolute index into the local window index used by
+  // data-msg-idx. Before jumping, verify the target still matches the active
+  // query; stale search responses must never drive the live transcript.
+  const sid=S.session&&S.session.session_id;
+  const q=String(query||'').trim();
+  if(!sid||!q) return false;
+  const targetAbs=Number.isInteger(idx)?idx:-1;
+  if(targetAbs<0) return false;
+  const localFromAbs=(abs)=>abs-(typeof _oldestIdx==='number'?_oldestIdx:0);
+  let msgs=S.messages||[];
+  let targetIdx=localFromAbs(targetAbs);
+  if(typeof _messagesTruncated!=='undefined'&&_messagesTruncated){
+    const oldest=(typeof _oldestIdx==='number')?_oldestIdx:0;
+    if(targetAbs<oldest||targetIdx>=msgs.length){
+      if(typeof _ensureAllMessagesLoaded==='function'){
+        try{ await _ensureAllMessagesLoaded(); }catch(_){}
+      }
+      if(!S.session||S.session.session_id!==sid) return false;
+      msgs=S.messages||[];
+      targetIdx=localFromAbs(targetAbs);
+    }
+  }
+  if(targetIdx<0||targetIdx>=msgs.length||!_msgHasSearchQuery(msgs[targetIdx],q)){
+    let found=msgs.findIndex(m=>_msgHasSearchQuery(m,q));
+    if(found<0&&typeof _messagesTruncated!=='undefined'&&_messagesTruncated&&typeof _ensureAllMessagesLoaded==='function'){
+      try{ await _ensureAllMessagesLoaded(); }catch(_){}
+      if(!S.session||S.session.session_id!==sid) return false;
+      msgs=S.messages||[];
+      targetIdx=localFromAbs(targetAbs);
+      if(targetIdx>=0&&targetIdx<msgs.length&&_msgHasSearchQuery(msgs[targetIdx],q)) found=targetIdx;
+      else found=msgs.findIndex(m=>_msgHasSearchQuery(m,q));
+    }
+    if(found<0){
+      if(typeof showToast==='function') showToast('The match is no longer in this conversation.',2600);
+      return false;
+    }
+    targetIdx=found;
+  }
+  try{
+    if(typeof _currentMessageRenderWindowSize==='function'&&typeof _messageRenderableMessageCount==='function'){
+      if(_currentMessageRenderWindowSize()<_messageRenderableMessageCount()){
+        _messageRenderWindowSize=Math.max(_currentMessageRenderWindowSize(),_messageRenderableMessageCount());
+        renderMessages({preserveScroll:true});
+      }
+    }
+  }catch(_){}
+  let row=document.querySelector('#msgInner [data-msg-idx="'+targetIdx+'"]');
+  if(!row){
+    if(typeof showToast==='function') showToast('Matched message is not visible yet.',2600);
+    return false;
+  }
+  const target=row.closest('.assistant-turn')||row;
+  document.querySelectorAll('.msg-search-jump-target').forEach(n=>n.classList.remove('msg-search-jump-target'));
+  target.classList.add('msg-search-jump-target');
+  const ql=q.toLowerCase();
+  try{
+    const walker=document.createTreeWalker(target, NodeFilter.SHOW_TEXT, {
+      acceptNode(node){
+        if(!node.nodeValue||!node.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
+        const p=node.parentElement;
+        if(!p||p.closest('script,style,.msg-actions,.msg-foot')) return NodeFilter.FILTER_REJECT;
+        return node.nodeValue.toLowerCase().includes(ql)?NodeFilter.FILTER_ACCEPT:NodeFilter.FILTER_REJECT;
+      }
+    });
+    const hits=[];
+    let n;
+    while((n=walker.nextNode())) hits.push(n);
+    hits.forEach(node=>{
+      const text=node.nodeValue; const lower=text.toLowerCase();
+      const frag=document.createDocumentFragment(); let pos=0;
+      while(pos<text.length){
+        const at=lower.indexOf(ql,pos);
+        if(at<0){frag.appendChild(document.createTextNode(text.slice(pos)));break;}
+        if(at>pos) frag.appendChild(document.createTextNode(text.slice(pos,at)));
+        const mark=document.createElement('mark');
+        mark.className='msg-search-jump-hit';
+        mark.textContent=text.slice(at,at+ql.length);
+        frag.appendChild(mark);
+        pos=at+ql.length;
+      }
+      if(node.parentNode) node.parentNode.replaceChild(frag,node);
+    });
+  }catch(_){}
+  try{ target.scrollIntoView({block:'center',behavior:'auto'}); }catch(_){ try{target.scrollIntoView();}catch(_e){} }
+  setTimeout(()=>{ target.classList.remove('msg-search-jump-target'); },4000);
+  return true;
+}
+
 function _userMessageDomId(rawIdx){
   return `msg-user-${rawIdx}`;
 }
@@ -3688,6 +3787,36 @@ function setComposerStatus(t){
   el.style.display='';
 }
 
+function renderMemoryStatusHint(status){
+  const el=$('memoryStatusHint');
+  if(!el)return;
+  const ok=status&&typeof status==='object';
+  const reason=ok?String(status.reason||''):'';
+  if(!ok||status.enabled!==false||!reason||reason==='ok'){
+    el.hidden=true;
+    el.textContent='';
+    el.removeAttribute('data-reason');
+    return;
+  }
+  const labelMap={
+    memory_disabled:'memory_status_disabled',
+    provider_unavailable:'memory_status_provider_unavailable',
+    skip_memory:'memory_status_skip_memory',
+    scope_mismatch:'memory_status_scope_mismatch',
+    backend_external:'memory_status_backend_external',
+    backend_passthrough:'memory_status_backend_passthrough',
+  };
+  const key=labelMap[reason]||'memory_status_disabled';
+  let text=key;
+  try{
+    if(typeof t==='function') text=t(key);
+  }catch(_){}
+  if(!text||text===key) text='Memory is off for this session.';
+  el.textContent=text;
+  el.dataset.reason=reason;
+  el.hidden=false;
+}
+
 let _composerLockState=null;
 
 function lockComposerForClarify(placeholderText){
@@ -4203,6 +4332,34 @@ function _getAppDialogFocusable(){
     .filter(el=>el&&el.style.display!=='none'&&!el.disabled);
 }
 
+// ── UX-1: shared accessibility helpers ───────────────────────────────────────
+const SCREEN_READER_MODE_KEY='intellect-screen-reader-mode';
+function isScreenReaderModeEnabled(){
+  try{return localStorage.getItem(SCREEN_READER_MODE_KEY)==='1';}catch(_){return document.documentElement.dataset.screenReader==='1';}
+}
+function applyScreenReaderMode(){
+  try{document.documentElement.dataset.screenReader=isScreenReaderModeEnabled()?'1':'0';}catch(_){}
+}
+function announceA11y(message){
+  const live=$('srLiveRegion');if(!live)return;
+  live.textContent='';
+  setTimeout(()=>{live.textContent=String(message||'');},20);
+}
+function setScreenReaderMode(enabled){
+  try{localStorage.setItem(SCREEN_READER_MODE_KEY,enabled?'1':'0');}catch(_){}
+  applyScreenReaderMode();
+  const cb=$('settingsScreenReaderMode');if(cb)cb.checked=!!enabled;
+  announceA11y(enabled?'Screen reader mode enabled':'Screen reader mode disabled');
+}
+function _setModalBackgroundInert(inert){
+  try{
+    document.querySelectorAll('.layout > aside.sidebar, .layout > main.main, .layout > aside.rightpanel, .layout > .rail, .layout > .workspace-panel').forEach(el=>{
+      if(inert)el.setAttribute('inert','');else el.removeAttribute('inert');
+    });
+  }catch(_){}
+}
+applyScreenReaderMode();
+
 function _finishAppDialog(result, restoreFocus=true){
   const overlay=$('appDialogOverlay');
   const dialog=$('appDialog');
@@ -4215,6 +4372,7 @@ function _finishAppDialog(result, restoreFocus=true){
   APP_DIALOG.kind=null;
   APP_DIALOG.lastFocus=null;
   if(overlay){overlay.style.display='none';overlay.setAttribute('aria-hidden','true');}
+  _setModalBackgroundInert(false);
   if(dialog) dialog.setAttribute('role','dialog');
   if(input){input.value='';input.style.display='none';input.placeholder='';}
   if(select){select.remove();}
@@ -4306,6 +4464,8 @@ function showConfirmDialog(opts={}){
   }
   if(dialog) dialog.setAttribute('role',opts.danger?'alertdialog':'dialog');
   if(overlay){overlay.style.display='flex';overlay.setAttribute('aria-hidden','false');}
+  _setModalBackgroundInert(true);
+  announceA11y((opts.title||t('dialog_confirm_title'))+' '+(opts.message||''));
   return new Promise(resolve=>{
     APP_DIALOG.resolve=resolve;
     setTimeout(()=>((opts.focusCancel?cancelBtn:confirmBtn)||confirmBtn||cancelBtn).focus(),0);
@@ -4348,6 +4508,8 @@ function showPromptDialog(opts={}){
   if(confirmBtn){confirmBtn.textContent=opts.confirmLabel||t('create');confirmBtn.classList.remove('danger');}
   if(dialog) dialog.setAttribute('role','dialog');
   if(overlay){overlay.style.display='flex';overlay.setAttribute('aria-hidden','false');}
+  _setModalBackgroundInert(true);
+  announceA11y((opts.title||t('dialog_prompt_title'))+' '+(opts.message||''));
   return new Promise(resolve=>{
     APP_DIALOG.resolve=resolve;
     setTimeout(()=>{
@@ -6471,6 +6633,8 @@ function _scrollAfterMessageRender(preserveScroll, scrollSnapshot){
 }
 
 function renderMessages(options){
+  // UX-2: refresh the optional in-chat todos tray after transcript renders.
+  try{if(typeof renderChatTodosTray==='function')setTimeout(renderChatTodosTray,0);}catch(_){}
   const preserveScroll=!!(options&&options.preserveScroll);
   const scrollSnapshot=preserveScroll?_captureMessageScrollSnapshot():null;
   // Capture open tool-card state before DOM rebuild so expanded cards stay
@@ -7352,6 +7516,8 @@ function _activityLiveProgressLabel(group){
   if(!group||group.getAttribute('data-live-tool-call-group')!=='1') return '';
   const idleAge=_activityLastObservedAge(group);
   if(idleAge!==null&&idleAge>=90) return `No recent activity for ${_formatActiveElapsedTimer(idleAge)}`;
+  const subagentTrace=String(group.dataset.subagentTrace||'').trim();
+  if(subagentTrace) return subagentTrace;
   const running=group.querySelector('.tool-card.tool-card-running .tool-card-name');
   const latest=running || Array.from(group.querySelectorAll('.tool-card-name')).pop();
   const waiting=group.querySelector('.agent-activity-status-waiting .agent-activity-status-label');
@@ -7447,6 +7613,7 @@ function appendLiveToolCard(tc){
       return;
     }
   }
+  delete group.dataset.subagentTrace;
   const row=buildToolCard(tc);
   if(tid) row.dataset.liveTid=tid;
   body.appendChild(row);

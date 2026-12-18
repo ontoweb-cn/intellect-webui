@@ -593,10 +593,16 @@ async function send(){
     S.activeStreamId=null;
   }
 
-  // Start the agent via POST, get a stream_id back
+  // Start the agent via POST, get a stream_id back.
+  // CHAT-1: one Idempotency-Key per logical send; api() reuses it across
+  // bounded retries (network/timeout/5xx/in-flight) so a retried send is
+  // replayed instead of creating a second turn.
+  const _chatStartIdempotencyKey=(typeof crypto!=='undefined'&&typeof crypto.randomUUID==='function')
+    ?crypto.randomUUID()
+    :('cs-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,12));
   let streamId;
   try{
-    const startData=await api('/api/chat/start',{method:'POST',body:JSON.stringify({
+    const startData=await api('/api/chat/start',{method:'POST',idempotencyKey:_chatStartIdempotencyKey,body:JSON.stringify({
       session_id:activeSid,message:msgText,
       model:S.session.model||$('modelSelect').value,workspace:S.session.workspace,
       model_provider:S.session.model_provider||null,
@@ -661,7 +667,16 @@ async function send(){
       void renderSessionList();
     }
   }catch(e){
-    const errMsg=String((e&&e.message)||'');
+    let errMsg=String((e&&e.message)||'');
+    if(e&&e.status===409){
+      let _errCode='';
+      try{_errCode=(JSON.parse(e.body||'{}').code)||'';}catch(_){ }
+      if(_errCode==='idempotency_conflict'){
+        errMsg='This message was already sent with different content. Refresh the session and send again.';
+      }else if(_errCode==='idempotency_in_flight'){
+        errMsg='This message is still being sent. Please wait a moment and retry.';
+      }
+    }
     const conflictActiveStream=/session already has an active stream/i.test(errMsg);
     if(conflictActiveStream){
       delete INFLIGHT[activeSid];
@@ -1765,6 +1780,51 @@ function attachLiveStream(activeSid, streamId, uploaded=[], options={}){
       scrollIfPinned();
     });
 
+    // OPT-2: structured delegation trace (start / tool / complete). Keep a
+    // bounded per-stream trace list for diagnostics and mirror a compact
+    // progress line on the current tool card.
+    source.addEventListener('subagent_trace',e=>{
+      if(_terminalStateReached||_streamFinalized) return;
+      if(!S.session||S.session.session_id!==activeSid) return;
+      let d=null;
+      try{ d=JSON.parse(e.data); }catch(_){ return; }
+      if(!d||typeof d!=='object') return;
+      const inflight=INFLIGHT[activeSid];
+      if(inflight){
+        if(!Array.isArray(inflight.subagentTraces)) inflight.subagentTraces=[];
+        inflight.subagentTraces.push(d);
+        if(inflight.subagentTraces.length>200){
+          inflight.subagentTraces.splice(0,inflight.subagentTraces.length-200);
+        }
+        if(typeof persistInflightState==='function') persistInflightState();
+      }
+      const turn=document.getElementById('liveAssistantTurn');
+      const cards=turn?turn.querySelectorAll('.tool-card-row'):null;
+      const card=cards&&cards.length?cards[cards.length-1]:null;
+      if(!card||typeof _showToolProgressOnCard!=='function') return;
+      const idx=(d.task_index!=null)?(Number(d.task_index)+1):'';
+      const count=(d.task_count!=null)?('/'+d.task_count):'';
+      let label='running';
+      if(d.type==='subagent.complete'){
+        const status=d.status||'completed';
+        const dur=(d.duration_ms!=null)?` · ${Math.round(Number(d.duration_ms))}ms`:'';
+        label=status+dur;
+      }else if(d.type==='subagent.tool'){
+        label='tool: '+(d.tool_name||'');
+      }
+      const depthPrefix=(d.depth!=null&&Number(d.depth)>1)?`↳ subagent L${d.depth}`:'subagent';
+      const traceLabel=`${depthPrefix} ${idx}${count} ${label}`.trim();
+      _showToolProgressOnCard(card, traceLabel);
+      // Simplified tool calling keeps the card inside a collapsed Activity
+      // group; mirror the trace label onto the group so it stays visible in
+      // the header while collapsed.
+      const group=card.closest('.tool-call-group');
+      if(group){
+        group.dataset.subagentTrace=traceLabel;
+        if(typeof _syncToolCallGroupSummary==='function') _syncToolCallGroupSummary(group);
+      }
+    });
+
     // T1: Gateway emits tool_progress after ToolCallStart, before tool execution.
     // IMPORTANT: Gateway sends tool_progress BEFORE the "tool" NDJSON event
     // (agent_api.rs:430→435), so the tool card DOM may not exist yet.  We use
@@ -2326,6 +2386,17 @@ function attachLiveStream(activeSid, streamId, uploaded=[], options={}){
       renderSessionList(); // clear streaming indicator immediately on apperror
     });
 
+    source.addEventListener('memory_status',e=>{
+      // Per-turn memory status projection (code fields only; no paths/secrets).
+      try{
+        const d=JSON.parse(e.data);
+        if(S.session&&S.session.session_id===activeSid){
+          S.session.memory_status={enabled:!!d.enabled,reason:String(d.reason||'')};
+          if(typeof renderMemoryStatusHint==='function') renderMemoryStatusHint(S.session.memory_status);
+        }
+      }catch(_){}
+    });
+
     source.addEventListener('warning',e=>{
       // Non-fatal warning from server (e.g. fallback activated, retrying)
       if(!S.session||S.session.session_id!==activeSid) return;
@@ -2439,7 +2510,7 @@ function attachLiveStream(activeSid, streamId, uploaded=[], options={}){
       _setActivePaneIdleIfOwner();
     });
 
-    for(const _runJournalEventName of ['token','interim_assistant','reasoning','tool','tool_complete','approval','clarify','title','title_status','context_status','retrieval','goal','goal_continue','done','stream_end','pending_steer_leftover','compressing','compressed','metering','apperror','warning','error','cancel','tool_progress','approval_responded']){
+    for(const _runJournalEventName of ['token','interim_assistant','reasoning','tool','tool_complete','subagent_trace','approval','clarify','title','title_status','context_status','retrieval','goal','goal_continue','done','stream_end','pending_steer_leftover','compressing','compressed','metering','memory_status','apperror','warning','error','cancel','tool_progress','approval_responded']){
       source.addEventListener(_runJournalEventName,_rememberRunJournalCursor);
     }
   }

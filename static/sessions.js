@@ -577,6 +577,7 @@ function clearChatUiForSignOut(){
     S.toolCalls=[];
   }
   if(typeof clearLiveToolCards==='function') clearLiveToolCards();
+  if(typeof renderMemoryStatusHint==='function') renderMemoryStatusHint(null);
   if(typeof renderMessages==='function') renderMessages();
   const empty=typeof $==='function'?$('emptyState'):document.getElementById('emptyState');
   if(empty) empty.style.display='';
@@ -633,7 +634,14 @@ async function newSession(flash, options={}){
     // blank-page display on all subsequent returns to the empty state (#823).
     const switchWs=S._profileSwitchWorkspace;
     S._profileSwitchWorkspace=null;
-    const inheritWs=switchWs||(S.session?S.session.workspace:null)||(S._profileDefaultWorkspace||null);
+    // PROJ-1: active project workspace/model binding prefills a new session.
+    const _projectBinding=(_activeProject&&_activeProject!==NO_PROJECT_FILTER)
+      ?((_allProjects||[]).find(p=>p&&p.project_id===_activeProject)||null)
+      :null;
+    const _projectWorkspace=_projectBinding&&_projectBinding.default_workspace
+      ?_projectBinding.default_workspace
+      :null;
+    const inheritWs=switchWs||_projectWorkspace||(S.session?S.session.workspace:null)||(S._profileDefaultWorkspace||null);
     const pendingKbIds=(typeof _composerRagSelected!=='undefined'&&_composerRagSelected instanceof Set)
       ? [..._composerRagSelected]
       : null;
@@ -648,9 +656,12 @@ async function newSession(flash, options={}){
       defaultApplied=!!_applyModelToDropdown(window._defaultModel,modelSel,window._activeProvider||null);
     }
     const canQualify=!window._defaultModel||defaultApplied||(modelSel&&modelSel.value===selectedDefaultModel);
-    const newModelState=(canQualify&&typeof _modelStateForSelect==='function')
+    let newModelState=(canQualify&&typeof _modelStateForSelect==='function')
       ? _modelStateForSelect(modelSel,selectedDefaultModel)
       : {model:selectedDefaultModel,model_provider:null};
+    if(_projectBinding&&_projectBinding.model){
+      newModelState={model:_projectBinding.model,model_provider:_projectBinding.model_provider||null};
+    }
     const reqBody={
       model:newModelState.model,
       model_provider:newModelState.model_provider||null,
@@ -662,6 +673,7 @@ async function newSession(flash, options={}){
     const data=await api('/api/session/new',{method:'POST',body:JSON.stringify(reqBody)});
     S.session=data.session;S.messages=data.session.messages||[];
     S.lastUsage={...(data.session.last_usage||{})};
+    if(typeof renderMemoryStatusHint==='function') renderMemoryStatusHint(S.session.memory_status);
     if(typeof syncWorkerUI==='function') syncWorkerUI();
     if(flash)S.session._flash=true;
     setSavedWebuiSessionId(S.session.session_id);
@@ -800,6 +812,7 @@ async function loadSession(sid, options={}){
   S.session=data.session;
   S.session._modelResolutionDeferred=true;
   S.lastUsage={...(data.session.last_usage||{})};
+  if(typeof renderMemoryStatusHint==='function') renderMemoryStatusHint(S.session.memory_status);
   if(typeof syncWorkerUI==='function') syncWorkerUI();
   // Reset scroll-direction tracker on session switch so the new chat's
   // first scroll doesn't compare against the previous chat's scrollTop
@@ -2810,15 +2823,46 @@ function ensureSessionEventsSSE(){
 
 if(typeof window!=='undefined') window.refreshSessionList = refreshSessionList;
 
+let _gatewayPollBaseMs = _gatewayFallbackPollMs;
+let _gatewayPollIdleStreak = 0;
+function _gatewayPollSignature(){
+  return (Array.isArray(_allSessions)?_allSessions:[])
+    .map(s=>`${s&&s.session_id}:${(s&&s.updated_at)||0}:${(s&&s.message_count)||0}:${(s&&s.active_stream_id)||''}`)
+    .sort()
+    .join('|');
+}
+function _gatewayPollNextDelay(){
+  // PERF-2: idle polls back off up to 4x the base interval (capped at 5 min).
+  const factor = 1 + Math.min(3, Math.floor(_gatewayPollIdleStreak / 2));
+  return Math.min(300000, Math.max(5000, _gatewayPollBaseMs) * factor);
+}
+function _scheduleGatewayPollTick(){
+  if(!_gatewayPollTimer) return;
+  _gatewayPollTimer = setTimeout(async () => {
+    if(typeof document !== 'undefined' && document.hidden){
+      _scheduleGatewayPollTick();
+      return;
+    }
+    const before = _gatewayPollSignature();
+    try{
+      await renderSessionList({deferWhileInteracting:true});
+    }catch(_){}
+    const changed = _gatewayPollSignature() !== before;
+    _gatewayPollIdleStreak = changed ? 0 : Math.min(10, _gatewayPollIdleStreak + 1);
+    _scheduleGatewayPollTick();
+  }, _gatewayPollNextDelay());
+}
 function startGatewayPollFallback(ms){
-  const intervalMs = Math.max(5000, Number(ms) || _gatewayFallbackPollMs);
-  if(_gatewayPollTimer) clearInterval(_gatewayPollTimer);
-  _gatewayPollTimer = setInterval(() => { renderSessionList({deferWhileInteracting:true}); }, intervalMs);
+  _gatewayPollBaseMs = Math.max(5000, Number(ms) || _gatewayFallbackPollMs);
+  if(_gatewayPollTimer) clearTimeout(_gatewayPollTimer);
+  _gatewayPollIdleStreak = 0;
+  _gatewayPollTimer = -1;  // sentinel: active timer will be assigned by the first tick
+  _scheduleGatewayPollTick();
 }
 
 function stopGatewayPollFallback(){
   if(_gatewayPollTimer){
-    clearInterval(_gatewayPollTimer);
+    clearTimeout(_gatewayPollTimer);
     _gatewayPollTimer = null;
   }
 }
@@ -2947,6 +2991,7 @@ let _searchDebounceTimer = null;
 let _contentSearchResults = [];  // results from /api/sessions/search content scan
 let _lastSessionSearchQuery = '';
 let _hideSearchPreviewsAfterSelect = false;
+let _pendingSearchJump = null;   // {sid, query, idx} consumed after the target session opens
 let _serverTimeDelta = 0;       // ms offset: client clock - server clock (for clock-skew compensation)
 let _serverTz = '';              // server timezone offset string (e.g. "+0800", "+0000", "-0500")
 
@@ -3018,6 +3063,7 @@ function filterSessions(){
   if(q!==_lastSessionSearchQuery){
     _lastSessionSearchQuery=q;
     _hideSearchPreviewsAfterSelect=false;
+    _pendingSearchJump=null;
   }
   renderSessionListFromCache();
   clearTimeout(_searchDebounceTimer);
@@ -3038,15 +3084,23 @@ function filterSessions(){
         if (!sid || titleIds.has(sid)) continue;
         const existing = sessionMap.get(sid);
         if (!existing || (r.rank || 0) > (existing.rank || 0)) {
+          // Keep the full session row metadata (message_count/archived/lineage/
+          // timestamps) so content matches survive the sidebar's withMessages
+          // guard and render like title matches.
           sessionMap.set(sid, {
+            ...(existing || {}),
+            ...r,
             session_id: sid,
             match_type: 'content',
-            snippet: r.snippet || '',
+            snippet: r.snippet || r.match_preview || existing?.snippet || '',
+            match_preview: r.match_preview || r.snippet || existing?.match_preview || '',
             rank: r.rank || 0,
             // Carry source/model for display
             source: r.source || existing?.source || '',
             model: r.model || existing?.model || '',
             message_id: r.message_id,
+            match_message_id: r.match_message_id !== undefined ? r.match_message_id : r.message_id,
+            match_message_idx: (typeof r.match_message_idx === 'number' ? r.match_message_idx : null),
             role: r.role,
             timestamp: r.timestamp,
           });
@@ -3635,6 +3689,35 @@ function _resyncSessionVirtualWindowAfterRender(list, expectedScrollTop, virtual
   });
 }
 
+let _sessionListRenderSignature = '';
+let _sessionListLastAppliedSignature = '';
+let _sessionListLastAppliedHasRows = false;
+function _sessionListRenderSignatureFor(sessions, q, archivedCount, activeSid){
+  try{
+    return JSON.stringify({
+      q:q||'',
+      sourceFilter:_sessionSourceFilter,
+      channel:_activeChannel||'',
+      project:_activeProject||'',
+      showArchived:!!_showArchived,
+      showAllProfiles:!!_showAllProfiles,
+      showCliSessions:!!(typeof window!=='undefined'&&window._showCliSessions),
+      selectMode:!!_sessionSelectMode,
+      selected:_sessionSelectMode?Array.from(_selectedSessions||[]).sort():null,
+      activeSid:activeSid||'',
+      otherProfileCount:_otherProfileCount||0,
+      expanded:[...(typeof _expandedChildSessionKeys!=='undefined'?_expandedChildSessionKeys:[])].sort(),
+      expandedLineage:[...(typeof _expandedLineageKeys!=='undefined'?_expandedLineageKeys:[])].sort(),
+      density:(typeof window!=='undefined'&&window._sidebarDensity==='detailed')?'detailed':'compact',
+      hideSearchPreviews:!!(typeof _hideSearchPreviewsAfterSelect!=='undefined'&&_hideSearchPreviewsAfterSelect),
+      timeBucket:Math.floor(_serverNowMs()/60000),
+      projects:_allProjects||[],
+      archivedCount:archivedCount||0,
+      sessions:(sessions||[]).map(s=>s),
+    });
+  }catch(_){return '';}
+}
+
 function renderSessionListFromCache(){
   // Don't re-render while user is actively renaming a session (would destroy the input)
   if(_renamingSid) return;
@@ -3701,6 +3784,22 @@ function renderSessionListFromCache(){
   _syncSidebarExpansionForActiveSession(sessions, activeSidForSidebar);
   const archivedCount=projectFiltered.filter(s=>s.archived).length;
   const list=$('sessionList');
+  // PERF-2: skip the full DOM rebuild when the list data + UI filter state
+  // are unchanged (sidebar polls every 5-30s). Relative timestamps refresh at
+  // minute granularity via timeBucket in the signature.
+  const renderSignature=_sessionListRenderSignatureFor(sessions, q, archivedCount, activeSidForSidebar);
+  _sessionListRenderSignature=renderSignature;
+  if(
+    list &&
+    renderSignature &&
+    _sessionListLastAppliedSignature===renderSignature &&
+    _sessionListLastAppliedHasRows &&
+    list.children.length>0
+  ){
+    _sessionListRefreshAnimationPending=false;
+    _sessionListEnterAllAnimationPending=false;
+    return;
+  }
   const animateRefresh=_sessionListRefreshAnimationPending;
   _sessionListRefreshAnimationPending=false;
   const enterAllAnimatedRows=animateRefresh&&_sessionListEnterAllAnimationPending;
@@ -4002,6 +4101,8 @@ function renderSessionListFromCache(){
   if(animateRefresh){
     _playSessionListFlipAnimation(flipBefore);
   }
+  _sessionListLastAppliedSignature=renderSignature;
+  _sessionListLastAppliedHasRows=Boolean(list.children.length);
   // Note: declared after the groups loop but available via function hoisting.
   function _renderOneSession(s, isPinnedGroup=false){
     const el=document.createElement('div');
@@ -4364,6 +4465,17 @@ function renderSessionListFromCache(){
       actions.appendChild(menuBtn);
       el.appendChild(actions);
     }
+    // UX-1: middle-click / Cmd(Ctrl)-click opens the conversation in a new tab.
+    const _openSessionNewTab=()=>{
+      if(_sessionSelectMode||readOnly)return;
+      try{window.open(_sessionUrlForSid(s.session_id),'_blank','noopener');}catch(_){}
+    };
+    el.addEventListener('click',(e)=>{
+      if(e.metaKey||e.ctrlKey){e.preventDefault();e.stopPropagation();clearTimeout(_tapTimer);_tapTimer=null;_lastTapTime=0;_openSessionNewTab();}
+    });
+    el.onauxclick=(e)=>{
+      if(e.button===1){e.preventDefault();clearTimeout(_tapTimer);_tapTimer=null;_lastTapTime=0;_openSessionNewTab();}
+    };
     el.oncontextmenu=(e)=>{
       if(readOnly) return;
       e.preventDefault();
@@ -4426,6 +4538,7 @@ function renderSessionListFromCache(){
     el.onpointerup=(e)=>{
       if(e.pointerType==='mouse' && e.button!==0) return;  // ignore right/middle click
       _pointerActive=false;
+      if(e.metaKey||e.ctrlKey) return;  // handled by click -> open in new tab (UX-1)
       if(_renamingSid) return;
       if(actions&&actions.contains(e.target)) return;
       if(e.target&&e.target.closest&&e.target.closest('.session-child-count,.session-child-sessions,.session-child-session,.session-lineage-count,.session-lineage-segments,.session-lineage-segment')) return;
@@ -4458,9 +4571,25 @@ function renderSessionListFromCache(){
           }catch(e){ /* import failed -- fall through to read-only view */ }
         }
         if(($('sessionSearch').value||'').trim()) _hideSearchPreviewsAfterSelect=true;
+        // SEARCH-1: remember the matched message index so we can jump/highlight
+        // after the target session's transcript has loaded.
+        const _jumpQuery=($('sessionSearch').value||'').trim();
+        const _jumpHit=_jumpQuery?(_contentSearchResults||[]).find(r=>r&&r.session_id===s.session_id):null;
+        if(_jumpQuery&&_jumpHit){
+          const _jumpIdx=Number(_jumpHit.match_message_idx);
+          _pendingSearchJump={sid:s.session_id,query:_jumpQuery,idx:Number.isInteger(_jumpIdx)?_jumpIdx:-1};
+        }
         try{
           await loadSession(s.session_id);
           renderSessionListFromCache();
+          if(_pendingSearchJump&&_pendingSearchJump.sid===s.session_id){
+            const _jump=_pendingSearchJump;
+            _pendingSearchJump=null;
+            const _curQuery=($('sessionSearch').value||'').trim();
+            if(_curQuery===_jump.query&&typeof jumpToMessageIndex==='function'){
+              await jumpToMessageIndex(_jump.idx,_jump.query);
+            }
+          }
         }catch(_loadErr){
           if(typeof renderSessionList==='function') void renderSessionList();
         }

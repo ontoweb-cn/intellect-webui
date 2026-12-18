@@ -1,0 +1,20 @@
+.....F..............F...............                                     [100%]
+=================================== FAILURES ===================================
+________________ test_streaming_wires_scope_and_restores_skills ________________
+tests/test_hermes_batch_a_iso1_profile_scope.py:178: in test_streaming_wires_scope_and_restores_skills
+    assert "restore_skill_home_modules(" in src
+E   assert 'restore_skill_home_modules(' in '"""\nIntellect Web UI -- SSE streaming engine and agent thread runner.\nIncludes Sprint 10 cancel support via CANCEL_...\'}))\n        except Exception:\n            logger.debug("Failed to put cancel event to queue")\n\n    return True\n'
+_____________________ test_deep_and_long_zip_path_rejected _____________________
+tests/test_hermes_batch_a_sec1_archive_limits.py:105: in test_deep_and_long_zip_path_rejected
+    with pytest.raises(ValueError, match="(?i)depth|path|层级|深度|long|长"):
+E   Failed: DID NOT RAISE <class 'ValueError'>
+=============================== warnings summary ===============================
+tests/test_hermes_batch_a_sec1_archive_limits.py::test_duplicate_zip_entries_rejected
+  /opt/homebrew/Cellar/python@3.11/3.11.15_1/Frameworks/Python.framework/Versions/3.11/lib/python3.11/zipfile.py:1580: UserWarning: Duplicate name: 'same.txt'
+    return self._open_to_write(zinfo, force_zip64=force_zip64)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED tests/test_hermes_batch_a_iso1_profile_scope.py::test_streaming_wires_scope_and_restores_skills - assert 'restore_skill_home_modules(' in '"""\nIntellect Web UI -- SSE streaming engine and agent thread runner.\nIncludes Sprint 10 cancel support via CANCEL_...\'}))\n        except Exception:\n            logger.debug("Failed to put cancel event to queue")\n\n    return True\n'
+FAILED tests/test_hermes_batch_a_sec1_archive_limits.py::test_deep_and_long_zip_path_rejected - Failed: DID NOT RAISE <class 'ValueError'>
+2 failed, 34 passed, 1 warning in 3.49s

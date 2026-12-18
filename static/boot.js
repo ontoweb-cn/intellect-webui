@@ -447,6 +447,8 @@ $('btnSend').onclick=()=>{
 };
 $('mainChat')?.addEventListener('pointerdown', closeMobileWorkspacePanelFromChat);
 $('btnAttach').onclick=e=>{if(e&&e.preventDefault)e.preventDefault();$('fileInput').value='';$('fileInput').click();};
+const _btnCamera=$('btnCamera');if(_btnCamera)_btnCamera.onclick=e=>{if(e&&e.preventDefault)e.preventDefault();const ci=$('cameraInput');if(ci){ci.value='';ci.click();}};
+const _cameraInput=$('cameraInput');if(_cameraInput)_cameraInput.onchange=e=>{const fs=Array.from((e.target&&e.target.files)||[]);if(fs.length&&typeof addFiles==='function')addFiles(fs);e.target.value='';};
 
 // ── Voice input (Web Speech API + MediaRecorder fallback) ───────────────────
 (function(){

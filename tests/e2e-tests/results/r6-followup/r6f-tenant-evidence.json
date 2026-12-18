@@ -1,0 +1,49 @@
+{
+  "case": "TC-R6F-02-dual-tenant",
+  "instances": [
+    {"name": "webui-a", "port": 9119, "member": "e2e-r6f-alpha", "team": "e2e-r6f-team-alpha"},
+    {"name": "webui-b", "port": 9121, "member": "e2e-r6f-beta", "team": "e2e-r6f-team-beta"}
+  ],
+  "sharedBackend": "same state dir / PG / Redis as local deployment",
+  "scenario": [
+    "alpha(9119) and beta(9121) both logged in via real Chrome local member login",
+    "beta created own session 0f93c80f7690 (team e2e-r6f-team-beta)",
+    "alpha created session 90e07f1f1eb5 (team e2e-r6f-team-alpha) via UI, triggering session_new wake"
+  ],
+  "sessionLists": {
+    "alphaAfter": [
+      {"id": "90e07f1f1eb5", "team_id": "e2e-r6f-team-alpha"},
+      {"id": "701ab27ae58a", "team_id": "e2e-r6f-team-alpha"},
+      {"id": "0491bdda5c45", "team_id": "e2e-r6f-team-alpha"}
+    ],
+    "betaAfter": [
+      {"id": "0f93c80f7690", "team_id": "e2e-r6f-team-beta"}
+    ],
+    "betaSeesAlphaSession": false,
+    "alphaSeesBetaSession": false
+  },
+  "redisWake": {
+    "betaApiSessionsRefreshCountBefore": 6,
+    "betaApiSessionsRefreshCountAfter": 7,
+    "refreshTriggeredByAlphaSessionNew": true
+  },
+  "crossTenantFetch": {
+    "betaFetchAlphaSessionStatus": 404,
+    "betaFetchAlphaSessionError": "Session not found",
+    "alphaFetchBetaSessionStatus": 404,
+    "alphaFetchBetaSessionError": "Session not found"
+  },
+  "gatewayTenantHeader": {
+    "endpoint": "GET /v1/models",
+    "mismatchHeader": "X-Intellect-Tenant: aaaa0123456789abcdef0123456789ab",
+    "mismatchStatus": 403,
+    "mismatchBody": {"error": {"code": "tenant_mismatch", "message": "this instance only serves tenant '00000000000000000000000000000000'; use the correct cluster endpoint"}},
+    "noHeaderStatus": 200,
+    "evidenceFile": "r6f-gateway-tenant-mismatch.json"
+  },
+  "screenshots": [
+    "TC-R6F-02-01-tenant-alpha-sessions.png",
+    "TC-R6F-02-02-tenant-beta-no-alpha-leak.png"
+  ],
+  "result": "PASS"
+}

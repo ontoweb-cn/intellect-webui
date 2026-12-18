@@ -506,12 +506,15 @@ class Session:
                  gateway_routing=None, gateway_routing_history=None,
                  llm_title_generated: bool=False,
                 parent_session_id: str=None,
+                continuation_of: str=None,
                 worktree_path=None,
                 worktree_branch=None,
                 worktree_repo_root=None,
                 worktree_created_at=None,
                 enabled_toolsets=None,
                 composer_draft=None,
+                memory_status=None,
+                reasoning_effort=None,
                 **kwargs):
         self.session_id = session_id or uuid.uuid4().hex[:12]
         self.title = title
@@ -556,6 +559,11 @@ class Session:
         self.gateway_routing_history = gateway_routing_history if isinstance(gateway_routing_history, list) else []
         self.llm_title_generated = bool(llm_title_generated)
         self.parent_session_id = parent_session_id
+        # OPT-1: stable association for the session this one continues/branches
+        # from (WebUI fork, CLI continuation import).  Distinct from
+        # parent_session_id only in that it is emitted in compact/index rows
+        # for archive + search lineage display.
+        self.continuation_of = str(continuation_of).strip() if continuation_of else None
         self.worktree_path = str(Path(worktree_path).expanduser().resolve()) if worktree_path else None
         self.worktree_branch = str(worktree_branch) if worktree_branch else None
         self.worktree_repo_root = str(Path(worktree_repo_root).expanduser().resolve()) if worktree_repo_root else None
@@ -568,6 +576,13 @@ class Session:
         self.read_only = bool(kwargs.get('read_only', False))
         self.enabled_toolsets = enabled_toolsets  # List[str] or None — per-session toolset override
         self.composer_draft = composer_draft if isinstance(composer_draft, dict) else {}
+        if isinstance(memory_status, dict):
+            self.memory_status = {
+                'enabled': bool(memory_status.get('enabled')),
+                'reason': str(memory_status.get('reason') or ''),
+            }
+        else:
+            self.memory_status = None
         raw_kb_ids = kwargs.get('knowledge_base_ids')
         if isinstance(raw_kb_ids, list):
             self.knowledge_base_ids = [
@@ -579,6 +594,11 @@ class Session:
         # 空串/None = 缺省(auto);随 knowledge_base_ids 一起持久化。
         raw_rag_scope = kwargs.get('rag_scope')
         self.rag_scope = str(raw_rag_scope).strip() if raw_rag_scope else ''
+        raw_reasoning_effort = reasoning_effort or kwargs.get('reasoning_effort')
+        if raw_reasoning_effort:
+            self.reasoning_effort = str(raw_reasoning_effort).strip().lower() or None
+        else:
+            self.reasoning_effort = None
         # Remote-worker routing: when set, chat turns in this session are
         # submitted as kanban tasks for that worker (remote_worker_bridge).
         # Empty string = local execution (default).
@@ -664,11 +684,11 @@ class Session:
             'context_length', 'threshold_tokens', 'last_prompt_tokens',
             'truncation_watermark',
             'gateway_routing', 'gateway_routing_history', 'llm_title_generated',
-            'parent_session_id',
+            'parent_session_id', 'continuation_of',
             'worktree_path', 'worktree_branch', 'worktree_repo_root', 'worktree_created_at',
             'is_cli_session', 'source_tag', 'raw_source', 'session_source', 'source_label', 'read_only',
             'enabled_toolsets', 'composer_draft', 'knowledge_base_ids', 'rag_scope',
-            'remote_worker',
+            'remote_worker', 'memory_status', 'reasoning_effort',
         ]
         meta = {k: getattr(self, k, None) for k in METADATA_FIELDS}
         meta['message_count'] = len(self.messages or [])
@@ -832,6 +852,7 @@ class Session:
             'workspace': self.workspace,
             'model': self.model,
             'model_provider': self.model_provider,
+            'reasoning_effort': getattr(self, 'reasoning_effort', None),
             'message_count': message_count,
             'created_at': self.created_at,
             'updated_at': self.updated_at,
@@ -863,9 +884,11 @@ class Session:
             'last_prompt_tokens': self.last_prompt_tokens,
             'gateway_routing': self.gateway_routing,
             'gateway_routing_history': self.gateway_routing_history,
-            # Only emit 'parent_session_id' when set (the /branch fork link, #1342).
-            # Sessions without a fork must not leak None — see test_session_lineage_metadata_api.
+            # Only emit lineage fields when set (the /branch fork link, #1342;
+            # OPT-1 continuation_of). Sessions without lineage must not leak
+            # None — see test_session_lineage_metadata_api.
             **({'parent_session_id': self.parent_session_id} if self.parent_session_id else {}),
+            **({'continuation_of': self.continuation_of} if self.continuation_of else {}),
             **({
                 'worktree_path': self.worktree_path,
                 'worktree_branch': self.worktree_branch,
@@ -888,6 +911,7 @@ class Session:
             'composer_draft': self.composer_draft if isinstance(self.composer_draft, dict) else {},
             'knowledge_base_ids': list(self.knowledge_base_ids or []),
             'remote_worker': self.remote_worker or '',
+            'memory_status': self.memory_status,
             'is_streaming': _is_streaming_session(
                 self.active_stream_id, active_stream_ids
             ) if include_runtime else False,
@@ -2078,7 +2102,7 @@ def _profile_default_model_state(profile=None):
     return default_model or get_effective_default_model(), default_provider
 
 
-def new_session(workspace=None, model=None, profile=None, model_provider=None, project_id=None, worktree_info=None):
+def new_session(workspace=None, model=None, profile=None, model_provider=None, project_id=None, worktree_info=None, reasoning_effort=None):
     """Create a new in-memory session.
 
     The session lives in the SESSIONS dict only — no disk write happens until
@@ -2126,6 +2150,7 @@ def new_session(workspace=None, model=None, profile=None, model_provider=None, p
         model_provider=effective_model_provider,
         profile=profile,
         project_id=project_id,
+        reasoning_effort=reasoning_effort,
         personality=None,
         worktree_path=wt.get('path') if wt else None,
         worktree_branch=wt.get('branch') if wt else None,
@@ -2166,12 +2191,15 @@ def _sidebar_message_count(session: dict) -> int:
 def _sidebar_lineage_root_id(session: dict, sessions_by_id: dict[str, dict]) -> str:
     sid = str(session.get('session_id') or '')
     root = sid
-    parent = session.get('parent_session_id')
+    parent = session.get('parent_session_id') or session.get('continuation_of')
     seen = {sid}
     while parent and parent not in seen and parent in sessions_by_id:
         root = str(parent)
         seen.add(root)
-        parent = sessions_by_id.get(root, {}).get('parent_session_id')
+        parent = (
+            sessions_by_id.get(root, {}).get('parent_session_id')
+            or sessions_by_id.get(root, {}).get('continuation_of')
+        )
     return root
 
 
@@ -2445,7 +2473,7 @@ def _diag_stage(diag, name: str) -> None:
             pass
 
 
-def all_sessions(diag=None):
+def all_sessions(diag=None, *, include_hidden=False):
     _diag_stage(diag, "all_sessions.active_streams")
     active_stream_ids = _active_stream_ids()
     # Phase C: try index first for O(1) read; fall back to full scan
@@ -2531,8 +2559,9 @@ def all_sessions(diag=None):
                 and not s.get('has_pending_user_message')
                 and not s.get('worktree_path')
             )]
-            result = _prefer_fuller_snapshots_for_sidebar(result)
-            result = [s for s in result if not _hide_from_default_sidebar(s)]
+            if not include_hidden:
+                result = _prefer_fuller_snapshots_for_sidebar(result)
+                result = [s for s in result if not _hide_from_default_sidebar(s)]
             _strip_sidebar_internal_flags(result)
             # Backfill: sessions created before Sprint 22 have no profile tag.
             # Attribute them to 'default' so the client profile filter works correctly.
@@ -2569,8 +2598,9 @@ def all_sessions(diag=None):
         and not s.pending_user_message
         and not getattr(s, 'worktree_path', None)
     )]
-    result = _prefer_fuller_snapshots_for_sidebar(result)
-    result = [s for s in result if not _hide_from_default_sidebar(s)]
+    if not include_hidden:
+        result = _prefer_fuller_snapshots_for_sidebar(result)
+        result = [s for s in result if not _hide_from_default_sidebar(s)]
     _strip_sidebar_internal_flags(result)
     for s in result:
         if not s.get('profile'):
@@ -2754,12 +2784,14 @@ def import_cli_session(
     created_at=None,
     updated_at=None,
     parent_session_id=None,
+    continuation_of=None,
 ):
     """Create a new WebUI session populated with CLI/agent messages.
 
     Preserve parent_session_id from the session store so imported continuation segments
     keep their lineage in the WebUI store and sidebar instead of reappearing as
-    detached orphan chats.
+    detached orphan chats.  OPT-1: continuation_of mirrors the same link in the
+    compact/index lineage fields (defaults to parent_session_id when omitted).
     """
     s = Session(
         session_id=session_id,
@@ -2771,6 +2803,7 @@ def import_cli_session(
         created_at=created_at,
         updated_at=updated_at,
         parent_session_id=parent_session_id,
+        continuation_of=continuation_of or parent_session_id,
     )
     s.save(touch_updated_at=False)
     return s

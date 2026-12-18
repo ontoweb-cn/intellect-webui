@@ -1,0 +1,1 @@
+{"error":{"code":"tenant_mismatch","message":"this instance only serves tenant '00000000000000000000000000000000'; use the correct cluster endpoint"}}

@@ -147,13 +147,71 @@ def handle_upload(handler):
         return j(handler, {'error': 'Upload failed'}, status=500)
 
 
+_MAX_ARCHIVE_MEMBERS = 10000
+_MAX_ARCHIVE_PATH_LEN = 1024
+_MAX_ARCHIVE_DEPTH = 32
+_MAX_ARCHIVE_MEMBER_DEFAULT_MB = max(1, _MAX_EXTRACTED_BYTES // (1024 * 1024))
+
+
+def _archive_member_limit() -> int:
+    raw = os.environ.get('INTELLECT_WEBUI_MAX_ARCHIVE_MEMBERS', '')
+    try:
+        return max(1, int(raw)) if raw.strip() else _MAX_ARCHIVE_MEMBERS
+    except (TypeError, ValueError):
+        return _MAX_ARCHIVE_MEMBERS
+
+
+def _archive_member_bytes_limit() -> int:
+    raw = os.environ.get('INTELLECT_WEBUI_MAX_ARCHIVE_MEMBER_MB', '')
+    try:
+        mb = max(1, int(raw)) if raw.strip() else _MAX_ARCHIVE_MEMBER_DEFAULT_MB
+    except (TypeError, ValueError):
+        mb = _MAX_ARCHIVE_MEMBER_DEFAULT_MB
+    return mb * 1024 * 1024
+
+
+def _validate_archive_member_name(raw: str) -> tuple[str, bool]:
+    """Validate an archive member path and return (normalized, is_dir_syntax)."""
+    if not isinstance(raw, str) or not raw or '\x00' in raw:
+        raise ValueError('Archive member path is empty or invalid')
+    # Drive-letter absolute paths need a separator ("C:/x"); "a:b.txt" is a
+    # valid POSIX filename and must not be misclassified as a Windows drive.
+    if raw.startswith('/') or (
+        len(raw) > 2
+        and raw[0].isalpha()
+        and raw[1] == ':'
+        and raw[2] in ('/', '\\')
+    ):
+        raise ValueError(f'Archive member path is absolute: {raw}')
+    if '\\' in raw:
+        raise ValueError(f'Archive member path contains backslash: {raw}')
+    if len(raw) > _MAX_ARCHIVE_PATH_LEN:
+        raise ValueError(f'Archive member path is too long (max {_MAX_ARCHIVE_PATH_LEN}): {raw[:80]}...')
+    is_dir_syntax = raw.endswith('/')
+    parts = [p for p in raw.rstrip('/').split('/') if p not in ('', '.')]
+    if any(p == '..' for p in parts):
+        raise ValueError(f'Archive member path escapes destination: {raw}')
+    if not parts:
+        # Archives created with `tar -czf out.tgz .` include root directory
+        # entries "." / "./". They are safe no-ops, not invalid paths.
+        if all(p in ('', '.') for p in raw.split('/')):
+            return '', True
+        raise ValueError('Archive member path is empty or invalid')
+    if len(parts) > _MAX_ARCHIVE_DEPTH:
+        raise ValueError(
+            f'Archive member path depth exceeds limit ({len(parts)} > {_MAX_ARCHIVE_DEPTH}): {raw[:80]}...'
+        )
+    return '/'.join(parts), is_dir_syntax
+
+
 def extract_archive(file_bytes: bytes, filename: str, workspace: Path):
     """Extract a zip or tar archive into the workspace.
 
     Returns a dict with ``extracted`` (int), ``files`` (list[str]).
-    Raises ValueError on zip-slip or unsupported format.
+    Raises ValueError on zip-slip, unsupported format, or resource limits
+    (member count, per-member size, duplicate/invalid paths, special members).
     """
-    import zipfile, tarfile, io, os, shutil
+    import zipfile, tarfile, io, shutil
 
     name = Path(filename).name
     stem = Path(filename).stem  # strip .zip / .tar.gz etc.
@@ -164,6 +222,62 @@ def extract_archive(file_bytes: bytes, filename: str, workspace: Path):
         _mode = 'tar'
     else:
         raise ValueError(f'Unsupported archive format: {filename}')
+
+    member_limit = _archive_member_limit()
+    member_bytes_limit = _archive_member_bytes_limit()
+
+    # Pre-scan every member before touching the filesystem: count limits,
+    # path policy, duplicate normalized paths, and special member types.
+    if _mode == 'zip':
+        _zip_plan = []
+        with zipfile.ZipFile(io.BytesIO(file_bytes)) as zf:
+            infos = zf.infolist()
+            if len(infos) > member_limit:
+                raise ValueError(
+                    f'Archive has too many members ({len(infos)} > {member_limit} limit)'
+                )
+            seen_names = set()
+            for info in infos:
+                norm_name, is_dir_syntax = _validate_archive_member_name(info.filename)
+                if norm_name:
+                    if norm_name in seen_names:
+                        raise ValueError(f'Archive contains duplicate entry: {norm_name}')
+                    seen_names.add(norm_name)
+                mode_bits = (info.external_attr >> 16) & 0o170000
+                if mode_bits == 0o120000:
+                    raise ValueError(f'Archive contains symlink member: {info.filename}')
+                if mode_bits not in (0, 0o100000, 0o040000):
+                    raise ValueError(f'Archive contains unsupported special member: {info.filename}')
+                if info.is_dir() or is_dir_syntax:
+                    continue
+                if info.file_size > member_bytes_limit:
+                    raise ValueError(
+                        f'Archive member too large ({info.filename}: '
+                        f'{info.file_size // (1024*1024)} MB > {member_bytes_limit // (1024*1024)} MB limit)'
+                    )
+                _zip_plan.append((info, norm_name))
+    else:
+        _tar_member_count = 0
+        with tarfile.open(fileobj=io.BytesIO(file_bytes)) as tf:
+            seen_names = set()
+            for member in tf:
+                _tar_member_count += 1
+                if _tar_member_count > member_limit:
+                    raise ValueError(
+                        f'Archive has too many members (> {member_limit} limit)'
+                    )
+                if not (member.isfile() or member.isdir()):
+                    raise ValueError(f'Archive contains special member: {member.name}')
+                norm_name, is_dir_syntax = _validate_archive_member_name(member.name)
+                if norm_name:
+                    if norm_name in seen_names:
+                        raise ValueError(f'Archive contains duplicate entry: {norm_name}')
+                    seen_names.add(norm_name)
+                if member.isfile() and member.size > member_bytes_limit:
+                    raise ValueError(
+                        f'Archive member too large ({member.name}: '
+                        f'{member.size // (1024*1024)} MB > {member_bytes_limit // (1024*1024)} MB limit)'
+                    )
 
     # Determine destination directory — use archive stem as folder name
     dest_dir = safe_resolve_ws(workspace, stem)
@@ -177,76 +291,71 @@ def extract_archive(file_bytes: bytes, filename: str, workspace: Path):
 
     extracted_files = []
     total_extracted = 0
+    dest_root = dest_dir.resolve()
+    workspace_root = workspace.resolve()
+
+    def _write_bounded(src, dst, member_label: str) -> None:
+        nonlocal total_extracted
+        member_bytes = 0
+        while True:
+            chunk = src.read(65536)
+            if not chunk:
+                break
+            member_bytes += len(chunk)
+            if member_bytes > member_bytes_limit:
+                raise ValueError(
+                    f'Archive member too large ({member_label} > '
+                    f'{member_bytes_limit // (1024*1024)} MB limit)'
+                )
+            total_extracted += len(chunk)
+            if total_extracted > _MAX_EXTRACTED_BYTES:
+                raise ValueError(
+                    f'Extraction too large (> '
+                    f'{_MAX_EXTRACTED_BYTES // (1024*1024)} MB limit). '
+                    f'Possible zip bomb.'
+                )
+            dst.write(chunk)
 
     try:
         if _mode == 'zip':
+            # Re-verify the member count within the extraction loop (defense in depth).
+            if len(_zip_plan) > member_limit:
+                raise ValueError(f'Archive has too many members (> {member_limit} limit)')
             with zipfile.ZipFile(io.BytesIO(file_bytes)) as zf:
-                for member in zf.infolist():
-                    # Skip directories
-                    if member.is_dir():
-                        continue
-                    # Zip-slip protection
-                    member_path = (dest_dir / member.filename).resolve()
-                    if not member_path.is_relative_to(dest_dir.resolve()):
+                for member, norm_name in _zip_plan:
+                    member_path = (dest_dir / norm_name).resolve()
+                    if not member_path.is_relative_to(dest_root):
                         raise ValueError(f'Zip-slip blocked: {member.filename}')
-                    # Zip-bomb protection: track actual extracted bytes (not declared file_size)
-                    if total_extracted > _MAX_EXTRACTED_BYTES:
-                        raise ValueError(
-                            f'Extraction too large ({total_extracted // (1024*1024)} MB > '
-                            f'{_MAX_EXTRACTED_BYTES // (1024*1024)} MB limit). '
-                            f'Possible zip bomb.'
-                        )
                     member_path.parent.mkdir(parents=True, exist_ok=True)
                     with zf.open(member) as src, open(member_path, 'wb') as dst:
-                        _chunk_size = 65536
-                        while True:
-                            chunk = src.read(_chunk_size)
-                            if not chunk:
-                                break
-                            total_extracted += len(chunk)
-                            if total_extracted > _MAX_EXTRACTED_BYTES:
-                                raise ValueError(
-                                    f'Extraction too large (> '
-                                    f'{_MAX_EXTRACTED_BYTES // (1024*1024)} MB limit). '
-                                    f'Possible zip bomb.'
-                                )
-                            dst.write(chunk)
-                    extracted_files.append(str(member_path.relative_to(workspace.resolve())))
+                        _write_bounded(src, dst, member.filename)
+                    extracted_files.append(str(member_path.relative_to(workspace_root)))
 
         elif _mode == 'tar':
             with tarfile.open(fileobj=io.BytesIO(file_bytes)) as tf:
-                for member in tf.getmembers():
-                    if not member.isfile():
+                _seen_extract = 0
+                for member in tf:
+                    _seen_extract += 1
+                    if _seen_extract > member_limit:
+                        raise ValueError(f'Archive has too many members (> {member_limit} limit)')
+                    if member.isdir():
                         continue
-                    # Tar-slip protection
-                    member_path = (dest_dir / member.name).resolve()
-                    if not member_path.is_relative_to(dest_dir.resolve()):
+                    if not member.isfile():
+                        raise ValueError(f'Archive contains special member: {member.name}')
+                    norm_name, _ = _validate_archive_member_name(member.name)
+                    if not norm_name:
+                        continue
+                    member_path = (dest_dir / norm_name).resolve()
+                    if not member_path.is_relative_to(dest_root):
                         raise ValueError(f'Tar-slip blocked: {member.name}')
-                    # Tar-bomb protection: track actual extracted bytes (not declared size)
-                    if total_extracted > _MAX_EXTRACTED_BYTES:
-                        raise ValueError(
-                            f'Extraction too large ({total_extracted // (1024*1024)} MB > '
-                            f'{_MAX_EXTRACTED_BYTES // (1024*1024)} MB limit). '
-                            f'Possible zip bomb.'
-                        )
+                    if member.size > member_bytes_limit:
+                        raise ValueError(f'Archive member too large ({member.name})')
                     member_path.parent.mkdir(parents=True, exist_ok=True)
                     src_obj = tf.extractfile(member)
                     if src_obj:
                         with src_obj as src, open(member_path, 'wb') as dst:
-                            _chunk_size = 65536
-                            while True:
-                                chunk = src.read(_chunk_size)
-                                if not chunk:
-                                    break
-                                total_extracted += len(chunk)
-                                if total_extracted > _MAX_EXTRACTED_BYTES:
-                                    raise ValueError(
-                                        f'Extraction too large (> '
-                                        f'{_MAX_EXTRACTED_BYTES // (1024*1024)} MB limit). '
-                                        f'Possible zip bomb.'
-                                    )
-                                dst.write(chunk)
-                    extracted_files.append(str(member_path.relative_to(workspace.resolve())))
+                            _write_bounded(src, dst, member.name)
+                    extracted_files.append(str(member_path.relative_to(workspace_root)))
     except Exception:
         # Clean up partially-extracted directory to avoid orphaned folders
         try:

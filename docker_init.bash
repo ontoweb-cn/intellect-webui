@@ -350,8 +350,14 @@ test -x /app/venv/bin/python3 || error_exit "python3 not found in venv"
 if [ -f /app/venv/.deps_installed ]; then
   echo ""; echo "== Dependencies pre-installed — skipping runtime install (fast restart)"
 else
-  echo ""; echo "== WARNING: .deps_installed marker not found — venv may be incomplete"
+  echo ""; echo "[!!] ERROR: .deps_installed marker not found — runtime dependency installation is disabled in production containers." >&2
+  echo "     Rebuild the image (build stage) to regenerate /app/venv; do not install packages at runtime." >&2
+  if [ "${INTELLECT_WEBUI_ALLOW_RUNTIME_INSTALL:-0}" != "1" ]; then
+    error_exit "Incomplete virtualenv: missing .deps_installed (set INTELLECT_WEBUI_ALLOW_RUNTIME_INSTALL=1 only for dev images)"
+  fi
 fi
+# Keep runtime state/secrets private to the service user when writable.
+umask 077 2>/dev/null || true
 
 echo ""; echo "== Running intellect-webui"
 cd /app; python server.py || error_exit "intellect-webui failed or exited with an error"

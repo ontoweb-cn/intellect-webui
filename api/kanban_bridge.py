@@ -20,7 +20,7 @@ from urllib.parse import parse_qs, unquote
 
 from api.helpers import bad, j
 
-BOARD_COLUMNS = ["triage", "todo", "ready", "running", "blocked", "done"]
+BOARD_COLUMNS = ["triage", "todo", "ready", "running", "review", "blocked", "done"]
 _TASK_PREFIX = "/api/kanban/tasks/"
 
 
@@ -326,9 +326,32 @@ def _patch_task(conn, task_id: str, body: dict, repo=None):
         if not repo.assign_task(conn, task_id, body.get("assignee") or None):
             raise LookupError("task not found")
 
+    _request_review_flag = body.get("request_review") is True or str(
+        body.get("request_review") or ""
+    ).strip().lower() in ("1", "true", "yes")
     if "status" not in body or body.get("status") in (None, ""):
+        if _request_review_flag:
+            _request_review_transition(conn, task_id, body, repo)
         return
     status = _validate_status(body.get("status"))
+    if _request_review_flag and status != "review":
+        raise ValueError("request_review cannot be combined with another status")
+    current = repo.get_task(conn, task_id)
+    if not current:
+        raise LookupError("task not found")
+    if status == "review" or _request_review_flag:
+        _request_review_transition(conn, task_id, body, repo, current=current)
+        return
+    # KAN-1: a task parked in review must go through the reviewer claim flow
+    # (claim_review_task → running → done/blocked); reject every direct status
+    # transition that would bypass it (including ready/todo/triage/blocked/done).
+    if (
+        str(getattr(current, "status", "") or "").strip().lower() == "review"
+        and status in {"ready", "triage", "todo", "blocked", "done"}
+    ):
+        raise ValueError(
+            "Task is awaiting review; a reviewer must claim it before changing its status"
+        )
     if status == "done":
         if not repo.complete_task(conn, task_id, result=body.get("result"), summary=body.get("summary")):
             raise LookupError("task not found")
@@ -356,9 +379,6 @@ def _patch_task(conn, task_id: str, body: dict, repo=None):
         # drag-drop or click move (e.g. todo → ready, running → ready when
         # the user yanks a stuck worker back to the queue) and we use the
         # claim-aware direct status write.
-        current = repo.get_task(conn, task_id)
-        if not current:
-            raise LookupError("task not found")
         if current.status == "blocked":
             if not repo.unblock_task(conn, task_id):
                 raise LookupError("task not found")
@@ -375,6 +395,43 @@ def _patch_task(conn, task_id: str, body: dict, repo=None):
     else:
         # _validate_status guarantees we never reach here, but be defensive.
         raise ValueError(f"unknown status: {status}")
+
+
+def _request_review_transition(conn, task_id: str, body: dict, repo, *, current=None) -> None:
+    """KAN-1: explicit review handoff state machine for the WebUI.
+
+    Allowed from triage/todo/ready/blocked; rejected while already in review,
+    while running/claimed, or from done/archived (no bypassing a review)."""
+    current = current or repo.get_task(conn, task_id)
+    if not current:
+        raise LookupError("task not found")
+    current_status = str(getattr(current, "status", "") or "").strip().lower()
+    if current_status == "review":
+        raise ValueError("Task is already awaiting review")
+    if current_status == "running":
+        raise ValueError(
+            "Task is currently running; wait for the worker to finish or reclaim it before requesting review"
+        )
+    if current_status in ("done", "archived"):
+        raise ValueError(f"Cannot request review for a task in '{current_status}' status")
+    if getattr(current, "claim_lock", None):
+        raise ValueError("Task is currently claimed; cannot request review while a worker holds it")
+    if not _set_status_direct(conn, task_id, "review", repo=repo):
+        raise LookupError("task not found")
+    try:
+        kb = _kb()
+        if hasattr(kb, "_append_event"):
+            kb._append_event(
+                conn,
+                task_id,
+                "review_requested",
+                {
+                    "requested_by": str(body.get("requested_by") or "webui")[:80],
+                    "note": str(body.get("review_note") or body.get("note") or "")[:500],
+                },
+            )
+    except Exception:
+        pass
 
 
 def _patch_task_payload(task_id: str, body: dict, *, board=None):

@@ -170,6 +170,8 @@ def test_same_session_profile_switch_rebuilds_agent_under_new_soul_home(tmp_path
             "base_url": None,
         },
     )
+    monkeypatch.setattr(cfg, "agent_backend", lambda: "python")
+    monkeypatch.setattr(streaming, "build_agent", lambda **kwargs: SoulCachingAgent(**kwargs))
     monkeypatch.setattr("api.config.get_config", lambda: {})
     monkeypatch.setattr("api.config._resolve_cli_toolsets", lambda _cfg: [])
     monkeypatch.setattr("api.config.load_settings", lambda: {})

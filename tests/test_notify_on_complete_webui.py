@@ -21,10 +21,14 @@ def test_webui_injects_process_notifications_without_persisting_them_as_user_tex
     assert "persist_user_message=msg_text" in src
 
 
-def test_webui_sets_gateway_session_platform_for_background_watchers():
+def test_webui_binds_gateway_session_platform_via_contextvars():
     src = Path("api/streaming.py").read_text(encoding="utf-8")
 
+    # Thread-local env still exposes platform for legacy WebUI readers.
     assert "'INTELLECT_SESSION_PLATFORM': 'webui'" in src
-    assert "os.environ['INTELLECT_SESSION_PLATFORM'] = 'webui'" in src
-    assert "old_session_platform = os.environ.get('INTELLECT_SESSION_PLATFORM')" in src
-    assert "os.environ.pop('INTELLECT_SESSION_PLATFORM', None)" in src
+    # Per-run session identity is bound via ContextVars, not process-global env.
+    assert "begin_stream_session_context" in src
+    assert "end_stream_session_context" in src
+    assert "os.environ['INTELLECT_SESSION_PLATFORM'] = 'webui'" not in src
+    assert "os.environ['INTELLECT_SESSION_KEY'] = session_id" not in src
+    assert "os.environ['INTELLECT_SESSION_ID'] = session_id" not in src

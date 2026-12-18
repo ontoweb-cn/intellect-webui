@@ -510,6 +510,91 @@ document.addEventListener('DOMContentLoaded', function () {
     }
   } catch (_) {}
 
+  var passkeyBtn = document.getElementById('passkey-login');
+  function _b64uToBuf(value) {
+    var s = String(value || '').replace(/-/g, '+').replace(/_/g, '/');
+    while (s.length % 4) s += '=';
+    var bin = atob(s);
+    var out = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out.buffer;
+  }
+  function _bufToB64u(buf) {
+    var bytes = new Uint8Array(buf || new ArrayBuffer(0));
+    var bin = '';
+    for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+  async function doPasskeyLogin() {
+    if (!window.PublicKeyCredential || !navigator.credentials || !navigator.credentials.get) {
+      showErr('Passkeys are not supported in this browser');
+      return;
+    }
+    hideErr();
+    try {
+      var optRes = await fetch(_loginApi('api/auth/passkey/options'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+        credentials: 'include',
+      });
+      var opt = await optRes.json();
+      if (!optRes.ok || !opt.ok) { showErr(opt.error || connFailed); return; }
+      var pk = opt.publicKey || opt;
+      var publicKey = {
+        challenge: _b64uToBuf(pk.challenge),
+        rpId: pk.rpId,
+        timeout: pk.timeout || 60000,
+        userVerification: pk.userVerification || 'preferred',
+        allowCredentials: (pk.allowCredentials || []).map(function (c) {
+          return { type: c.type || 'public-key', id: _b64uToBuf(c.id) };
+        }),
+      };
+      var cred = await navigator.credentials.get({ publicKey: publicKey });
+      if (!cred) return;
+      var resp = cred.response;
+      var payload = {
+        id: cred.id,
+        rawId: _bufToB64u(cred.rawId),
+        type: cred.type,
+        response: {
+          clientDataJSON: _bufToB64u(resp.clientDataJSON),
+          authenticatorData: _bufToB64u(resp.authenticatorData),
+          signature: _bufToB64u(resp.signature),
+          userHandle: resp.userHandle ? _bufToB64u(resp.userHandle) : null,
+        },
+      };
+      var res = await fetch(_loginApi('api/auth/passkey/login'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        credentials: 'include',
+      });
+      var data = {};
+      try { data = await res.json(); } catch (_) {}
+      if (!res.ok || !data.ok) { showErr(data.error || invalidPw); return; }
+      window.location.href = _safeNextPath();
+    } catch (_) {
+      showErr(connFailed);
+    }
+  }
+  if (passkeyBtn) passkeyBtn.addEventListener('click', doPasskeyLogin);
+  (async function refreshPasskeyButton() {
+    if (!passkeyBtn) return;
+    try {
+      var res = await fetch(_loginApi('api/auth/status'), { credentials: 'include' });
+      var data = await res.json();
+      if (data && data.passkeys_enabled) {
+        passkeyBtn.style.display = '';
+        if (data.password_auth_enabled === false) {
+          if (form) form.style.display = 'none';
+          var sub = document.querySelector('#login-single .sub');
+          if (sub) sub.textContent = L('login_passkey_only_sub', 'Sign in with your passkey to continue');
+        }
+      }
+    } catch (_) {}
+  })();
+
   void loadContext();
 
   (function checkConnectivity() {

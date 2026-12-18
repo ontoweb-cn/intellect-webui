@@ -443,6 +443,16 @@ def _fetch_codex_entry_snapshot(entry):
         headers=_codex_usage_headers(access_token),
     )
     with urllib_request.urlopen(request, timeout=_CODEX_POOL_USAGE_TIMEOUT_SECONDS) as response:
+        try:
+            from api.rate_limits import record_provider_rate_limit_headers
+
+            record_provider_rate_limit_headers(
+                "openai-codex",
+                getattr(response, "headers", None),
+                credential=access_token,
+            )
+        except Exception:
+            logger.debug("Failed to capture codex rate-limit headers", exc_info=True)
         payload = json.loads(response.read().decode("utf-8") or "{}")
     return _codex_snapshot_from_usage_payload(payload), True, None
 
@@ -1467,8 +1477,53 @@ def get_provider_quota(provider_id: str | None = None, *, refresh: bool = False)
     if provider in _ACCOUNT_USAGE_PROVIDERS:
         return _provider_account_usage_status(provider, display_name, refresh=refresh)
 
+    def _rate_limit_quota_payload(provider_id: str, display: str) -> dict[str, Any] | None:
+        """QUOTA-1: surface captured rate-limit headers for profile+credential."""
+        try:
+            from api.rate_limits import get_rate_limit_snapshot
+
+            credential = _get_provider_api_key(provider_id)
+            snapshot = get_rate_limit_snapshot(provider_id, credential=credential)
+        except Exception:
+            logger.debug("Rate-limit snapshot lookup failed for %s", provider_id, exc_info=True)
+            return None
+        if not snapshot:
+            return None
+        windows = snapshot.get("rate_limits") or []
+        exhausted = bool(windows) and all(
+            isinstance(w.get("remaining"), (int, float)) and w.get("remaining") <= 0
+            for w in windows
+        )
+        return {
+            "ok": True,
+            "provider": provider_id,
+            "display_name": display,
+            "supported": True,
+            "status": "exhausted" if exhausted else "available",
+            "label": "Rate limits",
+            "quota": {
+                "rate_limits": windows,
+                "retry_after_seconds": snapshot.get("retry_after_seconds"),
+                "fetched_at": snapshot.get("fetched_at"),
+                "source": "response_headers",
+            },
+            "account_limits": None,
+            "message": (
+                f"{display} rate limit exhausted; waiting for reset."
+                if exhausted
+                else f"{display} rate limits loaded from provider response headers."
+            ),
+        }
+
     if provider != "openrouter":
-        detail = "OpenAI/Anthropic rate-limit headers are a follow-up once WebUI captures provider response metadata."
+        rate_limit_payload = _rate_limit_quota_payload(provider, display_name)
+        if rate_limit_payload is not None:
+            return rate_limit_payload
+        detail = (
+            "No rate-limit headers have been captured for this provider/credential yet. "
+            "Limits appear automatically after the provider returns x-ratelimit-* or "
+            "anthropic-ratelimit-* headers."
+        )
         return {
             "ok": False,
             "provider": provider,
@@ -1500,6 +1555,16 @@ def get_provider_quota(provider_id: str | None = None, *, refresh: bool = False)
     )
     try:
         with urllib.request.urlopen(req, timeout=_PROVIDER_QUOTA_TIMEOUT_SECONDS) as resp:  # nosec B310
+            try:
+                from api.rate_limits import record_provider_rate_limit_headers
+
+                record_provider_rate_limit_headers(
+                    "openrouter",
+                    getattr(resp, "headers", None),
+                    credential=api_key,
+                )
+            except Exception:
+                logger.debug("Failed to capture openrouter rate-limit headers", exc_info=True)
             raw = resp.read()
         payload = json.loads(raw.decode("utf-8")) if isinstance(raw, (bytes, bytearray)) else json.loads(raw)
         quota = _sanitize_openrouter_quota(payload)
@@ -1520,6 +1585,10 @@ def get_provider_quota(provider_id: str | None = None, *, refresh: bool = False)
             if status == "invalid_key"
             else "OpenRouter quota status is temporarily unavailable."
         )
+        if status == "unavailable":
+            fallback = _rate_limit_quota_payload("openrouter", display_name)
+            if fallback is not None:
+                return fallback
         return {
             "ok": False,
             "provider": "openrouter",
@@ -1530,6 +1599,9 @@ def get_provider_quota(provider_id: str | None = None, *, refresh: bool = False)
             "message": message,
         }
     except (TimeoutError, urllib.error.URLError, json.JSONDecodeError, OSError, ValueError):
+        fallback = _rate_limit_quota_payload("openrouter", display_name)
+        if fallback is not None:
+            return fallback
         return {
             "ok": False,
             "provider": "openrouter",
@@ -1593,6 +1665,16 @@ def _fetch_openrouter_key_usage(api_key: str) -> dict[str, Any] | None:
     )
     try:
         with urllib.request.urlopen(req, timeout=_PROVIDER_QUOTA_TIMEOUT_SECONDS) as resp:  # nosec B310
+            try:
+                from api.rate_limits import record_provider_rate_limit_headers
+
+                record_provider_rate_limit_headers(
+                    "openrouter",
+                    getattr(resp, "headers", None),
+                    credential=api_key,
+                )
+            except Exception:
+                logger.debug("Failed to capture openrouter rate-limit headers", exc_info=True)
             raw = resp.read()
         payload = json.loads(raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else raw)
         sanitized = _sanitize_openrouter_quota(payload)

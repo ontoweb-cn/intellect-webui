@@ -3095,6 +3095,7 @@ main.main.showing-plugins > #mainPlugins{display:flex;}
 
 /* Sidebar tab visibility — hide nav-tab and matching rail-btn when toggled off by user */
 .nav-tab-hidden{display:none!important;}
+.todos-tray-nav-hidden{display:none!important;}
 
 /* Tab visibility chips in Settings > Appearance */
 .tab-visibility-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px;}
@@ -5740,3 +5741,39 @@ main.main.showing-logs > #mainLogs{display:flex;}
   max-height: 220px;
   overflow: auto;
 }
+
+/* Hermes batch A (ISO-2): per-session memory status hint */
+.memory-status-hint {
+  max-width: 800px;
+  margin: 8px auto 0;
+  padding: 6px 12px;
+  border: 1px solid var(--border2, #3a3a3a);
+  border-radius: 8px;
+  background: rgba(255, 180, 0, 0.08);
+  color: var(--text-muted, #aaa);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.memory-status-hint[hidden] { display: none; }
+
+/* SEARCH-1: jump-to-match highlight (works in light/dark via accent var) */
+.msg-search-jump-target{outline:2px solid var(--accent,#2563eb);outline-offset:3px;border-radius:8px;}
+.msg-search-jump-hit{background:color-mix(in srgb,var(--accent,#facc15) 32%,transparent);color:inherit;border-radius:2px;padding:0 1px;}
+
+/* UX-1: screen reader opt-in mode, live region, 44px mobile targets */
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0;}
+html[data-screen-reader="1"] :focus-visible{outline:3px solid var(--accent,#2563eb) !important;outline-offset:2px !important;}
+html[data-screen-reader="1"] button,html[data-screen-reader="1"] a,html[data-screen-reader="1"] input,html[data-screen-reader="1"] select,html[data-screen-reader="1"] textarea{font-size:max(13px,1em);}
+@media (max-width:768px),(pointer:coarse){
+  .icon-btn,.session-actions-trigger,.rail-btn,#btnCamera,#btnAttach,.btn-send{min-width:44px;min-height:44px;}
+  .session-item,.sess-row,.session-row{padding-top:10px;padding-bottom:10px;}
+}
+
+/* UX-2: optional in-chat todos tray */
+.chat-todos-tray{margin:8px auto 0;max-width:860px;width:calc(100% - 24px);border:1px solid var(--border);border-radius:10px;background:var(--surface,var(--bg-elevated,#18181b));padding:8px 12px;font-size:12px;max-height:180px;overflow:auto;}
+.chat-todos-tray-head{display:flex;justify-content:space-between;align-items:center;color:var(--muted);font-size:11px;margin-bottom:4px;}
+.chat-todos-tray-item{display:flex;gap:8px;align-items:flex-start;padding:3px 0;line-height:1.35;}
+.chat-todos-tray-status{flex:0 0 auto;width:14px;text-align:center;color:var(--muted);}
+.chat-todos-tray-item--completed span:last-child{text-decoration:line-through;opacity:.55;}
+.chat-todos-tray-item--in_progress .chat-todos-tray-status{color:var(--blue,#3b82f6);}
+.nav-tab-hidden{display:none !important;}

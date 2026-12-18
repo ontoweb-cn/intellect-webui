@@ -1,0 +1,3 @@
+members:
+  enabled: false
+webui_passkey_enabled: true
