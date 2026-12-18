@@ -3,16 +3,21 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import time
 import urllib.request
+from pathlib import Path
 
 from websockets.sync.client import connect
 
-CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-PORT = 9334
-PROFILE = "/tmp/r6f-passkey-chrome"
-OUT_DIR = "/Users/simon/workspace/intellect-webui/tests/e2e-tests/results/r6-followup"
-BASE = "http://localhost:9137"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from r6f_common import base_url, chrome_path, debug_port, out_dir, profile_dir
+
+CHROME = chrome_path()
+PORT = debug_port(0)
+PROFILE = str(profile_dir("passkey"))
+OUT_DIR = str(out_dir())
+BASE = base_url("http://localhost:9137")
 
 
 class WS:

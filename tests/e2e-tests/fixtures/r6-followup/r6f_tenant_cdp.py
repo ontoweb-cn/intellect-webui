@@ -3,15 +3,29 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import time
 import urllib.request
+from pathlib import Path
 
 from websockets.sync.client import connect
 
-CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-OUT_DIR = "/Users/simon/workspace/intellect-webui/tests/e2e-tests/results/r6-followup"
-FIXTURE = json.load(open("/tmp/r6f_fixture.json"))
-PW = open("/tmp/r6f_member_pw", encoding="utf-8").read().strip()
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from r6f_common import (
+    base_url,
+    chrome_path,
+    debug_port,
+    load_fixture,
+    load_member_password,
+    out_dir,
+    profile_dir,
+    redis_url,
+)
+
+CHROME = chrome_path()
+OUT_DIR = str(out_dir())
+FIXTURE = load_fixture()
+PW = load_member_password()
 
 
 class WS:
@@ -55,7 +69,7 @@ class Browser:
         self.name = name
         self.base = base
         self.debug_port = debug_port
-        self.profile = f"/tmp/r6f-{name}-chrome"
+        self.profile = str(profile_dir(name))
         if os.path.exists(self.profile):
             shutil.rmtree(self.profile, ignore_errors=True)
         self.proc = subprocess.Popen(
@@ -201,8 +215,8 @@ RESOURCE_COUNT = """(()=>performance.getEntriesByType('resource').filter(e=>e.na
 
 def main():
     os.makedirs(OUT_DIR, exist_ok=True)
-    a = Browser("tenant-a", "http://localhost:9119", 9336)
-    b = Browser("tenant-b", "http://localhost:9121", 9337)
+    a = Browser("tenant-a", base_url("http://localhost:9119"), debug_port(2))
+    b = Browser("tenant-b", os.environ.get("R6_BASE_URL_B", "http://localhost:9121"), debug_port(3))
     try:
         login(a, FIXTURE["members"]["alpha"]["login"])
         login(b, FIXTURE["members"]["beta"]["login"])
@@ -231,7 +245,7 @@ def main():
 
         derr = None
         try:
-            d = subprocess.run(["redis-cli", "--url", __import__("os").environ.get("R6_REDIS_URL", "redis://127.0.0.1:6379/0"), "GET", "e2e-r6f-should-not-exist"], capture_output=True, text=True, timeout=3)
+            d = subprocess.run(["redis-cli", "--url", redis_url(), "GET", "e2e-r6f-should-not-exist"], capture_output=True, text=True, timeout=3)
         except Exception as e:
             derr = str(e)
 

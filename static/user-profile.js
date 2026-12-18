@@ -265,6 +265,11 @@ function applyUserProfileUi(profile) {
     if (pwLock) pwLock.hidden = !profile.password_env_var;
     if (savePwBtn) savePwBtn.disabled = !!profile.password_env_var;
 
+    const passkeyBlock = document.getElementById('userProfilePasskeyBlock');
+    if (passkeyBlock) {
+        passkeyBlock.hidden = !(profile.mode === 'multi_user' && profile.member_id && profile.passkey_enabled);
+    }
+
     const disableBtn = document.getElementById('userProfileDisableAuth');
     const signOutBtn = document.getElementById('userProfileSignOut');
     if (disableBtn) disableBtn.hidden = !profile.show_disable_auth;

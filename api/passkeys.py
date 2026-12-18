@@ -106,17 +106,28 @@ def _save_credentials(creds: list[dict[str, Any]]) -> None:
     _atomic_write_json(_CREDENTIALS_FILE, creds)
 
 
-def registered_credentials() -> list[dict[str, Any]]:
-    """Return public credential metadata only; never expose public keys."""
+def registered_credentials(member_id: str | None = None, *, scoped: bool = False) -> list[dict[str, Any]]:
+    """Return public credential metadata only; never expose public keys.
+
+    ``member_id``/``scoped`` filter credentials for the member-mode UI:
+    ``scoped=True, member_id="m1"`` returns only that member's credentials,
+    ``scoped=True, member_id=None`` returns legacy unbound credentials.
+    """
     out = []
     for c in _load_credentials():
-        out.append({
+        owner = c.get("member_id") or None
+        if scoped and owner != (member_id or None):
+            continue
+        item = {
             "id": c.get("id"),
             "label": c.get("label") or "Passkey",
             "created_at": c.get("created_at"),
             "last_used_at": c.get("last_used_at"),
             "sign_count": c.get("sign_count", 0),
-        })
+        }
+        if owner:
+            item["member_id"] = owner
+        out.append(item)
     return out
 
 
@@ -305,14 +316,25 @@ def rp_context(handler) -> tuple[str, str]:
     return rp_id, origin
 
 
-def registration_options(handler) -> dict[str, Any]:
+def _webauthn_user(rp_id: str, member_id: str | None) -> dict[str, str]:
+    if member_id:
+        digest = hashlib.sha256(f"{rp_id}:member:{member_id}".encode()).digest()[:16]
+        return {"id": _b64u(digest), "name": str(member_id), "displayName": str(member_id)}
+    return {
+        "id": _b64u(hashlib.sha256(rp_id.encode()).digest()[:16]),
+        "name": "Intellect WebUI",
+        "displayName": "Intellect WebUI",
+    }
+
+
+def registration_options(handler, member_id: str | None = None) -> dict[str, Any]:
     rp_id, _origin = rp_context(handler)
     challenge = _b64u(secrets.token_bytes(32))
     _store_challenge(challenge, "register", rp_id, _origin)
     return {
         "challenge": challenge,
         "rp": {"name": _RP_NAME, "id": rp_id},
-        "user": {"id": _b64u(hashlib.sha256(rp_id.encode()).digest()[:16]), "name": "Intellect WebUI", "displayName": "Intellect WebUI"},
+        "user": _webauthn_user(rp_id, member_id),
         "pubKeyCredParams": [{"type": "public-key", "alg": -7}],
         "authenticatorSelection": {"residentKey": "preferred", "userVerification": "preferred"},
         "timeout": 60000,
@@ -470,7 +492,7 @@ def _require_response_dict(payload: dict[str, Any]) -> dict[str, Any]:
     return response
 
 
-def finish_registration(payload: dict[str, Any], handler) -> dict[str, Any]:
+def finish_registration(payload: dict[str, Any], handler, member_id: str | None = None) -> dict[str, Any]:
     payload = _require_payload_dict(payload)
     response = _require_response_dict(payload)
     _client, entry, _client_raw = _client_data(response.get("clientDataJSON", ""), "webauthn.create", "register")
@@ -503,16 +525,22 @@ def finish_registration(payload: dict[str, Any], handler) -> dict[str, Any]:
     cred_id = _b64u(credential_id)
     label = str(payload.get("label") or "Passkey").strip()[:80] or "Passkey"
     creds = [c for c in _load_credentials() if c.get("id") != cred_id]
-    creds.append({
+    record: dict[str, Any] = {
         "id": cred_id,
         "label": label,
         "public_key_pem": pem,
         "sign_count": parsed["sign_count"],
         "created_at": time.time(),
         "last_used_at": None,
-    })
+    }
+    if member_id:
+        record["member_id"] = member_id
+    creds.append(record)
     _save_credentials(creds)
-    return {"ok": True, "credential": {"id": cred_id, "label": label}}
+    credential_meta: dict[str, Any] = {"id": cred_id, "label": label}
+    if member_id:
+        credential_meta["member_id"] = member_id
+    return {"ok": True, "credential": credential_meta}
 
 
 def finish_login(payload: dict[str, Any], handler) -> dict[str, Any]:
@@ -554,7 +582,10 @@ def finish_login(payload: dict[str, Any], handler) -> dict[str, Any]:
     creds[idx]["sign_count"] = parsed["sign_count"] or old_count
     creds[idx]["last_used_at"] = time.time()
     _save_credentials(creds)
-    return {"ok": True, "credential_id": cred_id}
+    result: dict[str, Any] = {"ok": True, "credential_id": cred_id}
+    if creds[idx].get("member_id"):
+        result["member_id"] = creds[idx]["member_id"]
+    return result
 
 
 def delete_credential(credential_id: str) -> dict[str, Any]:

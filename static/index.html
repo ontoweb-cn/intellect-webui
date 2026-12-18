@@ -177,6 +177,13 @@
           </div>
           <div class="user-profile-hint" id="userProfilePasswordEnvLock" hidden data-i18n="password_env_var_locked">The INTELLECT_WEBUI_PASSWORD environment variable is currently set and takes precedence. Unset it and restart the server to manage the password from here.</div>
         </div>
+        <div class="user-profile-field" id="userProfilePasskeyBlock" hidden>
+          <span class="user-profile-field-label" data-i18n="profile_passkey_label">Passkey</span>
+          <div class="user-profile-field-row">
+            <button type="button" class="sm-btn" id="btnRegisterPasskey" onclick="registerMemberPasskey()" data-i18n="profile_passkey_register">Register passkey</button>
+          </div>
+          <div class="user-profile-hint" id="userProfilePasskeyHint" data-i18n="profile_passkey_hint">Sign in to this account with your device passkey.</div>
+        </div>
         <div class="user-profile-field">
           <span class="user-profile-field-label" data-i18n="profile_avatar">Avatar</span>
           <div class="user-profile-avatar-row">

@@ -3,18 +3,31 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import time
 import urllib.request
+from pathlib import Path
 
 from websockets.sync.client import connect
 
-CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-PORT = 9335
-PROFILE = "/tmp/r6f-memory-chrome"
-OUT_DIR = "/Users/simon/workspace/intellect-webui/tests/e2e-tests/results/r6-followup"
-BASE = "http://localhost:9119"
-FIXTURE = json.load(open("/tmp/r6f_fixture.json"))
-PW = open("/tmp/r6f_member_pw", encoding="utf-8").read().strip()
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from r6f_common import (
+    base_url,
+    chrome_path,
+    debug_port,
+    load_fixture,
+    load_member_password,
+    out_dir,
+    profile_dir,
+)
+
+CHROME = chrome_path()
+PORT = debug_port(1)
+PROFILE = str(profile_dir("memory"))
+OUT_DIR = str(out_dir())
+BASE = base_url("http://localhost:9119")
+FIXTURE = load_fixture()
+PW = load_member_password()
 MEMBER_LOGIN = FIXTURE["members"]["alpha"]["login"]
 
 

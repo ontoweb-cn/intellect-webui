@@ -579,13 +579,16 @@ document.addEventListener('DOMContentLoaded', function () {
     }
   }
   if (passkeyBtn) passkeyBtn.addEventListener('click', doPasskeyLogin);
+  var passkeyBtnMulti = document.getElementById('passkey-login-multi');
+  if (passkeyBtnMulti) passkeyBtnMulti.addEventListener('click', doPasskeyLogin);
   (async function refreshPasskeyButton() {
-    if (!passkeyBtn) return;
+    if (!passkeyBtn && !passkeyBtnMulti) return;
     try {
       var res = await fetch(_loginApi('api/auth/status'), { credentials: 'include' });
       var data = await res.json();
       if (data && data.passkeys_enabled) {
-        passkeyBtn.style.display = '';
+        if (passkeyBtn) passkeyBtn.style.display = '';
+        if (passkeyBtnMulti) passkeyBtnMulti.style.display = '';
         if (data.password_auth_enabled === false) {
           if (form) form.style.display = 'none';
           var sub = document.querySelector('#login-single .sub');

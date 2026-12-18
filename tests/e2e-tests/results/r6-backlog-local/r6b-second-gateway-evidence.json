@@ -1,0 +1,51 @@
+{
+  "case": "TC-R6B-02-second-gateway",
+  "secondInstance": {
+    "port": 8643,
+    "tenantId": "e2ebc1d0946a8ac567c8ac89239fbfbc",
+    "isolatedPostgres": {
+      "container": "r6b-pg-tenant-b",
+      "hostPort": 55432,
+      "database": "intellect_team_r6b"
+    },
+    "redisDb": "7",
+    "startupAssert": true,
+    "health": "200"
+  },
+  "primaryInstance": {
+    "port": 8642,
+    "tenantId": "00000000000000000000000000000000"
+  },
+  "checks": {
+    "secondModelsWithOwnTenant": {
+      "status": 200,
+      "modelCount": 3
+    },
+    "secondModelsWithOtherTenant": {
+      "status": 403,
+      "body": {
+        "error": {
+          "code": "tenant_mismatch",
+          "message": "this instance only serves tenant 'e2ebc1d0946a8ac567c8ac89239fbfbc'; use the correct cluster endpoint"
+        }
+      }
+    },
+    "secondModelsWithoutTenantHeader": {
+      "status": 200,
+      "errorCode": null
+    },
+    "primaryModelsWithOwnTenant": {
+      "status": 200,
+      "modelCount": 3
+    },
+    "primaryModelsWithSecondTenant": {
+      "status": 403,
+      "body": {
+        "error": {
+          "code": "tenant_mismatch",
+          "message": "this instance only serves tenant '00000000000000000000000000000000'; use the correct cluster endpoint"
+        }
+      }
+    }
+  }
+}

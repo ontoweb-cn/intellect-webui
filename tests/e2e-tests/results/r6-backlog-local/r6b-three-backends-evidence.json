@@ -1,0 +1,93 @@
+{
+  "case": "TC-R6B-03-three-backends-smoke",
+  "environment": {
+    "gateway": "http://127.0.0.1:8642",
+    "pythonModuleIntellectLlmAvailable": false,
+    "rustAgentBinary": ""
+  },
+  "results": [
+    {
+      "backend": "remote",
+      "port": 9140,
+      "healthAgentBackend": "remote",
+      "modelSelect": "selected:Qwen3-30B-A3B-Instruct-2507",
+      "model": "Qwen3-30B-A3B-Instruct-2507",
+      "streamDone": true,
+      "sawBusy": true,
+      "assistantText": "I\nIntellect\n\nok\n\n↑\nto question",
+      "messages": [
+        {
+          "role": "user",
+          "content": "请只回复：ok",
+          "error": null
+        },
+        {
+          "role": "assistant",
+          "content": "ok",
+          "error": null
+        }
+      ],
+      "serverLogErrors": [],
+      "pageTextTail": "请只回复：ok\nI\nIntellect\n\nok\n\n↑\nto question",
+      "toasts": [
+        "Knowledge retrieval unavailable; continuing without it — RAG: RAG service not configured; MEM: MEM service not configured"
+      ],
+      "screenshot": "/Users/simon/workspace/intellect-webui/tests/e2e-tests/results/r6-backlog-local/TC-R6B-03-1-backend-remote.png",
+      "verdict": "PASS"
+    },
+    {
+      "backend": "rust",
+      "port": 9141,
+      "healthAgentBackend": "rust",
+      "modelSelect": "no-qwen:openai/gpt-5.4-mini|openai/gpt-4o|openai/o3|openai/o4-mini|anthropic/claude-sonnet-4.6|anthropic/claude-sonnet-4-5|anthr",
+      "model": "GPT-5.4 Mini",
+      "streamDone": false,
+      "sawBusy": true,
+      "assistantText": "I\nIntellect\nActivity · Running\nWaiting on model · Working for 00:11",
+      "messages": [
+        {
+          "role": "user",
+          "content": "请只回复：ok",
+          "error": null
+        }
+      ],
+      "serverLogErrors": [
+        "[RustAgentBridge] starting binary=intellect-agent-rust"
+      ],
+      "pageTextTail": "请只回复：ok\n21:26\nI\nIntellect\nActivity · Running\nWaiting on model · Working for 00:11",
+      "toasts": [
+        "Knowledge retrieval unavailable; continuing without it — RAG: RAG service not configured; MEM: MEM service not configured"
+      ],
+      "screenshot": "/Users/simon/workspace/intellect-webui/tests/e2e-tests/results/r6-backlog-local/TC-R6B-03-2-backend-rust.png",
+      "verdict": "RESTRICTED_EXPECTED"
+    },
+    {
+      "backend": "llm-service",
+      "port": 9142,
+      "healthAgentBackend": "llm-service",
+      "modelSelect": "no-qwen:openai/gpt-5.4-mini|openai/gpt-4o|openai/o3|openai/o4-mini|anthropic/claude-sonnet-4.6|anthropic/claude-sonnet-4-5|anthr",
+      "model": "GPT-5.4 Mini",
+      "streamDone": false,
+      "sawBusy": true,
+      "assistantText": "I\nIntellect\nActivity · Running\nWaiting on model · Working for 00:11",
+      "messages": [
+        {
+          "role": "user",
+          "content": "请只回复：ok",
+          "error": null
+        }
+      ],
+      "serverLogErrors": [
+        "Exception in thread Thread-20 (_run_agent_streaming):",
+        "Traceback (most recent call last):",
+        "ModuleNotFoundError: No module named 'intellect_llm'"
+      ],
+      "pageTextTail": "请只回复：ok\n21:27\nI\nIntellect\nActivity · Running\nWaiting on model · Working for 00:11",
+      "toasts": [
+        "Knowledge retrieval unavailable; continuing without it — RAG: RAG service not configured; MEM: MEM service not configured"
+      ],
+      "screenshot": "/Users/simon/workspace/intellect-webui/tests/e2e-tests/results/r6-backlog-local/TC-R6B-03-3-backend-llm-service.png",
+      "verdict": "RESTRICTED_EXPECTED"
+    }
+  ]
+}

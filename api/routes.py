@@ -157,6 +157,49 @@ def _passkey_registration_forbidden(handler, parsed=None) -> bool:
         return True
 
 
+def _passkey_member_actor(handler, parsed) -> str | None:
+    """Return the logged-in member id for passkey binding, or None."""
+    try:
+        from api.members import resolve_member_id
+
+        return resolve_member_id(handler, parsed)
+    except Exception:
+        return None
+
+
+def _members_mode_enabled() -> bool:
+    try:
+        from api.auth import _multi_user_members_enabled
+
+        return bool(_multi_user_members_enabled())
+    except Exception:
+        return False
+
+
+def _member_login_allowed(handler) -> bool:
+    """Local member login is loopback-only by default.
+
+    When ``members.allow_remote_login`` is enabled, private / LAN
+    (RFC1918/link-local) clients are also allowed to sign in as a
+    member — useful for a WebUI reachable inside a trusted intranet.
+    Public/internet addresses are still rejected.
+    """
+    from api.auth import is_loopback_client, is_private_client
+
+    if is_loopback_client(handler):
+        return True
+    try:
+        from api.members import load_members_config as _lmc
+        cfg = _lmc()
+        mcfg = cfg.get("members") if isinstance(cfg, dict) else None
+        mcfg = mcfg if isinstance(mcfg, dict) else cfg
+        if isinstance(mcfg, dict) and bool(mcfg.get("allow_remote_login")):
+            return is_private_client(handler)
+    except Exception:
+        pass
+    return False
+
+
 def _reject_cross_profile_write(handler, parsed, body=None):
     """Reject writes that explicitly name a profile other than the active one.
 
@@ -3372,6 +3415,7 @@ a.oauth-provider-btn{box-sizing:border-box}
         <input type="password" id="login-member-pw" placeholder="{{LOGIN_MEMBER_PASSWORD_PLACEHOLDER}}" autocomplete="current-password">
         <button type="submit">{{LOGIN_MEMBER_BTN}}</button>
       </form>
+      <button type="button" id="passkey-login-multi" style="display:none" class="oauth-btn">Sign in with a passkey</button>
     </div>
     <div id="login-panel-oauth" class="login-panel hidden">
       <div id="login-oauth-providers"></div>
@@ -9984,6 +10028,7 @@ def handle_post(handler, parsed) -> bool:
             webui_auth_cookie_lines,
         )
         from api.helpers import j_with_cookies
+        from api.members import member_session_cookie_lines
         from api.passkeys import PasskeyError, finish_login
 
         if not _passkey_feature_flag_enabled():
@@ -9996,12 +10041,29 @@ def handle_post(handler, parsed) -> bool:
             result = finish_login(body, handler)
         except PasskeyError as exc:
             return j(handler, {"ok": False, "error": str(exc)}, status=exc.status)
+        member_id = result.get("member_id") or None
+        if member_id:
+            if not _member_login_allowed(handler):
+                return bad(
+                    handler,
+                    "Local member login is only available on localhost or another private/intranet address",
+                    status=403,
+                )
+            from api.members import _store
+
+            store = _store()
+            try:
+                row = store.get_member(member_id)
+            finally:
+                store.close()
+            if not row or row.get("enabled") != 1:
+                return j(handler, {"ok": False, "error": "Member is not active"}, status=403)
         cookies = webui_auth_cookie_lines(handler, create_session())
-        j_with_cookies(
-            handler,
-            {"ok": True, "credential_id": result.get("credential_id")},
-            cookies=cookies,
-        )
+        payload = {"ok": True, "credential_id": result.get("credential_id")}
+        if member_id:
+            cookies.extend(member_session_cookie_lines(member_id))
+            payload["member_id"] = member_id
+        j_with_cookies(handler, payload, cookies=cookies)
         return True
 
     if parsed.path == "/api/auth/passkey/register/options":
@@ -10020,8 +10082,15 @@ def handle_post(handler, parsed) -> bool:
                 {"ok": False, "error": "Passkey registration is not allowed for this request."},
                 status=403,
             )
+        actor_member_id = _passkey_member_actor(handler, parsed)
+        if _members_mode_enabled() and not actor_member_id:
+            return j(
+                handler,
+                {"ok": False, "error": "Sign in as a member before registering a passkey."},
+                status=403,
+            )
         try:
-            options = registration_options(handler)
+            options = registration_options(handler, member_id=actor_member_id)
         except PasskeyError as exc:
             return j(handler, {"ok": False, "error": str(exc)}, status=exc.status)
         return j(handler, {"ok": True, **options})
@@ -10042,8 +10111,15 @@ def handle_post(handler, parsed) -> bool:
                 {"ok": False, "error": "Passkey registration is not allowed for this request."},
                 status=403,
             )
+        actor_member_id = _passkey_member_actor(handler, parsed)
+        if _members_mode_enabled() and not actor_member_id:
+            return j(
+                handler,
+                {"ok": False, "error": "Sign in as a member before registering a passkey."},
+                status=403,
+            )
         try:
-            result = finish_registration(body, handler)
+            result = finish_registration(body, handler, member_id=actor_member_id)
         except PasskeyError as exc:
             return j(handler, {"ok": False, "error": str(exc)}, status=exc.status)
         return j(handler, result)
@@ -10055,8 +10131,18 @@ def handle_post(handler, parsed) -> bool:
         if not credential_id:
             return bad(handler, "id is required")
         creds = registered_credentials()
+        target = next((c for c in creds if c.get("id") == credential_id), None)
+        if target is None:
+            return bad(handler, "Passkey not found", 404)
+        actor_member_id = _passkey_member_actor(handler, parsed)
+        target_owner = target.get("member_id") or None
+        if actor_member_id:
+            if target_owner != actor_member_id:
+                return j(handler, {"ok": False, "error": "Passkey not found"}, status=404)
+        elif target_owner:
+            return j(handler, {"ok": False, "error": "Passkey not found"}, status=404)
         remaining = [c for c in creds if c.get("id") != credential_id]
-        if not remaining:
+        if not remaining and not target_owner:
             from api.auth import is_auth_enabled, is_password_auth_enabled
 
             if is_auth_enabled() and not is_password_auth_enabled():
@@ -10100,27 +10186,6 @@ def handle_post(handler, parsed) -> bool:
 
         member_id_raw = str(body.get("member_id") or "").strip()
         password = body.get("password", "")
-
-        def _member_login_allowed(handler) -> bool:
-            """Local member login is loopback-only by default.
-
-            When ``members.allow_remote_login`` is enabled, private / LAN
-            (RFC1918/link-local) clients are also allowed to sign in as a
-            member — useful for a WebUI reachable inside a trusted intranet.
-            Public/internet addresses are still rejected.
-            """
-            if is_loopback_client(handler):
-                return True
-            try:
-                from api.members import load_members_config as _lmc
-                cfg = _lmc()
-                mcfg = cfg.get("members") if isinstance(cfg, dict) else None
-                mcfg = mcfg if isinstance(mcfg, dict) else cfg
-                if isinstance(mcfg, dict) and bool(mcfg.get("allow_remote_login")):
-                    return is_private_client(handler)
-            except Exception:
-                pass
-            return False
 
         if member_id_raw and not _member_login_allowed(handler):
             return bad(handler, "Local member login is only available on localhost or another private/intranet address", status=403)

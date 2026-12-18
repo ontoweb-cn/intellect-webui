@@ -290,3 +290,76 @@ def test_passwordless_settings_and_last_passkey_guard_are_wired():
     assert "id=\"btnGoPasswordless\"" in index
     assert "async function goPasswordless" in panels
     assert "prompt(" not in panels
+
+
+def test_member_passkey_binding_register_list_login_and_delete_scope(monkeypatch, tmp_path):
+    passkeys = _set_paths(monkeypatch, tmp_path)
+    key = ec.generate_private_key(ec.SECP256R1())
+    pub = key.public_key().public_numbers()
+    credential_id = b"member-credential-1"
+    cose_key = {1: 2, 3: -7, -1: 1, -2: pub.x.to_bytes(32, "big"), -3: pub.y.to_bytes(32, "big")}
+
+    member_opts = passkeys.registration_options(FakeHandler(), member_id="member-e2e-1")
+    legacy_opts = passkeys.registration_options(FakeHandler())
+    assert member_opts["user"]["name"] == "member-e2e-1"
+    assert member_opts["user"]["id"] != legacy_opts["user"]["id"]
+
+    _raw, client_b64 = _client_data("webauthn.create", member_opts["challenge"])
+    auth_data = (
+        hashlib.sha256(member_opts["rp"]["id"].encode()).digest()
+        + bytes([0x41])
+        + (1).to_bytes(4, "big")
+        + (b"\0" * 16)
+        + len(credential_id).to_bytes(2, "big")
+        + credential_id
+        + cbor(cose_key)
+    )
+    reg = passkeys.finish_registration({
+        "label": "Member laptop",
+        "response": {"clientDataJSON": client_b64, "attestationObject": b64u(cbor({"fmt": "none", "authData": auth_data, "attStmt": {}}))},
+    }, FakeHandler(), member_id="member-e2e-1")
+    assert reg["credential"]["member_id"] == "member-e2e-1"
+
+    scoped = passkeys.registered_credentials("member-e2e-1", scoped=True)
+    assert [c["id"] for c in scoped] == [b64u(credential_id)]
+    assert scoped[0]["member_id"] == "member-e2e-1"
+    assert passkeys.registered_credentials("other-member", scoped=True) == []
+    assert passkeys.registered_credentials(None, scoped=True) == []
+
+    login_opts = passkeys.authentication_options(FakeHandler())
+    client_raw, login_client_b64 = _client_data("webauthn.get", login_opts["challenge"])
+    login_auth_data = hashlib.sha256(login_opts["rpId"].encode()).digest() + bytes([0x01]) + (2).to_bytes(4, "big")
+    signature = key.sign(login_auth_data + hashlib.sha256(client_raw).digest(), ec.ECDSA(hashes.SHA256()))
+    result = passkeys.finish_login({
+        "id": b64u(credential_id),
+        "response": {
+            "clientDataJSON": login_client_b64,
+            "authenticatorData": b64u(login_auth_data),
+            "signature": b64u(signature),
+        },
+    }, FakeHandler())
+    assert result == {
+        "ok": True,
+        "credential_id": b64u(credential_id),
+        "member_id": "member-e2e-1",
+    }
+
+
+def test_member_mode_passkey_surface_is_wired():
+    routes = open("api/routes.py", encoding="utf-8").read()
+    login_js = open("static/login.js", encoding="utf-8").read()
+    panels = open("static/panels.js", encoding="utf-8").read()
+    profile = open("static/user-profile.js", encoding="utf-8").read()
+    index = open("static/index.html", encoding="utf-8").read()
+    user_profile = open("api/user_profile.py", encoding="utf-8").read()
+
+    assert 'id="passkey-login-multi"' in routes
+    assert "member_session_cookie_lines" in routes
+    assert "finish_registration(body, handler, member_id=actor_member_id)" in routes
+    assert "Sign in as a member before registering a passkey." in routes
+    assert "passkey-login-multi" in login_js
+    assert "registerMemberPasskey" in panels
+    assert "createPasskeyCredential" in panels
+    assert 'id="btnRegisterPasskey"' in index
+    assert "userProfilePasskeyBlock" in profile
+    assert '"passkey_enabled"' in user_profile

@@ -1,0 +1,70 @@
+{
+  "case": "TC-R6B-01-member-passkey",
+  "environment": {
+    "base": "http://localhost:9138",
+    "stateDir": "/tmp/r6b-run/passkey-state",
+    "member": "e2e-r6b-alpha",
+    "memberId": "627617345f7e"
+  },
+  "preRegisterUi": {
+    "visible": true,
+    "blockVisible": true,
+    "passwordBlockHidden": true
+  },
+  "statusAfterRegister": {
+    "auth_enabled": true,
+    "logged_in": true,
+    "passkeys_enabled": true,
+    "passkeys_count": 1,
+    "password_auth_enabled": false,
+    "passwordless_enabled": true
+  },
+  "profileAfterRegister": {
+    "mode": "multi_user",
+    "profile_key": "627617345f7e",
+    "display_name": "e2e-r6b-alpha",
+    "member_id": "627617345f7e",
+    "oauth_display_name": null,
+    "stored_display_name": "",
+    "username_editable": false,
+    "has_avatar": false,
+    "avatar_url": null,
+    "auth_enabled": true,
+    "logged_in": true,
+    "password_env_var": false,
+    "passkey_enabled": true,
+    "passkeys_count": 1,
+    "show_sign_out": true,
+    "show_disable_auth": false
+  },
+  "authenticatorCredentialCount": 1,
+  "storedCredentialsBoundToMember": 1,
+  "loginPageUi": {
+    "url": "http://localhost:9138/login?local=1",
+    "passkeyMultiVisible": true,
+    "multiVisible": true,
+    "singleVisible": false,
+    "memberFormVisible": true,
+    "label": "Sign in with a passkey"
+  },
+  "statusAfterLogin": {
+    "auth_enabled": true,
+    "logged_in": true,
+    "passkeys_enabled": true,
+    "passkeys_count": 1,
+    "password_auth_enabled": false,
+    "passwordless_enabled": true
+  },
+  "actorMemberIdAfterLogin": "627617345f7e",
+  "postLogin": {
+    "url": "http://localhost:9138/",
+    "hasComposer": true,
+    "loginVisible": false
+  },
+  "screenshots": [
+    "/Users/simon/workspace/intellect-webui/tests/e2e-tests/results/r6-backlog-local/TC-R6B-01-01-member-passkey-entry.png",
+    "/Users/simon/workspace/intellect-webui/tests/e2e-tests/results/r6-backlog-local/TC-R6B-01-02-member-passkey-registered.png",
+    "/Users/simon/workspace/intellect-webui/tests/e2e-tests/results/r6-backlog-local/TC-R6B-01-03-member-passkey-login-page.png",
+    "/Users/simon/workspace/intellect-webui/tests/e2e-tests/results/r6-backlog-local/TC-R6B-01-04-member-passkey-login-home.png"
+  ]
+}

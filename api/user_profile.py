@@ -163,6 +163,20 @@ def build_profile_payload(handler, parsed) -> dict[str, Any]:
 
     avatar_path = _find_avatar_path(key)
     password_env_var = bool(__import__("os").getenv("INTELLECT_WEBUI_PASSWORD", "").strip())
+    try:
+        from api.auth import _passkey_feature_flag_enabled
+
+        passkey_enabled = bool(_passkey_feature_flag_enabled())
+    except Exception:
+        passkey_enabled = False
+    passkeys_count = 0
+    if passkey_enabled and mode == "multi_user" and member_id:
+        try:
+            from api.passkeys import registered_credentials
+
+            passkeys_count = len(registered_credentials(member_id, scoped=True))
+        except Exception:
+            passkeys_count = 0
 
     return {
         "mode": mode,
@@ -177,6 +191,8 @@ def build_profile_payload(handler, parsed) -> dict[str, Any]:
         "auth_enabled": auth_enabled,
         "logged_in": logged_in,
         "password_env_var": password_env_var,
+        "passkey_enabled": passkey_enabled,
+        "passkeys_count": passkeys_count,
         "show_sign_out": bool(
             (mode == "multi_user" and member_id)
             or (mode == "legacy" and auth_enabled and logged_in)

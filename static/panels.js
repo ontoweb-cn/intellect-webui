@@ -8621,43 +8621,63 @@ function _passkeyBufToB64u(buf){
   return btoa(bin).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
 }
 
+async function createPasskeyCredential(label){
+  if(!window.PublicKeyCredential||!navigator.credentials||!navigator.credentials.create){
+    return {ok:false,error:'Passkeys are not supported in this browser'};
+  }
+  const optRes=await api('/api/auth/passkey/register/options',{method:'POST',body:'{}'});
+  if(!optRes||!optRes.ok){
+    return {ok:false,error:(optRes&&optRes.error)||'Passkey registration unavailable'};
+  }
+  const pk=optRes.publicKey||optRes;
+  const publicKey={
+    challenge:_passkeyB64uToBuf(pk.challenge),
+    rp:pk.rp,
+    user:Object.assign({},pk.user,{id:_passkeyB64uToBuf(pk.user&&pk.user.id)}),
+    pubKeyCredParams:pk.pubKeyCredParams||[{type:'public-key',alg:-7}],
+    authenticatorSelection:pk.authenticatorSelection||{residentKey:'preferred',userVerification:'preferred'},
+    timeout:pk.timeout||60000,
+    attestation:pk.attestation||'none',
+    excludeCredentials:(pk.excludeCredentials||[]).map(function(c){
+      return {type:c.type||'public-key',id:_passkeyB64uToBuf(c.id)};
+    }),
+  };
+  const cred=await navigator.credentials.create({publicKey});
+  if(!cred) return {ok:false,cancelled:true};
+  const resp=cred.response;
+  const payload={
+    label:label||'This device',
+    response:{
+      clientDataJSON:_passkeyBufToB64u(resp.clientDataJSON),
+      attestationObject:_passkeyBufToB64u(resp.attestationObject),
+    },
+  };
+  const reg=await api('/api/auth/passkey/register',{method:'POST',body:JSON.stringify(payload)});
+  if(!reg||!reg.ok){
+    return {ok:false,error:(reg&&reg.error)||'Passkey registration failed'};
+  }
+  return {ok:true,result:reg};
+}
+
+async function registerMemberPasskey(){
+  try{
+    const out=await createPasskeyCredential('This device');
+    if(!out.ok){
+      if(!out.cancelled) showToast(out.error||t('profile_passkey_failed')||'Passkey registration failed','error');
+      return;
+    }
+    showToast(t('profile_passkey_registered')||'Passkey registered');
+    if(typeof refreshUserProfileChrome==='function') void refreshUserProfileChrome();
+  }catch(e){
+    showToast((e&&e.message)||String(e),'error');
+  }
+}
+
 async function goPasswordless(){
   try{
-    if(!window.PublicKeyCredential||!navigator.credentials||!navigator.credentials.create){
-      showToast('Passkeys are not supported in this browser');
-      return;
-    }
-    const optRes=await api('/api/auth/passkey/register/options',{method:'POST',body:'{}'});
-    if(!optRes||!optRes.ok){
-      showToast((optRes&&optRes.error)||'Passkey registration unavailable','error');
-      return;
-    }
-    const pk=optRes.publicKey||optRes;
-    const publicKey={
-      challenge:_passkeyB64uToBuf(pk.challenge),
-      rp:pk.rp,
-      user:Object.assign({},pk.user,{id:_passkeyB64uToBuf(pk.user&&pk.user.id)}),
-      pubKeyCredParams:pk.pubKeyCredParams||[{type:'public-key',alg:-7}],
-      authenticatorSelection:pk.authenticatorSelection||{residentKey:'preferred',userVerification:'preferred'},
-      timeout:pk.timeout||60000,
-      attestation:pk.attestation||'none',
-      excludeCredentials:(pk.excludeCredentials||[]).map(function(c){
-        return {type:c.type||'public-key',id:_passkeyB64uToBuf(c.id)};
-      }),
-    };
-    const cred=await navigator.credentials.create({publicKey});
-    if(!cred) return;
-    const resp=cred.response;
-    const payload={
-      label:'This device',
-      response:{
-        clientDataJSON:_passkeyBufToB64u(resp.clientDataJSON),
-        attestationObject:_passkeyBufToB64u(resp.attestationObject),
-      },
-    };
-    const reg=await api('/api/auth/passkey/register',{method:'POST',body:JSON.stringify(payload)});
-    if(!reg||!reg.ok){
-      showToast((reg&&reg.error)||'Passkey registration failed','error');
+    const out=await createPasskeyCredential('This device');
+    if(!out.ok){
+      if(!out.cancelled) showToast(out.error||'Passkey registration failed','error');
       return;
     }
     await api('/api/settings',{method:'POST',body:JSON.stringify({_passwordless:true})});
