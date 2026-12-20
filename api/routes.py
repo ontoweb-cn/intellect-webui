@@ -1193,10 +1193,7 @@ from api.config import get_remote_client as _get_remote_client
 from api.remote_agent_client import RemoteAgentError
 
 # W-1/W-2：进程内 agent 只允许经由适配层构造，remote 路径不导入 run_agent。
-try:
-    from api.agent_runtime import build_agent  # DEPRECATED（α-1）
-except ImportError:
-    build_agent = None
+# W-4：build_agent 导入已移除（python 构造路径退役）
 
 
 def _clear_stale_stream_state(session) -> bool:
@@ -9980,6 +9977,8 @@ def handle_post(handler, parsed) -> bool:
                     return str(result.get("text") or "").strip()
 
                 # W-1/W-2: 先分支后构造——remote 路径不再导入 run_agent。
+                # W-4：python 后端退役（Phase 5，2026-12-20），非 remote 回退永久移除
+                return bad(handler, "Python agent backend has been retired. Use remote mode.", status=501)
                 agent = build_agent(
                     model=_main_model,
                     provider=_main_provider,
@@ -15850,6 +15849,8 @@ def _handle_chat_sync(handler, body):
                     _api_key = _cp_key
                 if not _base_url and _cp_base:
                     _base_url = _cp_base
+            # W-4：python 后端退役（Phase 5，2026-12-20），非 remote 回退永久移除
+            return bad(handler, "Python agent backend has been retired. Use remote mode.", status=501)
             agent = build_agent(
                 model=_model,
                 provider=_provider,
@@ -16385,6 +16386,8 @@ def _llm_git_commit_message(system_prompt: str, user_prompt: str, session=None) 
             return str(result.get("text") or "").strip()
 
         # W-1/W-2: 先分支后构造——remote 路径不再导入 run_agent。
+        # W-4：python 后端退役（Phase 5，2026-12-20），非 remote 回退永久移除
+        return bad(handler, "Python agent backend has been retired. Use remote mode.", status=501)
         agent = build_agent(
             model=_main_model,
             provider=_main_provider,
@@ -17658,6 +17661,8 @@ def _handle_session_compress(handler, body):
             )
             compressed = _compress_result.get("compressed_messages", [])
         else:
+            # W-4：python 后端退役（Phase 5，2026-12-20），非 remote 回退永久移除
+            return bad(handler, "Python agent backend has been retired. Use remote mode.", status=501)
             agent = build_agent(
                 model=resolved_model,
                 provider=resolved_provider,
@@ -18348,6 +18353,8 @@ def _handle_handoff_summary(handler, body):
                 summary_text = _fallback_handoff_summary(msgs)
                 fallback = True
         else:
+            # W-4：python 后端退役（Phase 5，2026-12-20），非 remote 回退永久移除
+            return bad(handler, "Python agent backend has been retired. Use remote mode.", status=501)
             agent = build_agent(
                 model=resolved_model,
                 provider=resolved_provider,

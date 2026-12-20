@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 
-# agent_runtime 已退役（α-1）：agent_module_available 不再被消费
+# agent_module_available 仍由 W-4 瘦身后的 agent_runtime.py 提供（backend_status 消费）
 
 if TYPE_CHECKING:  # annotation-only: importing agent.* at module load is not allowed
     from agent.credential_pool import CredentialPool

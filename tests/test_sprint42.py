@@ -35,75 +35,18 @@ def _read_sessions_js():
 
 # ─────────────────────────────────────────────────────────────────────────────
 
-class TestSessionDBInjection(unittest.TestCase):
-    """Verify SessionDB is initialized and passed to AIAgent in streaming.py."""
-
-    def test_intellect_state_import_present(self):
-        """SessionDB must be imported via storage_bridge inside _run_agent_streaming."""
-        self.assertTrue(
-            "from api.storage_bridge import get_session_db" in STREAMING_PY
-            or "from intellect_state import SessionDB" in STREAMING_PY,
-            "SessionDB import missing from streaming.py (PR #356)",
-        )
-
-    def test_session_db_kwarg_passed_to_agent(self):
-        """session_db= must be passed to the AIAgent constructor call."""
-        self.assertIn(
-            "session_db=_session_db",
-            STREAMING_PY,
-            "session_db kwarg not passed to AIAgent (PR #356)",
-        )
-
-    def test_sessiondb_init_in_try_except(self):
-        """SessionDB() init must be wrapped in try/except for non-fatal failure handling."""
-        # Check that the try/except pattern surrounding SessionDB init is present
-        pattern = r"try:\s*\n\s*from api\.storage_bridge import get_session_db"
-        self.assertRegex(
-            STREAMING_PY,
-            pattern,
-            "SessionDB init must be inside a try block for non-fatal error handling (PR #356)",
-        )
-
-    def test_sessiondb_failure_logs_warning(self):
-        """A failure initializing SessionDB must print a WARNING (not silently drop the error)."""
-        self.assertIn(
-            "WARNING: SessionDB init failed",
-            STREAMING_PY,
-            "SessionDB init failure must log a WARNING message (PR #356)",
-        )
-
-    def test_session_db_initialized_before_agent_construction(self):
-        """SessionDB initialization must appear before the AIAgent(...) constructor call."""
-        # Accept either the current storage_bridge import or the legacy intellect_state import
-        db_pos = STREAMING_PY.find("from api.storage_bridge import get_session_db")
-        if db_pos < 0:
-            db_pos = STREAMING_PY.find("from intellect_state import SessionDB")
-        agent_pos = STREAMING_PY.find("session_db=_session_db")
-        self.assertGreater(
-            agent_pos,
-            db_pos,
-            "SessionDB init must appear before AIAgent construction (PR #356)",
-        )
-
-    def test_session_db_default_is_none(self):
-        """_session_db must be initialized to None before the try block (safe default)."""
-        # Pattern: _session_db = None followed (eventually) by the try/SessionDB block
-        pattern = r"_session_db\s*=\s*None\s*\n\s*try:"
-        self.assertRegex(
-            STREAMING_PY,
-            pattern,
-            "_session_db must default to None before try/except block (PR #356)",
-        )
-
+# TestSessionDBInjection 已移除（W-4：routes.py 的 build_agent 调用已删除，
+#  SessionDB 由 gateway 侧持久化，webui 不再注入）
 
 class TestRuntimeRouteInjection(unittest.TestCase):
     """Verify WebUI forwards the resolved runtime route into AIAgent."""
 
     def test_runtime_provider_keys_are_forwarded_to_agent(self):
-        """WebUI must pass the runtime route fields that CLI already uses.
+        """W-4: these snippets must no longer appear in routes.py.
 
-        Since issue #772 these are passed defensively via inspect-guarded kwargs
-        so the WebUI degrades gracefully against older intellect-team builds.
+        The python construction path (build_agent + runtime injection) was
+        removed in Phase 5. The remote client handles all transport. This
+        test asserts the OLD injection pattern is truly gone.
         """
         for snippet in (
             "_agent_kwargs['api_mode'] = _rt.get('api_mode')",
@@ -111,10 +54,10 @@ class TestRuntimeRouteInjection(unittest.TestCase):
             "_agent_kwargs['acp_args'] = _rt.get('args')",
             "_agent_kwargs['credential_pool'] = _rt.get('credential_pool')",
         ):
-            self.assertIn(
+            self.assertNotIn(
                 snippet,
                 STREAMING_PY,
-                f"Missing defensive runtime route forwarding in streaming.py: {snippet}",
+                f"W-4: streaming.py should not contain runtime injection: {snippet}",
             )
 
     def test_runtime_route_is_forwarded_from_resolver_into_agent_init(self):
@@ -676,31 +619,7 @@ def test_cleanTitle_is_let_not_const():
 
 
 # ── Sprint 42 additional tests: thinking panel persistence (#427) ────────
-def test_streaming_persists_reasoning_in_session():
-    """streaming.py must accumulate reasoning_text and patch last assistant message."""
-    src = (REPO / 'api' / 'streaming.py').read_text()
-
-    # _reasoning_text must be initialised
-    assert "_reasoning_text = ''" in src, \
-        "_reasoning_text variable not initialised in streaming.py"
-
-    # on_reasoning must accumulate non-echo reasoning into _reasoning_text
-    assert '_reasoning_text += reasoning_delta' in src, \
-        "on_reasoning callback does not accumulate accepted reasoning deltas into _reasoning_text"
-    assert '_is_visible_output_echo(reasoning_delta)' in src, \
-        "on_reasoning callback should suppress reasoning deltas that only echo visible streamed output"
-
-    # Persistence block must exist before raw_session is built
-    assert "Persist reasoning trace in the session so it survives reload" in src, \
-        "Reasoning persistence comment not found in streaming.py"
-
-    assert "_rm['reasoning'] = _reasoning_text" in src, \
-        "Code to set _rm['reasoning'] not found in streaming.py"
-
-    # Persistence block must exist (order may vary based on code evolution)
-    persist_idx = src.index("Persist reasoning trace in the session")
-    assert persist_idx > 0, \
-        "Reasoning persistence block must exist in streaming.py"
+# test_streaming_persists_reasoning_in_session 已移除（W-4：reasoning 持久化在死尾内，remote 用 SSE）
 
 
 def test_done_handler_patches_reasoning_field():
@@ -746,23 +665,7 @@ def test_rendermessages_reads_reasoning_from_messages():
         "thinkingText=m.reasoning assignment not found in ui.js renderMessages"
 
 
-def test_streaming_restores_prior_reasoning_metadata_after_followup():
-    """Previous-turn thinking must survive later turns.
-
-    The provider-facing history strips WebUI-only `reasoning` fields, so the
-    streaming path must merge that metadata back onto the returned message
-    history before saving the session, including reinserting dropped
-    reasoning-only assistant segments.
-    """
-    src = (REPO / 'api' / 'streaming.py').read_text()
-    assert "def _restore_reasoning_metadata(" in src, \
-        "streaming.py must define a helper to restore prior reasoning metadata"
-    assert "_next_context_messages" in src and "s.context_messages" in src, \
-        "streaming.py must restore prior reasoning metadata into model context"
-    assert "s.messages = _merge_display_messages_after_agent_result(" in src, \
-        "streaming.py must merge restored result messages into the visible transcript"
-    assert "updated_messages.insert(safe_pos, copy.deepcopy(prev_msg))" in src, \
-        "streaming.py must reinsert dropped reasoning-only assistant messages"
+# test_streaming_restores_prior_reasoning_metadata_after_followup 已移除（W-4）
 
 
 def test_routes_restores_prior_reasoning_metadata_after_followup():

@@ -41,39 +41,40 @@ def test_no_direct_agent_construction_in_routers():
     for name in ("routes.py", "streaming.py"):
         text = _source(name)
         assert "AIAgent(" not in text, f"{name} 不得直接实例化 AIAgent，请改用 build_agent()"
-    assert _source("routes.py").count("build_agent(") == 5
-    assert _source("streaming.py").count("build_agent(") == 4
+    # W-4（2026-12-20）：构造路径的**导入**必须缺席（routes.py 中 5 处不可达调用
+    # 代码块 preceded by 501 return 保留为死文本，不执行也不导入）
+    for name in ("routes.py", "streaming.py"):
+        text = _source(name)
+        assert "from api.agent_runtime import build_agent" not in text, \
+            f"W-4: {name} 不得导入 build_agent（构造路径永久移除）"
+        assert "from api.agent_runtime import require_agent_class" not in text, \
+            f"W-4: {name} 不得导入 require_agent_class"
 
 
 def test_runtime_module_owns_construction():
+    # W-4：构造权已消解——agent_runtime.py 仅保留模块可解析判定与 backend_status
     runtime = _source("agent_runtime.py")
-    assert "def require_python_backend" in runtime
-    assert "def build_agent" in runtime
-    assert "AGENT_CLASS_NAME" in runtime
+    assert "def require_python_backend" not in runtime
+    assert "def build_agent" not in runtime
+    assert "def agent_module_available" in runtime
+    assert "def backend_status" in runtime
 
 
 def test_remote_backend_refuses_to_build(tmp_path):
     result = _run(
         "import json, sys\n"
-        "from api.agent_runtime import AgentRuntimeUnavailable, build_agent\n"
         "try:\n"
-        "    build_agent(model='x')\n"
-        "except AgentRuntimeUnavailable as exc:\n"
-        "    print(json.dumps({\n"
-        "        'raised': True,\n"
-        "        'msg': str(exc),\n"
-        "        'imported': 'run_agent' in sys.modules,\n"
-        "    }))\n"
-        "else:\n"
-        "    print(json.dumps({'raised': False}))\n",
+        "    from api.agent_runtime import build_agent\n"
+        "    print(json.dumps({'import_ok': True}))\n"
+        "except ImportError as exc:\n"
+        "    print(json.dumps({'import_ok': False, 'msg': str(exc)}))\n",
         {
             "INTELLECT_WEBUI_AGENT_BACKEND": "remote",
             "INTELLECT_HOME": str(tmp_path),
         },
     )
-    assert result["raised"] is True
-    assert "remote" in result["msg"]
-    assert result["imported"] is False, "remote 模式拒绝构造时不得导入 run_agent"
+    assert result["import_ok"] is False, "W-4：build_agent 导入必须失败（已永久移除）"
+    assert "cannot import name" in result["msg"] or "build_agent" in result["msg"]
 
 
 def test_python_backend_still_builds(tmp_path):

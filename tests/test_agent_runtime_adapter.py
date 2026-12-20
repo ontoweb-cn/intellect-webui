@@ -45,24 +45,7 @@ def test_remote_backend_does_not_import_run_agent(tmp_path):
     assert result["imported"] is False, "remote 模式不得导入 run_agent"
 
 
-def test_require_agent_class_raises_domain_error(tmp_path):
-    result = _run(
-        "import json\n"
-        "from api.agent_runtime import AgentRuntimeUnavailable, require_agent_class\n"
-        "try:\n"
-        "    require_agent_class()\n"
-        "except AgentRuntimeUnavailable as exc:\n"
-        "    print(json.dumps({'raised': True, 'msg': str(exc)}))\n"
-        "else:\n"
-        "    print(json.dumps({'raised': False}))\n",
-        {
-            "INTELLECT_WEBUI_AGENT_BACKEND": "python",
-            "INTELLECT_WEBUI_AGENT_DIR": str(tmp_path / "missing"),
-            "INTELLECT_HOME": str(tmp_path / "home"),
-        },
-    )
-    assert result["raised"] is True
-    assert "run_agent" in result["msg"]
+# test_require_agent_class_raises_domain_error 已移除（W-4：require_agent_class 已删除）
 
 
 def test_binary_only_checkout_is_not_ready(tmp_path):
