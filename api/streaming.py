@@ -4,7 +4,6 @@ Includes Sprint 10 cancel support via CANCEL_FLAGS.
 """
 import base64
 from collections import OrderedDict
-import concurrent.futures
 import contextlib
 import json
 import logging
@@ -23,14 +22,6 @@ from pathlib import Path
 from typing import Optional
 
 logger = logging.getLogger(__name__)
-
-# Shared thread pool for llm-service streaming so we reuse OS threads
-# across chat turns instead of creating + destroying one per request.
-# Each task creates its own ephemeral asyncio event loop internally.
-_LLM_SERVICE_POOL = concurrent.futures.ThreadPoolExecutor(
-    max_workers=8,
-    thread_name_prefix="llm-svc-",
-)
 
 from api.config import (
     get_config,
@@ -4777,115 +4768,6 @@ def _run_agent_streaming_python_binary(
 
 
 
-def _run_agent_streaming_llm_service(
-    session_id,
-    msg_text,
-    model,
-    model_provider,
-    stream_id,
-    q,
-    member_id=None,
-    member_team_id=None,
-    member_project_id=None,
-    ephemeral=False,
-    workspace=None,
-    attachments=None,
-    extra_context="",
-    knowledge_base_ids=None,
-):
-    """Run agent via Intellect Gateway LLM Service (Phase 3).
-
-    This is the thinnest backend — it delegates chat completions directly
-    to the Gateway's ``/v1/chat/completions`` endpoint and forwards SSE
-    chunks to the client.  No agent loop, no tool orchestration — pure
-    LLM passthrough.
-    """
-    import asyncio as _asyncio
-    from api.llm_bridge import LlmServiceBridge
-
-    bridge = LlmServiceBridge()
-
-    # ── Run journal ────────────────────────────────────────────────────
-    # Mirror the rust/remote paths: record every SSE event so the frontend
-    # can replay after reconnect and detect terminal state.
-    try:
-        run_journal = RunJournalWriter(session_id, stream_id)
-    except Exception:
-        logger.debug(
-            "Failed to initialize run journal for stream %s", stream_id,
-            exc_info=True,
-        )
-        run_journal = None
-
-    def _put(event_name: str, data: dict) -> None:
-        """Write an SSE event to the queue *and* the run journal."""
-        if run_journal is not None:
-            try:
-                journaled = run_journal.append_sse_event(event_name, data)
-                event_id = (
-                    (journaled or {}).get("event_id")
-                    if isinstance(journaled, dict)
-                    else None
-                )
-                if event_id:
-                    STREAM_LAST_EVENT_ID[stream_id] = event_id
-            except Exception:
-                logger.debug(
-                    "Failed to append run journal event %s for stream %s",
-                    event_name, stream_id, exc_info=True,
-                )
-        if "type" not in data:
-            data = dict(data, type=event_name)
-        _write_to_queue(q, data)
-
-    # ── Build multimodal message content ───────────────────────────────
-    _workspace_ctx = ""
-    if workspace:
-        _workspace_ctx = _workspace_context_prefix(str(workspace))
-    _msg_for_model = (extra_context + "\n\n" if extra_context else "") + msg_text
-    _content: str | list = _workspace_ctx + _msg_for_model
-    if attachments and workspace:
-        _multimodal = _build_native_multimodal_message(
-            _workspace_ctx, _msg_for_model, attachments, str(workspace),
-        )
-        _content = _multimodal  # plain text string or list of content parts
-
-    messages = [{"role": "user", "content": _content}]
-
-    async def _consume_async():
-        full_text = ""
-        async for chunk in bridge.chat_stream(messages=messages, model=model):
-            if chunk.delta_content:
-                full_text += chunk.delta_content
-                _put("text", {"text": chunk.delta_content})
-            if chunk.tool_call_delta:
-                _put("tool", {"tool_call": chunk.tool_call_delta})
-        if full_text:
-            _put("message", {"text": full_text, "model": model})
-        _put("done", {})
-        _put("stream_end", {})
-
-    def _consume():
-        loop = _asyncio.new_event_loop()
-        try:
-            loop.run_until_complete(_consume_async())
-        except Exception as e:
-            logger.error(f"llm-service chat_stream error: {e}")
-            _put("error", {"message": str(e)})
-            _put("done", {})
-            _put("stream_end", {})
-        finally:
-            loop.close()
-            # Clean up run journal side-channel
-            STREAM_LAST_EVENT_ID.pop(stream_id, None)
-
-    # Use shared pool to avoid thread-creation overhead per chat turn.
-    # Copy the current ContextVar context (profile/session scope) into the
-    # shared worker thread so config/profile lookups resolve the right profile.
-    import contextvars as _contextvars
-    _LLM_SERVICE_POOL.submit(_contextvars.copy_context().run, _consume)
-
-
 _REMOTE_WORKER_POLL_INTERVAL = 2.0
 _REMOTE_WORKER_QUEUE_NOTICE_AFTER = 10.0
 _REMOTE_WORKER_TOKEN_CHUNK = 400
@@ -6059,20 +5941,12 @@ def _prepare_chat_context_async(
             scope=rag_scope or None,
         )
         if kb_ids:
-            try:
-                from api.config import agent_backend
-                _backend = agent_backend()
-            except Exception:
-                _backend = ""
-            # llm-service is a thin chat passthrough with no tool registry; do
-            # not instruct the model to call search_knowledge there.
-            if _backend != "llm-service":
-                kb_hint = (
-                    "\n\nUse the search_knowledge tool with kb_ids: "
-                    + json.dumps(kb_ids)
-                    + " when you need to retrieve from the selected knowledge bases."
-                )
-                context = (context + kb_hint) if context else kb_hint.strip()
+            kb_hint = (
+                "\n\nUse the search_knowledge tool with kb_ids: "
+                + json.dumps(kb_ids)
+                + " when you need to retrieve from the selected knowledge bases."
+            )
+            context = (context + kb_hint) if context else kb_hint.strip()
         _store_cached_chat_context(
             session_id,
             workspace,
@@ -6108,7 +5982,6 @@ _BACKEND_MEMORY_REASONS = {
     "remote_worker": "backend_external",
     "rust": "backend_external",
     "remote": "backend_external",
-    "llm-service": "backend_passthrough",
     "python_binary": "backend_external",
 }
 
@@ -6190,7 +6063,7 @@ def _end_stream_backend_scope(state):
 
 def _project_backend_memory_status(session_id, q, backend, *, ephemeral=False):
     """Emit/persist fail-closed memory_status for backends whose agent loop
-    runs outside this WebUI process (remote, rust, llm-service, binary)."""
+    runs outside this WebUI process (remote, rust, remote_worker, binary)."""
     reason = _BACKEND_MEMORY_REASONS.get(backend, "memory_disabled")
     status = {"enabled": False, "reason": reason}
     try:
@@ -6439,30 +6312,6 @@ def _run_agent_streaming(
         _run_early_backend_with_scope(
             session_id, workspace, "remote", q,
             lambda: _run_agent_streaming_remote(
-                session_id=session_id,
-                msg_text=msg_text,
-                model=model,
-                model_provider=model_provider,
-                stream_id=stream_id,
-                q=q,
-                member_id=member_id,
-                member_team_id=member_team_id,
-                member_project_id=member_project_id,
-                ephemeral=bool(ephemeral),
-                workspace=workspace,
-                attachments=attachments,
-                extra_context=extra_context,
-                knowledge_base_ids=knowledge_base_ids,
-            ),
-            ephemeral=bool(ephemeral),
-            stream_id=stream_id,
-        )
-        return
-
-    if _ab == "llm-service":
-        _run_early_backend_with_scope(
-            session_id, workspace, "llm-service", q,
-            lambda: _run_agent_streaming_llm_service(
                 session_id=session_id,
                 msg_text=msg_text,
                 model=model,

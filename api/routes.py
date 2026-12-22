@@ -2889,7 +2889,7 @@ from api.run_journal import (
     read_run_events,
     stale_interrupted_event,
 )
-from api.providers import get_providers, get_provider_quota, get_provider_cost_history, set_provider_key, remove_provider_key, save_custom_provider, delete_custom_provider, gateway_save_key, gateway_delete_key, gateway_list_providers, _use_gateway
+from api.providers import get_providers, get_provider_quota, get_provider_cost_history, set_provider_key, remove_provider_key, save_custom_provider, delete_custom_provider
 from api.onboarding import (
     apply_onboarding_setup,
     get_onboarding_status,
@@ -8269,24 +8269,6 @@ def handle_post(handler, parsed) -> bool:
         if base_url is not None:
             base_url = str(base_url).strip() or None
 
-        # ── Gateway path ────────────────────────────────────────────
-        if _use_gateway():
-            try:
-                if api_key:
-                    result = gateway_save_key(provider_id, api_key, label="default")
-                else:
-                    result = gateway_delete_key(provider_id, key_id="default")
-                # gateway_save_key / gateway_delete_key return dicts;
-                # treat explicitly False or a dict with ok=False as failure.
-                if result is False or (isinstance(result, dict) and result.get("ok") is False):
-                    err = result.get("error", "Unknown error") if isinstance(result, dict) else "Unknown error"
-                    return bad(handler, err)
-                from api.config import invalidate_models_cache
-                invalidate_models_cache()
-                return j(handler, {"ok": True, "provider": provider_id})
-            except Exception as e:
-                return bad(handler, f"Gateway key save failed: {e}")
-        # ── Legacy path ─────────────────────────────────────────────
         result = set_provider_key(provider_id, api_key, base_url=base_url)
         if not result.get("ok"):
             return bad(handler, result.get("error", "Unknown error"))
@@ -8297,21 +8279,6 @@ def handle_post(handler, parsed) -> bool:
         provider_id = (body.get("provider") or "").strip().lower()
         if not provider_id:
             return bad(handler, "provider is required")
-        # ── Gateway path ────────────────────────────────────────────
-        if _use_gateway():
-            try:
-                result = gateway_delete_key(provider_id, key_id="default")
-                # gateway_delete_key returns a dict; treat explicitly False
-                # or a dict with ok=False as failure.
-                if result is False or (isinstance(result, dict) and result.get("ok") is False):
-                    err = result.get("error", "Unknown error") if isinstance(result, dict) else "Unknown error"
-                    return bad(handler, err)
-                from api.config import invalidate_models_cache
-                invalidate_models_cache()
-                return j(handler, {"ok": True, "provider": provider_id})
-            except Exception as e:
-                return bad(handler, f"Gateway key delete failed: {e}")
-        # ── Legacy path ─────────────────────────────────────────────
         result = remove_provider_key(provider_id)
         if not result.get("ok"):
             return bad(handler, result.get("error", "Unknown error"))
@@ -17202,38 +17169,8 @@ def _handle_clarify_respond(handler, body):
         return bad(handler, "response is required")
     clarify_id = body.get("clarify_id", "")
 
-    # ── Gateway path (llm-service backend only) ─────────────────────
-    # When the Gateway is the active agent backend, resolve clarify by
-    # POSTing to the Gateway's clarify endpoint rather than the legacy
-    # in-process callback.
-    # NOTE: "rust" backend spawns its own subprocess and manages clarify
-    # through the RustAgentBridge — it must NOT go through the Gateway.
-    from api.config import agent_backend
-    ab = agent_backend()
-    if ab == "llm-service":
-        import requests as _requests
-        from api.llm_bridge import _gateway_url
-        gateway_url = _gateway_url()
-        try:
-            resp = _requests.post(
-                f"{gateway_url}/v1/chat/completions/{sid}/clarify",
-                json={"clarify_id": clarify_id, "answer": response},
-                headers={"Authorization": f"Bearer {os.environ.get('API_SERVER_TOKEN', '')}"},
-                timeout=10,
-            )
-            if resp.status_code == 200:
-                return j(handler, {"ok": True})
-            gwerr = resp.json().get("error", "Gateway rejected clarify response")
-        except Exception as e:
-            gwerr = str(e)
-
-        return j(handler, {
-            "ok": False,
-            "error": gwerr or "Gateway clarification expired or not found.",
-            "stale": True,
-        }, status=409)
-
-    # ── Legacy path (Python agent) ─────────────────────────────────
+    # Remote/rust backends manage clarify through their own protocol; this
+    # handler serves the legacy in-process callback path.
     from api.runtime_adapter import LegacyJournalRuntimeAdapter, runtime_adapter_enabled
 
     if runtime_adapter_enabled():

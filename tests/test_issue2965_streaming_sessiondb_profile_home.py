@@ -1,4 +1,8 @@
-"""Regression coverage for #2965 streaming SessionDB profile isolation."""
+"""Regression coverage for #2965 streaming SessionDB profile isolation.
+
+W-4（e1df6f5）已移除进程内 Python 流式路径（含其 SessionDB 构造）；本文件针对的
+``streaming.get_session``/``build_agent`` 不再存在，保留历史用例并显式跳过。
+"""
 
 from __future__ import annotations
 
@@ -7,6 +11,14 @@ import queue
 import sys
 import types
 from pathlib import Path
+
+import pytest
+
+pytest.skip(
+    "W-4 (e1df6f5) removed in-process Python streaming path (SessionDB attach); "
+    "see tests/test_agent_runtime_boundary.py",
+    allow_module_level=True,
+)
 
 
 REPO = Path(__file__).resolve().parent.parent

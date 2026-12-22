@@ -2,7 +2,8 @@
 
 Validates that ``_INTELLECT_FOUND`` and ``verify_intellect_imports()``
 behave correctly for each ``INTELLECT_WEBUI_AGENT_BACKEND`` value:
-python, rust, and remote.
+rust and remote. Legacy ``python`` and retired ``llm-service`` values
+fall back to ``remote``.
 
 IMPORTANT: These tests run in a subprocess to achieve clean module isolation.
 The real ``~/.intellect/.env`` may set ``INTELLECT_WEBUI_AGENT_BACKEND``,
@@ -105,35 +106,27 @@ class TestIntellectFound:
         assert result["dir"] is not None
         assert "intellect-team" in result["dir"]
 
-    def test_python_mode_found_depends_on_discovery(self, tmp_path):
-        """Python mode _INTELLECT_FOUND mirrors whether _discover_agent_dir() succeeds.
-
-        A valid agent checkout is only found from explicit configuration or a
-        standard install location (home). Sibling checkouts are not probed
-        (separation plan D7), so a nonexistent ``INTELLECT_WEBUI_AGENT_DIR``
-        always yields ``_AGENT_DIR is None``.
-
-        This test verifies the *logic*: ``_INTELLECT_FOUND == (_AGENT_DIR is not None)``.
-        """
+    def test_legacy_python_mode_falls_back_to_remote(self, tmp_path):
+        """Legacy python mode is retired and must fall back to remote."""
         home = tmp_path / "intellect_home"
         home.mkdir()
-
-        # 拆仓 D7 起不再探测同级 checkout：显式路径不存在时必须判定为未找到。
-        result_no_dir = _run("python", agent_dir=str(tmp_path / "nonexistent"),
-                              intellect_home=str(home))
-        assert result_no_dir["dir"] is None
-        assert result_no_dir["found"] is False, (
-            f"Without an agent dir, _INTELLECT_FOUND must be False; got {result_no_dir}"
+        result = _run("python", agent_dir=str(tmp_path / "nonexistent"),
+                      intellect_home=str(home))
+        assert result["backend"] == "remote", (
+            f"Retired python backend must fall back to remote; got {result}"
         )
+        assert result["found"] is True
+        assert result["dir"] is None
 
-        # With a valid agent dir: _INTELLECT_FOUND must be True
-        agent_dir = tmp_path / "intellect-team"
-        agent_dir.mkdir()
-        (agent_dir / "run_agent.py").write_text("# stub")
-        result = _run("python", agent_dir=str(agent_dir), intellect_home=str(home))
-        assert result["found"] is True, (
-            f"With an agent dir, _INTELLECT_FOUND must be True; got {result}"
+    def test_retired_llm_service_falls_back_to_remote(self, tmp_path):
+        """Retired llm-service backend must fall back to remote."""
+        home = tmp_path / "intellect_home"
+        home.mkdir()
+        result = _run("llm-service", intellect_home=str(home))
+        assert result["backend"] == "remote", (
+            f"Retired llm-service backend must fall back to remote; got {result}"
         )
+        assert result["found"] is True
 
     def test_remote_mode_unchanged(self, tmp_path):
         """Remote mode _INTELLECT_FOUND=True as before."""
@@ -170,8 +163,8 @@ class TestVerifyIntellectImports:
         assert result["verify_ok"] is True
         assert result["verify_missing"] == []
 
-    def test_python_mode_imports_run_agent(self, tmp_path):
-        """Python mode with a checkout imports run_agent successfully."""
+    def test_legacy_python_mode_skips_imports(self, tmp_path):
+        """Legacy python mode resolves to remote and skips agent imports."""
         agent_dir = tmp_path / "intellect-team"
         agent_dir.mkdir()
         (agent_dir / "run_agent.py").write_text("")
@@ -180,18 +173,9 @@ class TestVerifyIntellectImports:
 
         result = _run("python", agent_dir=str(agent_dir), intellect_home=str(home))
 
+        assert result["backend"] == "remote"
         assert result["verify_ok"] is True
-
-    def test_python_mode_reports_missing_when_no_importable(self, tmp_path):
-        """Python mode reports run_agent as missing when no checkout is importable."""
-        home = tmp_path / "intellect_home"
-        home.mkdir()
-        result = _run("python", agent_dir=str(tmp_path / "nonexistent"),
-                       intellect_home=str(home))
-        # 拆仓 D7 起不探测同级 checkout，因此必然没有可导入的 checkout。
-        assert result["dir"] is None
-        assert result["verify_ok"] is False
-        assert "run_agent" in result["verify_missing"]
+        assert result["verify_missing"] == []
 
 
 # ── Backend selection ──────────────────────────────────────────────────
@@ -242,7 +226,7 @@ class TestBackendSelection:
     @pytest.mark.parametrize("raw,expected", [
         ("RUST", "rust"),
         ("Remote", "remote"),
-        ("Python", "python"),
+        ("Python", "remote"),
         ("  rust  ", "rust"),
         ("\tremote\n", "remote"),
     ])

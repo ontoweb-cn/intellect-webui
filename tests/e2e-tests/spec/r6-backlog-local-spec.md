@@ -17,20 +17,21 @@
 - 成员登录页不隐藏密码表单（成员密码仍是主认证方式，Passkey 为附加入口）；仅在 Legacy 无密码时隐藏密码表单的既有逻辑保持不变。
 - 成员模式下注册 Passkey 必须已登录成员；未登录会员返回 403，避免产生无法登录成员体系的孤儿凭据。
 - 第二网关验证使用一次性 Docker 容器与临时 home，不动生产 PG/配置；迁移 seed 默认租户在引导阶段删除以满足单租户启动断言。
-- rust/llm-service 缺本机二进制/SDK，不伪造成功；如实记 R6 受限并保留服务端真实报错日志。
+- rust/llm-service 缺本机二进制/SDK，不伪造成功；如实记 R6 受限并保留服务端真实报错日志。（2026-12-22 补记：rust 已在本机构建二进制并以本地 OpenAI mock 关闭 R6B-02；**`llm-service` 已退役，WebUI 移除 `intellect_llm` SDK 依赖，R6B-03 关闭**）
 
 ## 3. 自测与验收
 
 - 单元/静态：`pytest tests/test_passkey_auth.py tests/test_hermes_batch_c_sec3_passkeys.py` 18 passed；`node --check` 4 个 JS 文件通过；`py_compile` 通过。
 - 真实浏览器 TC-R6B-01：PASS（4 张截图，`passkeys.json` 绑定 `member_id`，登录后 `/api/members/status.actor_member_id` 为原成员）。
 - 真实服务 TC-R6B-02：PASS（隔离第二实例 200/403 `tenant_mismatch`，主实例反向 403）。
-- 真实浏览器 TC-R6B-03：PASS（remote 回复 `ok`；rust/llm-service 真实报错受限）。
+- 真实浏览器 TC-R6B-03：PASS（remote 回复 `ok`；rust 以本地 mock 关闭 R6B-02；llm-service 2026-12-22 退役关闭 R6B-03）。
 - 参数化 TC-R6B-04：PASS（编译/--help/默认路径/无硬编码 grep）。
-- 既有基线与本轮无关的失败：`tests/test_agent_backend_config.py` 3 例仍断言已退役的 `python` 后端（14 passed/3 failed）；`tests/test_user_profile.py` 2 例指向共享测试服务当前为 multi_user 模式（环境基线，非本轮改动引入）。
+- 既有基线（2026-12-22 已清理）：`tests/test_agent_backend_config.py` 已改为断言退役 `python` 回退 remote（16 passed）；`tests/test_user_profile.py` 6 passed（members 配置泄漏 cleanup + auth 缓存按配置指纹失效）；详见 `tests/e2e-tests/spec/hermes-followup-residual-spec.md`。
 
 ## 4. 回归命令
 
-- 成员 Passkey 单测：`PYTHONPATH=/Users/simon/workspace/intellect-toolkit:/Users/simon/workspace/intellect-team pytest -o addopts='' tests/test_passkey_auth.py tests/test_hermes_batch_c_sec3_passkeys.py -q`
-- 第二网关：`.venv/bin/python tests/e2e-tests/fixtures/r6-backlog-local/r6b_second_gateway.py`
-- 三后端冒烟：创建夹具后运行 `.venv/bin/python tests/e2e-tests/fixtures/r6-backlog-local/r6b_backend_smoke.py`
+- 成员 Passkey 单测：`PYTHONPATH=<parent>/intellect-toolkit:<parent>/intellect-team pytest -o addopts='' tests/test_passkey_auth.py tests/test_hermes_batch_c_sec3_passkeys.py -q`（路径按当前 checkout 布局，勿硬编码旧 workspace）
+- 第二网关：`.venv/bin/python tests/e2e-tests/fixtures/r6-backlog-local/r6b_second_gateway.py`（无 `.venv` 时用 `R6B_PYTHON` 指定）
+- 三后端冒烟：创建夹具后运行 `.venv/bin/python tests/e2e-tests/fixtures/r6-backlog-local/r6b_backend_smoke.py`（无 `.venv` 时用 `R6B_PYTHON` 指定）
+- Rust 本地 mock 冒烟：`R6B_PYTHON=<team .venv python> <team .venv python> tests/e2e-tests/fixtures/r6-backlog-local/r6b_rust_mock_smoke.py`
 - 成员 Passkey 浏览器：见 `docs/r6-backlog-local-manual.md` §1.4

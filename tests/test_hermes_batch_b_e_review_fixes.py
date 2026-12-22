@@ -262,8 +262,9 @@ def test_session_reasoning_effort_is_per_session(tmp_path):
 
 def test_streaming_resolves_session_reasoning_effort_override():
     src = (REPO / "api" / "streaming.py").read_text(encoding="utf-8")
-    assert src.count("_sess_effort_raw") >= 2
-    assert src.count('getattr(_get_session_for_effort(session_id), "reasoning_effort", None)') >= 2
+    # W-4 移除了进程内 python 流式路径，只保留 remote 路径的会话 reasoning_effort 覆盖。
+    assert src.count("_sess_effort_raw") >= 1
+    assert src.count('getattr(_get_session_for_effort(session_id), "reasoning_effort", None)') >= 1
 
 
 # ── 4. PERF-2 sidebar render signature state ──────────────────────────────────

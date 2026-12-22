@@ -66,9 +66,13 @@
 - 每个后端启动独立 WebUI（端口 9140/9141/9142，独立 state/home/workspace），真实 Chrome 登录 e2e 成员 → 新建会话 → 选择模型 → 发送「请只回复：ok」。
 - 预期结果：
   - `remote`：真实模型返回 `ok`，截图与证据 PASS；
-  - `rust`：启动日志 `[RustAgentBridge] starting binary=intellect-agent-rust`，本机缺二进制 → R6 受限，界面停在 Waiting on model；
-  - `llm-service`：服务线程 `ModuleNotFoundError: No module named 'intellect_llm'`，本机缺 Python SDK → R6 受限，界面停在 Waiting on model。
-- 证据：`tests/e2e-tests/results/r6-backlog-local/r6b-three-backends-evidence.json` 与三张截图。
+  - `rust`：2026-12-22 已在本机构建 `intellect-agent-rust` 并用本地 mock 关闭 R6B-02（见下条本地 mock 冒烟）；旧脚本无二进制时仍记录 `starting binary=intellect-agent-rust` 受限；
+  - ~~`llm-service`：服务线程 `ModuleNotFoundError: No module named 'intellect_llm'`~~：**2026-12-22 已退役**，WebUI 移除 `intellect_llm` SDK 依赖，`_VALID_BACKENDS` 仅保留 `rust`/`remote`，旧值回退 `remote`；无需 SDK 复跑。
+- **Rust 本地 mock 冒烟（2026-12-22，无需外网/API key）**：
+  `R6B_PYTHON=<team .venv python> <team .venv python> tests/e2e-tests/fixtures/r6-backlog-local/r6b_rust_mock_smoke.py`
+  - 自动启动本地 OpenAI 兼容 mock，生成隔离 legacy WebUI（临时 home/state/workspace），通过 `RUST_AGENT_BINARY`（默认 `../intellect-team/target/debug/intellect-agent-rust`，可用 `R6B_RUST_AGENT_BINARY` 覆盖）启动真实 Rust 代理并绕过本机 HTTP 代理访问 127.0.0.1。
+  - 预期：`/health.agent_backend=rust`；浏览器发送「请只回复：ok」收到 `ok`；`mockRequests` 含 `/v1/chat/completions`；`verdict=PASS`。证据：`results/r6-backlog-local/r6b-rust-local-mock-evidence.json`、截图 `TC-R6B-03-2-backend-rust-local-mock.png`。
+- 证据：`tests/e2e-tests/results/r6-backlog-local/r6b-three-backends-evidence.json` 与三张截图（历史记录）；rust 本地 mock 证据见上。
 
 ## 5. 清理约定
 

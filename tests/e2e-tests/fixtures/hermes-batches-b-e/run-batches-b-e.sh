@@ -1,9 +1,34 @@
 #!/usr/bin/env bash
 # Hermes 批次 B–E 回归口令（单进程串行；禁止与其他 pytest 进程并发，见 R6-04）
 set -euo pipefail
-cd "$(dirname "$0")/../../../.."
-export PYTHONPATH="/Users/simon/workspace/intellect-toolkit:/Users/simon/workspace/intellect-team${PYTHONPATH:+:$PYTHONPATH}"
-python3 -m pytest -q --tb=short \
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../../../.." && pwd)"
+cd "$REPO_ROOT"
+PARENT_DIR="$(cd "$REPO_ROOT/.." && pwd)"
+TOOLKIT_DIR="${INTELLECT_TOOLKIT_DIR:-$PARENT_DIR/intellect-toolkit}"
+TEAM_DIR="${INTELLECT_TEAM_DIR:-$PARENT_DIR/intellect-team}"
+export PYTHONPATH="$TOOLKIT_DIR:$TEAM_DIR${PYTHONPATH:+:$PYTHONPATH}"
+
+if [ -z "${PYTHON:-}" ]; then
+  if [ -x .venv/bin/python ] && .venv/bin/python -c "import pytest, yaml" >/dev/null 2>&1; then
+    PYTHON=".venv/bin/python"
+  elif python3 -c "import pytest, yaml" >/dev/null 2>&1; then
+    PYTHON="python3"
+  else
+    echo "未找到可用 pytest 解释器；请通过 PYTHON=/path/to/python 指定。" >&2
+    exit 127
+  fi
+fi
+
+if [ -z "${INTELLECT_WEBUI_PYTHON:-}" ]; then
+  if [ -x "$REPO_ROOT/.venv/bin/python" ]; then
+    export INTELLECT_WEBUI_PYTHON="$REPO_ROOT/.venv/bin/python"
+  elif [ -x "$TEAM_DIR/.venv/bin/python" ]; then
+    export INTELLECT_WEBUI_PYTHON="$TEAM_DIR/.venv/bin/python"
+  fi
+fi
+
+"$PYTHON" -m pytest -q --tb=short \
   tests/test_hermes_batch_b_e_review_fixes.py \
   tests/test_hermes_batch_b_chat_idempotency.py \
   tests/test_hermes_batch_b_search_jump.py \

@@ -1,7 +1,7 @@
 """Regression tests for the five code-review findings on Hermes batch A.
 
-C1: profile scope + memory_status must cover active remote/rust/llm-service
-    backend paths (not only the retired Python path).
+C1: profile scope + memory_status must cover active remote/rust backend
+    paths (not only the retired Python path).
 C2: archive validation accepts tar root "./" entries and "a:b.txt" filenames.
 C3: terminal cwd / session identity use ContextVars instead of global env.
 C4: read_text_file_abs fails closed when the fd realpath cannot be resolved.
@@ -103,39 +103,6 @@ def test_early_backend_scope_prewarms_before_snapshot_and_emits_memory_status(
         "reason": "backend_external",
     }
     assert "session_save" in events
-
-
-def test_llm_service_backend_memory_status_reason(monkeypatch, tmp_path):
-    from api import streaming
-
-    session = SimpleNamespace(
-        workspace=str(tmp_path), profile=None, memory_status=None, save=lambda: None,
-    )
-    monkeypatch.setattr(streaming, "get_session", lambda sid: session)
-    monkeypatch.setattr(
-        streaming, "_resolve_stream_scope_profile",
-        lambda sid: (tmp_path, str(tmp_path), {}),
-    )
-    monkeypatch.setattr(streaming, "_prewarm_skill_tool_modules", lambda: None)
-    monkeypatch.setattr(
-        streaming, "begin_profile_run_scope", lambda home: {"home": str(home)},
-    )
-    monkeypatch.setattr(
-        streaming, "begin_stream_session_context", lambda sid, ws: {},
-    )
-    monkeypatch.setattr(
-        streaming, "end_stream_session_context", lambda state: None,
-    )
-    emitted: list[dict] = []
-    monkeypatch.setattr(
-        streaming, "_write_to_queue", lambda q, event: emitted.append(event),
-    )
-
-    streaming._run_early_backend_with_scope(
-        "sid-2", str(tmp_path), "llm-service", object(), lambda: None,
-    )
-    mem_event = next(e for e in emitted if e["type"] == "memory_status")
-    assert mem_event["reason"] == "backend_passthrough"
 
 
 def test_python_path_prewarms_before_profile_snapshot_in_source():

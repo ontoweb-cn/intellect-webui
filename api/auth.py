@@ -524,8 +524,25 @@ def are_passkeys_enabled() -> bool:
         return False
 
 
-_auth_enabled_cache: tuple[float, bool] | None = None
+_auth_enabled_cache: tuple[float, bool, tuple[str, int | None, int | None] | None] | None = None
 _AUTH_ENABLED_CACHE_TTL: float = 60.0
+
+
+def _auth_config_fingerprint() -> tuple[str, int | None, int | None] | None:
+    """配置路径 + (mtime_ns, size)，让 auth 缓存感知 profile 切换与配置内容变更。"""
+    try:
+        from api.config import _get_config_path
+
+        path = _get_config_path()
+        try:
+            st = path.stat()
+        except OSError:
+            return (str(path), None, None)
+        return (str(path), st.st_mtime_ns, st.st_size)
+    except Exception:
+        logger.debug("Failed to compute auth config fingerprint", exc_info=True)
+        return None
+
 
 def is_auth_enabled() -> bool:
     """True if password auth, passkey-only auth, or multi-user member login is configured.
@@ -540,15 +557,16 @@ def is_auth_enabled() -> bool:
     # Snapshot the global to avoid a TOCTOU race with invalidation:
     # if another thread sets _auth_enabled_cache = None between the
     # truthiness check and the subscript, we'd get a TypeError on None[0].
+    config_fp = _auth_config_fingerprint()
     cache = _auth_enabled_cache
-    if cache and (now - cache[0]) < _AUTH_ENABLED_CACHE_TTL:
+    if cache and (now - cache[0]) < _AUTH_ENABLED_CACHE_TTL and cache[2] == config_fp:
         return cache[1]
     result = False
     if is_password_auth_enabled() or are_passkeys_enabled():
         result = True
     elif _multi_user_members_enabled() and _storage_is_configured():
         result = True
-    _auth_enabled_cache = (now, result)
+    _auth_enabled_cache = (now, result, config_fp)
     return result
 
 

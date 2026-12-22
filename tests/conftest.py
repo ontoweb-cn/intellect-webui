@@ -869,6 +869,11 @@ def test_server(_pg_test_db):
         shutil.rmtree(TEST_STATE_DIR)
     TEST_STATE_DIR.mkdir(parents=True)
     TEST_WORKSPACE.mkdir(parents=True)
+    # 显式播种 legacy 配置：intellect-toolkit DEFAULT_CONFIG 默认 members.enabled=True，
+    # 未播种时旧测试（legacy 单用户断言）会受运行环境是否可导入 agent 影响。
+    (TEST_STATE_DIR / "config.yaml").write_text(
+        "members:\n  enabled: false\n", encoding="utf-8"
+    )
 
     # Symlink real skills into test home so skill-related tests work,
     # but all write-heavy state stays isolated.

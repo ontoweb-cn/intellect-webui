@@ -10,13 +10,15 @@
 
 | 批次 | 条目 | 状态 | 证据 |
 |---|---|---|---|
-| A | ISO-1 / ISO-2 / SEC-1 / SEC-4 | 已完成 | WebUI `4d58ac4`；报告 `tests/e2e-tests/reports/REPORT-hermes-batch-a-2026-12-17.md` |
+| A | ISO-1 / ISO-2 / SEC-1 / SEC-4 | 已完成 | WebUI `4d58ac4`；报告 `tests/e2e-tests/reports/REPORT-hermes-batch-a-2026-12-17.md`；2026-12-22 复跑 36 passed |
 | A 跨仓 | MCP 按 profile 建键 / 技能目录动态解析 / 终端 cwd ContextVar | 已完成 | toolkit `74cb479`、team `9363651b`（R6-01/R6-03 关闭） |
 | A 收尾 | R6-05 既有测试固定 backend；R6-04 串行说明 | 已完成 | 2026-12-17 收尾提交；`5 passed` |
-| B | CHAT-1 / SEARCH-1 / OPS-1 | 已完成 | 报告 `tests/e2e-tests/reports/REPORT-hermes-batches-b-e-2026-12-17.md`；140 passed |
-| C | SEC-2 / SEC-3 / PERF-1 / PERF-2 | 已完成（SEC-3 路由接线为既有缺口，见 R6-04） | 同上；手册 `docs/hermes-batches-b-e-manual.md` |
-| D | PROJ-1 / UX-1 / UX-2 / INS-1 / INS-2 / QUOTA-1 / MEM-1 / MOD-1 | 已完成（前端真实浏览器走查受限，见 R6-01） | 同上；契约 `docs/model-identity-contract.md` |
-| E | KAN-1 / OPS-2 / DOCK-1 / EXT-1 / OPT-1~3 | KAN-1/OPS-2(WebUI)/DOCK-1(WebUI) 已完成；网关联调待跨仓；EXT-1 暂不做；OPT-1~3 入 Backlog | 同上；`docs/plans/2026-12-17-followup-status.md` |
+| B | CHAT-1 / SEARCH-1 / OPS-1 | 已完成 | 报告 `tests/e2e-tests/reports/REPORT-hermes-batches-b-e-2026-12-17.md`；2026-12-22 复跑 B–E 套件 **156 passed / 2 skipped** |
+| C | SEC-2 / SEC-3 / PERF-1 / PERF-2 | 已完成（R6-04 已关闭：Passkey HTTP 路由已接线） | 同上；手册 `docs/hermes-batches-b-e-manual.md` |
+| D | PROJ-1 / UX-1 / UX-2 / INS-1 / INS-2 / QUOTA-1 / MEM-1 / MOD-1 | 已完成（真实浏览器走查已补验，R6-01 关闭） | 同上；契约 `docs/model-identity-contract.md` |
+| E | KAN-1 / OPS-2 / DOCK-1 / EXT-1 / OPT-1~3 | KAN-1/OPS-2(WebUI+网关)/DOCK-1 已完成；EXT-1 经决策暂不实施；OPT-1~3 已完成 | 同上；`docs/plans/2026-12-17-followup-status.md`（R6-07/R6-08/R6-09 已关闭） |
+
+> **2026-12-22 复核**：残留收口已完成——R6B-02 以本地 OpenAI 兼容 mock 通过真实 Rust 后端浏览器验收（`r6b-rust-mock-evidence.json`），R6B-05 既有基线失败已清理，B–E 复跑脚本去除旧工作区硬编码；**`llm-service` 后端已退役，WebUI 移除 `intellect_llm` SDK 依赖（仅保留 `rust` / `remote` 后端）**，R6B-03 关闭；W-4 移除的旧 Python 流式路径用例显式跳过（2 skipped）。报告见 `tests/e2e-tests/reports/REPORT-hermes-followup-residual-2026-12-22.md`。
 
 ## 一、结论摘要
 

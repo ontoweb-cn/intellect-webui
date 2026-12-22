@@ -1,4 +1,7 @@
-"""Local three-backend smoke (remote / rust / llm-service) with real browser UI.
+"""Local backend smoke (remote / rust) with real browser UI.
+
+``llm-service`` has been retired (WebUI no longer depends on the Python
+``intellect_llm`` SDK).
 
 Each backend is launched as an isolated WebUI instance (fresh state dir,
 copied home config with callback URL rewritten to its port). A real headless
@@ -27,7 +30,6 @@ from r6b_env import (
     REPO_ROOT,
     TEMP_ROOT,
     chrome_path,
-    load_webui_env,
     start_webui,
     stop_proc,
 )
@@ -265,12 +267,15 @@ def run_backend(name: str, idx: int, extra_env: dict[str, str], timeout: float =
         }
         if name == "remote":
             result["verdict"] = "PASS" if ("ok" in assistant_dom.lower()) else "FAIL"
+        elif "ok" in assistant_dom.lower() and not saw_busy:
+            result["verdict"] = "PASS"
         else:
             log_blob = "\n".join(log_lines).lower()
             no_reply = not assistant_dom or "waiting on model" in assistant_dom.lower()
             expected = (
-                ("rustagentbridge" in log_blob and "starting binary" in log_blob and no_reply)
-                or ("intellect_llm" in log_blob and "modulenotfounderror" in log_blob and no_reply)
+                "rustagentbridge" in log_blob
+                and "starting binary" in log_blob
+                and no_reply
             )
             result["verdict"] = "RESTRICTED_EXPECTED" if expected else "FAIL"
         return result
@@ -287,32 +292,19 @@ def run_backend(name: str, idx: int, extra_env: dict[str, str], timeout: float =
 
 def main() -> int:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    env = load_webui_env()
-    api_key = env.get("API_SERVER_KEY") or ""
     results = []
     results.append(run_backend("remote", 0, {}, timeout=70))
-    results.append(run_backend("rust", 1, {}, timeout=14))
-    results.append(
-        run_backend(
-            "llm-service",
-            2,
-            {
-                "INTELLECT_LLM_SERVICE_URL": "http://127.0.0.1:8642",
-                "INTELLECT_LLM_API_KEY": api_key,
-            },
-            timeout=14,
-        )
-    )
+    results.append(run_backend("rust", 1, {}, timeout=70))
     evidence = {
-        "case": "TC-R6B-03-three-backends-smoke",
+        "case": "TC-R6B-03-backends-smoke",
         "environment": {
             "gateway": "http://127.0.0.1:8642",
-            "pythonModuleIntellectLlmAvailable": False,
+            "llmServiceRetired": True,
             "rustAgentBinary": shutil.which("intellect-agent-rust") or "",
         },
         "results": results,
     }
-    out_file = OUT_DIR / "r6b-three-backends-evidence.json"
+    out_file = OUT_DIR / "r6b-backends-evidence.json"
     out_file.write_text(json.dumps(evidence, ensure_ascii=False, indent=2), encoding="utf-8")
     print(json.dumps(evidence, ensure_ascii=False, indent=2))
     ok = all(r["healthAgentBackend"] == r["backend"] and r["verdict"] in ("PASS", "RESTRICTED_EXPECTED") for r in results)
