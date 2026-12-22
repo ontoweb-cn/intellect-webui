@@ -10,9 +10,13 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import urllib.error
 import urllib.request
 from typing import Any
+
+MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+MAX_ERROR_BYTES = 4096
 
 
 def _gateway_url() -> str:
@@ -58,13 +62,37 @@ def chat_completion(
         headers=headers,
         method="POST",
     )
+    deadline = time.monotonic() + max(0.1, float(timeout))
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
-            raw = response.read().decode("utf-8", "replace")
+            chunks: list[bytes] = []
+            total = 0
+            while True:
+                if time.monotonic() > deadline:
+                    raise RuntimeError("Gateway chat completion timed out")
+                chunk = (
+                    response.read1(65536)
+                    if hasattr(response, "read1")
+                    else response.read(65536)
+                )
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > MAX_RESPONSE_BYTES:
+                    raise RuntimeError(
+                        "Gateway chat completion response exceeded size limit"
+                    )
+                chunks.append(chunk)
+            raw = b"".join(chunks).decode("utf-8", "replace")
     except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", "replace")[:300]
+        # Consume at most MAX_ERROR_BYTES and never echo upstream error bodies
+        # (they can contain prompts/credentials or amplify memory usage).
+        try:
+            exc.read(MAX_ERROR_BYTES)
+        except Exception:
+            pass
         raise RuntimeError(
-            f"Gateway chat completion failed: HTTP {exc.code}: {detail}"
+            f"Gateway chat completion failed: HTTP {exc.code}"
         ) from exc
     except urllib.error.URLError as exc:
         raise RuntimeError(f"Gateway chat completion failed: {exc.reason}") from exc

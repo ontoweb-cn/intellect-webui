@@ -36,3 +36,9 @@
 - `run-batches-b-e.sh` 改为按脚本相对路径推导 `PYTHONPATH`，支持 `INTELLECT_TOOLKIT_DIR`/`INTELLECT_TEAM_DIR`/`PYTHON`/`INTELLECT_WEBUI_PYTHON` 覆盖，不再硬编码旧 `/Users/simon/workspace/...`。
 - 回归统计统一：批次 A **36 passed**；批次 B–E **156 passed / 2 skipped**（W-4 旧 Python 路径用例跳过）。
 - 计划顶部实施状态表与 followup 文档已同步 R6-01/04/07/08/09、OPT-1~3、EXT-1 决策及 2026-12-22 复跑口径。
+
+## 4. 技术评审修复（2026-12-22）
+
+- **llm_bridge 响应边界**：`api/llm_bridge.py` 响应体读取上限 `MAX_RESPONSE_BYTES=2MB`，按 64KB 分块并以 `timeout` 计算总 deadline 检查；超限/超时抛 `RuntimeError`，不完整缓冲。
+- **错误体不回显**：`HTTPError` 最多消费 `MAX_ERROR_BYTES=4KB` 后丢弃，异常消息仅保留 HTTP 状态码，不再拼接上游错误体，避免敏感信息进入日志及内存放大。
+- 现有 `test_agent_backend_config.py` / mock provider 测试与 `llm_bridge` 导入回归已验证（复用 team `.venv` pytest）。
