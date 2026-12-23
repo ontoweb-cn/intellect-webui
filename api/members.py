@@ -235,12 +235,18 @@ def _load_config_fallback() -> dict[str, Any]:
 def local_registration_requires_approval(config: Optional[dict[str, Any]] = None) -> bool:
     """Whether local self-registration (admin approval) is enabled for this WebUI."""
     from api.config import load_settings
-    from agent.membership import get_registration_config
 
     settings = load_settings()
     if "members_local_requires_approval" in settings:
         return bool(settings.get("members_local_requires_approval"))
     cfg = config if config is not None else _load_config()
+    try:
+        from agent.membership import get_registration_config
+    except ImportError:
+        # Team package unavailable (no main wheel — HostCapabilityUnavailable
+        # subclasses ImportError). Degrade to the safe default instead of
+        # 500-ing GET /register and every register POST path (see #4024 等).
+        return True
     return bool(get_registration_config(cfg).get("local_requires_approval", True))
 
 
@@ -1646,6 +1652,8 @@ def _gateway_managed_member_path(path: str, method: str) -> bool:
     if method == "GET":
         if rest == []:
             return True  # /api/members — full list（轮 1: 含 registration_pending 列）
+        if rest == ["register", "check"]:
+            return True  # W-5 轮 2: 注册页可用性探测（gateway 公开端点）
         if rest == ["registrations", "pending"]:
             return True  # W-5 C 方案轮 1: pending 列表经成员列表过滤
         if len(rest) == 1 and rest[0] == "tokens":
@@ -1656,6 +1664,10 @@ def _gateway_managed_member_path(path: str, method: str) -> bool:
             return True  # W-5 batch 3: identity-link authorize (browser redirect)
         return False
     if method == "POST":
+        if rest == ["register"]:
+            return True  # batch 3: 邀请码注册经 gateway（网关分支已存在）
+        if rest == ["register", "local"]:
+            return True  # W-5 轮 2: 本地自注册经 gateway（审批队列）
         if rest == ["invites"]:
             return True  # W-5 C 方案轮 1: invite 创建（owner/admin 网关裁定）
         if len(rest) == 3 and rest[2] in ("approve", "reject") and (
@@ -3908,16 +3920,44 @@ def _parse_registration_fields(
 
 
 def _get_register_check(handler, parsed) -> bool:
+    # W-5 轮 2: 可用性探测经 gateway（公开端点，无 team 包可用）。
+    # 格式校验仍在本侧（_validate_display_name 纯 webui 实现）；
+    # DB 唯一性由 gateway register/check 回答。
+    from api import gateway_members_client as _gmc
+    from api.gateway_members_client import GatewayMembersError, gateway_chain_usable
+
+    qs = parse_qs(parsed.query or "", keep_blank_values=True)
+    display_name = (qs.get("display_name") or [""])[0].strip()
+    if gateway_chain_usable():
+        out: dict[str, Any] = {"member_id_auto_assigned": True}
+        if display_name:
+            try:
+                dn = _validate_display_name(display_name)
+            except ValueError as exc:
+                out["display_name_available"] = False
+                out["display_name_error"] = str(exc)
+            else:
+                try:
+                    data = _gmc.check_display_name(dn)
+                    out["display_name_available"] = bool(
+                        data.get("display_name_available")
+                    )
+                    if data.get("display_name_error"):
+                        out["display_name_error"] = data["display_name_error"]
+                except GatewayMembersError as exc:
+                    out["display_name_available"] = False
+                    out["display_name_error"] = exc.message or exc.error
+        json_response(handler, out)
+        return True
+
     from agent.membership import is_members_enabled
 
     config = _load_config()
     if not is_members_enabled(config):
         return bad(handler, "Members feature is disabled", status=404)
-    qs = parse_qs(parsed.query or "", keep_blank_values=True)
-    display_name = (qs.get("display_name") or [""])[0].strip()
     store = _store()
     try:
-        out: dict[str, Any] = {"member_id_auto_assigned": True}
+        out = {"member_id_auto_assigned": True}
         if display_name:
             try:
                 dn = _validate_display_name(display_name)
@@ -4016,6 +4056,29 @@ def _post_register(handler, body: dict[str, Any]) -> bool:
 
 
 def _post_register_local(handler, body: dict[str, Any]) -> bool:
+    # W-5 轮 2: 本地自注册经 gateway（无 team 包可用）——公开端点（匿名注册，
+    # 不带 Bearer）；pending 行由 gateway 创建，审批复用轮 1 的 approve 路由。
+    from api import gateway_members_client as _gmc
+    from api.gateway_members_client import GatewayMembersError, gateway_chain_usable
+
+    if gateway_chain_usable():
+        fields, err = _parse_registration_fields(body)
+        if err or not fields:
+            return bad(handler, err or "Invalid registration fields")
+        try:
+            payload = _gmc.register_local(
+                fields["display_name"], fields["password"]
+            )
+        except GatewayMembersError as exc:
+            json_response(
+                handler,
+                {"error": exc.message or exc.error, "error_code": exc.error},
+                status=exc.status,
+            )
+            return
+        json_response(handler, payload)
+        return
+
     from agent.membership import is_members_enabled
 
     config = _load_config()

@@ -259,6 +259,30 @@ def link_authorize(token: str, provider_id: str, return_to: str = "/") -> dict:
     return payload or {}
 
 
+def register_local(display_name: str, password: str) -> dict:
+    """POST /api/members/register/local — W-5 轮 2: 本地自注册（审批队列）。
+
+    Public endpoint (anonymous registration) — no Bearer token attached.
+    """
+    _, payload = _request(
+        "POST",
+        "/api/members/register/local",
+        body={"display_name": display_name, "password": password},
+    )
+    return payload or {}
+
+
+def check_display_name(display_name: str) -> dict:
+    """GET /api/members/register/check — 注册页可用性探测（公开）。"""
+    from urllib.parse import quote
+
+    _, payload = _request(
+        "GET",
+        f"/api/members/register/check?display_name={quote(display_name)}",
+    )
+    return payload or {}
+
+
 def list_members(token: str) -> dict:
     _, payload = _request("GET", "/api/members", token=token)
     return payload or {}

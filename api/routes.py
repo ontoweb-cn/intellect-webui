@@ -7434,6 +7434,14 @@ def handle_get(handler, parsed) -> bool:
     # os.environ (process-global) at call time. Wrap in cron_profile_context
     # so the TLS-active profile's jobs.json is read, not the process default.
     if parsed.path == "/api/crons":
+        # W-5 轮 2: 无包形态经 gateway /api/jobs（同源 jobs.json 数据面）
+        from api.cron_gateway import cron_gateway_entry
+
+        _gw, _gw_done = cron_gateway_entry(handler)
+        if _gw_done:
+            return None
+        if _gw is not None:
+            return j(handler, _gw.list_jobs())
         from cron.jobs import list_jobs
         from api.profiles import cron_profile_context
 
@@ -12475,6 +12483,14 @@ def _handle_live_models(handler, parsed):
 
 
 def _handle_cron_history(handler, parsed):
+    from api.cron_gateway import cron_gateway_entry
+
+    _gw, _gw_done = cron_gateway_entry(handler)
+    if _gw_done:
+        return None
+    if _gw is not None:
+        qs0 = parse_qs(parsed.query)
+        return j(handler, {"job_id": (qs0.get("job_id") or [""])[0], "runs": [], "total": 0, "offset": 0, "gateway_mode": True})
     """List cron run output files with metadata (no content).
 
     Returns lightweight file listing so the frontend can render a run history
@@ -12526,6 +12542,13 @@ def _handle_cron_history(handler, parsed):
 
 
 def _handle_cron_run_detail(handler, parsed):
+    from api.cron_gateway import cron_gateway_entry
+
+    _gw, _gw_done = cron_gateway_entry(handler)
+    if _gw_done:
+        return None
+    if _gw is not None:
+        return j(handler, {"error": "run output unavailable in gateway mode"}, status=404)
     """Return full content of a single cron run output file."""
     from cron.jobs import OUTPUT_DIR as CRON_OUT
     import re as _re
@@ -12636,6 +12659,14 @@ def _cron_output_snippet(text: str, limit: int = 600) -> str:
 
 
 def _handle_cron_output(handler, parsed):
+    from api.cron_gateway import cron_gateway_entry
+
+    _gw, _gw_done = cron_gateway_entry(handler)
+    if _gw_done:
+        return None
+    if _gw is not None:
+        qs0 = parse_qs(parsed.query)
+        return j(handler, {"job_id": (qs0.get("job_id") or [""])[0], "outputs": [], "gateway_mode": True})
     from cron.jobs import OUTPUT_DIR as CRON_OUT
 
     qs = parse_qs(parsed.query)
@@ -15966,6 +15997,13 @@ def _handle_chat_sync(handler, body):
 
 
 def _handle_cron_create(handler, body):
+    from api.cron_gateway import cron_gateway_entry
+
+    _gw, _gw_done = cron_gateway_entry(handler)
+    if _gw_done:
+        return None
+    if _gw is not None:
+        return j(handler, _gw.create(body))
     try:
         require(body, "prompt", "schedule")
     except ValueError as e:
@@ -16011,6 +16049,13 @@ def _handle_cron_delivery_options(handler):
 
 
 def _handle_cron_update(handler, body):
+    from api.cron_gateway import cron_gateway_entry
+
+    _gw, _gw_done = cron_gateway_entry(handler)
+    if _gw_done:
+        return None
+    if _gw is not None:
+        return j(handler, _gw.update(body))
     try:
         require(body, "job_id")
     except ValueError as e:
@@ -16035,6 +16080,13 @@ def _handle_cron_update(handler, body):
 
 
 def _handle_cron_delete(handler, body):
+    from api.cron_gateway import cron_gateway_entry
+
+    _gw, _gw_done = cron_gateway_entry(handler)
+    if _gw_done:
+        return None
+    if _gw is not None:
+        return j(handler, _gw.delete(body))
     try:
         require(body, "job_id")
     except ValueError as e:
@@ -16048,6 +16100,13 @@ def _handle_cron_delete(handler, body):
 
 
 def _handle_cron_run(handler, body):
+    from api.cron_gateway import cron_gateway_entry
+
+    _gw, _gw_done = cron_gateway_entry(handler)
+    if _gw_done:
+        return None
+    if _gw is not None:
+        return j(handler, _gw.run(body))
     job_id = body.get("job_id", "")
     if not job_id:
         return bad(handler, "job_id required")
@@ -16083,6 +16142,13 @@ def _handle_cron_run(handler, body):
 
 
 def _handle_cron_pause(handler, body):
+    from api.cron_gateway import cron_gateway_entry
+
+    _gw, _gw_done = cron_gateway_entry(handler)
+    if _gw_done:
+        return None
+    if _gw is not None:
+        return j(handler, _gw.pause(body))
     job_id = body.get("job_id", "")
     if not job_id:
         return bad(handler, "job_id required")
@@ -16095,6 +16161,13 @@ def _handle_cron_pause(handler, body):
 
 
 def _handle_cron_resume(handler, body):
+    from api.cron_gateway import cron_gateway_entry
+
+    _gw, _gw_done = cron_gateway_entry(handler)
+    if _gw_done:
+        return None
+    if _gw is not None:
+        return j(handler, _gw.resume(body))
     job_id = body.get("job_id", "")
     if not job_id:
         return bad(handler, "job_id required")
