@@ -238,6 +238,23 @@ def _error(
 # ── PluginManager access ────────────────────────────────────────────────────
 
 
+_PLUGIN_HOST_UNAVAILABLE_MSG = _PLUGIN_HOST_UNAVAILABLE_MSG
+
+def _host_plugins_available() -> bool:
+    """True when the host-provided plugin manager can be imported.
+
+    ``intellect_cli.plugins`` is a main-program capability — toolkit-only
+    deploys (dev no-package) raise HostCapabilityUnavailable (an
+    ImportError subclass) from find_spec.
+    """
+    try:
+        import importlib.util as _iu
+
+        return _iu.find_spec("intellect_cli.plugins") is not None
+    except Exception:
+        return False
+
+
 def _get_manager():
     """Return the global PluginManager singleton (lazy)."""
     from intellect_cli.plugins import get_plugin_manager
@@ -297,14 +314,28 @@ def _invalidate_agent_cache() -> None:
 
 def _map_plugin_error(handler, exc: Exception) -> bool:
     """Map a PluginManager exception to a JSON error response."""
-    from intellect_cli.plugins import (
-        InstallUrlInvalidError,
-        PluginAlreadyInstalledError,
-        PluginBundledError,
-        PluginConfigInvalidError,
-        PluginInstallFailedError,
-        PluginNotFoundError,
-    )
+    # Host-capability probe: in toolkit-only deploys this import itself
+    # raises HostCapabilityUnavailable, which used to escape _map_plugin_error
+    # and turn an already-handled failure into a raw 500.
+    try:
+        from intellect_cli.plugins import (
+            InstallUrlInvalidError,
+            PluginAlreadyInstalledError,
+            PluginBundledError,
+            PluginConfigInvalidError,
+            PluginInstallFailedError,
+            PluginNotFoundError,
+        )
+    except ImportError:
+        if isinstance(exc, ImportError):
+            return _error(
+                handler,
+                "PLUGIN_HOST_UNAVAILABLE",
+                _PLUGIN_HOST_UNAVAILABLE_MSG,
+                status=503,
+            )
+        logger.warning("plugin manage error: %s", exc, exc_info=True)
+        return _error(handler, "INTERNAL", "Internal error", status=500)
 
     if isinstance(exc, PluginNotFoundError):
         return _error(handler, "PLUGIN_NOT_FOUND", str(exc), status=404)
@@ -401,6 +432,13 @@ def _split_path(path: str):
 
 def handle_get(handler, parsed) -> bool:
     """Dispatch GET /api/plugins/manage/* routes."""
+    if not _host_plugins_available():
+        return _error(
+            handler,
+            "PLUGIN_HOST_UNAVAILABLE",
+            _PLUGIN_HOST_UNAVAILABLE_MSG,
+            status=503,
+        )
     key, action = _split_path(parsed.path)
     try:
         if action == "list" and key is None:
@@ -425,6 +463,13 @@ def handle_get(handler, parsed) -> bool:
 
 def handle_post(handler, parsed) -> bool:
     """Dispatch POST /api/plugins/manage/* routes."""
+    if not _host_plugins_available():
+        return _error(
+            handler,
+            "PLUGIN_HOST_UNAVAILABLE",
+            "插件管理需要 Intellect 主程序包（当前为独立工具层环境）",
+            status=503,
+        )
     key, action = _split_path(parsed.path)
     try:
         if action == "install" and key is None:

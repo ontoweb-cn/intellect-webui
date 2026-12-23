@@ -1575,6 +1575,8 @@ def handle_kanban_get(handler, parsed) -> bool | None:
         import traceback
         traceback.print_exc()
         return bad(handler, f"[{path}] {exc}", status=500)
+    finally:
+        _TL.token = None
 
 
 def handle_kanban_post(handler, parsed, body) -> bool | None:
@@ -1640,6 +1642,8 @@ def handle_kanban_post(handler, parsed, body) -> bool | None:
         import traceback
         traceback.print_exc()
         return bad(handler, f"[POST {path}] {exc}", status=500)
+    finally:
+        _TL.token = None
     return False
 
 
@@ -1691,6 +1695,8 @@ def handle_kanban_patch(handler, parsed, body) -> bool | None:
         import traceback
         traceback.print_exc()
         return bad(handler, f"[PATCH {path}] {exc}", status=500)
+    finally:
+        _TL.token = None
     return False
 
 
@@ -1733,4 +1739,6 @@ def handle_kanban_delete(handler, parsed, body) -> bool | None:
         import traceback
         traceback.print_exc()
         return bad(handler, f"[DELETE {path}] {exc}", status=500)
+    finally:
+        _TL.token = None
     return False

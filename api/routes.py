@@ -307,7 +307,12 @@ def _skill_category_from_path(skill_md: Path, skills_dirs: list[Path]) -> str | 
 def _active_skill_search_dirs(skills_dir: Path) -> list[Path]:
     dirs = [skills_dir]
     try:
-        from agent.skill_utils import get_external_skills_dirs
+        try:
+            from agent.skill_utils import get_external_skills_dirs
+        except ImportError:
+            from intellect_toolkit.agent.skill_utils import (
+                get_external_skills_dirs,
+            )
 
         dirs.extend(Path(p) for p in get_external_skills_dirs())
     except Exception:
@@ -351,7 +356,14 @@ def _skills_list_from_dir(skills_dir: Path, category: str | None = None) -> dict
     leak through the skills tool's module-global ``SKILLS_DIR``.
     """
     try:
-        from agent.skill_utils import iter_skill_index_files
+        # 主程序在位时走标准路径；toolkit-only 环境（dev 无包）agent.* 被
+        # host_api 拦截，直接从 toolkit 取同实现（skill_utils 随 toolkit 分发）。
+        try:
+            from agent.skill_utils import iter_skill_index_files
+        except ImportError:
+            from intellect_toolkit.agent.skill_utils import (
+                iter_skill_index_files,
+            )
         from tools.skills_tool import (
             MAX_DESCRIPTION_LENGTH,
             _EXCLUDED_SKILL_DIRS,
@@ -440,7 +452,12 @@ def _skills_list_from_dir(skills_dir: Path, category: str | None = None) -> dict
 
 def _find_skill_in_dirs(name: str, skills_dirs: list[Path]) -> tuple[Path | None, Path | None]:
     """Resolve a WebUI skill name inside explicit skills directories."""
-    from agent.skill_utils import iter_skill_index_files
+    try:
+        from agent.skill_utils import iter_skill_index_files
+    except ImportError:
+        from intellect_toolkit.agent.skill_utils import (
+            iter_skill_index_files,
+        )
     from tools.skills_tool import _EXCLUDED_SKILL_DIRS, _parse_frontmatter
 
     raw_name = str(name or "").strip().strip("/")
@@ -581,7 +598,16 @@ def _skill_view_from_active_dir(name: str) -> dict:
         # startup/root profile's local skills tree for ordinary missing skills.
         if ":" in str(name or ""):
             try:
-                from agent.skill_utils import is_valid_namespace, parse_qualified_name
+                try:
+                    from agent.skill_utils import (
+                        is_valid_namespace,
+                        parse_qualified_name,
+                    )
+                except ImportError:
+                    from intellect_toolkit.agent.skill_utils import (
+                        is_valid_namespace,
+                        parse_qualified_name,
+                    )
                 from intellect_cli.plugins import discover_plugins, get_plugin_manager
 
                 namespace, _bare = parse_qualified_name(name)
@@ -16003,7 +16029,20 @@ def _handle_cron_create(handler, body):
     if _gw_done:
         return None
     if _gw is not None:
-        return j(handler, _gw.create(body))
+        try:
+            return j(handler, _gw.create(body))
+        except (LookupError, ValueError, RuntimeError) as exc:
+            status = 404 if isinstance(exc, LookupError) else (409 if isinstance(exc, RuntimeError) else 400)
+            return bad(handler, str(exc), status=status)
+        except Exception as exc:
+            from api.cron_gateway import (
+                CronGatewayAuth,
+                CronGatewayUnavailable,
+            )
+            if isinstance(exc, (CronGatewayAuth, CronGatewayUnavailable)):
+                status = 401 if isinstance(exc, CronGatewayAuth) else 503
+                return bad(handler, str(exc) or "Cron unavailable", status=status)
+            raise
     try:
         require(body, "prompt", "schedule")
     except ValueError as e:
@@ -16055,7 +16094,20 @@ def _handle_cron_update(handler, body):
     if _gw_done:
         return None
     if _gw is not None:
-        return j(handler, _gw.update(body))
+        try:
+            return j(handler, _gw.update(body))
+        except (LookupError, ValueError, RuntimeError) as exc:
+            status = 404 if isinstance(exc, LookupError) else (409 if isinstance(exc, RuntimeError) else 400)
+            return bad(handler, str(exc), status=status)
+        except Exception as exc:
+            from api.cron_gateway import (
+                CronGatewayAuth,
+                CronGatewayUnavailable,
+            )
+            if isinstance(exc, (CronGatewayAuth, CronGatewayUnavailable)):
+                status = 401 if isinstance(exc, CronGatewayAuth) else 503
+                return bad(handler, str(exc) or "Cron unavailable", status=status)
+            raise
     try:
         require(body, "job_id")
     except ValueError as e:
@@ -16086,7 +16138,20 @@ def _handle_cron_delete(handler, body):
     if _gw_done:
         return None
     if _gw is not None:
-        return j(handler, _gw.delete(body))
+        try:
+            return j(handler, _gw.delete(body))
+        except (LookupError, ValueError, RuntimeError) as exc:
+            status = 404 if isinstance(exc, LookupError) else (409 if isinstance(exc, RuntimeError) else 400)
+            return bad(handler, str(exc), status=status)
+        except Exception as exc:
+            from api.cron_gateway import (
+                CronGatewayAuth,
+                CronGatewayUnavailable,
+            )
+            if isinstance(exc, (CronGatewayAuth, CronGatewayUnavailable)):
+                status = 401 if isinstance(exc, CronGatewayAuth) else 503
+                return bad(handler, str(exc) or "Cron unavailable", status=status)
+            raise
     try:
         require(body, "job_id")
     except ValueError as e:
@@ -16106,7 +16171,20 @@ def _handle_cron_run(handler, body):
     if _gw_done:
         return None
     if _gw is not None:
-        return j(handler, _gw.run(body))
+        try:
+            return j(handler, _gw.run(body))
+        except (LookupError, ValueError, RuntimeError) as exc:
+            status = 404 if isinstance(exc, LookupError) else (409 if isinstance(exc, RuntimeError) else 400)
+            return bad(handler, str(exc), status=status)
+        except Exception as exc:
+            from api.cron_gateway import (
+                CronGatewayAuth,
+                CronGatewayUnavailable,
+            )
+            if isinstance(exc, (CronGatewayAuth, CronGatewayUnavailable)):
+                status = 401 if isinstance(exc, CronGatewayAuth) else 503
+                return bad(handler, str(exc) or "Cron unavailable", status=status)
+            raise
     job_id = body.get("job_id", "")
     if not job_id:
         return bad(handler, "job_id required")
@@ -16148,7 +16226,20 @@ def _handle_cron_pause(handler, body):
     if _gw_done:
         return None
     if _gw is not None:
-        return j(handler, _gw.pause(body))
+        try:
+            return j(handler, _gw.pause(body))
+        except (LookupError, ValueError, RuntimeError) as exc:
+            status = 404 if isinstance(exc, LookupError) else (409 if isinstance(exc, RuntimeError) else 400)
+            return bad(handler, str(exc), status=status)
+        except Exception as exc:
+            from api.cron_gateway import (
+                CronGatewayAuth,
+                CronGatewayUnavailable,
+            )
+            if isinstance(exc, (CronGatewayAuth, CronGatewayUnavailable)):
+                status = 401 if isinstance(exc, CronGatewayAuth) else 503
+                return bad(handler, str(exc) or "Cron unavailable", status=status)
+            raise
     job_id = body.get("job_id", "")
     if not job_id:
         return bad(handler, "job_id required")
@@ -16167,7 +16258,20 @@ def _handle_cron_resume(handler, body):
     if _gw_done:
         return None
     if _gw is not None:
-        return j(handler, _gw.resume(body))
+        try:
+            return j(handler, _gw.resume(body))
+        except (LookupError, ValueError, RuntimeError) as exc:
+            status = 404 if isinstance(exc, LookupError) else (409 if isinstance(exc, RuntimeError) else 400)
+            return bad(handler, str(exc), status=status)
+        except Exception as exc:
+            from api.cron_gateway import (
+                CronGatewayAuth,
+                CronGatewayUnavailable,
+            )
+            if isinstance(exc, (CronGatewayAuth, CronGatewayUnavailable)):
+                status = 401 if isinstance(exc, CronGatewayAuth) else 503
+                return bad(handler, str(exc) or "Cron unavailable", status=status)
+            raise
     job_id = body.get("job_id", "")
     if not job_id:
         return bad(handler, "job_id required")
