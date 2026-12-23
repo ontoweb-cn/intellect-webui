@@ -1173,10 +1173,11 @@ class RemoteAgentClient:
             "params": params,
         }).encode("utf-8")
 
+        # W-5: gateway 拒绝流式请求携带 Idempotency-Key（流式无法安全去重，
+        # 见 gateway idempotency.rs STREAM_UNSUPPORTED_*）；非流式 JSON-RPC 仍携带。
         headers: dict[str, str] = {
             "Content-Type": "application/json",
             "Accept": "application/x-ndjson",
-            "Idempotency-Key": uuid.uuid4().hex,
         }
         if self._api_token:
             headers["Authorization"] = f"Bearer {self._api_token}"
