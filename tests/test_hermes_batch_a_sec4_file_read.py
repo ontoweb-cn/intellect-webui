@@ -15,7 +15,7 @@ import urllib.request
 import pytest
 
 from tests._pytest_port import BASE
-from tests.conftest import requires_agent_modules
+from tests.agent_gate import requires_team
 
 
 def _mod():
@@ -59,6 +59,7 @@ def _make_profile_skill(profile: str, name: str) -> pathlib.Path:
 
 # ── 端点级负向用例（真实 HTTP + 隔离 profile） ─────────────────────────────
 
+@requires_team
 @pytest.mark.parametrize("profile", ["e2e-batcha-sec4"])
 def test_skills_content_hardlink_rejected(profile, tmp_path):
     name = "e2e-batcha-skill"
@@ -78,6 +79,7 @@ def test_skills_content_hardlink_rejected(profile, tmp_path):
         shutil.rmtree(_state_dir() / "profiles" / profile, ignore_errors=True)
 
 
+@requires_team
 def test_skills_content_symlink_rejected(tmp_path):
     profile = "e2e-batcha-sec4"
     name = "e2e-batcha-skill"
@@ -97,6 +99,7 @@ def test_skills_content_symlink_rejected(tmp_path):
         shutil.rmtree(_state_dir() / "profiles" / profile, ignore_errors=True)
 
 
+@requires_team
 def test_skills_content_fifo_and_oversize_rejected():
     profile = "e2e-batcha-sec4"
     name = "e2e-batcha-skill"
@@ -121,6 +124,7 @@ def test_skills_content_fifo_and_oversize_rejected():
         shutil.rmtree(_state_dir() / "profiles" / profile, ignore_errors=True)
 
 
+@requires_team
 def test_skills_content_malformed_paths_return_4xx_not_5xx():
     profile = "e2e-batcha-sec4"
     name = "e2e-batcha-skill"

@@ -46,7 +46,7 @@ def test_panels_js_switch_settings_handles_rag():
     assert "rag:'Rag'" in js
     assert (
         "['conversation','appearance','preferences','providers',"
-        "'oauth-providers','plugins','rag','system']"
+        "'oauth-providers','message-platforms','plugins','rag','system']"
     ) in js
     assert "if(section==='rag') loadRagPanel();" in js
 

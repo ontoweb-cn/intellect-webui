@@ -8,6 +8,7 @@ import urllib.request
 from unittest import mock
 
 from tests._pytest_port import BASE
+from tests.agent_gate import requires_team
 
 
 def get(path):
@@ -65,6 +66,7 @@ def test_owner_status_fields_are_correct_types():
     assert isinstance(owner["members_enabled"], bool)
 
 
+@requires_team
 def test_owner_status_detects_postgres_members_table_via_store_query():
     """A successful MembershipStore query proves the table exists on PostgreSQL."""
     import api.onboarding as onboarding

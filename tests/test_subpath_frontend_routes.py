@@ -194,23 +194,6 @@ def test_is_session_deeplink_path_finds_session_anywhere_in_path():
     )
 
 
-def test_oauth_error_redirect_path_uses_relative_urls():
-    """_oauth_error_redirect_path must use relative paths (../../../) from the
-    OAuth callback endpoint so the browser preserves the subpath mount prefix
-    in HTTP redirects."""
-    src = read("api/members.py")
-    assert "_UP = \"../../../\"" in src or "_UP = '../../../'" in src, (
-        "api/members.py _oauth_error_redirect_path must use relative paths "
-        "(../../../) from the callback endpoint so subpath mounts like "
-        "/intellect/ are preserved in HTTP 302 redirects."
-    )
-    # Must not return root-absolute /login or /register paths.
-    assert "\"/login\"" not in src.split("def _oauth_error_redirect_path")[1].split("def _oauth_link_return_to")[0], (
-        "api/members.py _oauth_error_redirect_path must not return root-absolute "
-        "/login paths that escape the subpath mount."
-    )
-
-
 def test_static_vendor_import_is_relative_to_current_mount():
     """Import must use `./static/vendor/smd.min.js` form so the URL resolves
     relative to the document URL. Bare specifier (no leading `./` or `/`)

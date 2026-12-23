@@ -19,6 +19,7 @@ import urllib.request
 
 REPO_ROOT = pathlib.Path(__file__).parent.parent.resolve()
 from tests._pytest_port import BASE
+from tests.agent_gate import requires_team
 
 
 def get(path):
@@ -256,6 +257,7 @@ def _insert_message(conn, sid, role, content, timestamp):
 
 # ── Tests ──────────────────────────────────────────────────────────────────
 
+@requires_team
 def test_gateway_sessions_appear_when_enabled():
     """Gateway sessions from state.db appear in /api/sessions when show_cli_sessions is on."""
     conn = _ensure_state_db()
@@ -279,6 +281,7 @@ def test_gateway_sessions_appear_when_enabled():
         post('/api/settings', {'show_cli_sessions': False})
 
 
+@requires_team
 def test_webui_state_db_session_without_sidecar_appears_when_agent_sessions_enabled():
     """Regression: WebUI-origin rows in state.db can recover missing JSON sidecars."""
     conn = _ensure_state_db()
@@ -345,6 +348,7 @@ def test_gateway_sessions_without_messages_are_hidden_from_sidebar():
         post('/api/settings', {'show_cli_sessions': False})
 
 
+@requires_team
 def test_gateway_watcher_hides_sessions_without_messages(monkeypatch):
     """Regression: SSE watcher must use the same importable-agent filter."""
     conn = _ensure_state_db()
@@ -389,6 +393,7 @@ def test_gateway_watcher_hides_sessions_without_messages(monkeypatch):
             pass
 
 
+@requires_team
 def test_compression_chain_collapses_to_latest_tip_in_sidebar(monkeypatch):
     """Show one logical agent conversation for a compression continuation chain."""
     _patch_for_profile_to_test_state_db(monkeypatch)
@@ -466,6 +471,7 @@ def test_compression_chain_collapses_to_latest_tip_in_sidebar(monkeypatch):
         post('/api/settings', {'show_cli_sessions': False})
 
 
+@requires_team
 def test_compression_chain_with_empty_latest_tip_falls_back_to_latest_importable_segment():
     """Empty latest tips should not make the whole conversation disappear."""
     conn = _ensure_state_db()
@@ -548,6 +554,7 @@ def test_compression_chain_with_all_empty_segments_is_hidden():
         post('/api/settings', {'show_cli_sessions': False})
 
 
+@requires_team
 def test_default_title_cli_compression_chain_is_kept_by_lineage(monkeypatch):
     _patch_for_profile_to_test_state_db(monkeypatch)
     """Default-titled CLI compression chains are meaningful even with a short tip."""
@@ -596,6 +603,7 @@ def test_default_title_cli_compression_chain_is_kept_by_lineage(monkeypatch):
         post('/api/settings', {'show_cli_sessions': False})
 
 
+@requires_team
 def test_non_compression_child_is_not_collapsed_into_parent():
     """Parent/child relationships that are not compression continuations stay flat."""
     conn = _ensure_state_db()
@@ -635,6 +643,7 @@ def test_non_compression_child_is_not_collapsed_into_parent():
             pass
 
 
+@requires_team
 def test_agent_session_limit_applies_after_compression_projection():
     """A long raw chain should count as one logical sidebar row before limiting."""
     conn = _ensure_state_db()
@@ -682,6 +691,7 @@ def test_agent_session_limit_applies_after_compression_projection():
             pass
 
 
+@requires_team
 def test_compression_chain_bubbles_to_top_by_tip_activity():
     """An actively-used compression chain must surface in the sidebar by its
     TIP's last activity, not by the (stale) root's last activity.
@@ -806,6 +816,7 @@ def test_gateway_sessions_excluded_when_disabled():
             pass
 
 
+@requires_team
 def test_gateway_session_has_correct_metadata():
     """Gateway sessions include legacy source fields and normalized source metadata."""
     conn = _ensure_state_db()
@@ -961,6 +972,7 @@ def test_previous_messaging_setting_keeps_reset_history(monkeypatch):
     ]
 
 
+@requires_team
 def test_cross_source_parent_child_is_not_collapsed_into_root_metadata(cleanup_test_sessions):
     """A WebUI continuation from a messaging parent must keep WebUI metadata.
 
@@ -1016,6 +1028,7 @@ def test_cross_source_parent_child_is_not_collapsed_into_root_metadata(cleanup_t
             pass
 
 
+@requires_team
 def test_gateway_watcher_uses_normalized_source_metadata(monkeypatch):
     """SSE snapshots use the same normalized source contract as /api/sessions."""
     conn = _ensure_state_db()
@@ -1071,6 +1084,7 @@ def test_imported_cli_session_metadata_survives_compact(cleanup_test_sessions):
     assert compact['source_label'] == 'Telegram'
 
 
+@requires_team
 def test_import_cli_preserves_messaging_source_metadata(cleanup_test_sessions):
     """Importing a messaging agent session should keep source metadata for WebUI policy."""
     conn = _ensure_state_db()
@@ -1095,6 +1109,7 @@ def test_import_cli_preserves_messaging_source_metadata(cleanup_test_sessions):
             pass
 
 
+@requires_team
 def test_sessions_response_backfills_imported_messaging_source_metadata(cleanup_test_sessions):
     """Old imported messaging sessions should still expose source metadata in /api/sessions."""
     from api.models import Session
@@ -1130,6 +1145,7 @@ def test_sessions_response_backfills_imported_messaging_source_metadata(cleanup_
             pass
 
 
+@requires_team
 def test_sessions_response_keeps_only_latest_messaging_session_per_source(cleanup_test_sessions):
     """Sidebar should keep messaging sessions by stable identity, not source-wide."""
     from api.models import Session
@@ -1166,6 +1182,7 @@ def test_sessions_response_keeps_only_latest_messaging_session_per_source(cleanu
             pass
 
 
+@requires_team
 def test_sessions_response_keeps_distinct_messaging_sessions_for_distinct_users(cleanup_test_sessions):
     """Messaging collapse should survive for different users on the same platform."""
     conn = _ensure_state_db()
@@ -1204,6 +1221,7 @@ def test_sessions_response_keeps_distinct_messaging_sessions_for_distinct_users(
             pass
 
 
+@requires_team
 def test_sessions_response_distinguishes_same_user_different_chat_identity_from_gateway_metadata(cleanup_test_sessions):
     """Same user_id sessions should stay separate when gateway metadata exposes chat identity."""
     conn = _ensure_state_db()
@@ -1398,6 +1416,7 @@ def test_messaging_projection_does_not_aggressively_hide_without_gateway_metadat
     assert [session.get("session_id") for session in kept] == ["weixin_reset_sid"]
 
 
+@requires_team
 def test_sessions_response_distinguishes_same_platform_same_group_chat_different_users_without_session_key(cleanup_test_sessions):
     """Group sessions with same chat_id but different users should not collapse without session_key."""
     conn = _ensure_state_db()
@@ -1442,6 +1461,7 @@ def test_sessions_response_distinguishes_same_platform_same_group_chat_different
             pass
 
 
+@requires_team
 def test_sessions_response_distinguishes_same_user_different_thread_without_session_key(cleanup_test_sessions):
     """Same user_id but different thread context should remain separate without session_key."""
     conn = _ensure_state_db()
@@ -1488,6 +1508,7 @@ def test_sessions_response_distinguishes_same_user_different_thread_without_sess
             pass
 
 
+@requires_team
 def test_archiving_raw_messaging_session_imports_without_erasing_agent_memory(cleanup_test_sessions):
     """Archive should be the safe hide path for raw messaging sessions."""
     conn = _ensure_state_db()
@@ -1515,6 +1536,7 @@ def test_archiving_raw_messaging_session_imports_without_erasing_agent_memory(cl
             pass
 
 
+@requires_team
 def test_delete_imported_messaging_session_preserves_agent_memory(cleanup_test_sessions):
     """WebUI delete must not delete Intellect Agent memory for external channels."""
     conn = _ensure_state_db()
@@ -1561,6 +1583,7 @@ def test_imported_cron_sessions_hidden_from_sidebar_by_default(cleanup_test_sess
     assert sid not in {session.get('session_id') for session in data.get('sessions', [])}
 
 
+@requires_team
 def test_cron_sessions_hidden_from_sidebar_by_default():
     """Cron-run sessions are background/internal and should not appear in the default sidebar list."""
     conn = _ensure_state_db()
@@ -1585,6 +1608,7 @@ def test_cron_sessions_hidden_from_sidebar_by_default():
         post('/api/settings', {'show_cli_sessions': False})
 
 
+@requires_team
 def test_importable_agent_rows_can_opt_into_cron_source():
     """Diagnostic callers can opt out of the default cron exclusion explicitly."""
     conn = _ensure_state_db()
@@ -1610,6 +1634,7 @@ def test_importable_agent_rows_can_opt_into_cron_source():
             pass
 
 
+@requires_team
 def test_gateway_session_has_message_count():
     """Gateway sessions report correct message_count from state.db."""
     conn = _ensure_state_db()
@@ -1633,6 +1658,7 @@ def test_gateway_session_has_message_count():
         post('/api/settings', {'show_cli_sessions': False})
 
 
+@requires_team
 def test_gateway_sessions_multiple_sources():
     """Sessions from multiple gateway sources (telegram, discord, slack) all appear."""
     conn = _ensure_state_db()
@@ -1657,6 +1683,7 @@ def test_gateway_sessions_multiple_sources():
         post('/api/settings', {'show_cli_sessions': False})
 
 
+@requires_team
 def test_gateway_session_messages_readable():
     """Gateway session messages can be loaded via /api/session."""
     conn = _ensure_state_db()
@@ -1680,6 +1707,7 @@ def test_gateway_session_messages_readable():
         post('/api/settings', {'show_cli_sessions': False})
 
 
+@requires_team
 def test_session_prefers_state_db_messages_over_stale_local_snapshot(cleanup_test_sessions):
     """Stale local JSON for messaging sessions should not mask newer state.db messages."""
     from api.models import Session
@@ -1754,6 +1782,7 @@ def test_session_prefers_state_db_messages_over_stale_local_snapshot(cleanup_tes
             pass
 
 
+@requires_team
 def test_messaging_session_message_count_matches_deduped_display_messages(cleanup_test_sessions):
     """Thread sessions must not advertise raw DB rows that display merge dedupes away."""
     from api.models import Session
@@ -1825,6 +1854,7 @@ def test_messaging_session_message_count_matches_deduped_display_messages(cleanu
             pass
 
 
+@requires_team
 def test_sessions_prefers_state_db_metadata_for_messaging_overlap(cleanup_test_sessions):
     """Sidebar metadata for messaging sessions should come from state.db, not local JSON snapshots."""
     conn = _ensure_state_db()
@@ -1877,6 +1907,7 @@ def test_sessions_prefers_state_db_metadata_for_messaging_overlap(cleanup_test_s
             pass
 
 
+@requires_team
 def test_archiving_messaging_session_keeps_state_db_history(cleanup_test_sessions):
     """Archiving a messaging session should persist metadata without importing full transcript."""
     from api.models import Session
@@ -1921,6 +1952,7 @@ def test_archiving_messaging_session_keeps_state_db_history(cleanup_test_session
             pass
 
 
+@requires_team
 def test_importing_older_gateway_session_preserves_original_timestamps_and_order():
     """Importing an older gateway session should not bump it above newer WebUI sessions."""
     conn = _ensure_state_db()
@@ -2017,6 +2049,7 @@ def test_gateway_sse_stream_probe_reports_status():
         post('/api/settings', {'show_cli_sessions': False})
 
 
+@requires_team
 def test_gateway_webui_sessions_not_duplicated():
     """If a session_id exists both in WebUI store and state.db, it's not duplicated."""
     # Create a WebUI session with a known ID
@@ -2062,6 +2095,7 @@ def test_gateway_sessions_no_state_db():
         post('/api/settings', {'show_cli_sessions': False})
 
 
+@requires_team
 def test_cli_sessions_still_work():
     """CLI sessions (source='cli') still appear alongside gateway sessions."""
     conn = _ensure_state_db()

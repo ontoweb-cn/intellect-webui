@@ -8,11 +8,11 @@ include cdn.jsdelivr.net or browsers block the fetch and emit CSP violations.
 import re
 from pathlib import Path
 
-_HELPERS_PY = Path(__file__).resolve().parents[1] / "api/helpers.py"
+_CSP_PY = Path(__file__).resolve().parents[1] / "api/csp.py"
 
 
 def _helpers_src() -> str:
-    return _HELPERS_PY.read_text()
+    return _CSP_PY.read_text()
 
 
 class TestCSPConnectSrcJsdelivr:

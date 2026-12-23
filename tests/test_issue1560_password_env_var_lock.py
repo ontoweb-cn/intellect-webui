@@ -108,7 +108,10 @@ def _split_locales(i18n_src):
     block from its header to the next sibling header at the same indentation.
     """
     import re
-    pattern = re.compile(r"^  ['\"]?([\w\-]+)['\"]?: \{$", re.MULTILINE)
+    # Only parse the main LOCALES map; REWIND_I18N appends a second map that
+    # reuses locale keys.
+    i18n_src = i18n_src.split("const REWIND_I18N", 1)[0]
+    pattern = re.compile(r"^ ['\"]?([\w\-]+)['\"]?: \{$", re.MULTILINE)
     matches = list(pattern.finditer(i18n_src))
     blocks = {}
     for i, m in enumerate(matches):

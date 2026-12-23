@@ -7,6 +7,7 @@ import urllib.request
 import pytest
 
 from tests._pytest_port import BASE
+from tests.agent_gate import requires_team
 
 
 def _get_health():
@@ -25,6 +26,7 @@ def test_health_includes_edition_fields():
     assert data["webui_workers"] >= 1
 
 
+@requires_team
 def test_edition_health_metadata_unit(monkeypatch, tmp_path):
     """api.editions.get_edition_health_metadata respects config."""
     intellect_home = tmp_path / ".intellect"
