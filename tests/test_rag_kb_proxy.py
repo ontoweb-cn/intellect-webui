@@ -8,6 +8,7 @@ import json
 import pytest
 
 import api.routes as routes
+from tests.agent_gate import requires_team
 
 
 class _FakeHandler:
@@ -139,6 +140,7 @@ def test_kb_create_passes_canonical_body(fake_gateway):
     assert body == {"name": "KB", "visibility": "project"}
 
 
+@requires_team
 def test_kb_create_forwards_explicit_scope(monkeypatch):
     import api.routes as routes
 

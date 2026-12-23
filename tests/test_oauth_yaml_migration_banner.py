@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from tests.agent_gate import requires_team
+
 REPO_ROOT = Path(__file__).parent.parent.resolve()
 
 
@@ -16,6 +18,7 @@ class TestYamlOAuthMigrationNotice:
         assert notice["deprecated"] is False
         assert notice["yaml_provider_count"] == 0
 
+    @requires_team
     def test_deprecated_when_yaml_list_present(self):
         from api.oauth_providers import yaml_oauth_migration_notice
 
@@ -32,6 +35,7 @@ class TestYamlOAuthMigrationNotice:
         assert notice["yaml_provider_count"] == 1
         assert "migrate-from-config" in notice["cli_command"]
 
+    @requires_team
     def test_deprecated_when_yaml_dict_present(self):
         from api.oauth_providers import yaml_oauth_migration_notice
 

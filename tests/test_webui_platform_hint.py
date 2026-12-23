@@ -22,26 +22,29 @@ def _count_platform_kwargs(source: str, platform: str) -> int:
 
 
 def test_streaming_uses_webui_platform():
-    """api/streaming.py must pass platform='webui' when constructing AIAgent."""
+    """api/streaming.py must declare platform='webui' for Gateway session.create.
+
+    W-4 removed the in-process Python AIAgent path, so the platform kwarg now
+    travels in the session.create params dict to the remote agent.
+    """
     streaming_py = _load_source("api/streaming.py")
-    webui_count = _count_platform_kwargs(streaming_py, "webui")
-    cli_count = _count_platform_kwargs(streaming_py, "cli")
-    assert cli_count == 0, (
-        f"streaming.py still has {cli_count} platform='cli' AIAgent call(s); convert to 'webui'"
+    assert _count_platform_kwargs(streaming_py, "cli") == 0, (
+        "streaming.py still passes platform='cli' to an agent call"
     )
-    assert webui_count >= 1, (
-        f"streaming.py expected ≥1 platform='webui' call, found {webui_count}"
+    assert '"platform": "webui"' in streaming_py, (
+        "streaming.py expected a platform='webui' entry in session.create params"
+    )
+    assert "AIAgent(" not in streaming_py, (
+        "streaming.py must not instantiate the removed in-process Python AIAgent"
     )
 
 
 def test_routes_uses_webui_platform_for_all_agent_calls():
-    """api/routes.py must use platform='webui' for all AIAgent instantiations."""
+    """api/routes.py must not bypass the WebUI platform with in-process agents."""
     routes_py = _load_source("api/routes.py")
-    webui_count = _count_platform_kwargs(routes_py, "webui")
-    cli_count = _count_platform_kwargs(routes_py, "cli")
-    assert cli_count == 0, (
-        f"routes.py still has {cli_count} platform='cli' AIAgent call(s); convert to 'webui'"
+    assert _count_platform_kwargs(routes_py, "cli") == 0, (
+        "routes.py still passes platform='cli' to an agent call"
     )
-    assert webui_count >= 2, (
-        f"routes.py expected ≥2 platform='webui' calls, found {webui_count}"
+    assert "AIAgent(" not in routes_py, (
+        "routes.py must not instantiate the removed in-process Python AIAgent"
     )

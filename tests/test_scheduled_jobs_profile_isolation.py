@@ -234,6 +234,11 @@ def test_webui_installs_profile_context_on_in_process_scheduler_run_job(tmp_path
     monkeypatch.setitem(sys.modules, "cron.scheduler", cron_scheduler)
     monkeypatch.setattr(p, "_DEFAULT_INTELLECT_HOME", default_home)
     monkeypatch.setattr(p, "cron_profile_context_for_home", Ctx)
+    monkeypatch.setattr(
+        p,
+        "publish_session_list_changed",
+        lambda reason="session_changed": events.append(("publish", reason)),
+    )
 
     p.install_cron_scheduler_profile_isolation()
 

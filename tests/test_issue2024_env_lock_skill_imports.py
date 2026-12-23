@@ -28,6 +28,10 @@ def _read_streaming() -> str:
     return STREAMING_PY.read_text(encoding="utf-8")
 
 
+def _read_profiles() -> str:
+    return PROFILES_PY.read_text(encoding="utf-8")
+
+
 # ---------------------------------------------------------------------------
 # AST-level check: walk every ``with`` statement whose context-expression
 # references ``_ENV_LOCK`` and ensure no ``Import`` or ``ImportFrom``
@@ -75,15 +79,20 @@ class TestNoSkillToolImportsInsideEnvLock:
     inside any ``with _ENV_LOCK:`` block."""
 
     def test_no_skill_imports_in_env_lock(self):
-        source = _read_streaming()
-        bodies = _find_env_lock_with_bodies(source)
-        assert bodies, "Expected at least one `with _ENV_LOCK:` block in streaming.py"
-        for body in bodies:
-            found = _imports_in_body(body, _TARGET_MODULES)
-            assert found == [], (
-                f"Found import(s) of {found} inside an `_ENV_LOCK` with-block. "
-                "Move them to _prewarm_skill_tool_modules() outside the lock (#2024)."
-            )
+        sources = {"streaming.py": _read_streaming(), "profiles.py": _read_profiles()}
+        all_bodies = {
+            name: _find_env_lock_with_bodies(source) for name, source in sources.items()
+        }
+        assert any(all_bodies.values()), (
+            "Expected at least one `with _ENV_LOCK:` block in streaming.py/profiles.py"
+        )
+        for name, bodies in all_bodies.items():
+            for body in bodies:
+                found = _imports_in_body(body, _TARGET_MODULES)
+                assert found == [], (
+                    f"Found import(s) of {found} inside an `_ENV_LOCK` with-block in {name}. "
+                    "Move them to _prewarm_skill_tool_modules() outside the lock (#2024)."
+                )
 
 
 class TestPrewarmHelperExists:
@@ -115,22 +124,30 @@ class TestPrewarmHelperExists:
         )
 
     def test_prewarm_called_before_env_lock(self):
-        """_prewarm_skill_tool_modules() must be called before the first
-        ``with _ENV_LOCK:`` in _run_agent_streaming."""
+        """_prewarm_skill_tool_modules() must run before profile scope/skill patching.
+
+        W-4 removed the in-process streaming env-lock block; the remaining
+        profile-lock boundary is begin_profile_run_scope(), which snapshots and
+        patches skill modules. Prewarming must still happen first so the scope
+        never pays first-time import cost under the lock.
+        """
         source = _read_streaming()
         lines = source.splitlines()
         prewarm_line = None
-        first_env_lock_line = None
+        first_lock_line = None
         for i, line in enumerate(lines, 1):
             if "_prewarm_skill_tool_modules()" in line and prewarm_line is None:
                 prewarm_line = i
-            if "with _ENV_LOCK:" in line and first_env_lock_line is None:
-                first_env_lock_line = i
+            if (
+                ("with _ENV_LOCK:" in line or "begin_profile_run_scope(" in line)
+                and first_lock_line is None
+            ):
+                first_lock_line = i
         assert prewarm_line is not None, "_prewarm_skill_tool_modules() call not found"
-        assert first_env_lock_line is not None, "with _ENV_LOCK: not found"
-        assert prewarm_line < first_env_lock_line, (
+        assert first_lock_line is not None, "profile scope / env lock boundary not found"
+        assert prewarm_line < first_lock_line, (
             f"_prewarm_skill_tool_modules() (line {prewarm_line}) must appear "
-            f"before the first `with _ENV_LOCK:` (line {first_env_lock_line})"
+            f"before the first lock/scope boundary (line {first_lock_line})"
         )
 
 
@@ -138,9 +155,9 @@ class TestSysModulesLookupInEnvLock:
     """Inside the lock, streaming must use the shared cache patch helper."""
 
     def test_shared_skill_home_patch_helper_used_in_env_lock(self):
-        source = _read_streaming()
+        source = _read_profiles()
         bodies = _find_env_lock_with_bodies(source)
-        assert bodies, "Expected at least one `with _ENV_LOCK:` block"
+        assert bodies, "Expected at least one `with _ENV_LOCK:` block in profiles.py"
 
         lines = source.splitlines()
         in_lock = False
@@ -166,7 +183,7 @@ class TestSysModulesLookupInEnvLock:
 
         lock_source = "\n".join(lock_lines)
         assert "patch_skill_home_modules" in lock_source, (
-            "Inside `_ENV_LOCK`, streaming must use the shared skill module "
+            "Inside `_ENV_LOCK`, profiles must use the shared skill module "
             "cache patch helper instead of duplicating module-specific logic "
             "(#2023/#2024)"
         )

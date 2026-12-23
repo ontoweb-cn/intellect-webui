@@ -53,11 +53,13 @@ def test_deferred_payloads_keep_generation_stale_response_guard():
 
 def test_only_background_refreshes_defer_while_sidebar_is_interacting():
     streaming_poll_block = _block("function startStreamingPoll", "function stopStreamingPoll")
-    gateway_poll_block = _block("function startGatewayPollFallback", "function stopGatewayPollFallback")
+    gateway_poll_start = _block("function startGatewayPollFallback", "function stopGatewayPollFallback")
+    gateway_poll_tick = _block("function _scheduleGatewayPollTick", "function startGatewayPollFallback")
     gateway_sse_block = _block("function startGatewaySSE", "function stopGatewaySSE")
 
     assert "renderSessionList({deferWhileInteracting:true})" in streaming_poll_block
-    assert "renderSessionList({deferWhileInteracting:true})" in gateway_poll_block
+    assert "_scheduleGatewayPollTick();" in gateway_poll_start
+    assert "renderSessionList({deferWhileInteracting:true})" in gateway_poll_tick
     assert "renderSessionList({deferWhileInteracting:true}); // re-fetch and re-render" in gateway_sse_block
     assert "pfToggle.onclick=()=>{_showAllProfiles=true;renderSessionList();};" in SESSIONS_JS
     assert "pfToggle.onclick=()=>{_showAllProfiles=false;renderSessionList();};" in SESSIONS_JS
