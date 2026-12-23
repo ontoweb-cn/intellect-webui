@@ -20,6 +20,10 @@ def test_repair_safe_session_recovery_restores_backup_and_rebuilds_index(tmp_pat
     # have created rows there, which would surface as unrelated sidecar
     # reconciliation findings during this pure sidecar-recovery test.
     monkeypatch.setattr(_sb, "state_storage_available", lambda profile=None: False)
+    # Also isolate the in-memory session cache: _write_session_index() adds
+    # cached sessions to the rebuilt index, which would produce phantom
+    # index_missing_file audit findings for sessions from earlier tests.
+    monkeypatch.setattr(_m, "SESSIONS", {})
 
     sid = "abc123"
     live = _write_session(tmp_path, sid, messages=4)
@@ -33,7 +37,7 @@ def test_repair_safe_session_recovery_restores_backup_and_rebuilds_index(tmp_pat
 
     result = repair_safe_session_recovery(tmp_path)
 
-    assert result["clean"] is True
+    assert result["clean"] is True, result
     assert result["ok"] is True
     assert result["repaired"] == 1
     assert live.exists()
