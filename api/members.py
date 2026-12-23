@@ -108,6 +108,14 @@ _TEAM_HEADER = "X-Intellect-Team"
 _PROJECT_HEADER = "X-Intellect-Project"
 _TOKEN_PREFIX = "imt_"
 
+# W-5 batch 1: cookie names hardcoded here (canonical definitions live in the
+# team package's members_http / member_session; the auth chain no longer
+# imports them — see api/gateway_members_client.py).
+MEMBER_SESSION_COOKIE_NAME = "intellect_member_session"
+MEMBER_COOKIE_NAME = "intellect_member"
+TEAM_COOKIE_NAME = "intellect_team"
+PROJECT_COOKIE_NAME = "intellect_member_project"
+
 # 网关模式登录签发的成员令牌以保留 provider 键存放在 oauth_tokens，
 # 供团队成员身份的远端调用使用；7 天后需重新登录换取。
 _TEAM_GATEWAY_PROVIDER_ID = "__intellect_team_gateway__"
@@ -1483,6 +1491,31 @@ def _try_resolve_trusted_header_member(handler, config: dict[str, Any]) -> Optio
 
 
 def resolve_member_id(handler, parsed) -> Optional[str]:
+    """W-5 batch 1: identity resolves via the gateway members surface.
+
+    A cookie/bearer carrying a gateway member token (``imt_…``) resolves via
+    GET /api/members/me (60 s per-token cache).  Legacy python-issued session
+    handles fall back to the package-backed resolver below (SSO flows; batch 2
+    deletes the fallback together with the python issuer).
+    """
+    req = _WebUIRequest(handler, urlparse(handler.path))
+    sid = req.cookies.get(MEMBER_SESSION_COOKIE_NAME, "").strip()
+    token = sid if sid.startswith(_TOKEN_PREFIX) else ""
+    if not token:
+        auth = handler.headers.get("Authorization", "")
+        if auth.startswith("Bearer "):
+            raw = auth[7:].strip()
+            if raw.startswith(_TOKEN_PREFIX):
+                token = raw
+    if token:
+        from api.gateway_members_client import member_me
+
+        me = member_me(token)
+        return str(me["id"]) if me else None
+    return _resolve_member_id_legacy(handler, parsed, req, sid)
+
+
+def _resolve_member_id_legacy(handler, parsed, req, session_id) -> Optional[str]:
     if not agent_membership_available():
         return None
     try:
@@ -1494,8 +1527,6 @@ def resolve_member_id(handler, parsed) -> Optional[str]:
         return None
 
     config = _load_config()
-    req = _WebUIRequest(handler, parsed)
-    session_id = req.cookies.get(member_session_cookie_name(), "").strip()
     if session_id:
         data = _resolve_browser_session_token(session_id)
         if data:
@@ -1758,40 +1789,176 @@ def _session_cookie_lines(
     return lines
 
 
+def _request_is_https(handler) -> bool:
+    """True when the request reached the WebUI over TLS (direct or proxied)."""
+    try:
+        if str(getattr(handler, "scheme", "") or "").lower() == "https":
+            return True
+        proto = (handler.headers.get("X-Forwarded-Proto") or "").strip().lower()
+        return proto == "https"
+    except Exception:
+        return False
+
+
+def _gateway_token_from_request(handler, parsed=None) -> Optional[str]:
+    """Caller's gateway member token from session cookie or Bearer header."""
+    req = _WebUIRequest(handler, parsed if parsed is not None else urlparse(handler.path))
+    sid = req.cookies.get(MEMBER_SESSION_COOKIE_NAME, "").strip()
+    if sid.startswith(_TOKEN_PREFIX):
+        return sid
+    auth = handler.headers.get("Authorization", "")
+    if auth.startswith("Bearer "):
+        raw = auth[7:].strip()
+        if raw.startswith(_TOKEN_PREFIX):
+            return raw
+    return None
+
+
+def _gateway_managed_member_path(path: str, method: str) -> bool:
+    """Batch-2 management paths servable by the gateway chain (no team package)."""
+    seg = path.strip("/").split("/")
+    if len(seg) < 2 or seg[0] != "api" or seg[1] != "members":
+        return False
+    rest = seg[2:]
+    if method == "GET":
+        if rest == []:
+            return True  # /api/members — full list
+        if len(rest) == 1 and rest[0] == "tokens":
+            return True
+        if len(rest) == 2 and rest[1] == "tokens" and rest[0] != "oauth":
+            return True
+        return False
+    if method == "POST":
+        return len(rest) == 2 and rest[1] in (
+            "activate",
+            "deactivate",
+            "set-admin",
+            "set-owner",
+        )
+    if method == "DELETE":
+        if len(rest) == 1 and rest[0] not in ("session",):
+            return True
+        if len(rest) == 2 and (rest[0] == "tokens" or rest[1] == "delete"):
+            return True
+        if len(rest) == 3 and rest[1] == "tokens":
+            return True
+        return False
+    return False
+
+
+def _gateway_manage_member_call(handler, client_call, *, error_title: str = "Operation failed") -> bool:
+    """Relay a member-management action to the gateway (batch 2).
+
+    Returns True when handled (gateway chain usable); False → python path.
+    Gateway authorization (admin gates / self-delete / last-owner) is
+    authoritative; responses are relayed as-is to keep the UI contract.
+    """
+    from api import gateway_members_client as _gmc
+    from api.gateway_members_client import GatewayMembersError, gateway_chain_usable
+
+    if not gateway_chain_usable():
+        # 网关链瞬断/不可达：包可用（生产）→ python 路径兜底；
+        # 包不可用（本批形态）→ 503，绝不裸崩到 Python（HostCapabilityUnavailable → 500）。
+        if not agent_membership_available():
+            bad(handler, "Members feature requires intellect-team", status=503)
+            return True
+        return False
+    token = _gateway_token_from_request(handler)
+    if not token:
+        bad(handler, "Member session required", status=401)
+        return True
+    try:
+        payload = client_call(token)
+    except GatewayMembersError as exc:
+        json_response(
+            handler,
+            {"error": exc.message or exc.error, "error_code": exc.error},
+            status=exc.status,
+        )
+        return True
+    except Exception:
+        logger.warning("gateway member management call failed", exc_info=True)
+        bad(handler, error_title, status=502)
+        return True
+    if payload:
+        json_response(handler, payload)
+    else:
+        json_response(handler, {"ok": True})
+    return True
+
+
+def _gateway_session_cookie_lines(
+    token: str,
+    member_id: str,
+    *,
+    ttl_hours: float = 168,
+    secure: bool = False,
+) -> list[str]:
+    """W-5 batch 1: session cookie carries the gateway member token itself.
+
+    No server-side session row is created — validation is `GET /api/members/me`
+    (see resolve_member_id).  The member_id cookie stays for readers that only
+    need the identity hint.  ``secure`` adds the Secure flag (review D): set
+    from the request's TLS state so HTTPS deployments get transport protection
+    while plain-HTTP local/dev keeps working.
+    """
+    max_age = int(max(float(ttl_hours), 0.01) * 3600)
+    lines = _legacy_root_cookie_clear_lines(
+        MEMBER_COOKIE_NAME,
+        MEMBER_SESSION_COOKIE_NAME,
+    )
+    lines.extend([
+        _morsel(MEMBER_COOKIE_NAME, member_id, max_age=60 * 60 * 24 * 365),
+        _morsel(MEMBER_SESSION_COOKIE_NAME, token, max_age=max_age),
+    ])
+    if secure:
+        lines = [line + "; Secure" for line in lines]
+    return lines
+
+
 def _clear_session_cookie_lines(handler) -> list[str]:
-    from intellect_cli.members_http import member_cookie_name, project_cookie_name, team_cookie_name
-    from agent.member_session import delete_member_session, member_session_cookie_name, resolve_member_session
     req = _WebUIRequest(handler, urlparse(handler.path))
-    sid = req.cookies.get(member_session_cookie_name(), "").strip()
-    member_id = req.cookies.get(member_cookie_name(), "").strip() or None
-    if sid:
-        data = resolve_member_session(sid)
-        if data and data.get("member_id"):
-            member_id = str(data["member_id"])
-    if member_id:
+    sid = req.cookies.get(MEMBER_SESSION_COOKIE_NAME, "").strip()
+    member_id = req.cookies.get(MEMBER_COOKIE_NAME, "").strip() or None
+    if sid.startswith(_TOKEN_PREFIX):
+        # W-5 batch 1: gateway-issued session — revoke the token server-side.
+        from api.gateway_members_client import logout_member
+
+        logout_member(sid)
+    elif sid:
+        # Legacy python-issued session handle (SSO flows until batch 2).
         try:
-            store = _store()
+            from agent.member_session import delete_member_session, resolve_member_session
+        except ImportError:
+            delete_member_session = None
+            resolve_member_session = None
+        if delete_member_session is not None:
+            if member_id is None:
+                data = resolve_member_session(sid)
+                if data and data.get("member_id"):
+                    member_id = str(data["member_id"])
             try:
-                _end_db_member_session(store, member_id, sid)
-            finally:
-                store.close()
-        except Exception:
-            logger.debug("DB member session end skipped", exc_info=True)
-        _activity_touch_at.pop((member_id, sid or ""), None)
-    if sid:
-        delete_member_session(sid)
+                store = _store()
+                try:
+                    _end_db_member_session(store, member_id, sid)
+                finally:
+                    store.close()
+            except Exception:
+                logger.debug("DB member session end skipped", exc_info=True)
+            _activity_touch_at.pop((member_id, sid or ""), None)
+            delete_member_session(sid)
     expired = "Max-Age=0"
     lines = [
-        f"{member_cookie_name()}=; Path={cookie_path()}; HttpOnly; SameSite=Lax; {expired}",
-        f"{member_session_cookie_name()}=; Path={cookie_path()}; HttpOnly; SameSite=Lax; {expired}",
-        f"{team_cookie_name()}=; Path={cookie_path()}; HttpOnly; SameSite=Lax; {expired}",
-        f"{project_cookie_name()}=; Path={cookie_path()}; HttpOnly; SameSite=Lax; {expired}",
+        f"{MEMBER_COOKIE_NAME}=; Path={cookie_path()}; HttpOnly; SameSite=Lax; {expired}",
+        f"{MEMBER_SESSION_COOKIE_NAME}=; Path={cookie_path()}; HttpOnly; SameSite=Lax; {expired}",
+        f"{TEAM_COOKIE_NAME}=; Path={cookie_path()}; HttpOnly; SameSite=Lax; {expired}",
+        f"{PROJECT_COOKIE_NAME}=; Path={cookie_path()}; HttpOnly; SameSite=Lax; {expired}",
     ]
     lines.extend(_legacy_root_cookie_clear_lines(
-        member_cookie_name(),
-        member_session_cookie_name(),
-        team_cookie_name(),
-        project_cookie_name(),
+        MEMBER_COOKIE_NAME,
+        MEMBER_SESSION_COOKIE_NAME,
+        TEAM_COOKIE_NAME,
+        PROJECT_COOKIE_NAME,
     ))
     return lines
 
@@ -2479,6 +2646,10 @@ def _resolve_member_target(store, raw: str) -> str | None:
 
 
 def _get_members(handler, parsed, actor: str) -> None:
+    from api import gateway_members_client as _gmc
+
+    if _gateway_manage_member_call(handler, lambda tk: _gmc.list_members(tk)):
+        return
     from agent.membership import can_create_invites
 
     config = _load_config()
@@ -2531,6 +2702,10 @@ def _get_members(handler, parsed, actor: str) -> None:
 
 
 def _member_activate(handler, parsed, actor: str, member_id: str) -> None:
+    from api import gateway_members_client as _gmc
+
+    if _gateway_manage_member_call(handler, lambda tk: _gmc.activate_member(tk, member_id)):
+        return
     store = _store()
     try:
         actor_role, target_id, err, status = _lifecycle_manage_guard(store, actor, member_id)
@@ -2546,6 +2721,10 @@ def _member_activate(handler, parsed, actor: str, member_id: str) -> None:
 
 
 def _member_deactivate(handler, parsed, actor: str, member_id: str) -> None:
+    from api import gateway_members_client as _gmc
+
+    if _gateway_manage_member_call(handler, lambda tk: _gmc.deactivate_member(tk, member_id)):
+        return
     store = _store()
     try:
         actor_role, target_id, err, status = _lifecycle_manage_guard(store, actor, member_id)
@@ -2587,6 +2766,10 @@ def _member_reset_password(handler, parsed, actor: str, member_id: str) -> None:
 
 
 def _member_delete(handler, parsed, actor: str, member_id: str) -> None:
+    from api import gateway_members_client as _gmc
+
+    if _gateway_manage_member_call(handler, lambda tk: _gmc.delete_member(tk, member_id)):
+        return
     from agent.membership import Action
 
     if actor == (member_id or "").strip().strip("/"):
@@ -2649,6 +2832,10 @@ def _member_delete(handler, parsed, actor: str, member_id: str) -> None:
 
 
 def _member_set_admin(handler, parsed, actor: str, member_id: str) -> None:
+    from api import gateway_members_client as _gmc
+
+    if _gateway_manage_member_call(handler, lambda tk: _gmc.set_member_role(tk, member_id, "admin")):
+        return
     from agent.membership import Action
     if actor == member_id:
         return bad(handler, "Cannot change your own role", status=403)
@@ -2674,6 +2861,10 @@ def _member_set_admin(handler, parsed, actor: str, member_id: str) -> None:
 
 
 def _member_set_owner(handler, parsed, actor: str, member_id: str) -> None:
+    from api import gateway_members_client as _gmc
+
+    if _gateway_manage_member_call(handler, lambda tk: _gmc.set_member_role(tk, member_id, "owner")):
+        return
     from agent.membership import Action
     if actor == member_id:
         return bad(handler, "Cannot change your own role", status=403)
@@ -2749,6 +2940,38 @@ def _membership_team_public(row: dict[str, Any], *, actor: str, store) -> dict[s
 
 
 def get_status(handler, parsed) -> dict[str, Any]:
+    # W-5 batch 1: gateway auth chain takes precedence when the team package
+    # is not importable — mode/actor come from the gateway chain; teams/
+    # projects/oauth/bootstrap surfaces stay batch-2 (defaults below).
+    from api.gateway_members_client import gateway_chain_usable
+
+    if gateway_chain_usable() and not agent_membership_available():
+        actor = resolve_member_id(handler, parsed)
+        display_name = None
+        if actor:
+            sid = _WebUIRequest(handler, parsed).cookies.get(MEMBER_SESSION_COOKIE_NAME, "").strip()
+            if sid.startswith(_TOKEN_PREFIX):
+                from api.gateway_members_client import member_me
+
+                display_name = (member_me(sid) or {}).get("display_name")
+        from api.auth import is_auth_enabled
+
+        return {
+            "enabled": True,
+            "teams_enabled": False,
+            "projects_enabled": False,
+            "mode": "multi_user" if actor else "local",
+            "actor_member_id": actor,
+            "actor_display_name": display_name,
+            "actor_has_avatar": False,
+            "actor_avatar_url": None,
+            "active_team_id": None,
+            "active_project_id": None,
+            "agent_available": True,
+            "webui_auth_enabled": is_auth_enabled(),
+            "bootstrap_complete": True,
+            "owner_provisioned": True,
+        }
     try:
         from agent.members_team import member_requires_team_selection
     except ImportError:
@@ -2889,24 +3112,33 @@ def handle_get(handler, parsed) -> bool:
     ):
         return False
     if not agent_membership_available():
-        if parsed.path == "/api/members/status":
-            from api.auth import is_auth_enabled
-            json_response(
-                handler,
-                {
-                    "enabled": False,
-                    "teams_enabled": False,
-                    "projects_enabled": False,
-                    "mode": "legacy",
-                    "actor_member_id": None,
-                    "active_team_id": None,
-                    "agent_available": False,
-                    "bootstrap_complete": False,
-                    "webui_auth_enabled": is_auth_enabled(),
-                },
-            )
-            return True
-        return bad(handler, "Members feature requires intellect-team", status=503)
+        # W-5: the gateway auth/management chain serves a subset of GET paths
+        # (status / list / tokens) without the team package.
+        from api.gateway_members_client import gateway_chain_usable
+
+        gateway_serves = (
+            parsed.path == "/api/members/status"
+            or _gateway_managed_member_path(parsed.path, "GET")
+        )
+        if not (gateway_chain_usable() and gateway_serves):
+            if parsed.path == "/api/members/status":
+                from api.auth import is_auth_enabled
+                json_response(
+                    handler,
+                    {
+                        "enabled": False,
+                        "teams_enabled": False,
+                        "projects_enabled": False,
+                        "mode": "legacy",
+                        "actor_member_id": None,
+                        "active_team_id": None,
+                        "agent_available": False,
+                        "bootstrap_complete": False,
+                        "webui_auth_enabled": is_auth_enabled(),
+                    },
+                )
+                return True
+            return bad(handler, "Members feature requires intellect-team", status=503)
 
     path = parsed.path
 
@@ -3035,7 +3267,16 @@ def handle_post(handler, parsed) -> bool:
     ):
         return False
     if not agent_membership_available():
-        return bad(handler, "Members feature requires intellect-team", status=503)
+        # W-5 batch 1: the gateway auth chain works without the team package —
+        # let the password-login path through when the gateway members BFF
+        # answers; everything else stays gated (batch 2 migrates the rest).
+        from api.gateway_members_client import gateway_chain_usable
+
+        chain_allowed = parsed.path == "/api/members/login" or _gateway_managed_member_path(
+            parsed.path, "POST"
+        )
+        if not (gateway_chain_usable() and chain_allowed):
+            return bad(handler, "Members feature requires intellect-team", status=503)
 
     path = parsed.path
     body = _read_members_post_body(handler, path)
@@ -3255,7 +3496,15 @@ def handle_delete(handler, parsed) -> bool:
     if not parsed.path.startswith("/api/members"):
         return False
     if not agent_membership_available():
-        return bad(handler, "Members feature requires intellect-team", status=503)
+        # W-5 batch 1: session logout (DELETE /api/members/session) works
+        # without the team package when the gateway members BFF answers.
+        from api.gateway_members_client import gateway_chain_usable
+
+        chain_allowed = parsed.path == "/api/members/session" or _gateway_managed_member_path(
+            parsed.path, "DELETE"
+        )
+        if not (gateway_chain_usable() and chain_allowed):
+            return bad(handler, "Members feature requires intellect-team", status=503)
 
     path = parsed.path
 
@@ -4560,27 +4809,23 @@ def _get_member_audit(handler, parsed, actor: str) -> None:
 
 
 def _post_member_login(handler, body: dict[str, Any]) -> bool:
-    from agent.membership import is_members_enabled, validate_member_id
-    from api.auth import _check_login_rate, _record_login_attempt
+    """W-5 batch 1: password login delegates to the gateway members BFF.
 
-    config = _load_config()
-    if not is_members_enabled(config):
+    POST /api/members/login (gateway) verifies credentials, tracks brute-force
+    lockout and issues the member token; the WebUI only relays the outcome and
+    sets its session cookie (value = gateway token).
+    """
+    from api.auth import _check_login_rate, _record_login_attempt
+    from api.gateway_members_client import (
+        GatewayMembersError,
+        GatewayMembersUnavailable,
+        gateway_members_enabled,
+        login_member,
+        session_ttl_hours,
+    )
+
+    if not gateway_members_enabled():
         return bad(handler, "Members feature is disabled", status=404)
-    canon = oauth_loopback_host_mismatch(config, handler)
-    if canon:
-        json_response(
-            handler,
-            {
-                "error": (
-                    f"Member login must use {canon} (OAuth callback host). "
-                    "localhost and 127.0.0.1 do not share cookies."
-                ),
-                "error_code": "oauth_host_mismatch",
-                "oauth_canonical_origin": canon,
-            },
-            status=409,
-        )
-        return True
     member_id_raw = str(body.get("member_id") or "").strip()
     password = str(body.get("password") or "")
     if not member_id_raw:
@@ -4593,32 +4838,26 @@ def _post_member_login(handler, body: dict[str, Any]) -> bool:
     client_ip = _rl_ip(handler)
     if not _check_login_rate(client_ip):
         return bad(handler, "Too many attempts. Try again in a minute.", status=429)
-    store = _store()
     try:
-        row = None
-        # Step 1: try login_name (display_name) first — accepts any format
-        row = store.get_member_by_login(member_id_raw)
-        if row:
-            mid = row["id"]
-        else:
-            # Step 2: try as member_id (hex or slug).  Do NOT leak the internal
-            # validation reason (e.g. "member_id 'admin' is reserved") to the
-            # login response — that reserved-word check is meant for member_id
-            # *creation*, and surfacing it here both misleads the user (looks
-            # like a permissions error, not "wrong username") and discloses the
-            # reserved-name list.  Any invalid/rejected input is simply a failed
-            # login, indistinguishable from a wrong username or password.
-            try:
-                mid = validate_member_id(member_id_raw)
-            except ValueError:
-                _record_login_attempt(client_ip)
-                return bad(handler, "Invalid member id or password", status=401)
-            row = store.get_member(mid)
-        if not row:
-            _record_login_attempt(client_ip)
-            return bad(handler, "Invalid member id or password", status=401)
-        if row.get("enabled") != 1:
-            _record_login_attempt(client_ip)
+        result = login_member(member_id_raw, password)
+    except GatewayMembersUnavailable:
+        logger.warning("gateway members login unavailable", exc_info=True)
+        return bad(handler, "Login service unavailable", status=502)
+    except GatewayMembersError as exc:
+        # 按 gateway 错误码精确映射——不得把网关故障伪装成「密码错误」
+        if exc.error == "too_many_attempts" or exc.status == 429:
+            json_response(
+                handler,
+                {
+                    "error": "Too many failed attempts. Try again later.",
+                    "error_code": "too_many_attempts",
+                },
+                status=423,
+            )
+            return True
+        if exc.status == 403 or exc.error == "account_disabled":
+            # gateway: 403=成员功能关闭(不应出现在 login,防御)；account_disabled=停用/待审批
+            # webui 历史语义：停用账号返回 403 pending_approval
             json_response(
                 handler,
                 {
@@ -4628,18 +4867,18 @@ def _post_member_login(handler, body: dict[str, Any]) -> bool:
                 status=403,
             )
             return True
-        if not store.verify_member_password(mid, password):
-            _record_login_attempt(client_ip)
-            lock = _member_lock_payload(store, mid)
-            if lock:
-                return json_response(handler, lock, status=423)
-            return bad(handler, "Invalid member id or password", status=401)
-    finally:
-        store.close()
-    from agent.members_oauth import get_oauth_config
-
-    oauth_cfg = get_oauth_config(config)
-    ttl = float(oauth_cfg.get("session_ttl_hours") or 168)
+        if exc.error == "forbidden" or exc.status in (404, 501):
+            return bad(handler, "Members feature is disabled", status=404)
+        if exc.status >= 500:
+            logger.warning("gateway members login failed: %s %s", exc.status, exc.error)
+            return bad(handler, "Login service unavailable", status=502)
+        _record_login_attempt(client_ip)
+        # 统一文案：登录名不存在与密码错误不可区分（防枚举，与 gateway 一致）
+        return bad(handler, "Invalid member id or password", status=401)
+    mid = str((result.get("member") or {}).get("id") or "")
+    token = str(result.get("token") or "")
+    if not mid or not token:
+        return bad(handler, "Login failed", status=502)
     j_with_cookies(
         handler,
         {
@@ -4648,7 +4887,9 @@ def _post_member_login(handler, body: dict[str, Any]) -> bool:
             "password_change_required": False,
             "member_has_password": True,
         },
-        cookies=_session_cookie_lines(mid, ttl_hours=ttl),
+        cookies=_gateway_session_cookie_lines(
+            token, mid, ttl_hours=session_ttl_hours(), secure=_request_is_https(handler)
+        ),
     )
     return True
 
@@ -4910,6 +5151,13 @@ def _api_token_preview(raw: str) -> str:
 
 
 def _get_tokens(handler, parsed, actor: str) -> None:
+    from api import gateway_members_client as _gmc
+
+    if _gateway_manage_member_call(
+        handler, lambda tk: _gmc.list_member_tokens(tk, actor),
+        error_title="Cannot list tokens",
+    ):
+        return
     store = _store()
     try:
         tokens = store.list_api_tokens(actor)

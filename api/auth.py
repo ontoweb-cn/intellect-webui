@@ -744,14 +744,15 @@ def is_private_client(handler) -> bool:
 
 
 def _multi_user_members_enabled() -> bool:
+    """W-5 batch 1: multi-user mode = gateway members surface usable.
+
+    Replaces the team-package import chain with a single gateway predicate,
+    so the auth chain no longer depends on the team wheel being installed.
+    """
     try:
-        from api.members import agent_membership_available, load_members_config
+        from api.gateway_members_client import gateway_chain_usable
 
-        if not agent_membership_available():
-            return False
-        from agent.membership import is_members_enabled
-
-        return is_members_enabled(load_members_config())
+        return gateway_chain_usable()
     except Exception:
         return False
 
