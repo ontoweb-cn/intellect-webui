@@ -3003,8 +3003,10 @@ def handle_post(handler, parsed) -> bool:
         # answers; everything else stays gated (batch 2 migrates the rest).
         from api.gateway_members_client import gateway_chain_usable
 
-        chain_allowed = parsed.path == "/api/members/login" or _gateway_managed_member_path(
-            parsed.path, "POST"
+        chain_allowed = (
+            parsed.path == "/api/members/login"
+            or parsed.path == "/api/members/oauth/logout"
+            or _gateway_managed_member_path(parsed.path, "POST")
         )
         if not (gateway_chain_usable() and chain_allowed):
             return bad(handler, "Members feature requires intellect-team", status=503)
@@ -3738,12 +3740,17 @@ def _post_oauth_logout(handler, parsed=None) -> bool:
     logout_state = ""
     member_id = resolve_member_id(handler, parsed) if parsed is not None else None
     if member_id:
-        store = _store()
+        # W-5 batch 3: 网关链形态无 team 包——_store() 不可用，令牌吊销已由
+        # _clear_session_cookie_lines → gateway logout 完成；有包时保留本地清除。
         try:
-            # 登出同时撤销网关签发的团队成员令牌，避免会话结束后仍可远端调用。
-            _purge_member_oauth_tokens(_TEAM_GATEWAY_PROVIDER_ID, store, member_id)
-        finally:
-            store.close()
+            store = _store()
+            try:
+                # 登出同时撤销网关签发的团队成员令牌，避免会话结束后仍可远端调用。
+                _purge_member_oauth_tokens(_TEAM_GATEWAY_PROVIDER_ID, store, member_id)
+            finally:
+                store.close()
+        except Exception:
+            logger.debug("team gateway token purge skipped (no store)", exc_info=True)
         # 配置式 SLO（网关模式 D-07）：WebUI 无 IdP 发现端点，直接使用运维配置。
         # legacy discovery 推导分支已删除（W-5 batch 3：SSO 仅经 gateway）。
         slo = _oauth_slo_settings(config)
