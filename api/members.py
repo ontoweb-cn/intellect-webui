@@ -32,34 +32,6 @@ def _webui_worker_count() -> int:
         return 1
 
 
-def _resolve_browser_session_token(session_id: str) -> dict | None:
-    """Resolve browser session cookie — DB-first when ``INTELLECT_WEBUI_WORKERS>1`` (M4)."""
-    if not session_id:
-        return None
-    if _webui_worker_count() > 1:
-        store = _store()
-        try:
-            resolve = getattr(store, "resolve_member_id_by_external_id", None)
-            if callable(resolve):
-                member_id = resolve(_WEBUI_PLATFORM, session_id)
-                if member_id:
-                    return {"member_id": member_id, "session_id": session_id}
-        finally:
-            store.close()
-        return None
-    try:
-        from agent.member_session import resolve_member_session
-
-        return resolve_member_session(session_id)
-    except ImportError:
-        return None
-
-
-# ── member_id cache (TTL 60s) ───────────────────────────────────────────────
-_member_id_cache: dict[str, tuple[str, float]] = {}  # raw_cookie → (hex_id, expiry)
-_activity_touch_at: dict[tuple[str, str], float] = {}  # (member_id, session_token) → monotonic
-
-
 def _resolve_or_create_member(store, display_name: str) -> str:
     """Find or create a member by display_name (used as login_name).
 
@@ -592,100 +564,6 @@ def _provider_to_member_dict(
         "is_ready": bool(is_ready),
         "is_builtin": bool(p.get("is_builtin", False)),
     }
-
-
-def _oauth_engine(config: dict[str, Any], store) -> Any:
-    from agent.oauth import OAuthEngine  # type: ignore[import-not-found]
-
-    return OAuthEngine(config=config, db=store)
-
-
-def _oauth_get_login_provider(
-    config: dict[str, Any],
-    provider_id: str,
-    store,
-) -> Any | None:
-    from agent.oauth.provider_resolution import normalize_provider_id  # type: ignore[import-not-found]
-
-    engine = _oauth_engine(config, store)
-    return engine.get_provider(normalize_provider_id(provider_id))
-
-
-def _oauth_build_authorize_url(
-    config: dict[str, Any],
-    provider_id: str,
-    *,
-    store,
-    redirect_uri: str,
-    state: str,
-    code_challenge: str | None,
-    nonce: str | None = None,
-    prompt: str = "",
-) -> tuple[str | None, str | None]:
-    """Return (authorization_url, error_code)."""
-    from agent.oauth.login_flow import (  # type: ignore[import-not-found]
-        build_authorization_url,
-        provider_login_ready,
-    )
-
-    cfg = _oauth_get_login_provider(config, provider_id, store)
-    if not cfg:
-        return None, "unknown_provider"
-    if not cfg.enabled:
-        return None, "provider_disabled"
-    if not provider_login_ready(cfg):
-        return None, "incomplete_credentials"
-    url = build_authorization_url(cfg, redirect_uri, state, code_challenge, nonce, prompt=prompt)
-    if not url:
-        return None, "build_failed"
-    return url, None
-
-
-def _oauth_exchange_and_claims(
-    config: dict[str, Any],
-    provider_id: str,
-    *,
-    store,
-    code: str,
-    redirect_uri: str,
-    code_verifier: str,
-    nonce: str | None = None,
-) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
-    from agent.oauth.login_flow import complete_login  # type: ignore[import-not-found]
-
-    cfg = _oauth_get_login_provider(config, provider_id, store)
-    if not cfg:
-        return None, None
-    from agent.members_oauth import get_provider_secret
-    from agent.oauth.provider_resolution import config_to_members_dict
-
-    provider_dict = config_to_members_dict(cfg)
-    if not get_provider_secret(provider_dict):
-        return None, None
-    verifier = code_verifier or None
-    if not cfg.pkce:
-        verifier = None
-    engine = _oauth_engine(config, store)
-    result = complete_login(
-        engine,
-        provider_id,
-        code,
-        redirect_uri,
-        code_verifier=verifier,
-        nonce=nonce,
-    )
-    if not result:
-        return None, None
-    tokens = {
-        "access_token": result.access_token,
-        "refresh_token": result.refresh_token,
-        "expires_in": result.expires_in,
-        "id_token": "",  # not retained; verification already happened
-    }
-    return tokens, result.claims
-
-
-_OAUTH_GATEWAY_CTX_COOKIE = "webui_oauth_gateway_ctx"
 
 
 def _oauth_gateway_host_is_internal(host: str) -> bool:
@@ -1578,94 +1456,19 @@ def resolve_member_id(handler, parsed) -> Optional[str]:
 
         me = member_me(token)
         return str(me["id"]) if me else None
-    return _resolve_member_id_legacy(handler, parsed, req, sid)
-
-
-def _resolve_member_id_legacy(handler, parsed, req, session_id) -> Optional[str]:
-    if not agent_membership_available():
-        return None
-    try:
-        from agent.member_session import member_session_cookie_name
-        from agent.members_oauth import is_oauth_enabled, oauth_require_for_dashboard
-        from intellect_cli.members_http import member_cookie_name
-        from agent.membership import validate_member_id
-    except ImportError:
-        return None
-
-    config = _load_config()
-    if session_id:
-        data = _resolve_browser_session_token(session_id)
-        if data:
-            try:
-                return validate_member_id(str(data["member_id"]))
-            except ValueError:
-                pass
-
-    auth = handler.headers.get("Authorization", "")
-    if auth.startswith("Bearer "):
-        raw = auth[7:].strip()
-        if raw.startswith(_TOKEN_PREFIX):
-            store = _store()
-            try:
-                return store.resolve_api_token(raw)
-            finally:
-                store.close()
-
-    trusted = _try_resolve_trusted_header_member(handler, config)
-    if trusted:
-        return trusted
-
-    if oauth_require_for_dashboard(
-        config,
-        bound_host=_request_bound_host(),
-        client_host=_request_client_host(handler),
-    ) and is_oauth_enabled(config):
-        return None
-
-    cookie = req.cookies.get(member_cookie_name(), "").strip()
-    if cookie:
-        now = time.time()
-        cached = _member_id_cache.get(cookie)
-        if cached is not None and cached[1] > now:
-            return cached[0] if cached[0] != "__none__" else None
-        mid = None
-        try:
-            mid = validate_member_id(cookie)
-        except ValueError:
-            pass
-        if mid:
-            store = _store()
-            try:
-                row = store.get_member(mid)
-                if row and row.get("enabled") == 1:
-                    _member_id_cache[cookie] = (mid, now + 60)
-                    return mid
-                # Fallback: cookie value might be a login_name (old slug)
-                row = store.get_member_by_login(mid)
-                if row and row.get("enabled") == 1:
-                    result = row["id"]
-                    _member_id_cache[cookie] = (result, now + 60)
-                    return result
-            finally:
-                store.close()
-        _member_id_cache[cookie] = ("__none__", now + 60)
-    # Do not fall back to read_dashboard_session() here. That file is a single
-    # global slot (last localhost picker / OAuth login) and breaks per-request
-    # member isolation when multiple clients or sequential test logins share one
-    # WebUI process. Identity must come from this request's cookies/headers only.
+    # legacy python 会话回退已删除（W-5 batch 3）：句柄 cookie 不再被解析
     return None
 
 
 def _member_authenticated_via_session_cookie(handler, parsed) -> bool:
-    """True when this request carries a valid member browser session cookie."""
-    from agent.member_session import member_session_cookie_name
+    """True when this request carries a valid gateway member session cookie."""
+    from api.gateway_members_client import member_me
 
     req = _WebUIRequest(handler, parsed)
-    session_id = req.cookies.get(member_session_cookie_name(), "").strip()
-    if not session_id:
+    token = req.cookies.get(MEMBER_SESSION_COOKIE_NAME, "").strip()
+    if not token.startswith(_TOKEN_PREFIX):
         return False
-    data = _resolve_browser_session_token(session_id)
-    return bool(data and data.get("member_id"))
+    return member_me(token) is not None
 
 
 def _member_password_fields(store, member_id: str) -> dict[str, Any]:
@@ -1819,42 +1622,6 @@ def _touch_db_member_activity(store, member_id: str, external_id: str = "") -> N
         logger.debug("update_activity failed for member %s", member_id, exc_info=True)
 
 
-def _session_cookie_lines(
-    member_id: str,
-    *,
-    provider_id: str = "",
-    external_id: str = "",
-    ttl_hours: float = 168,
-) -> list[str]:
-    from intellect_cli.members_http import member_cookie_name
-    from agent.member_session import create_member_session, member_session_cookie_name
-
-    session_id = create_member_session(
-        member_id,
-        provider_id=provider_id,
-        external_id=external_id,
-        ttl_hours=ttl_hours,
-    )
-    try:
-        store = _store()
-        try:
-            _record_db_member_session(store, member_id, session_id)
-        finally:
-            store.close()
-    except Exception:
-        logger.debug("DB member session record skipped", exc_info=True)
-    max_age = int(max(float(ttl_hours), 0.01) * 3600)
-    lines = _legacy_root_cookie_clear_lines(
-        member_cookie_name(),
-        member_session_cookie_name(),
-    )
-    lines.extend([
-        _morsel(member_cookie_name(), member_id, max_age=60 * 60 * 24 * 365),
-        _morsel(member_session_cookie_name(), session_id, max_age=max_age),
-    ])
-    return lines
-
-
 def _request_is_https(handler) -> bool:
     """True when the request reached the WebUI over TLS (direct or proxied)."""
     try:
@@ -1893,14 +1660,20 @@ def _gateway_managed_member_path(path: str, method: str) -> bool:
             return True
         if len(rest) == 2 and rest[1] == "tokens" and rest[0] != "oauth":
             return True
+        if rest == ["me", "identities", "link"]:
+            return True  # W-5 batch 3: identity-link authorize (browser redirect)
         return False
     if method == "POST":
-        return len(rest) == 2 and rest[1] in (
+        if len(rest) == 2 and rest[1] in (
             "activate",
             "deactivate",
             "set-admin",
             "set-owner",
-        )
+        ):
+            return True
+        if rest == ["me", "identities", "link"]:
+            return True  # W-5 batch 3: identity-link authorize (JSON)
+        return False
     if method == "DELETE":
         if len(rest) == 1 and rest[0] not in ("session",):
             return True
@@ -1991,28 +1764,8 @@ def _clear_session_cookie_lines(handler) -> list[str]:
         from api.gateway_members_client import logout_member
 
         logout_member(sid)
-    elif sid:
-        # Legacy python-issued session handle (SSO flows until batch 2).
-        try:
-            from agent.member_session import delete_member_session, resolve_member_session
-        except ImportError:
-            delete_member_session = None
-            resolve_member_session = None
-        if delete_member_session is not None:
-            if member_id is None:
-                data = resolve_member_session(sid)
-                if data and data.get("member_id"):
-                    member_id = str(data["member_id"])
-            try:
-                store = _store()
-                try:
-                    _end_db_member_session(store, member_id, sid)
-                finally:
-                    store.close()
-            except Exception:
-                logger.debug("DB member session end skipped", exc_info=True)
-            _activity_touch_at.pop((member_id, sid or ""), None)
-            delete_member_session(sid)
+    # W-5 batch 3: legacy python 会话句柄分支已删除——非 imt_ 令牌的 cookie
+    # 仅做清除（不再有 python 会话签发方）。
     expired = "Max-Age=0"
     lines = [
         f"{MEMBER_COOKIE_NAME}=; Path={cookie_path()}; HttpOnly; SameSite=Lax; {expired}",
@@ -2455,7 +2208,7 @@ def _member_public_path(path: str, method: str) -> bool:
         return True
     if path.startswith("/api/members/register"):
         return True
-    if path == "/api/members/session" and method in ("POST", "DELETE"):
+    if path == "/api/members/session" and method == "DELETE":
         return True
     return False
 
@@ -3230,12 +2983,6 @@ def handle_get(handler, parsed) -> bool:
     if path == "/api/members":
         return _require_actor(handler, parsed, _get_members)
 
-    if path == "/api/members/oauth/authorize":
-        return _handle_oauth_authorize(handler, parsed)
-
-    if path == "/api/members/oauth/callback":
-        return _handle_oauth_callback(handler, parsed)
-
     if path == "/api/members/register/check":
         return _get_register_check(handler, parsed)
 
@@ -3313,8 +3060,6 @@ def handle_post(handler, parsed) -> bool:
     path = parsed.path
     body = _read_members_post_body(handler, path)
 
-    if path == "/api/members/session":
-        return _post_session(handler, parsed, body)
     if path == "/api/members/oauth/logout":
         return _post_oauth_logout(handler, parsed)
     if path == "/api/members/invites":
@@ -3671,438 +3416,6 @@ def _oauth_authorize_fail_redirect(handler, message: str, *, return_to: str | No
     return True
 
 
-def _handle_oauth_authorize(handler, parsed) -> bool:
-    # P1-4: loose pre-auth limiter (default 30/min per proxy-aware IP) —
-    # authorize kicks off IdP redirects and state/PKCE work per call.
-    from api.auth import preauth_rate_limited
-    if preauth_rate_limited(handler, "oauth-authorize"):
-        return bad(handler, "Too many requests. Try again in a minute.", status=429)
-    from agent.members_oauth import (
-        create_oauth_state,
-        generate_pkce_pair,
-        is_oauth_enabled,
-    )
-    from agent.oauth.provider_resolution import normalize_provider_id  # type: ignore[import-not-found]
-
-    config = _load_config()
-    req = _WebUIRequest(handler, parsed)
-    return_to = _sanitize_return_to(req.query_params.get("return_to"))
-    prompt = _sanitize_prompt(str(req.query_params.get("prompt") or ""))
-    if not is_oauth_enabled(config):
-        return _oauth_authorize_fail_redirect(handler, "Member OAuth is disabled", return_to=return_to)
-    provider_id = normalize_provider_id(str(req.query_params.get("provider") or "").strip())
-    if not provider_id:
-        return _oauth_authorize_fail_redirect(handler, "Missing provider", return_to=return_to)
-    invite = str(req.query_params.get("invite") or "").strip() or None
-    registration_member_id = (
-        str(req.query_params.get("registration_token") or "").strip() or None
-    )
-    if registration_member_id:
-        from agent.membership import validate_hex_member_id
-
-        try:
-            registration_member_id = validate_hex_member_id(registration_member_id)
-        except ValueError as exc:
-            return _oauth_authorize_fail_redirect(handler, str(exc), return_to=return_to)
-    link_member_id = None
-    if str(req.query_params.get("link") or "").strip().lower() in {"1", "true", "yes"}:
-        link_member_id = resolve_member_id(handler, parsed)
-        if not link_member_id:
-            return _oauth_authorize_fail_redirect(
-                handler, "Login required to link OAuth identity", return_to=return_to,
-            )
-        return_to = _oauth_link_return_to(return_to)
-    store = _store()
-    try:
-        cfg = _oauth_get_login_provider(config, provider_id, store)
-        if not cfg:
-            return _oauth_authorize_fail_redirect(
-                handler, f"Unknown OAuth provider: {provider_id}", return_to=return_to,
-            )
-        if not cfg.enabled:
-            return _oauth_authorize_fail_redirect(
-                handler, f"OAuth provider not enabled: {provider_id}", return_to=return_to,
-            )
-
-        redirect_uri = webui_oauth_callback_uri(config, handler, parsed)
-        gateway = _oauth_gateway_settings(config)
-        if gateway["mode"] == "gateway":
-            # v1.5：取消 WebUI 自身 OIDC RP —— 浏览器与令牌交换都交给 gateway
-            # （client_id=ia-intellect-team），WebUI 只保留本地登录上下文。
-            if not gateway["gateway_url"]:
-                return _oauth_authorize_fail_redirect(
-                    handler, "Gateway URL not configured", return_to=return_to,
-                )
-            ctx = create_oauth_state(
-                provider_id,
-                "",
-                invite_code=invite,
-                return_to=return_to,
-                link_member_id=link_member_id,
-                registration_member_id=registration_member_id,
-                redirect_uri=redirect_uri,
-            )
-            url = _oauth_gateway_login_url(
-                gateway["gateway_url"], provider_id, redirect_uri, invite, prompt
-            )
-            redirect(
-                handler,
-                url,
-                cookies=[_morsel(_OAUTH_GATEWAY_CTX_COOKIE, ctx, max_age=600)],
-            )
-            return True
-
-        code_verifier, code_challenge = generate_pkce_pair()
-        if not cfg.pkce:
-            code_verifier, code_challenge = "", None
-
-        import secrets as _secrets
-
-        oidc_nonce = (
-            _secrets.token_urlsafe(24)
-            if getattr(cfg, "auth_flow", "") == "oidc_discovery"
-            else ""
-        )
-        state = create_oauth_state(
-            provider_id, code_verifier,
-            invite_code=invite, return_to=return_to,
-            link_member_id=link_member_id,
-            registration_member_id=registration_member_id,
-            redirect_uri=redirect_uri,
-            oidc_nonce=oidc_nonce,
-        )
-        url, err = _oauth_build_authorize_url(
-            config,
-            provider_id,
-            store=store,
-            redirect_uri=redirect_uri,
-            state=state,
-            code_challenge=code_challenge if cfg.pkce else None,
-            nonce=oidc_nonce or None,
-            prompt=prompt,
-        )
-        if err == "incomplete_credentials":
-            return _oauth_authorize_fail_redirect(
-                handler, "OAuth provider credentials incomplete", return_to=return_to,
-            )
-        if not url:
-            return _oauth_authorize_fail_redirect(
-                handler, "Failed to build authorization URL", return_to=return_to,
-            )
-        if prompt:
-            # 登出后强制重新认证：仅拼接白名单枚举值。
-            from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
-
-            parts = urlsplit(url)
-            query = dict(parse_qsl(parts.query, keep_blank_values=True))
-            query["prompt"] = prompt
-            url = urlunsplit(
-                (parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment)
-            )
-        redirect(handler, url)
-        return True
-    except Exception as exc:
-        logger.exception("OAuth authorize failed")
-        return _oauth_authorize_fail_redirect(handler, str(exc), return_to=return_to)
-    finally:
-        store.close()
-
-
-def _handle_oauth_callback(handler, parsed) -> bool:
-    # P1-4: loose pre-auth limiter — the callback consumes state/PKCE and
-    # performs token exchange; keep the ceiling generous so a team-wide
-    # simultaneous login burst behind one NAT never trips it.
-    from api.auth import preauth_rate_limited
-    if preauth_rate_limited(handler, "oauth-callback"):
-        return bad(handler, "Too many requests. Try again in a minute.", status=429)
-    from agent.members_oauth import (
-        OAuthMemberNotLinkedError,
-        get_oauth_config,
-        is_oauth_enabled,
-        resolve_oauth_member,
-        verify_and_consume_oauth_state,
-    )
-
-    config = _load_config()
-    if not is_oauth_enabled(config):
-        return bad(handler, "Member OAuth is disabled", status=404)
-    req = _WebUIRequest(handler, parsed)
-    error = str(req.query_params.get("error") or "").strip()
-    if error:
-        desc = str(req.query_params.get("error_description") or error)
-        loc = _oauth_error_redirect_path(None, message=desc)
-        redirect(handler, loc)
-        return True
-    code = str(req.query_params.get("code") or "").strip()
-    state = str(req.query_params.get("state") or "").strip()
-    if not code or not state:
-        loc = _oauth_error_redirect_path(None, message="missing_code")
-        redirect(handler, loc)
-        return True
-    gateway = _oauth_gateway_settings(config)
-    gateway_mode = gateway["mode"] == "gateway"
-    payload: dict[str, Any] = {}
-    claims: dict[str, Any] | None = None
-    gateway_error = ""
-    provider_id = ""
-    try:
-        # 网关模式：浏览器带回的是 gateway 的 state，WebUI 本地上下文在 Cookie 里；
-        # 旧模式仍由 WebUI 自己校验 state。
-        if gateway_mode:
-            ctx = str(req.cookies.get(_OAUTH_GATEWAY_CTX_COOKIE) or "").strip()
-            payload = verify_and_consume_oauth_state(ctx) if ctx else None
-        else:
-            payload = verify_and_consume_oauth_state(state)
-        if not payload:
-            loc = _oauth_error_redirect_path(None, message="invalid_state")
-            redirect(handler, loc)
-            return True
-        provider_id = str(payload.get("provider_id") or "")
-        code_verifier = str(payload.get("code_verifier") or "")
-        redirect_uri = str(payload.get("redirect_uri") or "").strip()
-        if not redirect_uri:
-            redirect_uri = webui_oauth_callback_uri(config, handler, parsed)
-        store = _store()
-        try:
-            cfg = _oauth_get_login_provider(config, provider_id, store)
-            if not cfg:
-                loc = _oauth_error_redirect_path(payload, message="unknown_provider")
-                redirect(handler, loc)
-                return True
-            if gateway_mode:
-                if not gateway["gateway_url"]:
-                    loc = _oauth_error_redirect_path(
-                        payload, message="token_exchange_failed"
-                    )
-                    redirect(handler, loc)
-                    return True
-                from api.config import remote_agent_token
-
-                tokens, claims, gateway_error = _oauth_gateway_exchange(
-                    gateway["gateway_url"],
-                    code,
-                    state,
-                    remote_agent_token(),
-                    provider_id=provider_id,
-                )
-            else:
-                from agent.members_oauth import get_provider_secret
-                from agent.oauth.provider_resolution import config_to_members_dict
-
-                if not get_provider_secret(config_to_members_dict(cfg)):
-                    loc = _oauth_error_redirect_path(payload, message="missing_client_secret")
-                    redirect(handler, loc)
-                    return True
-                tokens, claims = _oauth_exchange_and_claims(
-                    config,
-                    provider_id,
-                    store=store,
-                    code=code,
-                    redirect_uri=redirect_uri,
-                    code_verifier=code_verifier,
-                    nonce=str(payload.get("oidc_nonce") or "") or None,
-                )
-            if not tokens:
-                loc = _oauth_error_redirect_path(
-                    payload, message=gateway_error or "token_exchange_failed"
-                )
-                redirect(handler, loc)
-                return True
-            if not claims:
-                loc = _oauth_error_redirect_path(payload, message="missing_claims")
-                redirect(handler, loc)
-                return True
-
-            link_member_id = str(payload.get("link_member_id") or "").strip() or None
-            registration_member_id = (
-                str(payload.get("registration_member_id") or "").strip() or None
-            )
-            was_link_flow = bool(link_member_id)
-            if link_member_id:
-                if not store.get_member(link_member_id):
-                    loc = _oauth_error_redirect_path(payload, message="link_member_not_found")
-                    redirect(handler, loc)
-                    return True
-                external_id = str(claims.get("sub") or "")
-                if not external_id:
-                    loc = _oauth_error_redirect_path(payload, message="missing_claims")
-                    redirect(handler, loc)
-                    return True
-                if not store.bind_identity(
-                    link_member_id,
-                    _oauth_platform(provider_id),
-                    external_id,
-                    email=str(claims.get("email") or ""),
-                    display_name=str(claims.get("name") or ""),
-                ):
-                    loc = _oauth_error_redirect_path(payload, message="bind_failed")
-                    redirect(handler, loc)
-                    return True
-                member_id = link_member_id
-            elif registration_member_id:
-                member_id = store.complete_oauth_registration(
-                    registration_member_id,
-                    provider_id,
-                    claims,
-                )
-            else:
-                member_id = resolve_oauth_member(
-                    provider_id,
-                    claims,
-                    config=config,
-                    # 本地修复（未提交）：_NoCloseStore 委托包装导致
-                    # isinstance(db, MembershipDB) 恒 False，OAuth auto_provision
-                    # 被静默跳过（members_oauth.py 按该 isinstance 决定是否
-                    # create_member）。传底层真实 store 使 isinstance 合同成立。
-                    db=getattr(store, "_delegate", store),
-                    invite_code=payload.get("invite"),
-                )
-            try:
-                _apply_oidc_role_mapping(cfg, claims or {}, member_id, store)
-            except Exception:
-                logger.exception("OIDC role mapping failed for member %s", member_id)
-            if gateway_mode and not _save_member_team_token(
-                store, member_id, str(tokens.get("team_token") or "")
-            ):
-                logger.error(
-                    "gateway login completed without member token: member=%s provider=%s",
-                    member_id,
-                    provider_id,
-                )
-            # Persist the IdP token pair for per-user inference identity (P0-1/B3).
-            # Login must not fail when encryption or storage is unavailable.
-            try:
-                from agent.oauth.storage import store_oauth_token
-
-                access_token = str(tokens.get("access_token") or "")
-                if access_token:
-                    raw_scopes = tokens.get("scope") or getattr(cfg, "scopes", "") or ""
-                    scope_str = (
-                        " ".join(raw_scopes)
-                        if isinstance(raw_scopes, (list, tuple))
-                        else str(raw_scopes)
-                    )
-                    store_oauth_token(
-                        provider_id,
-                        access_token,
-                        db=store,
-                        member_id=member_id,
-                        refresh_token=str(tokens.get("refresh_token") or "") or None,
-                        scope=scope_str,
-                        expires_in=int(tokens.get("expires_in") or 0),
-                        metadata={"source": "webui-oidc-login"},
-                    )
-            except Exception:
-                logger.warning(
-                    "OIDC token persistence failed for member %s",
-                    member_id,
-                    exc_info=True,
-                )
-            # P2-B: opportunistically reclaim dead rows (expired, unrefreshable).
-            try:
-                from agent.oauth.storage import prune_expired_member_tokens
-
-                prune_expired_member_tokens(store)
-            except Exception:
-                logger.debug("expired member token prune failed", exc_info=True)
-            if was_link_flow:
-                return_to = _oauth_link_success_return_to(payload)
-            else:
-                return_to = _sanitize_return_to(payload.get("return_to"))
-            oauth_cfg = get_oauth_config(config)
-            ttl = float(oauth_cfg.get("session_ttl_hours") or 168)
-            cookies = _session_cookie_lines(
-                member_id,
-                provider_id=provider_id,
-                external_id=str(claims.get("sub") or ""),
-                ttl_hours=ttl,
-            )
-            if gateway_mode:
-                cookies.append(_morsel(_OAUTH_GATEWAY_CTX_COOKIE, "", max_age=0))
-            redirect(handler, return_to, cookies=cookies)
-            return True
-        finally:
-            store.close()
-    except OAuthMemberNotLinkedError as exc:
-        # If we have a link_member_id, bind the identity even on NotLinked error
-        link_member_id = str(payload.get("link_member_id") or "").strip() or None
-        if link_member_id and claims:
-            store = _store()
-            try:
-                external_id = str(claims.get("sub") or "")
-                store.bind_identity(
-                    link_member_id,
-                    _oauth_platform(provider_id),
-                    external_id,
-                    email=str(claims.get("email") or ""),
-                    display_name=str(claims.get("name") or ""),
-                )
-            finally:
-                store.close()
-            return_to = _oauth_link_success_return_to(payload)
-            oauth_cfg = get_oauth_config(config)
-            ttl = float(oauth_cfg.get("session_ttl_hours") or 168)
-            cookies = _session_cookie_lines(
-                link_member_id,
-                provider_id=provider_id,
-                external_id=str(claims.get("sub") or ""),
-                ttl_hours=ttl,
-            )
-            if gateway_mode:
-                cookies.append(_morsel(_OAUTH_GATEWAY_CTX_COOKIE, "", max_age=0))
-            redirect(handler, return_to, cookies=cookies)
-            return True
-        loc = _oauth_error_redirect_path(payload, message=str(exc), prefer_register=True)
-        redirect(handler, loc)
-        return True
-    except Exception as exc:
-        logger.warning("OAuth callback failed: %s", exc)
-        logger.exception("Unexpected error in OAuth callback")
-        loc = _oauth_error_redirect_path(payload, message=str(exc))
-        redirect(handler, loc)
-        return True
-
-
-def _post_session(handler, parsed, body: dict[str, Any]) -> bool:
-    from agent.membership import is_members_enabled
-
-    config = _load_config()
-    if not is_members_enabled(config):
-        return bad(handler, "Members feature is disabled", status=404)
-    if not is_loopback_client(handler):
-        return bad(
-            handler,
-            "Member picker login is disabled. Use OAuth or redeem an invite.",
-            status=403,
-        )
-    display_name = str(body.get("member_id") or body.get("display_name") or "").strip()
-    if not display_name:
-        return bad(handler, "member_id or display_name required", 400)
-    store = _store()
-    try:
-        mid = _resolve_or_create_member(store, display_name)
-    except ValueError as exc:
-        return bad(handler, str(exc), 400)
-    finally:
-        store.close()
-    oauth_cfg = {}
-    try:
-        from agent.members_oauth import get_oauth_config
-
-        oauth_cfg = get_oauth_config(config)
-    except Exception:
-        pass
-    ttl = float(oauth_cfg.get("session_ttl_hours") or 168)
-    j_with_cookies(
-        handler,
-        {"ok": True, "member_id": mid, "display_name": display_name},
-        cookies=_session_cookie_lines(mid, ttl_hours=ttl),
-    )
-    from api.session_events import publish_session_list_changed
-    publish_session_list_changed("member_session_changed")
-    return True
-
-
 def _member_login_provider_id(store, member_id: str) -> str:
     """Return the ``oauth:<provider>`` id of the member's latest active session.
 
@@ -4433,10 +3746,57 @@ def _purge_member_oauth_tokens(provider_id: str, store, member_id: str) -> None:
         )
 
 
+def _slo_url_allowed(url: str, *, allow_private_network: bool = False) -> tuple[bool, str]:
+    """Mirror team `is_url_allowed` (D7): https（http 仅 loopback）、无凭据/片段、
+    内网/链路本地/保留地址默认拒绝（allow_private_network 放行）。"""
+    from urllib.parse import urlsplit
+
+    raw = str(url or "").strip()
+    if not raw:
+        return False, "empty_url"
+    parts = urlsplit(raw)
+    if parts.scheme not in ("http", "https"):
+        return False, "scheme_not_allowed"
+    if parts.username or parts.password:
+        return False, "credentials_in_url"
+    if parts.fragment:
+        return False, "fragment_in_url"
+    host = (parts.hostname or "").lower()
+    if not host:
+        return False, "missing_host"
+    import ipaddress
+
+    is_loopback = host == "localhost" or host.endswith(".localhost")
+    if not is_loopback:
+        try:
+            is_loopback = ipaddress.ip_address(host).is_loopback
+        except ValueError:
+            is_loopback = False
+    if parts.scheme == "http" and not is_loopback:
+        return False, "http_requires_loopback"
+    if allow_private_network:
+        return True, ""
+    if is_loopback:
+        return True, ""
+    try:
+        addr = ipaddress.ip_address(host)
+    except ValueError:
+        addr = None
+    if addr is not None and (
+        addr.is_private
+        or addr.is_link_local
+        or addr.is_multicast
+        or addr.is_reserved
+        or addr.is_unspecified
+    ):
+        return False, "private_network_blocked"
+    return True, ""
+
+
 def _post_oauth_logout(handler, parsed=None) -> bool:
     if not _same_origin_post(handler):
         return bad(handler, "cross-origin logout rejected", status=403)
-    """Clear local session and, for OIDC sessions, build an IdP logout URL."""
+    """Clear local session and, when configured, build the IdP SLO logout URL."""
     import secrets
     from urllib.parse import urlencode
 
@@ -4451,12 +3811,11 @@ def _post_oauth_logout(handler, parsed=None) -> bool:
             _purge_member_oauth_tokens(_TEAM_GATEWAY_PROVIDER_ID, store, member_id)
         finally:
             store.close()
-        # 配置式 SLO（网关模式）：WebUI 无 IdP 发现端点，直接使用运维配置。
+        # 配置式 SLO（网关模式 D-07）：WebUI 无 IdP 发现端点，直接使用运维配置。
+        # legacy discovery 推导分支已删除（W-5 batch 3：SSO 仅经 gateway）。
         slo = _oauth_slo_settings(config)
         if slo["enabled"] and slo["end_session_endpoint"] and slo["client_id"]:
-            from agent.oauth.oidc_discovery import is_url_allowed
-
-            ok, reason = is_url_allowed(
+            ok, reason = _slo_url_allowed(
                 slo["end_session_endpoint"],
                 allow_private_network=slo["allow_private_network"],
             )
@@ -4476,61 +3835,6 @@ def _post_oauth_logout(handler, parsed=None) -> bool:
                     redirect_uri,
                     logout_state,
                 )
-        store = _store()
-        try:
-            provider_id = _member_login_provider_id(store, member_id)
-        finally:
-            store.close()
-        if provider_id:
-            store = _store()
-            try:
-                _purge_member_oauth_tokens(provider_id, store, member_id)
-                cfg = _oauth_get_login_provider(config, provider_id, store)
-                if (
-                    not logout_url
-                    and cfg is not None
-                    and getattr(cfg, "auth_flow", "") == "oidc_discovery"
-                ):
-                    from agent.members_oauth import resolve_oidc_endpoints
-                    from agent.oauth.provider_resolution import config_to_members_dict
-
-                    endpoints = resolve_oidc_endpoints(config_to_members_dict(cfg)) or {}
-                    end_session = str(endpoints.get("end_session_endpoint") or "")
-                    if end_session:
-                        from agent.oauth.oidc_discovery import is_url_allowed
-
-                        tenant = getattr(cfg, "tenant_config", None) or {}
-                        ok, reason = is_url_allowed(
-                            end_session,
-                            allow_private_network=bool(
-                                tenant.get("allow_private_network", False)
-                            ),
-                        )
-                        if not ok:
-                            logger.warning(
-                                "Refusing unsafe end_session_endpoint for %s: %s",
-                                provider_id,
-                                reason,
-                            )
-                            end_session = ""
-                    if end_session:
-                        logout_state = secrets.token_urlsafe(16)
-                        state = logout_state
-                        redirect_uri = (
-                            f"{_request_public_base(handler, parsed).rstrip('/')}"
-                            f"{public_path('/login')}?signed_out=1"
-                        )
-                        query = urlencode(
-                            {
-                                "client_id": str(cfg.client_id or ""),
-                                "post_logout_redirect_uri": redirect_uri,
-                                "state": state,
-                            }
-                        )
-                        sep = "&" if "?" in end_session else "?"
-                        logout_url = f"{end_session}{sep}{query}"
-            finally:
-                store.close()
     cookies = _clear_session_cookie_lines(handler)
     payload = {"ok": True}
     if logout_url:
@@ -4642,7 +3946,6 @@ def _post_register(handler, body: dict[str, Any]) -> bool:
     j_with_cookies(
         handler,
         {"ok": True, "member_id": mid},
-        cookies=_session_cookie_lines(mid, ttl_hours=ttl),
     )
     return True
 
@@ -5019,72 +4322,53 @@ def _get_identities(handler, parsed, actor: str) -> None:
 
 
 def _identity_link(handler, parsed, actor: str, body: dict[str, Any]) -> None:
-    from agent.members_oauth import (
-        create_oauth_state,
-        generate_pkce_pair,
-        is_oauth_enabled,
-    )
-    from agent.oauth.provider_resolution import normalize_provider_id  # type: ignore[import-not-found]
+    # W-5 batch 3: gateway link flow — the gateway BFF builds the IdP authorize
+    # URL and its callback binds the identity to the CALLING member. The
+    # legacy python RP path below only runs when the gateway chain is unusable
+    # and the team package is present.
+    from api import gateway_members_client as _gmc
+    from api.gateway_members_client import GatewayMembersError, gateway_chain_usable
 
-    config = _load_config()
-    if not is_oauth_enabled(config):
-        bad(handler, "Member OAuth is disabled", status=404)
-        return
-    req = _WebUIRequest(handler, parsed)
-    provider_raw = str(body.get("provider") or req.query_params.get("provider") or "").strip()
-    return_to_raw = body.get("return_to") or req.query_params.get("return_to") or "/"
-    provider_id = normalize_provider_id(provider_raw)
-    if not provider_id:
-        accept = (handler.headers.get("Accept") or "").lower()
-        ct = (handler.headers.get("Content-Type") or "").split(";")[0].strip().lower()
-        wants_json = "application/json" in accept and ct != "application/x-www-form-urlencoded"
-        if not wants_json:
-            _oauth_authorize_fail_redirect(
+    if gateway_chain_usable():
+        req = _WebUIRequest(handler, parsed)
+        provider_raw = str(
+            body.get("provider") or req.query_params.get("provider") or ""
+        ).strip()
+        return_to_raw = str(
+            body.get("return_to") or req.query_params.get("return_to") or "/"
+        )
+        token = _gateway_token_from_request(handler)
+        if not token:
+            bad(handler, "Member session required", status=401)
+            return
+        if not provider_raw:
+            bad(handler, "Missing provider", status=400)
+            return
+        try:
+            payload = _gmc.link_authorize(token, provider_raw, return_to_raw)
+        except GatewayMembersError as exc:
+            json_response(
                 handler,
-                "Missing provider",
-                return_to=_sanitize_return_to(return_to_raw),
+                {"error": exc.message or exc.error, "error_code": exc.error},
+                status=exc.status,
             )
             return
-        bad(handler, "Missing provider")
-        return
-    return_to = _oauth_link_return_to(return_to_raw)
-    store = _store()
-    try:
-        cfg = _oauth_get_login_provider(config, provider_id, store)
-        if not cfg:
-            bad(handler, f"Unknown OAuth provider: {provider_id}", status=404)
-            return
-        code_verifier, code_challenge = generate_pkce_pair()
-        if not cfg.pkce:
-            code_verifier, code_challenge = "", None
-        redirect_uri = webui_oauth_callback_uri(config, handler, parsed)
-        state = create_oauth_state(
-            provider_id, code_verifier,
-            return_to=return_to, link_member_id=actor,
-            redirect_uri=redirect_uri,
-        )
-        authorize_url, err = _oauth_build_authorize_url(
-            config,
-            provider_id,
-            store=store,
-            redirect_uri=redirect_uri,
-            state=state,
-            code_challenge=code_challenge if cfg.pkce else None,
-        )
+        authorize_url = str(payload.get("authorize_url") or "")
         if not authorize_url:
-            bad(handler, "Failed to build authorization URL")
+            bad(handler, "Link authorize failed", status=502)
             return
         accept = (handler.headers.get("Accept") or "").lower()
-        content_type = (handler.headers.get("Content-Type") or "").split(";")[0].strip().lower()
-        if "application/json" not in content_type and "application/json" not in accept:
+        ct = (handler.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        if "application/json" in accept and ct != "application/x-www-form-urlencoded":
+            json_response(handler, payload)
+        else:
             redirect(handler, authorize_url)
-            return
-        json_response(handler, {"authorize_url": authorize_url})
-    except Exception as exc:
-        logger.exception("Identity link failed")
-        bad(handler, str(exc))
-    finally:
-        store.close()
+        return
+    # legacy python RP 已删除（W-5 batch 3）：SSO/身份链接仅经 gateway 模式；
+    # 网关链不可用且无 team 包时到达此处 → 明确 503。
+    bad(handler, "Members feature requires gateway members surface", status=503)
+    return True
+
 
 
 def _delete_identity(handler, parsed, actor: str, provider_id: str, external_id: str) -> None:

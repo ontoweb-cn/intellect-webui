@@ -230,6 +230,20 @@ def logout_member(token: str) -> bool:
 # the gateway (admin/owner gates, self-delete guards, last-owner guard).
 
 
+def link_authorize(token: str, provider_id: str, return_to: str = "/") -> dict:
+    """POST /api/members/me/identities/link/authorize — link-flow authorize URL.
+
+    The IdP callback binds the identity to the CALLING member (never logs in).
+    """
+    _, payload = _request(
+        "POST",
+        "/api/members/me/identities/link/authorize",
+        token=token,
+        body={"provider_id": provider_id, "return_to": return_to},
+    )
+    return payload or {}
+
+
 def list_members(token: str) -> dict:
     _, payload = _request("GET", "/api/members", token=token)
     return payload or {}
