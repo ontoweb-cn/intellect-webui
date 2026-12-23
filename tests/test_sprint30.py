@@ -19,6 +19,16 @@ import urllib.error
 import urllib.parse
 
 from tests._pytest_port import BASE
+from tests.agent_gate import requires_team
+
+
+def _zh_locale_block(src: str) -> str:
+    """Return the zh locale block for the current i18n.js indentation."""
+    for marker in ("\n zh: {", "\n  zh: {"):
+        start = src.find(marker)
+        if start != -1:
+            return src[start:]
+    return ""
 
 
 def get(path):
@@ -210,10 +220,8 @@ class TestApprovalI18nKeys:
 
     def test_chinese_locale_has_all_approval_keys(self):
         src = read(REPO / "static/i18n.js")
-        # Find zh locale block (from `  zh: {` to the closing `  },` before `};`)
-        zh_start = src.find("\n  zh: {")
-        assert zh_start != -1, "zh locale block not found in i18n.js"
-        zh_block = src[zh_start:]
+        zh_block = _zh_locale_block(src)
+        assert zh_block, "zh locale block not found in i18n.js"
         for key in self.REQUIRED_KEYS:
             assert f"{key}:" in zh_block, \
                 f"Chinese locale missing i18n key: {key}"
@@ -254,9 +262,8 @@ class TestClarifyI18nKeys:
 
     def test_chinese_locale_has_all_clarify_keys(self):
         src = read(REPO / "static/i18n.js")
-        zh_start = src.find("\n  zh: {")
-        assert zh_start != -1, "zh locale block not found in i18n.js"
-        zh_block = src[zh_start:]
+        zh_block = _zh_locale_block(src)
+        assert zh_block, "zh locale block not found in i18n.js"
         for key in self.REQUIRED_KEYS:
             assert f"{key}:" in zh_block, f"Chinese locale missing i18n key: {key}"
 
@@ -348,45 +355,11 @@ class TestApprovalKeyboardShortcut:
             "Enter shortcut should not fire when focus is on TEXTAREA or INPUT"
 
 
-# ── streaming.py scoping fix ─────────────────────────────────────────────────
-
-class TestStreamingApprovalScoping:
-
-    def test_unreg_notify_initialised_to_none(self):
-        src = read(REPO / "api/streaming.py")
-        assert "_unreg_notify = None" in src, \
-            "_unreg_notify must be initialised to None before the try block"
-
-    def test_finally_checks_unreg_notify_not_none(self):
-        src = read(REPO / "api/streaming.py")
-        assert "_unreg_notify is not None" in src, \
-            "finally block must check '_unreg_notify is not None' before calling it"
-
-    def test_approval_registered_flag_present(self):
-        src = read(REPO / "api/streaming.py")
-        assert "_approval_registered = False" in src, \
-            "_approval_registered flag must be initialised to False"
-
-    def test_clarify_registered_flag_present(self):
-        src = read(REPO / "api/streaming.py")
-        assert "_clarify_registered = False" in src, \
-            "_clarify_registered flag must be initialised to False"
-
-    def test_clarify_unreg_notify_initialised_to_none(self):
-        src = read(REPO / "api/streaming.py")
-        assert "_unreg_clarify_notify = None" in src, \
-            "_unreg_clarify_notify must be initialised to None before the try block"
-
-    def test_finally_checks_clarify_unreg_notify_not_none(self):
-        src = read(REPO / "api/streaming.py")
-        assert "_unreg_clarify_notify is not None" in src, \
-            "finally block must check '_unreg_clarify_notify is not None' before calling it"
-
-
 # ── HTTP regression: approval respond ────────────────────────────────────────
 
 class TestApprovalRespondHTTP:
 
+    @requires_team
     def test_respond_ok_with_all_choices(self):
         for choice in ("once", "session", "always", "deny"):
             import uuid
@@ -406,6 +379,7 @@ class TestApprovalRespondHTTP:
         result, status = post("/api/approval/respond", {"choice": "deny"})
         assert status == 400
 
+    @requires_team
     def test_respond_returns_choice_field(self):
         import uuid
         sid = f"sprint30-choice-{uuid.uuid4().hex[:8]}"

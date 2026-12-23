@@ -81,7 +81,7 @@ def test_state_indicator_uses_right_actions_slot_to_prevent_title_shift():
 
 def test_timestamp_hidden_when_attention_state_is_present():
     assert "+(hasUnread?' unread':'')" in SESSIONS_JS
-    assert "const hasAttentionState=isStreaming||hasUnread;" in SESSIONS_JS
+    assert "const hasAttentionState=isStreaming||hasUnread||!!attention;" in SESSIONS_JS
     assert "ts.className='session-time'+(hasAttentionState?' is-hidden':'');" in SESSIONS_JS
     assert "ts.textContent=hasAttentionState?'':_formatRelativeSessionTime(tsMs);" in SESSIONS_JS
     assert ".session-time.is-hidden{display:none;}" in STYLE_CSS

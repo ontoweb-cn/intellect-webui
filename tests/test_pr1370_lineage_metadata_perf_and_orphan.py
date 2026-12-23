@@ -19,6 +19,12 @@ import time
 
 import pytest
 
+from tests.agent_gate import requires_team
+
+# read_session_lineage_metadata's deprecated sqlite-path helper opens
+# intellect_state.SessionDB, which ships with the private intellect-team repo.
+pytestmark = requires_team
+
 
 def _make_db(path):
     conn = sqlite3.connect(str(path))

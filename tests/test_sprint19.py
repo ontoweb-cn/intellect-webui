@@ -68,7 +68,7 @@ def test_login_page_cache_busts_login_script():
     """GET /login must version login.js so stale cache/SW entries cannot trap old auth code."""
     from api import routes
 
-    assert "static/login.js?v={{WEBUI_VERSION}}" in routes._LOGIN_PAGE_HTML
+    assert "{{STATIC_DIR}}/login.js?v={{WEBUI_VERSION}}" in routes._LOGIN_PAGE_HTML
 
 
 def test_login_route_injects_webui_version_for_login_script():

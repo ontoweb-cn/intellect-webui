@@ -68,12 +68,14 @@ def test_html_media_open_full_uses_inline_new_tab_not_download():
 
 def test_media_html_inline_keeps_csp_sandbox():
     """api/media may serve HTML inline only behind a CSP sandbox."""
-    # Slice widened to 5000 (was 4000) after PR #2044 added MEDIA_ALLOWED_ROOTS
-    # parsing earlier in _handle_media, which pushed the CSP block past the
-    # original window. The assertion is structural, not positional.
-    body = _slice_after(ROUTES_PY, "def _handle_media", 5000)
+    # Extract the whole _handle_media function body rather than a fixed-width
+    # slice: MEDIA_ALLOWED_ROOTS parsing pushed the CSP block past the old
+    # window. The assertion is structural, not positional.
+    start = ROUTES_PY.index("def _handle_media")
+    end = ROUTES_PY.find("\ndef ", start + 1)
+    body = ROUTES_PY[start:end if end != -1 else len(ROUTES_PY)]
     assert 'html_inline_ok = inline_preview and mime == "text/html"' in body
-    assert 'csp = "sandbox allow-scripts" if html_inline_ok else None' in body
+    assert 'csp = build_sandbox_csp(allow_popups=False) if html_inline_ok else None' in body
     assert "csp=csp" in body
     assert "allow-same-origin" not in body
 

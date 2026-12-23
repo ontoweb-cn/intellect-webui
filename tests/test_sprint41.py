@@ -24,10 +24,9 @@ class TestTitleAutoGenerationCondition(unittest.TestCase):
     """Verify the guarded condition in streaming.py covers all default title cases."""
 
     def _titles_that_trigger(self):
-        """Extract the condition from the source so tests stay in sync with code."""
-        # Find the if-condition that calls title_from
+        """Extract the current `still_auto` auto-title condition from streaming.py."""
         m = re.search(
-            r'if\s+(s\.title\s*==.*?):\s*\n\s*s\.title\s*=\s*title_from',
+            r'still_auto\s*=\s*\((.*?)\n\s*\)',
             STREAMING_PY,
             re.DOTALL,
         )
@@ -44,15 +43,21 @@ class TestTitleAutoGenerationCondition(unittest.TestCase):
 
     def test_empty_title_guard_in_condition(self):
         cond = self._titles_that_trigger()
-        self.assertIn("not s.title", cond, "Empty/falsy title guard must be present (PR #333)")
+        self.assertIn("''", cond, "Empty/falsy title guard must be present (PR #333)")
+        self.assertIn("placeholder_title", cond,
+                      "Provisional placeholder title must trigger regeneration")
 
     def test_condition_logic_covers_all_defaults(self):
         """The condition uses OR so any one default title triggers generation."""
         cond = self._titles_that_trigger()
-        # All three guards must be joined by 'or'
+        # All guards must be joined by 'or'
         parts = re.split(r'\bor\b', cond)
         self.assertGreaterEqual(len(parts), 3,
-            "Expected at least 3 OR-joined sub-conditions (Untitled, New Chat, not s.title)")
+            "Expected at least 3 OR-joined sub-conditions (placeholder, Untitled/New Chat, provisional)")
+        self.assertIn("_is_provisional_title", cond,
+                      "Provisional first-message placeholder titles must also trigger auto-title")
+        self.assertIn("_invalid_existing", cond,
+                      "Invalid/generated titles must be eligible for self-healing")
 
 
 

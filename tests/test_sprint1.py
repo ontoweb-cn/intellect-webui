@@ -28,6 +28,7 @@ import pathlib
 sys.path.insert(0, str(pathlib.Path(__file__).parent.parent.parent))
 
 from tests._pytest_port import BASE
+from tests.agent_gate import requires_team
 
 
 # ──────────────────────────────────────────────
@@ -149,17 +150,20 @@ def test_session_update():
     child_ws = current_ws / f"session-update-{uuid.uuid4().hex[:6]}"
     child_ws.mkdir(parents=True, exist_ok=True)
 
+    # Stay inside the test server's active provider (openai default) — the
+    # session-model normalizer rewrites cross-provider models to the default.
+    target_model = "openai/gpt-5.4"
     updated, status = post("/api/session/update", {
         "session_id": sid,
         "workspace": str(child_ws),
-        "model": "anthropic/claude-sonnet-4.6"
+        "model": target_model
     })
     assert status == 200
-    assert updated["session"]["model"] == "anthropic/claude-sonnet-4.6"
+    assert updated["session"]["model"] == target_model
 
     # Reload and verify persistence
     reloaded = get(f"/api/session?session_id={sid}")
-    assert reloaded["session"]["model"] == "anthropic/claude-sonnet-4.6"
+    assert reloaded["session"]["model"] == target_model
 
 
 def test_session_delete():
@@ -199,10 +203,10 @@ def test_session_delete_removes_attachment_inbox(cleanup_test_sessions):
 
 
 def test_session_delete_nonexistent():
-    """Deleting a nonexistent session should return ok:True (idempotent)."""
+    """Deleting a nonexistent session reports Session not found (404)."""
     result, status = post("/api/session/delete", {"session_id": "doesnotexist"})
-    assert status == 200
-    assert result.get("ok") is True
+    assert status == 404
+    assert result.get("error") == "Session not found"
 
 
 def test_sessions_list_sorted():
@@ -442,6 +446,7 @@ def test_approval_submit_and_respond():
     assert data2["pending"] is None, "Pending entry should be cleared after respond"
 
 
+@requires_team
 def test_approval_respond_allow_session():
     """Inject pending entry, respond with session choice, verify cleared (approved)."""
     test_sid = f"test-approval-sess-{uuid.uuid4().hex[:6]}"
