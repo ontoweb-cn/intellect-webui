@@ -52,7 +52,8 @@ def test_gateway_watcher_redis_wakeup_callback_filters_action():
 def test_webui_consumes_subagent_trace_events():
     streaming_src = Path("api/streaming.py").read_text(encoding="utf-8")
     assert "subagent_trace" in streaming_src
-    assert "event_type.startswith('subagent.')" in streaming_src
+    assert 'event_type == "subagent.progress"' in streaming_src
+    assert 'inner_type = "subagent.tool"' in streaming_src
     assert "trace_payload" in streaming_src
 
     js_src = Path("static/messages.js").read_text(encoding="utf-8")

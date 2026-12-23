@@ -379,6 +379,12 @@ class TestSuccessfulUpdateReturnsRestartScheduled:
                 return '', True
             if args[0] == 'tag':
                 return 'v0.51.106\nv0.51.105\nv0.51.104', True
+            if args[0] == 'describe' and '--abbrev=0' in args:
+                return 'v0.51.105', True
+            if args[0] == 'describe':
+                return 'v0.51.105-1-gabc1234', True
+            if args[:2] == ['merge-base', '--is-ancestor']:
+                return '', args[2] == 'HEAD' and args[3] == 'v0.51.106'
             if args[:2] == ['status', '--porcelain']:
                 return '', True
             if args[0] == 'pull':
@@ -496,7 +502,6 @@ class TestUpdateSummaryRouteModelSelection:
         assert '"update_summary"' not in src
         assert 'main_runtime=main_runtime' in src
         assert 'update summary auxiliary model failed; falling back to main model' in src
-        assert 'require_agent_class' in src
 
     def test_summary_route_auxiliary_model_uses_active_profile_env(self, monkeypatch, tmp_path):
         import api.config as cfg

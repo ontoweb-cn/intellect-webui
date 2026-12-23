@@ -1,12 +1,51 @@
+import contextlib
 import json
 import sqlite3
 import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
 from api.session_recovery import audit_session_recovery
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+class _FakeCursor:
+    def __init__(self, row):
+        self._row = row
+
+    def fetchone(self):
+        return self._row
+
+
+class _FakeConn:
+    def __init__(self, session_row):
+        self._session_row = session_row
+
+    def execute(self, sql, params=()):
+        if "information_schema.tables" in sql:
+            return _FakeCursor((1,))
+        return _FakeCursor(self._session_row)
+
+
+class _FakeSessionDB:
+    def __init__(self, session_row):
+        self._conn = _FakeConn(session_row)
+
+
+@contextlib.contextmanager
+def _fake_session_store(session_row):
+    db = _FakeSessionDB(session_row)
+
+    @contextlib.contextmanager
+    def _open(profile=None):
+        yield db
+
+    with patch("api.storage_bridge.state_storage_available", return_value=True), \
+         patch("api.storage_bridge.open_session_db", _open), \
+         patch("api.session_recovery._read_state_db_missing_sidecar_rows", return_value=[]):
+        yield
 
 
 def _write_session(session_dir, sid, messages=1):
@@ -32,9 +71,11 @@ def test_audit_reports_repairable_orphan_backup_when_state_db_has_session(tmp_pa
     bak = tmp_path / f"{sid}.json.bak"
     bak.write_text(live.read_text(encoding="utf-8"), encoding="utf-8")
     live.unlink()
-    db = _state_db(tmp_path, sid)
+    db = tmp_path / "state.db"
+    db.write_text("", encoding="utf-8")
 
-    report = audit_session_recovery(tmp_path, state_db_path=db)
+    with _fake_session_store((1,)):
+        report = audit_session_recovery(tmp_path, state_db_path=db)
 
     assert report["status"] == "warn"
     assert report["summary"]["repairable"] == 1
@@ -56,9 +97,11 @@ def test_audit_marks_orphan_backup_without_state_row_unsafe(tmp_path):
     bak = tmp_path / f"{sid}.json.bak"
     bak.write_text(live.read_text(encoding="utf-8"), encoding="utf-8")
     live.unlink()
-    db = _state_db(tmp_path, "different")
+    db = tmp_path / "state.db"
+    db.write_text("", encoding="utf-8")
 
-    report = audit_session_recovery(tmp_path, state_db_path=db)
+    with _fake_session_store(None):
+        report = audit_session_recovery(tmp_path, state_db_path=db)
 
     assert report["status"] == "needs_manual_review"
     assert report["summary"]["unsafe_to_repair"] == 1

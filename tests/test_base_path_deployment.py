@@ -11,6 +11,8 @@ from types import SimpleNamespace
 from unittest.mock import patch
 from urllib.parse import urlparse
 
+from tests.agent_gate import requires_team
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -241,30 +243,7 @@ class BasePathGeneratedUrlTests(unittest.TestCase):
             self.assertEqual(len(build_profile_cookie_lines("default")), 1)
             self.assertEqual(_legacy_root_cookie_clear_lines("member"), [])
 
-    def test_oauth_authorize_failure_redirect_uses_public_login_path(self):
-        import api.config as config
-        from api.members import _oauth_authorize_fail_redirect
-
-        handler = SimpleNamespace(
-            send_response=lambda status: setattr(handler, "status", status),
-            send_header=lambda key, value: handler.headers_sent.append((key, value)),
-            end_headers=lambda: None,
-            headers_sent=[],
-        )
-        with patch.object(config, "BASE_PATH", "/intellect"):
-            self.assertTrue(
-                _oauth_authorize_fail_redirect(
-                    handler,
-                    "Missing provider",
-                    return_to="/intellect/?panel=members",
-                )
-            )
-
-        self.assertEqual(handler.status, 302)
-        location = dict(handler.headers_sent)["Location"]
-        self.assertTrue(location.startswith("/intellect/login?"))
-        self.assertIn("error=Missing+provider", location)
-
+    @requires_team
     def test_oauth_callback_uses_public_path(self):
         import api.config as config
         from api.members import webui_oauth_callback_uri

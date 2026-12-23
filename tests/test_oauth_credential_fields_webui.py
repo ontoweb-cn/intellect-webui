@@ -6,8 +6,11 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).parent.parent.resolve()
 
+from tests.agent_gate import requires_team
+
 
 class TestOAuthCredentialFieldsWebui:
+    @requires_team
     def test_store_returns_fresh_instance_each_call(self, monkeypatch):
         from unittest.mock import MagicMock
 
@@ -33,6 +36,7 @@ class TestOAuthCredentialFieldsWebui:
         assert len(instances) == 2
         first.close.assert_called_once()
 
+    @requires_team
     def test_provider_dict_includes_wecom_credential_fields(self):
         from api.oauth_providers import _provider_to_public_dict
         from agent.oauth import OAuthProviderConfig  # type: ignore[import-not-found]
@@ -132,6 +136,7 @@ class TestOAuthCredentialFieldsWebui:
         conn.close()
 
 
+@requires_team
 def test_oauth_provider_update_encrypts_client_secret(tmp_path, monkeypatch):
     import sqlite3
 

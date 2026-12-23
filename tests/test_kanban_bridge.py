@@ -16,7 +16,7 @@ import importlib
 import sys
 import time
 import types
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from types import SimpleNamespace
 
 
@@ -65,6 +65,16 @@ class FakeConn:
             return SimpleNamespace(fetchall=lambda: [])
         if "FROM task_comments" in sql:
             return SimpleNamespace(fetchall=lambda: [])
+        if "SELECT status, COUNT(*) AS n FROM tasks" in sql and "GROUP BY status" in sql:
+            rows = []
+            grouped = {}
+            for task in self.tasks:
+                if task.status == "archived":
+                    continue
+                grouped[task.status] = grouped.get(task.status, 0) + 1
+            for status, n in grouped.items():
+                rows.append(FakeRow(status=status, n=n))
+            return SimpleNamespace(fetchall=lambda: rows)
         if "SELECT status, assignee, COUNT(*) AS n FROM tasks" in sql:
             rows = []
             grouped = {}
@@ -134,6 +144,52 @@ class FakeKanbanDB:
             yield conn
         finally:
             pass  # FakeConn has no real resources to close
+
+    default_board = "default"
+
+    def normalize_board_slug(self, slug):
+        return self._normalize_board_slug(slug)
+
+    def latest_event_id(self, conn):
+        return max((event.id for event in self.events), default=0)
+
+    def list_events_since(self, conn, since, limit=200):
+        rows = sorted(
+            (event for event in self.events if event.id > int(since)),
+            key=lambda event: event.id,
+        )
+        events = [asdict(event) for event in rows[: max(0, int(limit))]]
+        cursor = events[-1]["id"] if events else int(since)
+        return cursor, events
+
+    def link_counts(self, conn, tasks):
+        return {
+            task.id: {
+                "parents": sum(1 for parent, child in self.links if child == task.id),
+                "children": sum(1 for parent, child in self.links if parent == task.id),
+            }
+            for task in tasks
+        }
+
+    def comment_counts(self, conn):
+        counts = {}
+        for comment in self.comments:
+            counts[comment.task_id] = counts.get(comment.task_id, 0) + 1
+        return counts
+
+    def status_counts(self, conn):
+        rows = conn.execute(
+            "SELECT status, COUNT(*) AS n FROM tasks WHERE status != 'archived' GROUP BY status"
+        ).fetchall()
+        return {row["status"]: int(row["n"] or 0) for row in rows}
+
+    def transition_status_direct(self, conn, task_id, new_status):
+        task = self.get_task(conn, task_id)
+        if not task:
+            return False
+        task.status = new_status
+        self._event(task_id, "status_changed", {"status": new_status})
+        return True
 
     def list_tasks(self, conn, tenant=None, assignee=None, include_archived=False, **_kwargs):
         tasks = list(conn.tasks)
@@ -367,6 +423,25 @@ class FakeKanbanDB:
         return dict(boards.get(slug, {"slug": slug, "name": slug, "archived": False}))
 
 
+class _FakeRepo:
+    """Bridge ``_repo()`` adapter over FakeKanbanDB (pins board per call)."""
+
+    def __init__(self, db, board):
+        self._db = db
+        self._board = board
+
+    def __getattr__(self, name):
+        return getattr(self._db, name)
+
+    @contextlib.contextmanager
+    def connection(self):
+        conn = self._db.connect(board=self._board)
+        try:
+            yield conn
+        finally:
+            pass
+
+
 def _load_bridge(monkeypatch):
     fake_kanban = FakeKanbanDB()
     fake_intellect_cli = types.ModuleType("intellect_cli")
@@ -375,7 +450,9 @@ def _load_bridge(monkeypatch):
     monkeypatch.setitem(sys.modules, "intellect_cli.kanban_db", fake_kanban)
     import api.kanban_bridge as bridge
 
-    return importlib.reload(bridge)
+    bridge = importlib.reload(bridge)
+    monkeypatch.setattr(bridge, "_repo", lambda board=None: _FakeRepo(fake_kanban, board))
+    return bridge
 
 
 def _parsed(path="/api/kanban/board", query=""):
@@ -736,6 +813,7 @@ def test_board_counts_returns_empty_for_nonexistent_board(monkeypatch):
     monkeypatch.setitem(sys.modules, "intellect_cli.kanban_db", fake_kanban)
     import api.kanban_bridge as bridge
     bridge = importlib.reload(bridge)
+    monkeypatch.setattr(bridge, "_repo", lambda board=None: _FakeRepo(fake_kanban, board))
 
     counts = bridge._board_counts_for_slug("no-such-board")
     assert counts == {}
@@ -754,6 +832,7 @@ def test_board_counts_returns_real_counts_for_populated_board(monkeypatch):
     monkeypatch.setitem(sys.modules, "intellect_cli.kanban_db", fake_kanban)
     import api.kanban_bridge as bridge
     bridge = importlib.reload(bridge)
+    monkeypatch.setattr(bridge, "_repo", lambda board=None: _FakeRepo(fake_kanban, board))
 
     # Patch FakeConn.execute to handle the board-counts SQL:
     #   SELECT status, COUNT(*) AS n FROM tasks WHERE status != 'archived' GROUP BY status

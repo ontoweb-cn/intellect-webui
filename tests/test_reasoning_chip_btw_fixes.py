@@ -338,15 +338,20 @@ class TestResizeHandlerSymmetry:
     open, the dropdown must be re-positioned so it stays aligned under its chip."""
 
     def test_resize_repositions_reasoning_dropdown(self):
-        # The global resize handler must handle both composerModelDropdown AND
+        # The composer resize handler must handle both composerModelDropdown AND
         # composerReasoningDropdown to keep them aligned when the window resizes.
-        m = re.search(
-            r"window\.addEventListener\(\s*['\"]resize['\"][\s\S]*?\}\s*\)\s*;",
-            UI_JS,
+        handlers = [
+            m.group(0)
+            for m in re.finditer(
+                r"window\.addEventListener\(\s*['\"]resize['\"][\s\S]*?\}\s*\)\s*;",
+                UI_JS,
+            )
+        ]
+        model_handler = next(
+            (h for h in handlers if "composerModelDropdown" in h), None
         )
-        assert m, "window resize handler not found in ui.js"
-        handler = m.group(0)
-        assert "composerReasoningDropdown" in handler, (
+        assert model_handler is not None, "model dropdown resize handler not found in ui.js"
+        assert "composerReasoningDropdown" in model_handler, (
             "window resize handler must also re-position composerReasoningDropdown "
             "while it's open (symmetric with the existing model-dropdown branch)"
         )

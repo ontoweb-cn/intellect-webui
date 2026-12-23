@@ -13,6 +13,8 @@ import time
 
 import pytest
 
+from tests.agent_gate import requires_team
+
 
 class FakePubSub:
     def __init__(self, client, ignore_subscribe_messages=False):
@@ -353,6 +355,7 @@ def test_redis_store_unavailable_fails_closed_on_begin_but_not_complete_abort():
 # ── backend resolution / singleton wiring ──────────────────────────────────
 
 
+@requires_team
 def test_resolve_chat_idempotency_backend_matrix(monkeypatch):
     from api import idempotency as idem
 

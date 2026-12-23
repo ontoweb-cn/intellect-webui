@@ -18,22 +18,15 @@ def _src() -> str:
 
 def test_streaming_passes_configured_max_tokens_to_agent():
     src = _src()
-    assert "_raw_max_tokens = _cfg.get('max_tokens')" in src
-    assert "_agent_cfg_for_tokens.get('max_tokens')" in src
-    assert "_agent_kwargs['max_tokens'] = _max_tokens_cfg" in src
-
-
-def test_streaming_agent_cache_signature_includes_max_tokens_and_fallback():
-    src = _src()
-    assert "_max_tokens_cfg or ''" in src
-    assert "_fallback_resolved or {}" in src
+    assert "resolve_agent_config_params(_cfg, session_id=session_id)" in src
+    assert '"max_tokens": _params["max_tokens"]' in src
+    assert '"fallback_model": _params["fallback_chain"]' in src
 
 
 def test_openrouter_more_credits_error_is_classified_as_quota():
-    src = _src()
-    assert "'more credits' in _err_lower" in src
-    assert "'can only afford' in _err_lower" in src
-    assert "'fewer max_tokens' in _err_lower" in src
-    assert "'more credits' in _exc_lower" in src
-    assert "'can only afford' in _exc_lower" in src
-    assert "'fewer max_tokens' in _exc_lower" in src
+    from api.streaming import _classify_provider_error, _is_quota_error_text
+
+    for phrase in ("more credits", "can only afford", "fewer max_tokens"):
+        err = f"HTTP 402: {phrase}"
+        assert _is_quota_error_text(err), phrase
+        assert _classify_provider_error(err)["type"] == "quota_exhausted", phrase

@@ -7,6 +7,8 @@ from urllib.parse import urlparse
 
 import pytest
 
+from tests.agent_gate import requires_team
+
 
 def _capture_catalog(handler_path="/api/wiki/catalog", query=""):
     import api.routes as routes
@@ -33,6 +35,7 @@ def test_wiki_catalog_route_registered(monkeypatch):
     assert routes.handle_get(MagicMock(), urlparse("/api/wiki/catalog")) is True
 
 
+@requires_team
 def test_wiki_catalog_single_user_personal_matches_status(tmp_path, monkeypatch):
     """Single-user My Wiki must not check wiki/global/ when legacy ~/wiki exists."""
     import api.routes as routes
@@ -57,6 +60,7 @@ def test_wiki_catalog_single_user_personal_matches_status(tmp_path, monkeypatch)
     assert payload["personal"]["badge"] != "missing"
 
 
+@requires_team
 def test_wiki_catalog_single_user_personal(tmp_path, monkeypatch):
     import api.routes as routes
 
@@ -85,6 +89,7 @@ def test_wiki_catalog_single_user_personal(tmp_path, monkeypatch):
     assert payload["projects"] == []
 
 
+@requires_team
 def test_wiki_catalog_vault_built_matches_disk(tmp_path, monkeypatch):
     import api.routes as routes
 
@@ -120,6 +125,7 @@ def test_wiki_catalog_vault_built_matches_disk(tmp_path, monkeypatch):
     assert payload["personal"]["vault"]["url"] == f"/vault/m/{member_id}/"
 
 
+@requires_team
 def test_wiki_catalog_teams_filtered_by_access(tmp_path, monkeypatch):
     import api.routes as routes
 

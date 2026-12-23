@@ -139,6 +139,7 @@ def test_minimax_cn_provider_models_match_intellect_agent_catalog():
     ids = [m['id'] for m in models]
     assert ids == [
         'MiniMax-M2.7',
+        'MiniMax-M2.7-highspeed',
         'MiniMax-M2.5',
         'MiniMax-M2.1',
         'MiniMax-M2',
@@ -200,6 +201,7 @@ def test_minimax_cn_detected_from_os_environ(monkeypatch, tmp_path):
     assert groups['minimax-cn']['provider'] == 'MiniMax (China)'
     assert {m['id'] for m in groups['minimax-cn']['models']} == {
         'MiniMax-M2.7',
+        'MiniMax-M2.7-highspeed',
         'MiniMax-M2.5',
         'MiniMax-M2.1',
         'MiniMax-M2',

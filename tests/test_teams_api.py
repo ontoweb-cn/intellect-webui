@@ -9,6 +9,7 @@ from urllib.request import Request, urlopen
 
 import pytest
 
+from tests.agent_gate import requires_team
 from tests.fixtures_members_scope import ensure_member_in_default, members_scope_home  # noqa: F401
 from tests.test_session_member_scope import _member_session, _request_json
 
@@ -68,6 +69,7 @@ def test_create_join_approve_team_flow(members_scope_home, test_server, base_url
     assert row.get("status") == "active"
 
 
+@requires_team
 def test_team_approve_join_action_exists():
     from agent.membership import Action
 

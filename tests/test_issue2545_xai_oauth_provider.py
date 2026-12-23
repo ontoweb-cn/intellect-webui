@@ -12,6 +12,7 @@ def _with_config(monkeypatch, tmp_path, cfg):
     config._cfg_mtime = 0.0
     config.invalidate_models_cache()
     monkeypatch.setattr(profiles, "get_active_intellect_home", lambda: tmp_path)
+    monkeypatch.setattr(config, "_get_config_path", lambda: tmp_path / "missing-config.yaml")
 
     def restore():
         config.cfg.clear()

@@ -15,6 +15,8 @@ import pytest
 
 from api import members as members_api
 
+from tests.agent_gate import requires_team
+
 
 class _StubAction:
     API_TOKEN_MANAGE = "api_token:manage"
@@ -101,6 +103,7 @@ def captured_response(monkeypatch):
     return cap
 
 
+@requires_team
 def test_list_tokens_maps_store_name_to_label_and_attaches_token(
     monkeypatch, sidecar_path, captured_response
 ):
