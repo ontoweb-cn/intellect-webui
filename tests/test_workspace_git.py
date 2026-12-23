@@ -437,10 +437,11 @@ def test_git_commit_selected_rejects_conflicts_and_path_traversal(tmp_path):
     repo = _init_repo(tmp_path / "repo")
     (repo / "conflict.txt").write_text("base\n", encoding="utf-8")
     _commit_all(repo)
+    main_branch = _git(repo, "rev-parse", "--abbrev-ref", "HEAD").strip()
     _git(repo, "checkout", "-b", "side")
     (repo / "conflict.txt").write_text("side\n", encoding="utf-8")
     _commit_all(repo, "side")
-    _git(repo, "checkout", "master")
+    _git(repo, "checkout", main_branch)
     (repo / "conflict.txt").write_text("main\n", encoding="utf-8")
     _commit_all(repo, "main")
     subprocess.run(["git", "merge", "side"], cwd=repo, shell=False, text=True, capture_output=True, timeout=20)
@@ -627,8 +628,9 @@ def test_git_stash_and_checkout_is_explicit(tmp_path):
     repo = _init_repo(tmp_path / "repo")
     (repo / "tracked.txt").write_text("one\n", encoding="utf-8")
     _commit_all(repo)
+    main_branch = _git(repo, "rev-parse", "--abbrev-ref", "HEAD").strip()
     _git(repo, "checkout", "-b", "target")
-    _git(repo, "checkout", "master")
+    _git(repo, "checkout", main_branch)
     (repo / "tracked.txt").write_text("dirty\n", encoding="utf-8")
 
     result = git_stash_and_checkout(repo, "target", "local")
@@ -780,31 +782,61 @@ def test_git_routes_branches_and_checkout(cleanup_test_sessions):
     assert checked["git"]["branch"] == "feature"
 
 
-def test_git_routes_selected_commit_and_structured_error(cleanup_test_sessions):
-    sid, base_ws = _make_session(cleanup_test_sessions)
-    repo = base_ws / f"git-selected-route-{uuid.uuid4().hex[:8]}"
-    _init_repo(repo)
+def test_git_routes_selected_commit_and_structured_error(monkeypatch, tmp_path):
+    """In-process handler check: destructive git must be explicitly enabled.
+
+    The test server runs with destructive workspace git disabled by default, so
+    the HTTP route returns 403 before reaching the selected-commit validation.
+    Calling the handler directly with the destructive env gate enabled pins the
+    structured-error and success contract.
+    """
+    from api import routes
+    from api.workspace_git import WORKSPACE_GIT_DESTRUCTIVE_ENV
+
+    monkeypatch.setenv(WORKSPACE_GIT_DESTRUCTIVE_ENV, "1")
+
+    repo = _init_repo(tmp_path / "repo")
     (repo / "selected.txt").write_text("one\n", encoding="utf-8")
     (repo / "other.txt").write_text("alpha\n", encoding="utf-8")
     _commit_all(repo)
-
-    _post("/api/session/update", {"session_id": sid, "workspace": str(repo), "model": "openai/gpt-5.4-mini"})
     (repo / "selected.txt").write_text("one\ntwo\n", encoding="utf-8")
     (repo / "other.txt").write_text("alpha\nbeta\n", encoding="utf-8")
     _git(repo, "add", "other.txt")
 
-    bad, code = _post("/api/git/commit-selected", {"session_id": sid, "message": "Bad", "paths": ["../x"]})
-    assert code == 400
-    assert bad["code"] == "path_outside_workspace"
-
-    committed, code = _post(
-        "/api/git/commit-selected",
-        {"session_id": sid, "message": "Selected route commit", "paths": ["selected.txt"]},
+    session = types.SimpleNamespace(
+        session_id="sid-git-selected-route",
+        workspace=str(repo),
+        active_stream_id=None,
     )
-    assert code == 200
+    monkeypatch.setattr(routes, "get_session", lambda sid: session)
+
+    handler = _CaptureHandler()
+    routes._handle_git_commit_selected(
+        handler,
+        {
+            "session_id": session.session_id,
+            "message": "Bad",
+            "paths": ["../x"],
+        },
+    )
+    assert handler.status == 400
+    assert handler.payload()["code"] == "path_outside_workspace"
+
+    handler = _CaptureHandler()
+    routes._handle_git_commit_selected(
+        handler,
+        {
+            "session_id": session.session_id,
+            "message": "Selected route commit",
+            "paths": ["selected.txt"],
+        },
+    )
+    assert handler.status == 200
+    committed = handler.payload()
     assert committed["ok"] is True
     assert committed["paths"] == ["selected.txt"]
     assert _git(repo, "show", "--name-only", "--format=", "HEAD").splitlines() == ["selected.txt"]
+    assert "other.txt" in _git(repo, "status", "--porcelain")
 
 
 def test_git_env_scrub_removes_redirecting_vars_and_preserves_temp_index(monkeypatch):

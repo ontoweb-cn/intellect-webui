@@ -153,6 +153,13 @@ class TestDetectAgentVersion:
 
         with patch.object(upd, '_run_git', side_effect=_run_git_side_effect), \
              patch.object(upd, '_AGENT_DIR', fake_root):
+            return self._local_only(upd)
+
+    @staticmethod
+    def _local_only(upd):
+        """Exercise the local source/metadata chain rather than remote mode."""
+        import api.config as cfg
+        with patch.object(cfg, 'is_remote_mode', lambda: False):
             return upd._detect_agent_version()
 
     def test_version_file_is_preferred(self, tmp_path):
@@ -178,14 +185,14 @@ class TestDetectAgentVersion:
         import api.updates as upd
         with patch.object(upd, '_AGENT_DIR', None), \
              patch.object(upd, '_detect_agent_version_from_metadata', return_value=None):
-            assert upd._detect_agent_version() == 'not detected'
+            assert self._local_only(upd) == 'not detected'
 
     def test_metadata_fallback_when_no_agent_dir(self):
         """Docker venv installs: show pip package version without source checkout."""
         import api.updates as upd
         with patch.object(upd, '_AGENT_DIR', None), \
              patch.object(upd, '_detect_agent_version_from_metadata', return_value='0.14.0'):
-            assert upd._detect_agent_version() == '0.14.0'
+            assert self._local_only(upd) == '0.14.0'
 
     def test_agent_detect_returns_not_detected_on_fail(self, tmp_path):
         """Git fallback failure falls back to pip metadata, else 'not detected'."""
@@ -202,7 +209,7 @@ class TestDetectAgentVersion:
         with patch.object(upd, '_run_git', return_value=('', False)), \
              patch.object(upd, '_AGENT_DIR', tmp_path), \
              patch.object(upd, '_detect_agent_version_from_metadata', return_value='0.14.0'):
-            assert upd._detect_agent_version() == '0.14.0'
+            assert self._local_only(upd) == '0.14.0'
 
 
 # ---------------------------------------------------------------------------

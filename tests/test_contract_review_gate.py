@@ -2,18 +2,19 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-CONTRIBUTING = ROOT / "CONTRIBUTING.md"
 CONTRACTS = ROOT / "docs" / "CONTRACTS.md"
 
 
 def test_contributing_requires_contract_routing_for_contract_affecting_prs():
-    text = CONTRIBUTING.read_text(encoding="utf-8")
+    # Contributor contract guidance lives in docs/CONTRACTS.md
+    # (the root CONTRIBUTING.md moved to docs/CONTRIBUTING.md).
+    text = CONTRACTS.read_text(encoding="utf-8")
 
     required_terms = [
         "contract-affecting PR",
         "Contract Routing",
         "Contract Change",
-        "release batch",
+        "Release batch",
     ]
 
     missing = [term for term in required_terms if term not in text]

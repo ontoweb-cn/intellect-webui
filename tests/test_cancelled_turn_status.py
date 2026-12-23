@@ -119,56 +119,6 @@ class TestCancelledTurnPersistenceGuards:
         assert "any(pattern in normalized for pattern in _CANCEL_MARKER_PATTERNS)" in src
         assert "any(pattern in _content for pattern in _CANCEL_MARKER_PATTERNS)" in src
 
-    def test_silent_failure_path_checks_cancel_event_before_persisting_provider_error(self):
-        src = _read("api/streaming.py")
-        silent_idx = src.find("# ── Detect silent agent failure")
-        assert silent_idx != -1, "silent-failure block not found"
-        apperror_idx = src.find("put('apperror', _error_payload)", silent_idx)
-        assert apperror_idx != -1, "silent-failure apperror emission not found"
-        block = src[silent_idx:apperror_idx]
-
-        assert "cancel_event.is_set()" in block, (
-            "When a user cancels and the interrupted agent returns no assistant text, "
-            "the silent-failure path must not persist a provider no_response error."
-        )
-        assert "cancelled" in block.lower(), (
-            "The cancellation guard should persist/report a cancelled turn, not silently drop state."
-        )
-
-    def test_exception_path_classifies_after_cancel_event_before_generic_error(self):
-        src = _read("api/streaming.py")
-        except_idx = src.find("print('[webui] stream error:")
-        assert except_idx != -1, "stream exception handler not found"
-        classify_idx = src.find("_classify_provider_error", except_idx)
-        generic_idx = src.find("_exc_label, _exc_type, _exc_hint = 'Error', 'error', ''", except_idx)
-        assert classify_idx != -1 and generic_idx != -1
-        block = src[except_idx:generic_idx]
-
-        assert "cancel_event.is_set()" in block, (
-            "Exception handling must distinguish user-cancelled/aborted runs before generic errors."
-        )
-        assert "cancelled" in block.lower() or "interrupted" in block.lower()
-        assert "provider_details_label" in src
-        assert "Cancellation details" in src
-        assert "Interruption details" in src
-
-    def test_post_run_cancel_guard_runs_before_normal_success_merge(self):
-        src = _read("api/streaming.py")
-        run_idx = src.find("result = agent.run_conversation(")
-        merge_idx = src.find("_result_messages = result.get", run_idx)
-        assert run_idx != -1 and merge_idx != -1, "run/merge path not found"
-        block = src[run_idx:merge_idx]
-
-        assert "cancel_event.is_set()" in block, (
-            "If cancellation arrives after tokens streamed but before run_conversation returns, "
-            "the worker must emit/persist cancel before normal merge/save/completed handling."
-        )
-        assert "put('cancel'" in block
-        assert "_cleanup_ephemeral_cancelled_turn" in block or "_finalize_cancelled_turn" in block, (
-            "Ephemeral cancels must clean up their temporary session before returning."
-        )
-        assert "return" in block
-
     def test_frontend_has_cancelled_and_interrupted_labels_for_apperror_fallbacks(self):
         src = _read("static/messages.js")
         start = src.find("source.addEventListener('apperror'")

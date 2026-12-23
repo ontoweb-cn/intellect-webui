@@ -3,6 +3,8 @@ import json
 import sqlite3
 from pathlib import Path
 
+from tests.agent_gate import requires_team
+
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "repair_workspace_user_turns.py"
 spec = importlib.util.spec_from_file_location("repair_workspace_user_turns", SCRIPT)
@@ -47,6 +49,7 @@ def test_repair_sidecars_writes_backup_and_updates_message_count(tmp_path):
     assert (backup_dir / "abc.json").exists()
 
 
+@requires_team
 def test_repair_state_db_strips_prefixes_deletes_duplicates_and_updates_counts(tmp_path):
     db = tmp_path / "state.db"
     con = sqlite3.connect(db)

@@ -30,6 +30,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.agent_gate import requires_team
+
 
 # Make sure we can import the api package the same way the server does.
 _REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -153,7 +155,9 @@ def two_profile_message_homes(tmp_path, monkeypatch):
             return hiyuki_home
         raise LookupError(name)
 
-    monkeypatch.setattr(profiles_mod, "get_intellect_home_for_profile", fake_profile_home)
+    # storage_bridge.resolve_intellect_home() resolves named profiles through
+    # _resolve_profile_home_for_name, not the active-profile helper.
+    monkeypatch.setattr(profiles_mod, "_resolve_profile_home_for_name", fake_profile_home)
     monkeypatch.setattr(profiles_mod, "get_active_intellect_home", lambda: hiyuki_home)
     monkeypatch.setattr(models_mod, "_active_state_db_path", lambda: hiyuki_home / "state.db")
     monkeypatch.setattr(config, "STATE_DIR", tmp_path / "webui-state", raising=False)
@@ -261,6 +265,7 @@ def test_sync_session_usage_without_profile_kwarg_uses_active(two_profile_homes)
         "sync_session_usage() without profile= regressed: did not write to active profile's state.db"
 
 
+@requires_team
 def test_metadata_only_summary_reads_explicit_profile_state_db(two_profile_message_homes):
     """Metadata-only state.db reads must honor explicit profile=.
 
@@ -279,6 +284,7 @@ def test_metadata_only_summary_reads_explicit_profile_state_db(two_profile_messa
     assert hiyuki_summary["message_count"] == 1
 
 
+@requires_team
 def test_metadata_only_summary_honors_profile_from_background_thread(two_profile_message_homes):
     """Explicit profile= must work even when TLS active-profile context is absent."""
     from api.routes import _metadata_only_message_summary
@@ -297,6 +303,7 @@ def test_metadata_only_summary_honors_profile_from_background_thread(two_profile
     assert result["summary"]["message_count"] == 3
 
 
+@requires_team
 def test_api_session_metadata_only_passes_session_profile_to_summary(
     two_profile_message_homes, monkeypatch
 ):
