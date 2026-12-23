@@ -58,27 +58,34 @@ def test_branch_creates_session_with_parent():
     """Verify the branch creates a Session with parent_session_id set."""
     with open('api/routes.py') as f:
         src = f.read()
-    branch_match = re.search(
+    # The Session construction moved into _create_fork_session so the rewind
+    # fork path (Phase 3) shares identical lineage/ownership fields.
+    helper_match = re.search(
+        r'def _create_fork_session\((.*?)(?=\n\ndef |\n\n_REWIND_DEGRADE_CODES|\Z)',
+        src, re.DOTALL
+    )
+    assert helper_match, "Missing _create_fork_session helper"
+    block = helper_match.group(1)
+    assert 'parent_session_id=source.session_id' in block, \
+        "Branch handler should set parent_session_id to source session"
+    branch_handler = re.search(
         r'parsed\.path == "/api/session/branch"(.*?)(?=\n    if parsed\.path|$)',
         src, re.DOTALL
     )
-    assert branch_match
-    block = branch_match.group(1)
-    assert 'parent_session_id=source.session_id' in block, \
-        "Branch handler should set parent_session_id to source session"
+    assert 'return _create_fork_session(' in branch_handler.group(1) or \
+        '_create_fork_session(' in branch_handler.group(1)
 
 
 def test_branch_marks_explicit_forks_as_fork_sessions():
     """Explicit branches must not be mistaken for compression lineage rows."""
     with open('api/routes.py') as f:
         src = f.read()
-    branch_match = re.search(
-        r'parsed\.path == "/api/session/branch"(.*?)(?=\n    if parsed\.path|$)',
+    helper_match = re.search(
+        r'def _create_fork_session\((.*?)(?=\n\ndef |\n\n_REWIND_DEGRADE_CODES|\Z)',
         src, re.DOTALL
     )
-    assert branch_match
-    block = branch_match.group(1)
-    assert 'session_source="fork"' in block, \
+    assert helper_match, "Missing _create_fork_session helper"
+    assert 'session_source="fork"' in helper_match.group(1), \
         "Branch handler should mark explicit forks with session_source='fork'"
 
 
