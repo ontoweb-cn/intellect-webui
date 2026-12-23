@@ -1391,6 +1391,46 @@ async function populateModelDropdown(opts={}){
       : _synthGroupsFromConfigured();
 
     if(!groups.length) return; // no server groups and no configured fallback
+
+    // W-5: 默认只显示 configured_model_badges 中已配置的模型；
+    // 全量模型收进折叠的 optgroup（可通过 toggle 展开查看）。
+    const _badges=window._configuredModelBadges||{};
+    const _configuredSet=new Set();
+    for(const mid of Object.keys(_badges)){
+      var _m=String(mid||'').trim();
+      if(!_m||_m.startsWith('@')) continue;
+      if(_m.indexOf('/')>-1) _m=_m.split('/').pop()||_m;
+      if(_m) _configuredSet.add(_m.toLowerCase());
+    }
+    if(data.default_model) _configuredSet.add(String(data.default_model).toLowerCase());
+    if(_configuredSet.size){
+      var _shown=[],_overflow=[];
+      for(const g of groups){
+        var _cfg=[],_extra=[];
+        for(const m of (Array.isArray(g.models)?g.models:[])){
+          var _mid=String(m.id||'').trim().toLowerCase();
+          if(_configuredSet.has(_mid)){ _cfg.push(m); }
+          else{ _extra.push(m); }
+        }
+        if(_cfg.length){
+          _shown.push({provider:g.provider,provider_id:g.provider_id,models:_cfg,
+            models_endpoint_error:g.models_endpoint_error,extra_models:g.extra_models});
+        }
+        if(_extra.length){
+          _overflow.push({provider:g.provider+' (全部)',provider_id:g.provider_id+'_all',models:_extra});
+        }
+      }
+      if(_overflow.length && _shown.length){
+        // 把全量模型组放在 groups 尾部——前端可通过 CSS class 折叠
+        for(const og of _overflow){
+          og.provider='⤵ '+og.provider;
+          _shown.push(og);
+        }
+      }
+      groups.length=0;
+      groups.push(..._shown);
+    }
+
     const previousSelection=_captureModelDropdownSelection(sel);
     // Build new options in a fragment first — only replace the existing
     // content atomically after all options are constructed. This prevents
