@@ -1158,60 +1158,12 @@ def _oauth_error_code(message: str) -> str:
     return "token_exchange_failed"
 
 
-def _oauth_error_redirect_path(payload: dict[str, Any] | None, *,
-                                message: str = "",
-                                prefer_register: bool = False) -> str:
-    """Build redirect URL for OAuth errors.
-
-    Returns a relative-path URL from ``/api/members/oauth/callback`` so the
-    browser preserves the subpath mount (e.g. ``/intellect/``) regardless of
-    whether the ingress strips the prefix before forwarding.
-    """
-    from urllib.parse import urlencode
-
-    message = _oauth_error_code(message)
-
-    # The OAuth callback always lives three segments deep from the app root:
-    # /api/members/oauth/callback → ../../../ escapes to /.
-    _UP = "../../../"
-
-    link_member_id = str((payload or {}).get("link_member_id") or "").strip()
-    if link_member_id:
-        params: dict[str, str] = {
-            "panel": "members",
-            "membersSection": "identities",
-        }
-        if message:
-            params["oauth_error"] = message
-        return f"{_UP}?{urlencode(params)}"
-
-    params = {"error": message} if message else {}
-    base = f"{_UP}register" if prefer_register else f"{_UP}login"
-    qs = urlencode(params)
-    return f"{base}?{qs}" if qs else base
-
-
 def _oauth_link_return_to(raw: str | None) -> str:
     """Default post-bind landing path when none was supplied."""
     path = _sanitize_return_to(raw)
     if path in ("", "/"):
         return "/?panel=members&membersSection=identities"
     return path
-
-
-def _oauth_link_success_return_to(payload: dict[str, Any] | None) -> str:
-    """Landing URL after a successful identity-link OAuth callback."""
-    from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
-
-    raw = _oauth_link_return_to(str((payload or {}).get("return_to") or ""))
-    parsed = urlparse(raw)
-    pairs = dict(parse_qsl(parsed.query, keep_blank_values=True))
-    pairs["panel"] = "members"
-    pairs["membersSection"] = "identities"
-    pairs["oauth"] = "linked"
-    qs = urlencode(pairs)
-    path = parsed.path if parsed.path else "/"
-    return f"{path}?{qs}" if qs else path
 
 
 def _sanitize_return_to(raw: str | None) -> str:
@@ -3394,25 +3346,6 @@ def _require_actor(handler, parsed, fn) -> bool:
     if not actor:
         return bad(handler, "Member login required", status=401)
     fn(handler, parsed, actor)
-    return True
-
-
-def _oauth_authorize_fail_redirect(handler, message: str, *, return_to: str | None = None) -> bool:
-    """Browser navigation to authorize should land on the public login route."""
-    from urllib.parse import urlencode
-
-    # OAuth 授权发起阶段可能在 provider 缺失、禁用或配置错误时提前失败。
-    # 这里是浏览器顶层跳转，不能依赖 HTML <base>，必须显式使用公开挂载路径，
-    # 否则子路径部署会逃逸到宿主站点的 /login。
-    loc = public_path("/login")
-    params: dict[str, str] = {}
-    if message:
-        params["error"] = message
-    if return_to:
-        params["next"] = _sanitize_return_to(return_to)
-    if params:
-        loc = f"{loc}?{urlencode(params)}"
-    redirect(handler, loc)
     return True
 
 
