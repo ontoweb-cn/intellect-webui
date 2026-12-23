@@ -1135,7 +1135,8 @@ def _dcr_register(handler, parsed, body: dict[str, Any]) -> None:
         if verify_tls:
             context = ssl.create_default_context(cafile=ca_bundle or None)
         else:
-            context = ssl._create_unverified_context()  # noqa: SLF001  # nosec B323 -- config-gated verify_tls=False for local self-signed IdP
+            # Explicit admin opt-in for local self-signed IdPs.
+            context = ssl._create_unverified_context()  # noqa: SLF001  # nosec B323
         opener = urllib.request.build_opener(
             _NoRedirect(), urllib.request.HTTPSHandler(context=context)
         )
@@ -1279,10 +1280,11 @@ def _dcr_delete_remote(
                 "Accept": "application/json",
             },
         )
+        # verify_tls=False is an explicit admin opt-in for local self-signed IdPs.
         context = (
             ssl.create_default_context(cafile=ca_bundle or None)
             if verify_tls
-            else ssl._create_unverified_context()  # noqa: SLF001  # nosec B323 -- config-gated verify_tls=False for local self-signed IdP
+            else ssl._create_unverified_context()  # noqa: SLF001  # nosec B323
         )
         opener = urllib.request.build_opener(
             urllib.request.HTTPSHandler(context=context)

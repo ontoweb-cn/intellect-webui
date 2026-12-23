@@ -21,7 +21,9 @@ from typing import Any, Optional
 _MIN_PASSWORD_LENGTH = 8
 _WEBUI_PLATFORM = "webui"
 _ACTIVITY_TOUCH_INTERVAL = 300.0  # seconds between DB presence refreshes
+_ACTIVITY_TOUCH_MAX_ENTRIES = 4096
 _activity_touch_at: dict[tuple[str, str], float] = {}  # (member_id, external_id) → last touch time
+_activity_touch_lock = threading.Lock()
 
 
 def _webui_worker_count() -> int:
@@ -1601,14 +1603,22 @@ def _touch_db_member_activity(store, member_id: str, external_id: str = "") -> N
         return
     key = (member_id, external_id or "")
     now = time.time()
-    last = _activity_touch_at.get(key, 0.0)
+    with _activity_touch_lock:
+        last = _activity_touch_at.get(key, 0.0)
     if now - last < _ACTIVITY_TOUCH_INTERVAL:
         return
     try:
         touch = getattr(store, "update_activity", None)
         if callable(touch):
             touch(member_id, _WEBUI_PLATFORM, external_id=external_id or "")
-            _activity_touch_at[key] = now
+            with _activity_touch_lock:
+                if len(_activity_touch_at) >= _ACTIVITY_TOUCH_MAX_ENTRIES:
+                    cutoff = now - _ACTIVITY_TOUCH_INTERVAL
+                    for stale_key in [
+                        k for k, ts in _activity_touch_at.items() if ts < cutoff
+                    ]:
+                        _activity_touch_at.pop(stale_key, None)
+                _activity_touch_at[key] = now
     except Exception:
         logger.debug("update_activity failed for member %s", member_id, exc_info=True)
 
