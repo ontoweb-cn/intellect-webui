@@ -1192,6 +1192,42 @@ def _kanban_unknown_endpoint(handler, parsed, method: str) -> bool:
 from api.config import get_remote_client as _get_remote_client
 from api.remote_agent_client import RemoteAgentError
 
+
+def _rewind_last_user_via_gateway(session_id: str) -> dict | None:
+    """Phase 3：`/undo` `/retry` 的权威路径——调用 gateway durable rewind。
+
+    仅在 remote 模式（gateway/团队库是权威存储）下生效。gateway 未持久化该
+    会话时（HTTP 404）返回 ``None``，由调用方回退到本地 sidecar 截断。
+    """
+    if not is_remote_mode():
+        return None
+    client = _get_remote_client()
+    if client is None:
+        return None
+    try:
+        return client.session_rewind(session_id, user_ordinal=-1, mode="truncate")
+    except RemoteAgentError as e:
+        if e.code == 404:
+            return None
+        raise
+
+
+def _truncate_local_mirror(session_id: str) -> None:
+    """gateway 已完成权威截断：同步本地 sidecar 镜像（尽力而为）。
+
+    本地镜像可能没有对应用户消息（会话只存在团队库）；此时静默跳过，镜像
+    落后不能阻塞已经提交的 gateway 截断。
+    """
+    try:
+        from api.session_ops import undo_last
+
+        undo_last(session_id)
+    except (KeyError, ValueError):
+        pass
+    except Exception:
+        logger.debug("local sidecar rewind mirror sync failed", exc_info=True)
+
+
 # W-1/W-2：进程内 agent 只允许经由适配层构造，remote 路径不导入 run_agent。
 # W-4：build_agent 导入已移除（python 构造路径退役）
 
@@ -8921,9 +8957,31 @@ def handle_post(handler, parsed) -> bool:
             require(body, "session_id")
         except ValueError as e:
             return bad(handler, str(e))
+        sid = body["session_id"]
+        # Phase 3：gateway 已持久化的会话走 durable rewind（团队库为权威），
+        # 本地 sidecar 只做镜像同步；404 回落旧本地语义（纯 WebUI 会话）。
+        try:
+            outcome = _rewind_last_user_via_gateway(sid)
+        except RemoteAgentError as e:
+            if e.code == 409:
+                # 与本地语义一致：没有可回退的用户轮次（200 + error 字段）。
+                return j(handler, {"error": e.message})
+            return bad(
+                handler,
+                f"Gateway rewind failed: {e.message}",
+                status=e.code if e.code and e.code >= 400 else 502,
+            )
+        if outcome is not None:
+            _truncate_local_mirror(sid)
+            target = outcome.get("target") or {}
+            return j(handler, {
+                "ok": True,
+                "last_user_text": str(target.get("text") or ""),
+                "removed_count": int(outcome.get("rewound_count") or 0),
+            })
         try:
             from api.session_ops import retry_last
-            result = retry_last(body["session_id"])
+            result = retry_last(sid)
             return j(handler, {"ok": True, **result})
         except KeyError:
             return bad(handler, "Session not found", 404)
@@ -8935,9 +8993,31 @@ def handle_post(handler, parsed) -> bool:
             require(body, "session_id")
         except ValueError as e:
             return bad(handler, str(e))
+        sid = body["session_id"]
+        try:
+            outcome = _rewind_last_user_via_gateway(sid)
+        except RemoteAgentError as e:
+            if e.code == 409:
+                # 与本地语义一致：没有可回退的用户轮次（200 + error 字段）。
+                return j(handler, {"error": e.message})
+            return bad(
+                handler,
+                f"Gateway rewind failed: {e.message}",
+                status=e.code if e.code and e.code >= 400 else 502,
+            )
+        if outcome is not None:
+            _truncate_local_mirror(sid)
+            target = outcome.get("target") or {}
+            text = str(target.get("text") or "")
+            preview = (text[:40] + "...") if len(text) > 40 else text
+            return j(handler, {
+                "ok": True,
+                "removed_count": int(outcome.get("rewound_count") or 0),
+                "removed_preview": preview,
+            })
         try:
             from api.session_ops import undo_last
-            result = undo_last(body["session_id"])
+            result = undo_last(sid)
             return j(handler, {"ok": True, **result})
         except KeyError:
             return bad(handler, "Session not found", 404)
