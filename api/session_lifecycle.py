@@ -194,7 +194,18 @@ def commit_session_memory(session_id: str, agent=None, *, wait: bool = False, ti
                 )
             else:
                 try:
-                    _rc.session_commit(session_id)
+                    # W-5 batch 3 (K-1): 携带 WebUI 持有的会话历史——gateway
+                    # 合约要求 commit 携带 messages（≥2，user+assistant with
+                    # content）；远端形态网关不持久化 user 消息，DB 回退不可用。
+                    commit_msgs = _load_commit_messages(session_id)
+                    if commit_msgs is None:
+                        logger.info(
+                            "Remote commit skipped for %s: no usable user/assistant "
+                            "messages in sidecar transcript (nothing to extract)",
+                            session_id,
+                        )
+                        return False
+                    _rc.session_commit(session_id, messages=commit_msgs)
                     _remote_ok = True
                 finally:
                     _rc.close()
@@ -259,3 +270,30 @@ def drain_all_on_shutdown() -> None:
         if not made_progress:
             logger.debug("drain_all_on_shutdown: stopped with uncommitted sessions: %s", sorted(snapshot))
             return
+
+
+def _load_commit_messages(session_id: str) -> list[dict] | None:
+    """从 WebUI sidecar 会话提取 commit 所需消息（user+assistant，含内容）。
+
+    返回 None 表示无可提交内容（全部跳过或无 user+assistant 对）。
+    """
+    try:
+        from api.models import get_session
+
+        session = get_session(session_id)
+        msgs = list(getattr(session, "messages", None) or [])
+    except Exception:
+        logger.debug("commit message load failed for %s", session_id, exc_info=True)
+        return None
+    commit_msgs = [
+        {"role": str(m.get("role") or ""), "content": str(m.get("content") or "")}
+        for m in msgs
+        if isinstance(m, dict)
+        and str(m.get("role") or "") in ("user", "assistant")
+        and str(m.get("content") or "").strip()
+    ]
+    has_user = any(m["role"] == "user" for m in commit_msgs)
+    has_assistant = any(m["role"] == "assistant" for m in commit_msgs)
+    if not commit_msgs or not (has_user and has_assistant):
+        return None
+    return commit_msgs
