@@ -1,7 +1,41 @@
+import contextlib
 import json
 import sqlite3
+from types import SimpleNamespace
+
+import pytest
 
 from api.session_recovery import recover_missing_sidecars_from_state_db, audit_session_recovery
+
+
+@pytest.fixture(autouse=True)
+def _sqlite_state_bridge(tmp_path, monkeypatch):
+    """Serve the fixture sqlite ``state.db`` through ``api.storage_bridge``.
+
+    The runtime is PG-only (D1): ``session_recovery`` no longer opens
+    ``state_db_path`` directly with sqlite3, it always goes through
+    ``api.storage_bridge.open_session_db()``, which needs the private
+    ``intellect_state``/``intellect_cli`` packages and a live PostgreSQL DSN.
+    These tests pin the generic connection logic, so we hand the bridge a
+    sqlite3 connection to the seeded fixture DB instead.
+    """
+    import api.storage_bridge as storage_bridge
+
+    @contextlib.contextmanager
+    def _open_session_db(profile=None):
+        db_file = tmp_path / "state.db"
+        if not db_file.exists():
+            yield None
+            return
+        conn = sqlite3.connect(db_file)
+        conn.row_factory = sqlite3.Row
+        try:
+            yield SimpleNamespace(_conn=conn, _storage_backend=None)
+        finally:
+            conn.close()
+
+    monkeypatch.setattr(storage_bridge, "open_session_db", _open_session_db)
+    monkeypatch.setattr(storage_bridge, "state_storage_available", lambda profile=None: True)
 
 
 def _make_state_db(path, *, sid="state_only_001", source="webui", messages=2):

@@ -288,11 +288,17 @@ class TestProviderListFilter:
         assert filter_idx == -1, (
             "REGRESSION: The provider filter 'filter(p=>p.configurable)' is still present. "
             "This excludes ALL OAuth providers (openai-codex, copilot) from the "
-            "Settings → Providers panel. The filter must be 'filter(p=>p.configurable||p.is_oauth)'."
+            "Settings → Providers panel. The filter must include p.is_oauth."
         )
-        fixed_filter_idx = self.JS.find("filter(p=>p.configurable||p.is_oauth)")
-        extended_filter_idx = self.JS.find("filter(p=>p.configurable||p.is_oauth||p.is_custom)")
-        assert fixed_filter_idx != -1 or extended_filter_idx != -1, (
+        # The filter has grown extra flags over time (is_custom, db_only, ...);
+        # pin the invariant instead of the exact expression: the provider list
+        # filter must include OAuth providers via p.is_oauth.
+        m = re.search(
+            r"\(data\.providers\|\|\[\]\)\.filter\(p=>([^\n]+?)\);",
+            self.JS,
+        )
+        assert m is not None, "provider list filter not found in panels.js"
+        assert "p.is_oauth" in m.group(1), (
             "The provider filter must include p.is_oauth in panels.js. "
             "OAuth providers will not appear in Settings → Providers."
         )

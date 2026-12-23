@@ -331,7 +331,7 @@ class TestIndexHtmlIntegration:
         assert "pwa-browser" in src
         assert "beforeinstallprompt" in src
         assert "appinstalled" in src
-        assert "HermesPWA" in src
+        assert "IntellectPWA" in src
         assert "launchAction" in src
         assert "promptInstall" in src
 

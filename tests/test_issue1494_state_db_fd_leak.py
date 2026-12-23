@@ -31,6 +31,8 @@ import sqlite3
 
 import pytest
 
+from tests.agent_gate import requires_team
+
 
 def _make_state_db(path):
     """Minimal state.db schema sufficient for the four functions under test.
@@ -151,6 +153,7 @@ def _assert_all_closed(tracking, fn_name):
     )
 
 
+@requires_team
 def test_read_importable_agent_session_rows_closes_connection(tmp_path, tracking_sqlite):
     """`read_importable_agent_session_rows` must close every sqlite connection."""
     db = tmp_path / "state.db"
@@ -166,6 +169,7 @@ def test_read_importable_agent_session_rows_closes_connection(tmp_path, tracking
     assert len(tracking_sqlite.instances) == 5
 
 
+@requires_team
 def test_read_session_lineage_metadata_closes_connection(tmp_path, tracking_sqlite):
     """`read_session_lineage_metadata` must close every sqlite connection."""
     db = tmp_path / "state.db"

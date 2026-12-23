@@ -63,11 +63,18 @@ class _FakeAgent:
 
 
 def _install_fake_compression_runtime(monkeypatch, agent_cls):
-    fake_run_agent = types.ModuleType("run_agent")
-    fake_run_agent.AIAgent = agent_cls
-    monkeypatch.setitem(sys.modules, "run_agent", fake_run_agent)
+    """Drive manual compression through the current remote-gateway contract.
 
+    The in-process Python AIAgent compression path was retired (W-4): in
+    remote mode ``api.routes._handle_session_compress`` delegates to
+    ``RemoteAgentClient.compress()``. These tests still exercise the route's
+    job orchestration, guards, and summary/anchor handling, so the fake remote
+    client adapts the legacy ``agent_cls`` + ``context_compressor`` test
+    doubles to the gateway compress signature.
+    """
     import api.config as _cfg
+    import api.routes as routes
+
     fake_runtime_provider = types.ModuleType("intellect_cli.runtime_provider")
     fake_runtime_provider.resolve_runtime_provider = lambda requested=None: {
         "api_key": "fake-key",
@@ -81,6 +88,33 @@ def _install_fake_compression_runtime(monkeypatch, agent_cls):
     monkeypatch.setitem(sys.modules, "intellect_cli.runtime_provider", fake_runtime_provider)
     import intellect_cli.runtime_provider as _rtp
 
+    class _FakeRemoteClient:
+        def compress(
+            self,
+            session_id,
+            messages,
+            current_tokens,
+            focus_topic,
+            *,
+            model,
+            provider,
+            base_url,
+            api_key,
+        ):
+            agent = agent_cls()
+            compressed = agent.context_compressor.compress(
+                messages,
+                current_tokens=current_tokens,
+                focus_topic=focus_topic,
+            )
+            return {
+                "compressed_messages": compressed,
+                "original_tokens": current_tokens,
+                "compressed_tokens": None,
+            }
+
+    monkeypatch.setattr(routes, "is_remote_mode", lambda: True)
+    monkeypatch.setattr(routes, "_get_remote_client", lambda: _FakeRemoteClient())
     monkeypatch.setattr(
         _cfg,
         "resolve_model_provider",

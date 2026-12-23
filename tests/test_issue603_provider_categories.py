@@ -202,7 +202,7 @@ class TestApplyBaseURL:
 
     def test_requires_base_url_writes_user_url(self, tmp_path, monkeypatch):
         """Providers with requires_base_url=True should write user-provided base_url."""
-        config_path = str(tmp_path / "config.yaml")
+        config_path = tmp_path / "config.yaml"
         env_path = str(tmp_path / ".env")
 
         monkeypatch.setattr("api.onboarding._get_config_path", lambda: config_path)
@@ -221,6 +221,9 @@ class TestApplyBaseURL:
             saved_cfg.update(cfg)
         monkeypatch.setattr("api.onboarding._save_yaml_config", mock_save)
 
+        # apply_onboarding_setup writes the provider key to os.environ; snapshot
+        # it so monkeypatch teardown restores the process environment.
+        monkeypatch.setenv(_SUPPORTED_PROVIDER_SETUPS["ollama"]["env_var"], "")
         apply_onboarding_setup({
             "provider": "ollama",
             "model": "qwen3:32b",
@@ -233,7 +236,7 @@ class TestApplyBaseURL:
 
     def test_default_base_url_written_for_openai(self, tmp_path, monkeypatch):
         """OpenAI should get its default_base_url written to config."""
-        config_path = str(tmp_path / "config.yaml")
+        config_path = tmp_path / "config.yaml"
 
         monkeypatch.setattr("api.onboarding._get_config_path", lambda: config_path)
         monkeypatch.setattr("api.onboarding._get_active_intellect_home", lambda: tmp_path)
@@ -250,6 +253,7 @@ class TestApplyBaseURL:
             saved_cfg.update(cfg)
         monkeypatch.setattr("api.onboarding._save_yaml_config", mock_save)
 
+        monkeypatch.setenv(_SUPPORTED_PROVIDER_SETUPS["openai"]["env_var"], "")
         apply_onboarding_setup({
             "provider": "openai",
             "model": "gpt-4o",
@@ -261,7 +265,7 @@ class TestApplyBaseURL:
 
     def test_base_url_stripped_for_anthropic(self, tmp_path, monkeypatch):
         """Anthropic should NOT have base_url in config (Intellect knows the URL)."""
-        config_path = str(tmp_path / "config.yaml")
+        config_path = tmp_path / "config.yaml"
 
         monkeypatch.setattr("api.onboarding._get_config_path", lambda: config_path)
         monkeypatch.setattr("api.onboarding._get_active_intellect_home", lambda: tmp_path)
@@ -278,6 +282,7 @@ class TestApplyBaseURL:
             saved_cfg.update(cfg)
         monkeypatch.setattr("api.onboarding._save_yaml_config", mock_save)
 
+        monkeypatch.setenv(_SUPPORTED_PROVIDER_SETUPS["anthropic"]["env_var"], "")
         apply_onboarding_setup({
             "provider": "anthropic",
             "model": "claude-sonnet-4.6",
@@ -331,7 +336,7 @@ class TestApplyBaseURLSpecialized:
 
     def _run_setup(self, tmp_path, monkeypatch, provider):
         """Run apply_onboarding_setup with the given provider and return saved_cfg."""
-        config_path = str(tmp_path / "config.yaml")
+        config_path = tmp_path / "config.yaml"
         model = self._PROVIDER_DEFAULT_MODELS.get(provider, "test-model")
 
         monkeypatch.setattr("api.onboarding._get_config_path", lambda: config_path)
@@ -348,6 +353,9 @@ class TestApplyBaseURLSpecialized:
         monkeypatch.setattr("api.onboarding._save_yaml_config", mock_save)
 
         from api.onboarding import apply_onboarding_setup
+        # apply_onboarding_setup writes the provider key to os.environ; snapshot
+        # it so monkeypatch teardown restores the process environment.
+        monkeypatch.setenv(_SUPPORTED_PROVIDER_SETUPS[provider]["env_var"], "")
         apply_onboarding_setup({"provider": provider, "model": model, "api_key": "test-key", "confirm_overwrite": True})
         return saved_cfg
 

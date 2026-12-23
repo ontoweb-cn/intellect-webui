@@ -166,8 +166,13 @@ def test_api_has_default_timeout_and_per_call_override_contract():
     assert "30000" in body, "api() must default browser API calls to a 30s timeout"
     assert "AbortController" in body, "api() must abort hung fetches with AbortController"
     assert "delete fetchOpts.timeoutMs" in body, "api() must strip timeoutMs before calling fetch()"
-    fetch_call = re.search(r"fetch\(url\.href,\{.*?\.\.\.fetchOpts.*?\}\)", body, re.DOTALL)
-    assert fetch_call, "api() must call fetch() with sanitized fetchOpts"
+    # The retry loop clones the sanitized fetchOpts per attempt (to attach a
+    # fresh AbortController signal) and spreads that clone into fetch().
+    assert "const attemptOpts={...fetchOpts};" in body, (
+        "api() must derive per-attempt options from sanitized fetchOpts"
+    )
+    fetch_call = re.search(r"fetch\(url\.href,\{[^{}]*\.\.\.attemptOpts[^{}]*\}\)", body)
+    assert fetch_call, "api() must call fetch() with sanitized attemptOpts"
     assert "...opts" not in fetch_call.group(0), "api() must not spread raw opts into fetch()"
     assert "timeoutMs" not in fetch_call.group(0), "api() must not forward timeoutMs to fetch()"
 
