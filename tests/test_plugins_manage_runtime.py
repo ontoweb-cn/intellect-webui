@@ -5,6 +5,8 @@ from unittest.mock import patch
 
 from api import plugins_manage
 
+from tests.agent_gate import requires_team
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -140,6 +142,7 @@ def test_frontend_renders_exclusive_provider_state_and_config_entry():
     assert "plugins_configure_provider:" in i18n
 
 
+@requires_team
 def test_bulk_skips_non_toggleable_plugins():
     """The bulk endpoint must not bypass the single-key toggleable gate."""
     from unittest.mock import MagicMock, patch

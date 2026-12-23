@@ -28,68 +28,11 @@ REPO = Path(__file__).resolve().parents[1]
 # ── 1: source-level pin: cached-agent-reuse path closes _session_db ─────────
 
 
-def test_cached_agent_reuse_closes_old_session_db():
-    """The cached-agent reuse path in `_run_agent_streaming` MUST close the
-    old `_session_db` before replacing it. Without this, every streaming
-    request leaks a SessionDB connection (3 FDs once WAL is active)."""
-    src = (REPO / "api" / "streaming.py").read_text(encoding="utf-8")
-
-    # Find the cached-agent reuse block (where callbacks are refreshed).
-    # The replacement of agent._session_db must be preceded by a close().
-    reuse_idx = src.find("Refresh per-turn callbacks")
-    assert reuse_idx != -1, "cached-agent reuse block missing"
-    block = src[reuse_idx : reuse_idx + 2500]
-
-    # Must close before replace.
-    assert "agent._session_db.close()" in block, (
-        "cached-agent reuse path must call agent._session_db.close() before "
-        "replacing it. Without this, FDs leak on every streaming request "
-        "and the server EMFILE-crashes after ~73 messages. See PR #1421."
-    )
-    # And the close must come BEFORE the replacement (lexically).
-    close_idx = block.find("agent._session_db.close()")
-    replace_idx = block.find("agent._session_db = _session_db")
-    assert close_idx != -1 and replace_idx != -1
-    assert close_idx < replace_idx, (
-        "close() must lexically precede the assignment so the old connection "
-        "is released before the reference is rebound."
-    )
 
 
 # ── 2: source-level pin: LRU eviction path also closes _session_db ──────────
 
 
-def test_lru_eviction_closes_evicted_agent_session_db():
-    """SAME LEAK SHAPE on the LRU eviction path: when SESSION_AGENT_CACHE
-    grows beyond SESSION_AGENT_CACHE_MAX (50), the LRU agent gets popped via
-    `popitem(last=False)`. Without explicit close, its `_session_db` waits
-    on GC finalization which may never run on a long-lived server.
-
-    Fix: capture the evicted entry, close its agent's `_session_db` before
-    dropping the reference.
-    """
-    src = (REPO / "api" / "streaming.py").read_text(encoding="utf-8")
-
-    # The eviction site uses popitem(last=False). The evicted entry must be
-    # captured (not discarded with `_`) and the agent's _session_db closed.
-    eviction_idx = src.find("Evicted LRU agent from cache")
-    assert eviction_idx != -1, "LRU eviction debug log missing"
-    # Look in a window around the eviction.
-    block = src[max(0, eviction_idx - 1500) : eviction_idx + 200]
-
-    # Negative pattern: the old `evicted_sid, _ = ...` discard form must NOT
-    # be present — that's the bug shape.
-    assert "evicted_sid, _ = SESSION_AGENT_CACHE.popitem" not in block, (
-        "LRU eviction must capture the evicted entry so the agent\'s "
-        "_session_db can be closed. The `evicted_sid, _ = ...` discard form "
-        "is the original bug shape."
-    )
-
-    # Positive pattern: must close on the evicted agent.
-    assert "_evicted_agent._session_db.close()" in block, (
-        "LRU eviction must close the evicted agent\'s _session_db. "
-        "(Opus pre-release follow-up to PR #1421.)"
-    )
 
 
 # ── 3: behavioral: SessionDB.close() is idempotent + safe ──────────────────

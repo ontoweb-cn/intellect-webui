@@ -38,14 +38,16 @@ class TestProviderDetectionEnvVars:
     def test_xai_env_maps_to_xai_provider(self):
         """XAI_API_KEY should add 'x-ai' (not 'xai')."""
         src = _src()
-        assert re.search(r'XAI_API_KEY.*?add\("x-ai"\)', src, re.DOTALL), \
-            "XAI_API_KEY must map to provider 'x-ai'"
+        assert re.search(
+            r'"XAI_API_KEY"\s*,\s*\(\s*"x-ai"\s*,?\s*\)', src
+        ), "XAI_API_KEY must map to provider 'x-ai'"
 
     def test_mistral_env_maps_to_mistralai_provider(self):
         """MISTRAL_API_KEY should add 'mistralai' (not 'mistral')."""
         src = _src()
-        assert re.search(r'MISTRAL_API_KEY.*?add\("mistralai"\)', src, re.DOTALL), \
-            "MISTRAL_API_KEY must map to provider 'mistralai'"
+        assert re.search(
+            r'"MISTRAL_API_KEY"\s*,\s*\(\s*"mistralai"\s*,?\s*\)', src
+        ), "MISTRAL_API_KEY must map to provider 'mistralai'"
 
     def test_all_provider_env_vars_map_to_known_providers(self):
         """Every detected_provider.add() call should reference a known provider."""

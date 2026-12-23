@@ -6,6 +6,8 @@ import json
 
 import pytest
 
+from tests.agent_gate import requires_team
+
 
 def test_ensure_session_owner_from_env(monkeypatch):
     from api.session_visibility import ensure_session_owner
@@ -27,6 +29,7 @@ def test_ensure_session_owner_from_env(monkeypatch):
     assert s.team_id == "default"
 
 
+@requires_team
 def test_capture_worker_session_scope_from_env(monkeypatch):
     from api.session_visibility import capture_worker_session_scope
 
@@ -51,6 +54,7 @@ def test_capture_worker_session_scope_from_env(monkeypatch):
     assert scope.active_team_id == "default"
 
 
+@requires_team
 def test_capture_worker_session_scope_deny_without_actor(monkeypatch):
     from api.session_visibility import capture_worker_session_scope
 

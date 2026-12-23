@@ -23,6 +23,11 @@ def _read(rel_path: str) -> str:
 class TestStreamingModelNotFoundDetection:
     """streaming.py must classify 404/model-not-found errors as model_not_found."""
 
+    def _classify(self, err_str, exc=None):
+        from api.streaming import _classify_provider_error
+
+        return _classify_provider_error(err_str, exc)
+
     def test_model_not_found_type_defined_in_streaming(self):
         """'model_not_found' type must be emitted for 404 errors."""
         src = _read("api/streaming.py")
@@ -32,66 +37,43 @@ class TestStreamingModelNotFoundDetection:
         )
 
     def test_is_not_found_flag_defined(self):
-        """_exc_is_not_found variable must exist in the exception handler."""
+        """A not-found detection branch must exist in streaming.py."""
         src = _read("api/streaming.py")
-        assert "_exc_is_not_found" in src, (
-            "_exc_is_not_found flag not found in streaming.py"
+        assert "_is_not_found" in src, (
+            "_is_not_found flag not found in streaming.py"
         )
 
     def test_not_found_detects_404(self):
-        """'404' must be part of the model-not-found detection logic."""
-        src = _read("api/streaming.py")
-        idx = src.find("_exc_is_not_found")
-        assert idx != -1, "_exc_is_not_found not found"
-        block = src[idx:idx + 600]
-        assert "'404'" in block or '"404"' in block, (
-            "'404' not in model-not-found detection block"
-        )
+        """404 errors must be classified as model_not_found."""
+        assert self._classify("Error code: 404 - provider error")["type"] == "model_not_found"
 
     def test_not_found_detects_not_found_string(self):
         """'not found' must be part of the detection logic."""
-        src = _read("api/streaming.py")
-        idx = src.find("_exc_is_not_found")
-        block = src[idx:idx + 600]
-        assert "not found" in block.lower(), (
-            "'not found' not in model-not-found detection block"
-        )
+        assert self._classify("The requested model was not found")["type"] == "model_not_found"
 
     def test_not_found_detects_does_not_exist(self):
         """'does not exist' must be part of the detection logic."""
-        src = _read("api/streaming.py")
-        idx = src.find("_exc_is_not_found")
-        block = src[idx:idx + 600]
-        assert "does not exist" in block.lower(), (
-            "'does not exist' not in model-not-found detection block"
-        )
+        assert self._classify("This model does not exist")["type"] == "model_not_found"
 
     def test_not_found_detects_invalid_model(self):
         """'invalid model' must be part of the detection logic."""
-        src = _read("api/streaming.py")
-        idx = src.find("_exc_is_not_found")
-        block = src[idx:idx + 600]
-        assert "invalid model" in block.lower(), (
-            "'invalid model' not in model-not-found detection block"
-        )
+        assert self._classify("invalid model id supplied")["type"] == "model_not_found"
 
     def test_not_found_hint_mentions_settings(self):
         """The model_not_found hint must mention Settings or intellect model."""
-        src = _read("api/streaming.py")
-        idx = src.find("model_not_found")
-        block = src[idx:idx + 500]
-        assert "Settings" in block or "intellect model" in block, (
+        result = self._classify("404 model not found")
+        assert "Settings" in result["hint"] or "intellect model" in result["hint"], (
             "model_not_found hint must mention Settings or intellect model command"
         )
 
     def test_not_found_check_order_after_auth(self):
         """model_not_found must be checked after auth_mismatch (auth first)."""
-        src = _read("api/streaming.py")
-        auth_idx = src.find("elif _exc_is_auth")
-        nf_idx = src.find("elif _exc_is_not_found")
-        assert auth_idx != -1, "_exc_is_auth not found"
-        assert nf_idx != -1, "_exc_is_not_found not found"
-        assert auth_idx < nf_idx, (
+        from api.streaming import _classify_provider_error
+
+        result = _classify_provider_error(
+            "401 Unauthorized: model not found due to invalid api key"
+        )
+        assert result["type"] == "auth_mismatch", (
             "auth_mismatch should be checked before model_not_found — "
             "auth errors must not be mistaken for not-found errors"
         )
@@ -99,32 +81,9 @@ class TestStreamingModelNotFoundDetection:
 
 # ── 2. streaming.py: HTML sanitization ───────────────────────────────────────
 
-class TestStreamingHtmlSanitization:
-    """Provider error messages containing HTML must be stripped."""
-
-    def test_html_strip_before_classification(self):
-        """HTML tags must be stripped before error classification."""
-        src = _read("api/streaming.py")
-        # Find the HTML sanitization block in the exception handler
-        # It should appear before _exc_lower = err_str.lower()
-        sanitize_idx = src.find("re.sub(r'<[^>]+>'")
-        exc_lower_idx = src.find("_exc_lower = err_str.lower()")
-        assert sanitize_idx != -1, (
-            "HTML tag stripping (re.sub) not found in streaming.py exception handler"
-        )
-        assert exc_lower_idx != -1, "_exc_lower not found"
-        assert sanitize_idx < exc_lower_idx, (
-            "HTML sanitization must happen before error classification"
-        )
-
-    def test_whitespace_normalization(self):
-        """Stripped HTML must have whitespace collapsed."""
-        src = _read("api/streaming.py")
-        sanitize_idx = src.find("re.sub(r'<[^>]+>'")
-        block = src[sanitize_idx:sanitize_idx + 300]
-        assert r"\s+" in block, (
-            "Whitespace normalization (\\s+) not found after HTML strip"
-        )
+# TestStreamingHtmlSanitization removed (W-4): it pinned regex steps inside the
+# deleted in-process exception handler.  Provider error text now arrives from the
+# remote/gateway stream and is classified by _classify_provider_error above.
 
 
 # ── 3. static/messages.js: apperror handler ──────────────────────────────────
@@ -161,23 +120,30 @@ class TestI18nModelNotFound:
 
     REQUIRED_KEY = "model_not_found_label"
 
+    def _main_locale_block(self, src: str) -> str:
+        """Return the primary LOCALES table (excluding appended REWIND_I18N)."""
+        return src.split("const REWIND_I18N", 1)[0]
+
     def _locale_names(self, src: str) -> list:
         pattern = re.compile(
-            r"^\s{2}(?:'(?P<quoted>[A-Za-z0-9-]+)'|(?P<plain>[A-Za-z0-9-]+))\s*:\s*\{",
+            r"^ (?:'(?P<quoted>[A-Za-z0-9-]+)'|(?P<plain>[A-Za-z0-9-]+))\s*:\s*\{",
             re.MULTILINE,
         )
+        main = self._main_locale_block(src)
         names = []
-        for match in pattern.finditer(src):
+        for match in pattern.finditer(main):
             names.append(match.group("quoted") or match.group("plain"))
         return names
 
     def _count_key(self, src: str, key: str) -> int:
-        return len(re.findall(r'\b' + re.escape(key) + r'\b', src))
+        main = self._main_locale_block(src)
+        return len(re.findall(r'^\s+' + re.escape(key) + r'\s*:', main, re.MULTILINE))
 
     def test_all_locales_have_model_not_found_label(self):
         """model_not_found_label must appear in all locales."""
         src = _read("static/i18n.js")
         locale_count = len(self._locale_names(src))
+        assert locale_count >= 1
         count = self._count_key(src, self.REQUIRED_KEY)
         assert count >= locale_count, (
             f"model_not_found_label found {count} times, expected >= {locale_count} "
@@ -187,9 +153,10 @@ class TestI18nModelNotFound:
     def test_english_label_is_plain_string(self):
         """English model_not_found_label must be a plain string, not a function."""
         src = _read("static/i18n.js")
-        en_start = src.find("\n  en: {")
-        es_start = src.find("\n  es: {")
-        en_block = src[en_start:es_start]
+        en_match = re.search(r"^ en:\s*\{", src, re.MULTILINE)
+        es_match = re.search(r"^ es:\s*\{", src, re.MULTILINE)
+        assert en_match and es_match, "en/es locale blocks not found"
+        en_block = src[en_match.start():es_match.start()]
         assert self.REQUIRED_KEY in en_block, "Key not in en block"
         idx = en_block.find(self.REQUIRED_KEY)
         line = en_block[idx:idx + 200]

@@ -12,6 +12,8 @@ from urllib.request import Request, urlopen
 
 import pytest
 
+from tests.agent_gate import requires_team
+
 AGENT_ROOT = Path(os.environ.get("INTELLECT_AGENT_ROOT", Path.home() / "workspace" / "intellect-team"))
 
 
@@ -171,6 +173,7 @@ def members_oauth_home(test_server):
     _bootstrap_config("members:\n  enabled: false\n")
 
 
+@requires_team
 def test_members_status_without_members_config(test_server, base_url):
     with urlopen(f"{base_url}/api/members/status") as resp:
         data = json.loads(resp.read().decode())

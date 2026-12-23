@@ -109,7 +109,11 @@ def test_system_health_route_registered_and_auth_gated(monkeypatch):
 
     monkeypatch.setenv("INTELLECT_WEBUI_PASSWORD", "test-password")
     from api.auth import check_auth
+    import api.auth as auth_mod
 
+    # is_auth_enabled() and get_password_hash() cache their results; clear
+    # values cached by earlier tests that ran without a password configured.
+    auth_mod._invalidate_password_hash_cache()
     handler = _FakeHandler()
     assert check_auth(handler, SimpleNamespace(path="/api/system/health", query="")) is False
     assert handler.status in (302, 401)
@@ -147,7 +151,7 @@ def test_system_health_panel_markup_and_styles_live_under_insights_not_top_chrom
     assert 'aria-label="Host resource health"' in PANELS_JS
     assert 'System health' in PANELS_JS
     assert 'Current VPS resource usage' in PANELS_JS
-    assert PANELS_JS.index('_renderSystemHealthPanel()') < PANELS_JS.index('_renderLlmWikiStatus(wikiStatus)')
+    assert PANELS_JS.index('_renderSystemHealthPanel()') < PANELS_JS.index('_renderLlmWikiStatus(wikiStatus, buildStatus)')
     assert 'data-system-health-metric="cpu"' in PANELS_JS
     assert 'data-system-health-metric="memory"' in PANELS_JS
     assert 'data-system-health-metric="disk"' in PANELS_JS

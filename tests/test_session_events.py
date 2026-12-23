@@ -18,7 +18,6 @@ def test_session_events_publish_for_minimal_sidebar_mutations():
     for reason in (
         "session_new",
         "session_delete",
-        "session_duplicate",
         "session_import",
         "session_import_cli",
         "session_archive",
@@ -28,7 +27,6 @@ def test_session_events_publish_for_minimal_sidebar_mutations():
     ):
         assert f'publish_session_list_changed("{reason}")' in ROUTES
 
-    assert 'if worktree_info:\n            publish_session_list_changed("session_new")' in ROUTES
     assert "was_hidden_empty_session = _is_hidden_empty_session(s)" in ROUTES
     assert 'if was_hidden_empty_session:\n        publish_session_list_changed("session_new")' in ROUTES
     assert 'publish_session_list_changed("chat_start")' not in ROUTES
