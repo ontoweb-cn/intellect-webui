@@ -199,26 +199,62 @@ def load_members_config() -> dict[str, Any]:
     return _load_config()
 
 
-def member_session_cookie_lines(member_id: str) -> list[str]:
-    """Cookie lines for a new member browser session."""
-    from agent.members_oauth import get_oauth_config
-
-    config = _load_config()
-    oauth_cfg = get_oauth_config(config)
-    ttl = float(oauth_cfg.get("session_ttl_hours") or 168)
-    return _session_cookie_lines(member_id, ttl_hours=ttl)
-
-
 def is_loopback_client(handler) -> bool:
     from api.auth import is_loopback_client as _loopback
 
     return _loopback(handler)
 
 
-def _load_config() -> dict[str, Any]:
-    from intellect_cli.config import load_config
+_CONFIG_CACHE: tuple[float, dict[str, Any]] | None = None
+_CONFIG_CACHE_TTL = 30.0
 
-    return load_config()
+
+def _load_config() -> dict[str, Any]:
+    """Load members/teams config; fall back to raw INTELLECT_HOME config.yaml.
+
+    W-5 batch 3: the team package's `intellect_cli.config` is the canonical
+    loader (merges defaults + deep-merges user YAML).  When the package is
+    unavailable (WebUI standalone form — M9/L3 residual goal), fall back to
+    parsing `~/.intellect/config.yaml` directly with PyYAML so the SSO
+    gateway-login mode (`members.oauth.*`) and feature flags keep working
+    from configuration alone.  Result cached briefly (config is static at
+    runtime; reload happens on next TTL window).
+    """
+    global _CONFIG_CACHE
+    import time as _time
+
+    now = _time.monotonic()
+    if _CONFIG_CACHE and now - _CONFIG_CACHE[0] < _CONFIG_CACHE_TTL:
+        return _CONFIG_CACHE[1]
+    try:
+        from intellect_cli.config import load_config
+
+        cfg = load_config()
+    except Exception:
+        cfg = _load_config_fallback()
+    _CONFIG_CACHE = (now, cfg)
+    return cfg
+
+
+def _load_config_fallback() -> dict[str, Any]:
+    """Parse INTELLECT_HOME/config.yaml directly (no team package)."""
+    from api.intellect_home import get_intellect_home
+
+    config_path = get_intellect_home() / "config.yaml"
+    try:
+        import yaml
+
+        data = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
+        if not isinstance(data, dict):
+            raise ValueError("config.yaml is not a mapping")
+    except FileNotFoundError:
+        logger.info("config fallback: %s not found — empty config", config_path)
+        data = {}
+    except Exception:
+        logger.warning("config fallback: failed to parse %s", config_path, exc_info=True)
+        data = {}
+    logger.info("config fallback: team package unavailable, parsed %s directly", config_path)
+    return data
 
 
 def local_registration_requires_approval(config: Optional[dict[str, Any]] = None) -> bool:
@@ -339,11 +375,22 @@ _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 def oauth_canonical_origin(config: dict[str, Any]) -> str | None:
     """Origin from ``callback_base_url`` when it targets loopback (dev OAuth)."""
-    from agent.members_oauth import get_oauth_config, is_oauth_enabled
+    # W-5 batch 3: 无包回退 = 仅看 members.oauth.enabled（DB-first 判定需 team 包）
+    try:
+        from agent.members_oauth import is_oauth_enabled  # type: ignore[import-not-found]
 
-    if not is_oauth_enabled(config):
-        return None
-    oauth = get_oauth_config(config)
+        db_first = True
+    except ImportError:
+        db_first = False
+    oauth_cfg = config.get("members", {}).get("oauth", {}) if isinstance(config, dict) else {}
+    if db_first:
+        if not is_oauth_enabled(config):
+            return None
+        oauth = oauth_cfg
+    else:
+        if not bool(oauth_cfg.get("enabled")):
+            return None
+        oauth = oauth_cfg
     override = _normalize_callback_base_url(str(oauth.get("callback_base_url") or ""))
     if not override:
         return None
@@ -671,9 +718,15 @@ def _oauth_gateway_settings(config: dict[str, Any]) -> dict[str, Any]:
     - ``require_member_token``：网关模式缺少成员令牌时是否拒绝回退服务令牌。
     - ``allow_insecure_gateway``：允许对公网主机使用 http（默认拒绝）。
     """
-    from agent.members_oauth import get_oauth_config
-
-    oauth = get_oauth_config(config)
+    # W-5 batch 3: get_oauth_config(config) === config["members"]["oauth"]
+    # (trivial extraction) — inlined to keep this path team-package-free.
+    oauth = {}
+    try:
+        candidate = config.get("members", {}).get("oauth", {})
+        if isinstance(candidate, dict):
+            oauth = candidate
+    except Exception:
+        oauth = {}
     mode = str(
         oauth.get("mode") or os.environ.get("INTELLECT_OAUTH_MODE") or ""
     ).strip().lower()
@@ -816,6 +869,49 @@ def _gateway_provider_readiness(config: dict[str, Any]) -> Optional[dict[str, bo
     return ready
 
 
+def _gateway_login_providers(config: dict[str, Any], locale: str | None) -> list[dict[str, Any]] | None:
+    """W-5 batch 3: gateway /api/members/oauth/providers → 登录页成员字典列表。
+
+    gateway 是 provider 的权威来源（DB+config+builtins 都在网关侧聚合）；
+    不可用时返回 None（调用方保留原有降级行为）。
+    """
+    gateway = _oauth_gateway_settings(config)
+    if gateway["mode"] != "gateway" or not gateway["gateway_url"]:
+        return None
+    url = f"{gateway['gateway_url']}/api/members/oauth/providers"
+    try:
+        from urllib.request import Request, urlopen
+
+        req = Request(url, headers={"Accept": "application/json"}, method="GET")
+        with urlopen(req, timeout=3) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        items = payload.get("data") if isinstance(payload, dict) else payload
+        if not isinstance(items, list):
+            return None
+        result = []
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            pid = str(item.get("id") or "").strip()
+            if not pid:
+                continue
+            ready = bool(item.get("enabled", True)) and item.get("has_token") is True
+            result.append(
+                _provider_to_member_dict(
+                    {
+                        "id": pid,
+                        "display_name": str(item.get("display_name") or pid),
+                        "type": str(item.get("type") or "oidc"),
+                    },
+                    is_ready=ready,
+                    locale=locale,
+                )
+            )
+        return result
+    except Exception:
+        return None
+
+
 def _oauth_provider_ready(config: dict[str, Any], provider: Any, default_ready: bool) -> bool:
     """网关模式下 provider 就绪需要网关已注入凭据（has_token=true）。"""
     if _oauth_gateway_settings(config)["mode"] != "gateway":
@@ -839,9 +935,13 @@ def _oauth_auto_redirect_fields(
     config: dict[str, Any], providers: list[dict[str, Any]], *, oauth_on: bool = True
 ) -> dict[str, Any]:
     """登录页自动跳转决策字段；SLO 不完整或就绪未知时 auto_ready=false。"""
-    from agent.members_oauth import get_oauth_config
-
-    oauth = get_oauth_config(config)
+    oauth = {}
+    try:
+        candidate = config.get("members", {}).get("oauth", {})
+        if isinstance(candidate, dict):
+            oauth = candidate
+    except Exception:
+        oauth = {}
     auto_redirect = bool(oauth.get("auto_redirect", False))
     default_provider = str(oauth.get("default_provider") or "").strip()
     if not auto_redirect or not oauth_on:
@@ -1396,47 +1496,13 @@ def _oauth_status_fields(handler, parsed, config: dict[str, Any]) -> dict[str, A
         and not members_on
         and not required
     )
-    # Try unified OAuthEngine first for richer provider data (DB + config + builtins)
+    # W-5 batch 3: providers 来自 gateway（唯一权威来源）；legacy OAuthEngine
+    # 枚举已删除。gateway 不可用时 providers 为空（登录页仅剩密码登录）。
     providers = []
     if oauth_on:
-        try:
-            from agent.oauth import OAuthEngine  # type: ignore[import-not-found]
-            from agent.oauth.login_flow import provider_login_ready  # type: ignore[import-not-found]
-
-            store = _store()
-            try:
-                engine = OAuthEngine(config=config, db=store)
-                for p in engine.list_providers(usage="login", enabled_only=True):
-                    providers.append(
-                        _provider_to_member_dict(
-                            p,
-                            is_ready=_oauth_provider_ready(
-                                config, p, provider_login_ready(p)
-                            ),
-                            locale=_preferred_locale(handler),
-                        )
-                    )
-            finally:
-                store.close()
-        except Exception:
-            try:
-                from agent.members_oauth import (
-                    list_enabled_providers,
-                    provider_oauth_login_ready,
-                )
-
-                providers = [
-                    _provider_to_member_dict(
-                        p,
-                        is_ready=_oauth_provider_ready(
-                            config, p, provider_oauth_login_ready(p)
-                        ),
-                        locale=_preferred_locale(handler),
-                    )
-                    for p in list_enabled_providers(config)
-                ]
-            except Exception:
-                pass
+        gateway_providers = _gateway_login_providers(config, _preferred_locale(handler))
+        if gateway_providers is not None:
+            providers = gateway_providers
 
     fields = {
         "oauth_enabled": oauth_on,
@@ -3152,43 +3218,9 @@ def handle_get(handler, parsed) -> bool:
         config = _load_config()
         if not is_members_enabled(config):
             return bad(handler, "Members feature is disabled", status=404)
-        providers = []
-        # Try unified OAuthEngine first
-        try:
-            from agent.oauth import OAuthEngine  # type: ignore[import-not-found]
-            from agent.oauth.login_flow import provider_login_ready  # type: ignore[import-not-found]
-
-            store = _store()
-            try:
-                engine = OAuthEngine(config=config, db=store)
-                for p in engine.list_providers(usage="login", enabled_only=True):
-                    providers.append(
-                        _provider_to_member_dict(
-                            p,
-                            is_ready=_oauth_provider_ready(
-                                config, p, provider_login_ready(p)
-                            ),
-                            locale=_preferred_locale(handler),
-                        )
-                    )
-            finally:
-                store.close()
-        except Exception:
-            from agent.members_oauth import (
-                list_enabled_providers,
-                provider_oauth_login_ready,
-            )
-
-            providers = [
-                _provider_to_member_dict(
-                    p,
-                    is_ready=_oauth_provider_ready(
-                        config, p, provider_oauth_login_ready(p)
-                    ),
-                    locale=_preferred_locale(handler),
-                )
-                for p in list_enabled_providers(config)
-            ]
+        # W-5 batch 3: providers 来自 gateway（唯一权威来源）
+        gateway_providers = _gateway_login_providers(config, _preferred_locale(handler))
+        providers = gateway_providers if gateway_providers is not None else []
         json_response(handler, {"providers": providers})
         return True
 
@@ -4196,30 +4228,16 @@ def _refresh_member_inference_token(
         config = _load_config()
         gateway = _oauth_gateway_settings(config)
         # 网关模式 WebUI 不持有 client_secret，刷新必须由网关代理完成。
-        use_gateway = gateway["mode"] == "gateway" and bool(gateway["gateway_url"])
-        engine = None if use_gateway else _oauth_engine(config, store)
-        last_error = ""
-        payload = None
-        # 网关请求可能已触达 IdP；超时后重试会拿旧令牌撞击轮换，故不重试。
-        attempts = (1,) if use_gateway else (1, 2)
-        for attempt in attempts:
-            if use_gateway:
-                from api.config import remote_agent_token
+        # W-5 batch 3: legacy engine 刷新路径已删除——gateway 是唯一刷新通道
+        # （网关请求可能已触达 IdP；超时后重试会拿旧令牌撞击轮换，故不重试）。
+        from api.config import remote_agent_token
 
-                payload, last_error = _oauth_gateway_refresh(
-                    gateway["gateway_url"],
-                    provider_id,
-                    refresh_token,
-                    remote_agent_token(),
-                )
-            else:
-                payload, last_error = refresh_login_token(engine, provider_id, refresh_token)
-            if payload:
-                break
-            if is_permanent_refresh_error(last_error):
-                break
-            if attempt == 1:
-                time.sleep(0.2)
+        payload, last_error = _oauth_gateway_refresh(
+            gateway["gateway_url"],
+            provider_id,
+            refresh_token,
+            remote_agent_token(),
+        )
 
         if not payload:
             if is_permanent_refresh_error(last_error):
