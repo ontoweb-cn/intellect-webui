@@ -49,7 +49,7 @@ def test_server_maps_session_access_denied_to_404():
     server = (REPO / "server.py").read_text(encoding="utf-8")
     assert "from api.session_visibility import SessionAccessDenied" in server
     assert "except SessionAccessDenied:" in server
-    assert "'error': 'Session not found'" in server
+    assert "'code': 'session_not_found'" in server
 
 
 def test_session_access_denied_not_cli_fallback():

@@ -29,14 +29,20 @@ def require(body: dict, *fields) -> None:
         raise ValueError(f"Missing required field(s): {', '.join(missing)}")
 
 
-def bad(handler, msg, status: int=400):
+def bad(handler, msg, status: int=400, *, code: str | None = None):
     """Return a clean JSON error response.
 
     Error text is a *terminal* payload — clients never write it back — so it is
     safe to credential-redact here (remediation P1-1b).  Read-modify-write
     payloads must NOT be redacted; see the red line in :func:`j`.
+
+    When *code* is provided, emit the unified envelope
+    ``{"error":{"code","message"}}``; otherwise keep the legacy flat shape.
     """
-    return j(handler, {'error': _redact_text(str(msg))}, status=status)
+    message = _redact_text(str(msg))
+    if code:
+        return j(handler, {'error': {'code': code, 'message': message}}, status=status)
+    return j(handler, {'error': message}, status=status)
 
 
 def _sanitize_error(e: Exception) -> str:
