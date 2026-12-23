@@ -142,6 +142,12 @@ def _check_agent_modules():
         return False
 
 AGENT_MODULES_AVAILABLE = _check_agent_modules()
+# Publish availability before any test module is collected so tests/_agent_gate
+# (and individual modules that cannot import the private team packages) can
+# decide whether to skip without re-running discovery.
+os.environ["INTELLECT_WEBUI_TEST_AGENT_MODULES"] = (
+    "1" if AGENT_MODULES_AVAILABLE else "0"
+)
 
 # pytest marker: skip tests that need intellect-team when it's not present
 requires_agent = pytest.mark.skipif(

@@ -8,6 +8,18 @@ name: Docker smoke
 # This workflow closes that class of gap by actually `docker compose up`-ing
 # each variant against a real Docker daemon on the GHA runner.
 #
+# 2026-12-24 repair:
+#   - The file used to declare `push:` twice (invalid YAML mapping key), so
+#     GitHub rejected the workflow with zero jobs. The triggers are merged.
+#   - PRs no longer trigger this workflow: the image build pulls Node/Quartz
+#     and runs `npm ci`, and compose additionally mounts a private
+#     intellect-team checkout for docker_init.bash. Every push that touches
+#     Docker inputs (plus manual dispatch) runs the cheap compose-config job.
+#   - The heavy smoke job is manual-only (`workflow_dispatch` with
+#     `run_smoke=true`) and requires ONTOWEB_TEAM_TOKEN for the sibling
+#     intellect-team checkout; without it the job fails fast with a clear
+#     message instead of an opaque compose interpolation error.
+#
 # Scope (intentionally small for v1):
 #   - 2 compose variants (single, two-container)
 #   - For multi-container variants, rebuild the local Dockerfile and re-tag
@@ -26,25 +38,21 @@ name: Docker smoke
 #   - Podman runtime smoke (defer until a podman-specific bug ships)
 
 on:
-  pull_request:
-    branches: [main]
   push:
-    branches: [main, 'v*']
+    branches: [main, master, 'v*']
     paths:
       - 'Dockerfile'
       - 'docker_init.bash'
       - 'docker-compose*.yml'
       - '.dockerignore'
-      - '.github/workflows/docker-smoke.yml'
-  push:
-    branches: [master]
-    paths:
-      - 'Dockerfile'
-      - 'docker_init.bash'
-      - 'docker-compose*.yml'
-      - '.dockerignore'
+      - 'deploy/config-team.docker.yaml'
       - '.github/workflows/docker-smoke.yml'
   workflow_dispatch:
+    inputs:
+      run_smoke:
+        description: 'Run the heavy Docker build + compose smoke (needs ONTOWEB_TEAM_TOKEN for the private intellect-team checkout)'
+        type: boolean
+        default: false
 
 # Fork PRs run with no secrets — that's the right model. Pin to least privilege.
 permissions:
@@ -58,6 +66,11 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Validate compose file parses
+        # compose interpolates POSTGRES_PASSWORD and INTELLECT_AGENT_SRC with
+        # `:?` guards; config parsing does not require the host paths to exist.
+        env:
+          POSTGRES_PASSWORD: ci-compose-config-placeholder
+          INTELLECT_AGENT_SRC: /tmp/intellect-team-ci-placeholder
         run: |
           set -euo pipefail
           echo "::group::compose config: docker-compose.team.yml"
@@ -66,6 +79,9 @@ jobs:
 
   smoke:
     name: Smoke ${{ matrix.variant }}
+    # Manual-only: the build is heavy (Node/Quartz/npm) and compose mounts a
+    # private intellect-team checkout. Push runs only validate compose syntax.
+    if: github.event_name == 'workflow_dispatch' && inputs.run_smoke
     runs-on: ubuntu-latest
     needs: compose-config
     timeout-minutes: 15
@@ -76,6 +92,22 @@ jobs:
           - team
     steps:
       - uses: actions/checkout@v4
+
+      - name: Require ONTOWEB_TEAM_TOKEN (private intellect-team checkout)
+        env:
+          TEAM_TOKEN: ${{ secrets.ONTOWEB_TEAM_TOKEN }}
+        run: |
+          if [ -z "${TEAM_TOKEN}" ]; then
+            echo "::error::docker-smoke needs an intellect-team checkout mounted via INTELLECT_AGENT_SRC; configure ONTOWEB_TEAM_TOKEN (read access to ontoweb-cn/intellect-team) or run the smoke locally."
+            exit 1
+          fi
+
+      - name: Checkout intellect-team (agent source for compose mount)
+        uses: actions/checkout@v4
+        with:
+          repository: ontoweb-cn/intellect-team
+          path: intellect-team
+          token: ${{ secrets.ONTOWEB_TEAM_TOKEN }}
 
       - name: Resolve compose file + project name
         id: vars
@@ -142,6 +174,8 @@ jobs:
           PROJECT: ${{ steps.vars.outputs.project }}
           INTELLECT_HOME: ${{ steps.paths.outputs.state_dir }}
           INTELLECT_WORKSPACE: ${{ steps.paths.outputs.work_dir }}
+          POSTGRES_PASSWORD: ci-smoke-${{ github.run_id }}
+          INTELLECT_AGENT_SRC: ${{ github.workspace }}/intellect-team
         run: |
           set -euo pipefail
 

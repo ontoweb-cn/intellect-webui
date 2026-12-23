@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
+import pytest
+
+pytest.importorskip("agent.events.channels")
 from agent.events.channels import webui_approval_channel, webui_clarify_channel
 
 
