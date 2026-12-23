@@ -12,7 +12,6 @@ Design: docs/plans/2026-10-04-webui-turn-navigator.md §6.
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
 import logging
@@ -133,17 +132,14 @@ def sanitize_hint(raw: Any, last_user_text: str = "") -> str:
 
 
 def _call_llm(messages: list[dict[str, str]]) -> Any:
-    from api.llm_bridge import LlmServiceBridge
+    from api.llm_bridge import chat_completion
 
-    bridge = LlmServiceBridge()
-
-    async def _run():
-        return await asyncio.wait_for(
-            bridge.chat(messages, temperature=0.7, max_tokens=120),
-            timeout=LLM_TIMEOUT_SECONDS,
-        )
-
-    return asyncio.run(_run())
+    return chat_completion(
+        messages,
+        temperature=0.7,
+        max_tokens=120,
+        timeout=LLM_TIMEOUT_SECONDS,
+    )
 
 
 def get_ask_hint(session_id: str) -> dict[str, Any]:
@@ -163,7 +159,7 @@ def get_ask_hint(session_id: str) -> dict[str, Any]:
         last_user_text = next(
             (t["content"] for t in reversed(history) if t["role"] == "user"), ""
         )
-        digest = hashlib.sha1(
+        digest = hashlib.sha1(  # nosec B324 -- cache key only, not security-sensitive
             json.dumps(history, ensure_ascii=False).encode("utf-8")
         ).hexdigest()[:16]
         cache_key = f"{session_id}\0{digest}"

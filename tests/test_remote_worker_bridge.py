@@ -345,14 +345,14 @@ class TestDispatchBehavior:
             picked["backend"] = "remote_worker"
             picked["kwargs"] = kwargs
 
-        def fake_llm_backend(**kwargs):
-            picked["backend"] = "llm-service"
+        def fake_remote_backend(**kwargs):
+            picked["backend"] = "remote"
 
         monkeypatch.setattr(streaming, "_run_agent_streaming_remote_worker",
                             fake_remote_worker_backend)
-        monkeypatch.setattr(streaming, "_run_agent_streaming_llm_service",
-                            fake_llm_backend)
-        monkeypatch.setattr("api.config.agent_backend", lambda: "llm-service")
+        monkeypatch.setattr(streaming, "_run_agent_streaming_remote",
+                            fake_remote_backend)
+        monkeypatch.setattr("api.config.agent_backend", lambda: "remote")
         monkeypatch.setattr("api.models.get_session",
                             lambda *a, **k: self._fake_session(remote_worker))
         monkeypatch.setattr(streaming, "STREAMS", {"sid-1": queue.Queue()})
@@ -377,7 +377,7 @@ class TestDispatchBehavior:
 
     def test_unrouted_session_goes_to_normal_backend(self, monkeypatch):
         picked = self._run_dispatch(monkeypatch, "")
-        assert picked["backend"] == "llm-service"
+        assert picked["backend"] == "remote"
 
     def test_ephemeral_session_skips_routing(self, monkeypatch):
         # /btw ephemeral turns always execute locally even on a routed session
@@ -390,14 +390,16 @@ class TestDispatchBehavior:
         def fake_remote_worker_backend(**kwargs):
             picked["backend"] = "remote_worker"
 
-        def fake_llm_backend(**kwargs):
-            picked["backend"] = "llm-service"
+        def fake_remote_backend(**kwargs):
+            picked["backend"] = "remote"
 
         monkeypatch.setattr(streaming, "_run_agent_streaming_remote_worker",
                             fake_remote_worker_backend)
-        monkeypatch.setattr(streaming, "_run_agent_streaming_llm_service",
-                            fake_llm_backend)
-        monkeypatch.setattr("api.config.agent_backend", lambda: "llm-service")
+        monkeypatch.setattr(streaming, "_run_agent_streaming_remote",
+                            fake_remote_backend)
+        monkeypatch.setattr("api.config.agent_backend", lambda: "remote")
+        monkeypatch.setattr("api.models.get_session",
+                            lambda *a, **k: self._fake_session(""))
         monkeypatch.setattr(streaming, "STREAMS", {"sid-1": queue.Queue()})
         monkeypatch.setattr(streaming, "register_active_run", lambda *a, **k: None)
 
@@ -405,4 +407,4 @@ class TestDispatchBehavior:
             "sess-d1", "hello", "gpt-x", "ws", "sid-1",
             attachments=None, ephemeral=True,
         )
-        assert picked["backend"] == "llm-service"
+        assert picked["backend"] == "remote"

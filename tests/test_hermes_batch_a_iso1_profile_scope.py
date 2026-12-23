@@ -175,10 +175,11 @@ def test_streaming_wires_scope_and_restores_skills():
     )
     assert "begin_profile_run_scope(" in src
     assert "end_profile_run_scope(" in src
-    assert "evaluate_memory_status(" in src
+    # W-4 移除进程内 python 路径后，memory_status 改由 early-backend 投影函数统一发出。
+    assert "_project_backend_memory_status(" in src
     # 不再只有 patch 没有 restore：restore 由 profile_scope.end... 统一执行
     scope_src = (
         pathlib.Path(__file__).resolve().parents[1] / "api" / "profile_scope.py"
     ).read_text(encoding="utf-8")
     assert "restore_skill_home_modules(" in scope_src
-    assert src.count("patch_skill_home_modules(") >= 1
+    assert "patch_skill_home_modules(" in scope_src

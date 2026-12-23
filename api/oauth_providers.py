@@ -1135,7 +1135,7 @@ def _dcr_register(handler, parsed, body: dict[str, Any]) -> None:
         if verify_tls:
             context = ssl.create_default_context(cafile=ca_bundle or None)
         else:
-            context = ssl._create_unverified_context()  # noqa: SLF001
+            context = ssl._create_unverified_context()  # noqa: SLF001  # nosec B323 -- config-gated verify_tls=False for local self-signed IdP
         opener = urllib.request.build_opener(
             _NoRedirect(), urllib.request.HTTPSHandler(context=context)
         )
@@ -1282,7 +1282,7 @@ def _dcr_delete_remote(
         context = (
             ssl.create_default_context(cafile=ca_bundle or None)
             if verify_tls
-            else ssl._create_unverified_context()  # noqa: SLF001
+            else ssl._create_unverified_context()  # noqa: SLF001  # nosec B323 -- config-gated verify_tls=False for local self-signed IdP
         )
         opener = urllib.request.build_opener(
             urllib.request.HTTPSHandler(context=context)

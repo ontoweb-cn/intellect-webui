@@ -9,6 +9,20 @@ import pytest
 from tests._pytest_port import BASE
 
 
+@pytest.fixture(autouse=True)
+def _ensure_legacy_profile_config():
+    """本模块断言 legacy 单用户 profile；每个用例前固定 members.enabled=false，避免受其他测试残留影响。"""
+    try:
+        from tests.conftest import TEST_STATE_DIR
+
+        (TEST_STATE_DIR / "config.yaml").write_text(
+            "members:\n  enabled: false\n", encoding="utf-8"
+        )
+    except OSError:
+        pass
+    yield
+
+
 def get(path):
     with urllib.request.urlopen(BASE + path, timeout=10) as r:
         return json.loads(r.read()), r.status

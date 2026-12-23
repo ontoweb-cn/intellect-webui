@@ -407,7 +407,7 @@ class Handler(BaseHTTPRequestHandler):
             # reconnect races; do not convert it into a misleading server 500.
             return
         except SessionAccessDenied:
-            j(self, {'error': 'Session not found'}, status=404)
+            j(self, {'error': {'code': 'session_not_found', 'message': 'Session not found'}}, status=404)
             return
         except Exception:
             print(f'[webui] ERROR {self.command} {self.path}\n' + traceback.format_exc(), flush=True)
@@ -482,7 +482,7 @@ class Handler(BaseHTTPRequestHandler):
         except SessionAccessDenied:
             from api.helpers import drain_body
             drain_body(self)
-            j(self, {'error': 'Session not found'}, status=404)
+            j(self, {'error': {'code': 'session_not_found', 'message': 'Session not found'}}, status=404)
             return
         except Exception as e:
             from api.helpers import drain_body

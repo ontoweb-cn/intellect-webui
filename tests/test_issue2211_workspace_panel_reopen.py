@@ -6,7 +6,7 @@ ROOT = Path(__file__).resolve().parents[1]
 HTML = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
 CSS = (ROOT / "static" / "style.css").read_text(encoding="utf-8")
 BOOT_JS = (ROOT / "static" / "boot.js").read_text(encoding="utf-8")
-CHANGELOG = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+CHANGELOG = (ROOT / "docs" / "CHANGELOG.md").read_text(encoding="utf-8")
 
 
 def test_workspace_panel_has_edge_reopen_toggle_outside_hidden_panel():

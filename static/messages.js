@@ -498,6 +498,19 @@ async function send(){
   const activeSid=S.session.session_id;
   _sendInProgressSid=activeSid;
 
+  // Phase 3：`/rewind` 编辑重发——发送前先按目标轮次截断。截断失败则中止本次
+  // 发送并保留草稿，避免“旧轮次没删掉但新消息已经发出”的错觉。
+  if(S.rewindArm&&typeof rewindExecuteArmed==='function'){
+    const _rwErr=await rewindExecuteArmed(activeSid);
+    if(_rwErr&&_rwErr!==true){
+      $('msg').value=text;autoResize();
+      showToast(t('rewind_failed')+_rwErr,4000,'error');
+      _sendInProgress=false;_sendInProgressSid=null;
+      return;
+    }
+  }
+
+
   setComposerStatus(S.pendingFiles&&S.pendingFiles.length?'Uploading…':'');
   let uploaded=[];
   try{uploaded=await uploadPendingFiles();}

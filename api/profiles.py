@@ -20,6 +20,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Optional
 
+from api.session_events import publish_session_list_changed
+
 logger = logging.getLogger(__name__)
 
 # ── Constants (match intellect_cli.profiles upstream) ─────────────────────────

@@ -170,6 +170,7 @@ class RemoteAgentClient:
         api_token: str | None = None,
         timeout: float = _DEFAULT_TIMEOUT,
         connect_timeout: float = _DEFAULT_CONNECT_TIMEOUT,
+        identity_headers: dict[str, str] | None = None,
     ) -> None:
         """
         Args:
@@ -177,11 +178,14 @@ class RemoteAgentClient:
             api_token: Optional Bearer token for ``Authorization`` header.
             timeout: Default timeout for synchronous calls (seconds).
             connect_timeout: TCP connection timeout (seconds).
+            identity_headers: Optional per-request identity headers forwarded
+                to the Gateway (``X-Intellect-User/Team/Project/Tenant``).
         """
         self._base_url = str(base_url).rstrip("/")
         self._api_token = api_token
         self._timeout = timeout
         self._connect_timeout = connect_timeout
+        self._identity_headers = dict(identity_headers or {})
         self._seq = 0
         self._lock = threading.Lock()
         self._opener = request.OpenerDirector()
@@ -370,7 +374,7 @@ class RemoteAgentClient:
 
         req = request.Request(url, headers=headers, method="DELETE")
         try:
-            with request.urlopen(req, timeout=use_timeout) as resp:
+            with request.urlopen(req, timeout=use_timeout) as resp:  # nosec B310
                 raw = resp.read()
             return json.loads(raw) if raw else {"ok": True}
         except urllib_error.HTTPError as e:
@@ -391,6 +395,92 @@ class RemoteAgentClient:
     def session_get_usage(self, session_id: str) -> dict:
         """POST /v1/agent/session.get_usage — get session token usage."""
         return self.get_result("session.get_usage", {"session_id": session_id})
+
+    def session_rewind(
+        self,
+        session_id: str,
+        *,
+        user_ordinal: int | None = None,
+        message_uid: str | None = None,
+        mode: str = "truncate",
+        dry_run: bool = False,
+        fork_id: str | None = None,
+        fork_title: str | None = None,
+        timeout: float | None = None,
+    ) -> dict:
+        """POST /api/sessions/{id}/rewind — durable truncate / fork_before.
+
+        This is the *authoritative* history mutation (team PG).  The WebUI
+        sidecar transcript is only a mirror and must be truncated by the
+        caller afterwards.  A 404 means the Gateway has not persisted this
+        session (pure-local WebUI session), so callers may fall back to the
+        legacy local truncation.
+
+        ``user_ordinal`` counts user turns from 1 (negative counts from the
+        tail: ``-1`` = last).  Exactly one of ``user_ordinal`` /
+        ``message_uid`` is required.
+
+        Rewind is not idempotent for negative ordinals (a retried ``-1``
+        would delete the *next* turn), so there is no retry loop here.
+        """
+        from urllib.parse import quote
+
+        if (user_ordinal is None) == (message_uid is None):
+            raise ValueError(
+                "session_rewind requires exactly one of user_ordinal/message_uid"
+            )
+
+        payload: dict[str, Any] = {
+            "target": (
+                {"user_ordinal": int(user_ordinal)}
+                if user_ordinal is not None
+                else {"message_uid": str(message_uid)}
+            ),
+            "mode": mode,
+            "dry_run": bool(dry_run),
+        }
+        if fork_id or fork_title:
+            fork: dict[str, Any] = {}
+            if fork_id:
+                fork["id"] = str(fork_id)
+            if fork_title:
+                fork["title"] = str(fork_title)
+            payload["fork"] = fork
+
+        url = f"{self._base_url}/api/sessions/{quote(session_id, safe='')}/rewind"
+        body = json.dumps(payload).encode("utf-8")
+        headers: dict[str, str] = {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        }
+        if self._api_token:
+            headers["Authorization"] = f"Bearer {self._api_token}"
+        if self._identity_headers:
+            headers.update(self._identity_headers)
+
+        use_timeout = timeout if timeout is not None else min(self._timeout, 60.0)
+        req = request.Request(url, data=body, headers=headers, method="POST")
+        try:
+            with request.urlopen(req, timeout=use_timeout) as resp:  # nosec B310
+                raw = resp.read()
+            return json.loads(raw) if raw else {}
+        except urllib_error.HTTPError as e:
+            detail: Any = None
+            message = f"session_rewind failed: HTTP {e.code}"
+            try:
+                detail = json.loads(e.read() or b"{}")
+                err = detail.get("error") if isinstance(detail, dict) else None
+                if isinstance(err, dict):
+                    message = str(err.get("message") or err.get("code") or message)
+                elif isinstance(err, str):
+                    message = err
+            except Exception:
+                pass
+            raise RemoteAgentError(e.code, message, detail) from e
+        except urllib_error.URLError as e:
+            raise RemoteAgentConnectionError(
+                f"session_rewind unreachable: {e.reason}"
+            ) from e
 
     # ── Streaming ──────────────────────────────────────────────────────
 
@@ -751,6 +841,8 @@ class RemoteAgentClient:
         }
         if self._api_token:
             headers["Authorization"] = f"Bearer {self._api_token}"
+        if self._identity_headers:
+            headers.update(self._identity_headers)
 
         req = request.Request(
             url,
@@ -1180,6 +1272,8 @@ class RemoteAgentClient:
         }
         if self._api_token:
             headers["Authorization"] = f"Bearer {self._api_token}"
+        if self._identity_headers:
+            headers.update(self._identity_headers)
 
         req = request.Request(url, data=body, headers=headers, method="POST")
 

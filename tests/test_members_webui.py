@@ -14,6 +14,21 @@ import pytest
 
 AGENT_ROOT = Path(os.environ.get("INTELLECT_AGENT_ROOT", Path.home() / "workspace" / "intellect-team"))
 
+
+@pytest.fixture(autouse=True)
+def _reset_members_config_after_test():
+    """每个用例后恢复 legacy 配置，避免 members.enabled=true 泄漏到后续测试文件。"""
+    yield
+    try:
+        from tests.conftest import TEST_STATE_DIR
+
+        (TEST_STATE_DIR / "config.yaml").write_text(
+            "members:\n  enabled: false\n", encoding="utf-8"
+        )
+    except OSError:
+        pass
+
+
 def _fresh_hex_id() -> str:
     _ensure_agent_on_path()
     from agent.membership import MembershipDB

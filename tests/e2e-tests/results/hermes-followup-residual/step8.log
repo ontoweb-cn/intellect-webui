@@ -1,0 +1,48 @@
+== [1] legacy backend config tests
+.................
+17 passed in 8.20s
+== [2] user profile legacy tests
+......                                                                   [100%]
+6 passed in 2.56s
+== [3] members config leak combo
+.......                                                                  [100%]
+7 passed in 2.74s
+== [4] rust bridge local mock provider test
+.                                                                        [100%]
+1 passed in 1.00s
+== [5] rust backend local mock browser smoke
+{
+  "case": "TC-R6B-03-rust-local-mock-smoke",
+  "environment": {
+    "agentBackend": "rust",
+    "rustAgentBinary": "/Users/simon/project/intellect-team/target/debug/intellect-agent-rust",
+    "mockProvider": "http://127.0.0.1:55975/v1",
+    "headlessChrome": "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+  },
+  "result": {
+    "verdict": "PASS",
+    "mockRequests": [
+      "/v1/chat/completions len=17782"
+    ],
+    "assistantText": "I\nIntellect\n\nok\n\n20:34\n↑\nto question",
+    "screenshot": "tests/e2e-tests/results/r6-backlog-local/TC-R6B-03-2-backend-rust-local-mock.png",
+    "serverLogs": [
+      "[RustAgentBridge] starting binary=/Users/simon/project/intellect-team/target/debug/intellect-agent-rust"
+    ]
+  }
+}
+== [6] hermes batch A
+....................................                                     [100%]
+=============================== warnings summary ===============================
+tests/test_hermes_batch_a_sec1_archive_limits.py::test_duplicate_zip_entries_rejected
+  /Users/simon/.local/share/uv/python/cpython-3.13.2-macos-aarch64-none/lib/python3.13/zipfile/__init__.py:1643: UserWarning: Duplicate name: 'same.txt'
+    return self._open_to_write(zinfo, force_zip64=force_zip64)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+36 passed, 1 warning in 3.19s
+LOG=tests/e2e-tests/results/hermes-batch-a/execution-20261222-203411.log
+== [7] hermes batches B-E
+........................................................................ [ 46%]
+........................................................................ [ 92%]
+............                                                             [100%]
+156 passed, 2 skipped in 5.86s

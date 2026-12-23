@@ -1,0 +1,20 @@
+{
+  "case": "TC-R6B-03-rust-local-mock-smoke",
+  "environment": {
+    "agentBackend": "rust",
+    "rustAgentBinary": "/Users/simon/project/intellect-team/target/debug/intellect-agent-rust",
+    "mockProvider": "http://127.0.0.1:55975/v1",
+    "headlessChrome": "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+  },
+  "result": {
+    "verdict": "PASS",
+    "mockRequests": [
+      "/v1/chat/completions len=17782"
+    ],
+    "assistantText": "I\nIntellect\n\nok\n\n20:34\n↑\nto question",
+    "screenshot": "tests/e2e-tests/results/r6-backlog-local/TC-R6B-03-2-backend-rust-local-mock.png",
+    "serverLogs": [
+      "[RustAgentBridge] starting binary=/Users/simon/project/intellect-team/target/debug/intellect-agent-rust"
+    ]
+  }
+}

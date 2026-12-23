@@ -25,6 +25,7 @@ const COMMANDS=[
   {name:'title',     desc:t('cmd_title'),    fn:cmdTitle,    arg:'[title]'},
   {name:'retry',     desc:t('cmd_retry'),    fn:cmdRetry,     noEcho:true},
   {name:'undo',      desc:t('cmd_undo'),     fn:cmdUndo,      noEcho:true},
+  {name:'rewind',    desc:t('cmd_rewind'),   fn:cmdRewind,    noEcho:true},
   {name:'btw',       desc:t('cmd_btw'),      fn:cmdBtw,       arg:'question', noEcho:true},
   {name:'background',desc:t('cmd_background'),fn:cmdBackground,arg:'prompt',  noEcho:true},
   {name:'status',    desc:t('cmd_status'),   fn:cmdStatus},
@@ -1019,6 +1020,10 @@ async function cmdRetry(){
     const r=await api('/api/session/retry',{method:'POST',body:JSON.stringify({session_id:activeSid})});
     if(r&&r.error){showToast(r.error);return;}
     if(!S.session||S.session.session_id!==activeSid)return;
+    // gateway 已权威截断，但本地 sidecar 镜像同步失败：明确告知，避免用户
+    // 以为当前画面仍是团队库状态（后续重试可能叠加截断）。
+    if(r.mirror_synced===false)showToast(t('mirror_out_of_sync'));
+    if(r.legacy_sidecar)showToast(t('rewind_legacy'),4000);
     const data=await api('/api/session?session_id='+encodeURIComponent(activeSid));
     if(data&&data.session){S.messages=data.session.messages||[];S.toolCalls=[];if(typeof clearLiveToolCards==='function')clearLiveToolCards();if(typeof _messagesTruncated!=='undefined')_messagesTruncated=false;renderMessages();}
     $('msg').value=r.last_user_text||'';if(typeof autoResize==='function')autoResize();await send();
@@ -1034,10 +1039,212 @@ async function cmdUndo(){
     if(!S.session||S.session.session_id!==activeSid)return;
     const data=await api('/api/session?session_id='+encodeURIComponent(activeSid));
     if(data&&data.session){S.messages=data.session.messages||[];S.toolCalls=[];if(typeof clearLiveToolCards==='function')clearLiveToolCards();if(typeof _messagesTruncated!=='undefined')_messagesTruncated=false;renderMessages();}
-    showToast(`↩ ${t('undid_n_messages')} ${r.removed_count} ${t('undid_messages_suffix')}`);
+    showToast(r.mirror_synced===false?t('mirror_out_of_sync'):`↩ ${t('undid_n_messages')} ${r.removed_count} ${t('undid_messages_suffix')}`);
+    if(r.legacy_sidecar)showToast(t('rewind_legacy'),4000);
   }catch(e){showToast(t('undo_failed')+e.message);}
 }
 async function undoLastExchange(){await cmdUndo();}
+
+// ── /rewind — 回溯面板（Phase 3）──────────────────────────────────────────
+// 面板列出已加载 transcript 中的用户轮次（时间倒序）。选中后可：
+//   • 编辑后重发：把目标文本回填 composer，发送前才截断（截断失败保留草稿）
+//   • 从此分支：mode=fork_before，源会话保持不变
+// 目标用「尾部负序号」定位（-1 = 最后一轮），避免压缩/前缀截断造成序号漂移。
+let _rewindPanelEl=null;
+let _rewindKeyHandler=null;
+let _rewindActiveIdx=0;
+
+function closeRewindPanel(){
+  if(_rewindKeyHandler){document.removeEventListener('keydown',_rewindKeyHandler);_rewindKeyHandler=null;}
+  if(_rewindPanelEl){_rewindPanelEl.remove();_rewindPanelEl=null;}
+}
+
+function _rewindUserTurns(){
+  const msgs=S.messages||[];
+  const turns=[];
+  let ordinal=0;
+  for(let i=0;i<msgs.length;i++){
+    const m=msgs[i];
+    if(!m||m.role!=='user')continue;
+    ordinal+=1;
+    turns.push({
+      index:i,
+      ordinal,
+      text:String(m.content||'').trim(),
+      attachments:(Array.isArray(m.attachments)?m.attachments.length:0),
+    });
+  }
+  return turns;
+}
+
+async function cmdRewind(){
+  if(!S.session){showToast(t('no_active_session'));return;}
+  if(S.busy){showToast(t('rewind_busy'));return;}
+  if(S.session.is_cli_session){showToast(t('rewind_cli_unsupported'));return;}
+  if(typeof _ensureAllMessagesLoaded==='function'){
+    try{await _ensureAllMessagesLoaded();}catch(_){}
+  }
+  const turns=_rewindUserTurns();
+  if(!turns.length){showToast(t('rewind_no_turns'));return;}
+  // Probe durability (dry_run, no write) so the hint reflects the real store
+  // instead of an optimistic session flag.
+  let durable=null;
+  try{
+    const probe=await api('/api/session/rewind',{method:'POST',body:JSON.stringify({
+      session_id:S.session.session_id,user_ordinal:-1,mode:'truncate',dry_run:true,
+    })});
+    if(probe&&probe.ok)durable=!!probe.durable;
+  }catch(_){}
+  openRewindPanel(turns,durable);
+}
+
+function openRewindPanel(turns,durable){
+  closeRewindPanel();
+  const sid=S.session.session_id;
+  const legacy=durable===false;
+  const overlay=document.createElement('div');
+  overlay.className='kanban-modal-overlay';
+  overlay.onclick=(ev)=>{if(ev.target===overlay)closeRewindPanel();};
+  const box=document.createElement('div');
+  box.className='kanban-modal rewind-panel';
+  const title=document.createElement('h3');
+  title.textContent=t('rewind_title');
+  box.appendChild(title);
+  const hint=document.createElement('div');
+  hint.className='rewind-hint';
+  hint.textContent=legacy?t('rewind_legacy'):t('rewind_irreversible');
+  box.appendChild(hint);
+
+  const list=document.createElement('div');
+  list.className='rewind-list';
+  // 倒序展示：最近一轮在顶部；负序号从尾部计数。
+  const ordered=turns.slice().reverse();
+  const rowEls=[];
+  ordered.forEach((turn,pos)=>{
+    const userOrdinal=-(pos+1);
+    const row=document.createElement('div');
+    row.className='rewind-row';
+    row.setAttribute('data-ordinal',String(userOrdinal));
+    const text=document.createElement('div');
+    text.className='rewind-row-text';
+    text.textContent=turn.text.length>160?turn.text.slice(0,160)+'…':turn.text;
+    const meta=document.createElement('div');
+    meta.className='rewind-row-meta';
+    meta.textContent='#'+turn.ordinal+(turn.attachments?` · ${turn.attachments} 📎`:'');
+    const actions=document.createElement('div');
+    actions.className='rewind-row-actions';
+    const editBtn=document.createElement('button');
+    editBtn.className='ghost-btn';
+    editBtn.textContent=t('rewind_edit');
+    editBtn.setAttribute('data-action','edit');
+    editBtn.onclick=()=>rewindEditTurn(sid,turn,userOrdinal);
+    const forkBtn=document.createElement('button');
+    forkBtn.className='ghost-btn';
+    forkBtn.textContent=t('rewind_fork');
+    forkBtn.setAttribute('data-action','fork');
+    forkBtn.onclick=()=>rewindForkTurn(sid,userOrdinal);
+    actions.appendChild(editBtn);
+    actions.appendChild(forkBtn);
+    row.appendChild(text);
+    row.appendChild(meta);
+    row.appendChild(actions);
+    row.onclick=()=>{_rewindActiveIdx=pos;_rewindHighlight(rowEls);};
+    list.appendChild(row);
+    rowEls.push(row);
+  });
+  box.appendChild(list);
+  const footer=document.createElement('div');
+  footer.className='rewind-footer';
+  const cancel=document.createElement('button');
+  cancel.className='ghost-btn';
+  cancel.textContent=t('rewind_cancel');
+  cancel.onclick=closeRewindPanel;
+  footer.appendChild(cancel);
+  box.appendChild(footer);
+  overlay.appendChild(box);
+  document.body.appendChild(overlay);
+  _rewindPanelEl=overlay;
+  _rewindActiveIdx=0;
+  _rewindHighlight(rowEls);
+
+  // 键盘：Esc 关闭、↑/↓ 移动、Enter 编辑、f 分支（手册 §5.5.2）。
+  _rewindKeyHandler=(ev)=>{
+    if(ev.key==='Escape'){ev.preventDefault();closeRewindPanel();return;}
+    if(ev.key==='ArrowDown'||ev.key==='ArrowUp'){
+      ev.preventDefault();
+      const delta=ev.key==='ArrowDown'?1:-1;
+      _rewindActiveIdx=Math.max(0,Math.min(rowEls.length-1,_rewindActiveIdx+delta));
+      _rewindHighlight(rowEls);
+      return;
+    }
+    const row=rowEls[_rewindActiveIdx];
+    if(!row)return;
+    const action=ev.key==='f'||ev.key==='F'?'fork':(ev.key==='Enter'?'edit':null);
+    if(!action)return;
+    ev.preventDefault();
+    const btn=row.querySelector(`button[data-action="${action}"]`);
+    if(btn)btn.click();
+  };
+  document.addEventListener('keydown',_rewindKeyHandler);
+}
+
+function _rewindHighlight(rowEls){
+  rowEls.forEach((el,i)=>el.classList.toggle('active',i===_rewindActiveIdx));
+  const active=rowEls[_rewindActiveIdx];
+  if(active&&typeof active.scrollIntoView==='function')active.scrollIntoView({block:'nearest'});
+}
+
+function rewindEditTurn(sid,turn,userOrdinal){
+  closeRewindPanel();
+  $('msg').value=turn.text;
+  if(typeof autoResize==='function')autoResize();
+  S.rewindArm={session_id:sid,user_ordinal:userOrdinal};
+  showToast(t('rewind_armed'),4000);
+}
+
+async function rewindForkTurn(sid,userOrdinal){
+  closeRewindPanel();
+  try{
+    const r=await api('/api/session/rewind',{method:'POST',body:JSON.stringify({
+      session_id:sid,user_ordinal:userOrdinal,mode:'fork_before',
+    })});
+    if(r&&r.error){showToast(t('rewind_failed')+r.error,4000,'error');return;}
+    const forkSid=r&&r.fork_session_id;
+    if(forkSid){
+      if(r.mirror_synced===false)showToast(t('mirror_out_of_sync'),4000,'error');
+      await loadSession(forkSid);
+      if(typeof renderSessionList==='function') await renderSessionList();
+      showToast(t('branch_forked'));
+    }
+  }catch(e){showToast(t('rewind_failed')+e.message,4000,'error');}
+}
+
+async function rewindExecuteArmed(activeSid){
+  const arm=S.rewindArm;
+  S.rewindArm=null;
+  if(!arm||arm.session_id!==activeSid)return true;
+  try{
+    const r=await api('/api/session/rewind',{method:'POST',body:JSON.stringify({
+      session_id:activeSid,user_ordinal:arm.user_ordinal,mode:'truncate',
+    })});
+    if(r&&r.error){S.rewindArm=arm;return (r.error);}
+    if(r&&r.mirror_synced===false)showToast(t('mirror_out_of_sync'),4000,'error');
+    if(r&&r.legacy_sidecar)showToast(t('rewind_legacy'),4000);
+    const data=await api('/api/session?session_id='+encodeURIComponent(activeSid)+'&messages=1&resolve_model=0');
+    if(data&&data.session){
+      S.messages=data.session.messages||[];
+      S.toolCalls=[];
+      if(typeof clearLiveToolCards==='function')clearLiveToolCards();
+      if(typeof _messagesTruncated!=='undefined')_messagesTruncated=false;
+      if(typeof _oldestIdx!=='undefined')_oldestIdx=0;
+      renderMessages();
+    }
+    return true;
+  }catch(e){
+    S.rewindArm=arm;
+    return e.message;
+  }
+}
 async function cmdBtw(args){
   if(!S.session){showToast(t('no_active_session'));return;}
   const question=(args||'').trim();

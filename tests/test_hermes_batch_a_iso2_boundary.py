@@ -62,7 +62,9 @@ def test_memory_status_metadata_persisted_and_event_emitted():
     assert "'memory_status'" in models_src or '"memory_status"' in models_src
     streaming_src = (root / "api" / "streaming.py").read_text(encoding="utf-8")
     assert "memory_status" in streaming_src
-    assert "put('memory_status'" in streaming_src or 'put("memory_status"' in streaming_src
+    # W-4 后由 _project_backend_memory_status 通过 _write_to_queue 发出该事件。
+    assert "_project_backend_memory_status(" in streaming_src
+    assert '"type": "memory_status"' in streaming_src
 
 
 def test_frontend_memory_status_hint_contract():

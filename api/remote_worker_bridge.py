@@ -164,7 +164,7 @@ def _request(
     data = json.dumps(body).encode("utf-8") if body is not None else None
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:  # nosec B310
             payload = resp.read()
             return json.loads(payload) if payload else None
     except urllib.error.HTTPError as e:
@@ -202,7 +202,7 @@ def create_chat_task(
     body = sign_task_body(remote_task_signing_key(), session_id, title, message)
     idempotency_key = (
         f"webui-chat:{session_id}:"
-        f"{hashlib.sha1(message.encode('utf-8', 'replace')).hexdigest()[:12]}"
+        f"{hashlib.sha1(message.encode('utf-8', 'replace'), usedforsecurity=False).hexdigest()[:12]}"
     )
 
     payload: Dict[str, Any] = {

@@ -1,5 +1,7 @@
 # TC-R6B-03 本地三后端冒烟（remote / rust / llm-service）
 
+> 2026-12-22 更新：`llm-service` 已退役，WebUI 移除 `intellect_llm` SDK 依赖；本用例保留历史记录，当前有效后端为 `remote`/`rust`，R6B-03 按“已退役”关闭。
+
 - 截图目录：`tests/e2e-tests/results/r6-backlog-local/`
 - 前置依赖：e2e 成员夹具 `e2e-r6b-alpha`；主网关 8642 与本地 Qwen3-30B；隔离 WebUI 实例端口 9140-9142（独立 home/state/workspace）；Chrome CDP。
 - 隔离声明：R3/R5，e2e 前缀成员；每个后端独立临时目录与端口；结束后删除临时目录与 e2e 成员团队。

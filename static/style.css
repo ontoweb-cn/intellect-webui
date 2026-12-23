@@ -5777,3 +5777,16 @@ html[data-screen-reader="1"] button,html[data-screen-reader="1"] a,html[data-scr
 .chat-todos-tray-item--completed span:last-child{text-decoration:line-through;opacity:.55;}
 .chat-todos-tray-item--in_progress .chat-todos-tray-status{color:var(--blue,#3b82f6);}
 .nav-tab-hidden{display:none !important;}
+
+/* ── /rewind 回溯面板（Phase 3）──────────────────────────────────────── */
+.rewind-panel{width:min(560px,92vw);max-height:min(70vh,640px);display:flex;flex-direction:column;}
+.rewind-hint{font-size:11px;color:var(--muted);line-height:1.45;margin:0 0 10px;}
+.rewind-list{overflow:auto;display:flex;flex-direction:column;gap:8px;padding-right:2px;}
+.rewind-row{border:1px solid var(--border,#2a2a2a);border-radius:8px;padding:8px 10px;background:var(--surface,#161616);}
+.rewind-row-text{font-size:12.5px;line-height:1.45;white-space:pre-wrap;word-break:break-word;}
+.rewind-row-meta{font-size:10.5px;color:var(--muted);margin-top:4px;}
+.rewind-row-actions{display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;}
+.rewind-row-actions .ghost-btn{font-size:11px;padding:3px 8px;}
+.rewind-row.active{outline:1px solid var(--accent,#4a9eff);outline-offset:1px;}
+.rewind-footer{display:flex;justify-content:flex-end;margin-top:12px;}
+

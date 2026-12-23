@@ -27,18 +27,18 @@ from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 
 # agent_module_available 仍由 W-4 瘦身后的 agent_runtime.py 提供（backend_status 消费）
+from api.agent_runtime import agent_module_available
 
 if TYPE_CHECKING:  # annotation-only: importing agent.* at module load is not allowed
     from agent.credential_pool import CredentialPool
 
 # ── Agent backend selection ───────────────────────────────────────────────────
 # Controls which AI agent implementation is used for chat turns.
-#   remote     — (default) remote Intellect Agent (Gateway) via HTTP/SSE
-#   python     — existing Python AIAgent via run_agent.py (needs a local checkout)
-#   rust       — intellect-agent-rust binary via RustAgentBridge
-#   llm-service — Intellect Gateway LLM API via LlmServiceBridge (Phase 3)
+#   remote — (default) remote Intellect Agent (Gateway) via HTTP/SSE
+#   rust   — intellect-agent-rust binary via RustAgentBridge
+# 已退役：python（α-1/W-4）与 llm-service（WebUI 不再依赖 intellect_llm SDK）。
 _AGENT_BACKEND_ENV = "INTELLECT_WEBUI_AGENT_BACKEND"
-_VALID_BACKENDS = frozenset({"rust", "remote", "llm-service"})  # python 退役（α-1）
+_VALID_BACKENDS = frozenset({"rust", "remote"})
 
 
 def agent_backend() -> str:
@@ -48,9 +48,8 @@ def agent_backend() -> str:
     1. ``INTELLECT_WEBUI_AGENT_BACKEND`` environment variable (explicit override)
     2. ``config.yaml`` key ``webui.agent_backend`` (persistent, single source)
     3. Default: ``"remote"`` — WebUI talks to the Gateway over HTTP and needs no
-       agent checkout. Deployments that run the agent in-process must set
-       ``INTELLECT_WEBUI_AGENT_BACKEND=python`` (and point
-       ``INTELLECT_WEBUI_AGENT_DIR`` at the checkout) explicitly.
+       agent checkout. Use ``rust`` to spawn the local ``intellect-agent-rust``
+       binary over stdio.
     """
     # 1. Environment variable override (backward compatible)
     raw = os.environ.get(_AGENT_BACKEND_ENV, "").strip().lower()
