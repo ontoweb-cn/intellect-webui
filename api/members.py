@@ -3941,6 +3941,35 @@ def _post_register_pending(handler, body: dict[str, Any]) -> bool:
 
 
 def _post_register(handler, body: dict[str, Any]) -> bool:
+    # W-5 batch 3: gateway invite register — 邀请码注册经 gateway（无 team 包可用）
+    from api import gateway_members_client as _gmc
+    from api.gateway_members_client import GatewayMembersError, gateway_chain_usable
+
+    if gateway_chain_usable():
+        req = _WebUIRequest(handler, urlparse(handler.path))
+        token = _gateway_token_from_request(handler)
+        display_name = str(body.get("display_name") or "").strip()
+        password = str(body.get("password") or "")
+        code = str(body.get("code") or "").strip()
+        if not token:
+            bad(handler, "Admin session required for invite registration", status=401)
+            return
+        if not display_name or not password or not code:
+            bad(handler, "display_name, password and code are required", status=400)
+            return
+        try:
+            payload = _gmc.register_with_invite(token, display_name, password, code)
+        except GatewayMembersError as exc:
+            json_response(
+                handler,
+                {"error": exc.message or exc.error, "error_code": exc.error},
+                status=exc.status,
+            )
+            return
+        mid = str(payload.get("member_id") or "")
+        json_response(handler, {"ok": True, "member_id": mid, "display_name": display_name})
+        return
+
     from agent.membership import is_members_enabled
 
     config = _load_config()

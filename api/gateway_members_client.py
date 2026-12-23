@@ -230,6 +230,21 @@ def logout_member(token: str) -> bool:
 # the gateway (admin/owner gates, self-delete guards, last-owner guard).
 
 
+def register_with_invite(token: str, display_name: str, password: str, invite_code: str) -> dict:
+    """POST /api/members/register — 邀请码注册（admin 发起）。"""
+    _, payload = _request(
+        "POST",
+        "/api/members/register",
+        token=token,
+        body={
+            "display_name": display_name,
+            "password": password,
+            "invite_code": invite_code,
+        },
+    )
+    return payload or {}
+
+
 def link_authorize(token: str, provider_id: str, return_to: str = "/") -> dict:
     """POST /api/members/me/identities/link/authorize — link-flow authorize URL.
 
