@@ -6920,7 +6920,7 @@ def handle_get(handler, parsed) -> bool:
                 )
             return resp
         except SessionAccessDenied:
-            return bad(handler, "Session not found", 404)
+            return bad(handler, "Session not found", 404, code="session_not_found")
         except KeyError:
             # WebUI session missing — try CLI / state.db import path
             cli_meta = _lookup_cli_session_metadata(sid)
@@ -6928,7 +6928,7 @@ def handle_get(handler, parsed) -> bool:
                 from api.session_visibility import session_row_visible_for_request
 
                 if not session_row_visible_for_request(cli_meta):
-                    return bad(handler, "Session not found", 404)
+                    return bad(handler, "Session not found", 404, code="session_not_found")
             msgs = get_cli_session_messages(sid)
             if msgs:
                 sess = {
@@ -6957,7 +6957,7 @@ def handle_get(handler, parsed) -> bool:
                 }
                 sess = _merge_cli_sidebar_metadata(sess, cli_meta)
                 return j(handler, {"session": redact_session_data(sess)})
-            return bad(handler, "Session not found", 404)
+            return bad(handler, "Session not found", 404, code="session_not_found")
 
     if parsed.path == "/api/session/lineage/report":
         sid = parse_qs(parsed.query).get("session_id", [""])[0]
@@ -6982,7 +6982,7 @@ def handle_get(handler, parsed) -> bool:
             _clear_stale_stream_state(get_session(sid, metadata_only=True))
             return j(handler, session_status(sid))
         except KeyError:
-            return bad(handler, "Session not found", 404)
+            return bad(handler, "Session not found", 404, code="session_not_found")
 
     if parsed.path == "/api/session/yolo":
         sid = parse_qs(parsed.query).get("session_id", [""])[0]
@@ -7014,7 +7014,7 @@ def handle_get(handler, parsed) -> bool:
                     )
             return j(handler, usage)
         except KeyError:
-            return bad(handler, "Session not found", 404)
+            return bad(handler, "Session not found", 404, code="session_not_found")
 
     if parsed.path == "/api/background/status":
         sid = parse_qs(parsed.query).get("session_id", [""])[0]
@@ -7036,6 +7036,31 @@ def handle_get(handler, parsed) -> bool:
         return j(handler, suggestions_api.get_suggestions())
 
     if parsed.path == "/api/sessions":
+        # Anonymous callers must get 401 on the authenticated session list
+        # (outside the first-run onboarding window).
+        try:
+            from api.auth import (
+                _first_run_onboarding_open,
+                is_auth_enabled,
+                parse_cookie,
+                verify_session,
+            )
+
+            if is_auth_enabled() and not _first_run_onboarding_open():
+                from api.members import resolve_member_id as _resolve_req_member
+
+                _authed = bool(_resolve_req_member(handler, parsed)) or bool(
+                    verify_session(parse_cookie(handler) or "")
+                )
+                if not _authed:
+                    return j(
+                        handler,
+                        {"error": {"code": "authentication_required",
+                                   "message": "Authentication required"}},
+                        status=401,
+                    )
+        except Exception:
+            pass
         diag = RequestDiagnostics.maybe_start("GET", parsed.path, logger=logger)
         try:
             diag.stage("all_sessions")
@@ -14851,6 +14876,13 @@ def _start_chat_stream_for_session(
         )
     except Exception:
         pass
+    _worker_tenant_id = None
+    try:
+        from api.members import get_request_tenant_id
+
+        _worker_tenant_id = get_request_tenant_id()
+    except Exception:
+        _worker_tenant_id = None
     thr = threading.Thread(
         target=_run_agent_streaming,
         args=(s.session_id, msg, model, workspace, stream_id, attachments),
@@ -14860,6 +14892,7 @@ def _start_chat_stream_for_session(
             "member_id": _worker_member_id,
             "member_team_id": _worker_team_id,
             "member_project_id": _worker_project_id,
+            "member_tenant_id": _worker_tenant_id,
             "session_scope": _worker_scope,
             "extra_context": extra_context,
             "knowledge_base_ids": knowledge_base_ids,

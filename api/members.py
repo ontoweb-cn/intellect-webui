@@ -1492,30 +1492,65 @@ def _member_password_change_blocks_request(handler, parsed, actor: str) -> bool:
         store.close()
 
 
-def resolve_team_id(handler, parsed, *, member_id: Optional[str] = None) -> Optional[str]:
+_DEFAULT_TENANT_ID = "00000000000000000000000000000000"
+
+
+def resolve_request_tenant_id(handler=None) -> str:
+    """Resolve the instance tenant for this WebUI request.
+
+    Priority: request ``X-Intellect-Tenant`` header > ``INTELLECT_TENANT_ID``
+    env > config ``tenant_id`` / ``tenant.id`` > single-tenant default (nil
+    UUID, aligned with gateway DEFAULT_TENANT_ID and Python agents.py).
+    """
+    if handler is not None:
+        try:
+            header = handler.headers.get("X-Intellect-Tenant", "").strip()
+            if header:
+                return header
+        except Exception:
+            pass
+    env_val = os.environ.get("INTELLECT_TENANT_ID", "").strip()
+    if env_val:
+        return env_val
+    try:
+        cfg = _load_config()
+        v = cfg.get("tenant_id")
+        if isinstance(v, str) and v.strip():
+            return v.strip()
+        tenant_cfg = cfg.get("tenant")
+        if isinstance(tenant_cfg, dict):
+            v = tenant_cfg.get("id") or tenant_cfg.get("tenant_id")
+            if isinstance(v, str) and v.strip():
+                return v.strip()
+    except Exception:
+        pass
+    return _DEFAULT_TENANT_ID
+
+
+def _team_scope_from_request(handler, parsed, member_id: Optional[str]) -> tuple[bool, Optional[str]]:
+    """Return ``(explicit_present, valid_team_id_or_None)`` for header/cookie."""
     from intellect_cli.members_http import team_cookie_name
     from agent.membership import validate_team_id
 
     header = handler.headers.get(_TEAM_HEADER, "").strip()
-    if header:
-        try:
-            tid = validate_team_id(header)
-        except ValueError:
-            return None
-        if member_id and not _member_has_team(member_id, tid):
-            return None
-        return tid
-    req = _WebUIRequest(handler, parsed)
-    cookie = req.cookies.get(team_cookie_name(), "").strip()
-    if cookie:
-        try:
-            tid = validate_team_id(cookie)
-        except ValueError:
-            return None
-        if member_id and not _member_has_team(member_id, tid):
-            return None
-        return tid
-    return None
+    raw = header
+    if not raw:
+        req = _WebUIRequest(handler, parsed)
+        raw = req.cookies.get(team_cookie_name(), "").strip()
+    if not raw:
+        return False, None
+    try:
+        tid = validate_team_id(raw)
+    except ValueError:
+        return True, None
+    if member_id and not _member_has_team(member_id, tid):
+        return True, None
+    return True, tid
+
+
+def resolve_team_id(handler, parsed, *, member_id: Optional[str] = None) -> Optional[str]:
+    _present, tid = _team_scope_from_request(handler, parsed, member_id)
+    return tid
 
 
 def _member_has_team(member_id: str, team_id: str) -> bool:
@@ -1740,30 +1775,30 @@ def _team_cookie_line(team_id: str) -> str:
     return _morsel(team_cookie_name(), team_id, max_age=60 * 60 * 24 * 365)
 
 
-def resolve_project_id(handler, parsed, *, member_id: Optional[str] = None) -> Optional[str]:
+def _project_scope_from_request(handler, parsed, member_id: Optional[str]) -> tuple[bool, Optional[str]]:
+    """Return ``(explicit_present, valid_project_id_or_None)`` for header/cookie."""
     from intellect_cli.members_http import project_cookie_name
     from agent.membership import validate_project_id
 
     header = handler.headers.get(_PROJECT_HEADER, "").strip()
-    if header:
-        try:
-            pid = validate_project_id(header)
-        except ValueError:
-            return None
-        if member_id and not _member_has_project(member_id, pid):
-            return None
-        return pid
-    req = _WebUIRequest(handler, parsed)
-    cookie = req.cookies.get(project_cookie_name(), "").strip()
-    if cookie:
-        try:
-            pid = validate_project_id(cookie)
-        except ValueError:
-            return None
-        if member_id and not _member_has_project(member_id, pid):
-            return None
-        return pid
-    return None
+    raw = header
+    if not raw:
+        req = _WebUIRequest(handler, parsed)
+        raw = req.cookies.get(project_cookie_name(), "").strip()
+    if not raw:
+        return False, None
+    try:
+        pid = validate_project_id(raw)
+    except ValueError:
+        return True, None
+    if member_id and not _member_has_project(member_id, pid):
+        return True, None
+    return True, pid
+
+
+def resolve_project_id(handler, parsed, *, member_id: Optional[str] = None) -> Optional[str]:
+    _present, pid = _project_scope_from_request(handler, parsed, member_id)
+    return pid
 
 
 def _member_has_project(member_id: str, project_id: str) -> bool:
@@ -1913,6 +1948,11 @@ def _member_ctx_cache_key(handler, parsed) -> str:
         fwd = handler.headers.get("X-Forwarded-For", "") if getattr(handler, "headers", None) else ""
         if fwd:
             parts.append(f"fwd={fwd.split(',')[0].strip()}")
+        if getattr(handler, "headers", None):
+            for h in (_TEAM_HEADER, _PROJECT_HEADER, "X-Intellect-Tenant"):
+                hv = (handler.headers.get(h) or "").strip()
+                if hv:
+                    parts.append(f"{h}={hv}")
         payload = ",".join(parts)
         if not payload:
             return ""
@@ -1934,9 +1974,12 @@ def bind_request_member_context(handler, parsed) -> None:
     _tls.member_id = None
     _tls.team_id = None
     _tls.project_id = None
+    _tls.tenant_id = None
+    _tls.scope_error = None
     _tls.runtime_context = None
     _tls.session_scope = None
     _tls.members_db_unavailable = False
+    _tls.tenant_id = resolve_request_tenant_id(handler)
     
     global _membership_available_cache
     now = time.time()
@@ -1976,7 +2019,23 @@ def bind_request_member_context(handler, parsed) -> None:
         return
     
     mid = resolve_member_id(handler, parsed)
-    tid = resolve_team_id(handler, parsed, member_id=mid) if mid else None
+    team_present, explicit_tid = _team_scope_from_request(handler, parsed, mid)
+    if team_present and not explicit_tid:
+        _tls.scope_error = {
+            "status": 403,
+            "code": "forbidden_scope",
+            "message": "当前成员未加入请求指定的团队，无法在该范围下操作",
+        }
+        return
+    project_present, explicit_pid = _project_scope_from_request(handler, parsed, mid)
+    if project_present and not explicit_pid:
+        _tls.scope_error = {
+            "status": 403,
+            "code": "forbidden_scope",
+            "message": "当前成员未加入请求指定的项目，无法在该范围下操作",
+        }
+        return
+    tid = explicit_tid
     
     try:
         store = _store()
@@ -1992,9 +2051,12 @@ def bind_request_member_context(handler, parsed) -> None:
                 tid = None
         pid = None
         if mid and is_projects_enabled(config):
-            pid = _resolve_bound_project_id(
-                handler, parsed, member_id=mid, team_id=tid, config=config, store=store,
-            )
+            if explicit_pid:
+                pid = explicit_pid
+            else:
+                pid = _resolve_bound_project_id(
+                    handler, parsed, member_id=mid, team_id=tid, config=config, store=store,
+                )
         ctx = build_runtime_context(member_id=mid, team_id=tid, project_id=pid, config=config)
         _tls.member_id = mid
         _tls.team_id = tid
@@ -2058,9 +2120,16 @@ def clear_request_member_context() -> None:
     _tls.member_id = None
     _tls.team_id = None
     _tls.project_id = None
+    _tls.tenant_id = None
+    _tls.scope_error = None
     _tls.runtime_context = None
     _tls.session_scope = None
     _tls.members_db_unavailable = False
+
+
+def get_request_tenant_id():
+    """Tenant resolved for the current request/worker thread (if bound)."""
+    return getattr(_tls, "tenant_id", None) or resolve_request_tenant_id()
 
 
 def get_bound_runtime_context():
@@ -2227,6 +2296,15 @@ def _is_session_deeplink_path(path: str) -> bool:
 
 def check_member_access(handler, parsed) -> bool:
     """Gate API when member OAuth is required. Returns False if response sent."""
+    _scope_err = getattr(_tls, "scope_error", None)
+    if _scope_err:
+        json_response(
+            handler,
+            {"error": {"code": _scope_err.get("code", "forbidden_scope"),
+                       "message": _scope_err.get("message", "作用域校验失败")}},
+            status=int(_scope_err.get("status", 403) or 403),
+        )
+        return False
     if (
         handler.command == "GET"
         and _is_session_deeplink_path(parsed.path or "")
