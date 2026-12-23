@@ -174,9 +174,11 @@ def _use_gateway_chain(monkeypatch, bearer="imt_gwtoken"):
     return gmc
 
 
-def test_create_token_gateway_branch_maps_and_sidecars(
+def test_create_token_gateway_branch_maps_response_without_sidecar(
     monkeypatch, sidecar_path, captured_response
 ):
+    # 评审 P1③：gateway 分支不再写 sidecar（_get_tokens gateway 分支不合并
+    # sidecar，写入的明文 bearer 永不可读）——映射响应 + 落盘面归零。
     gmc = _use_gateway_chain(monkeypatch)
     seen = {}
 
@@ -194,8 +196,7 @@ def test_create_token_gateway_branch_maps_and_sidecars(
         "token_id": "tok_gw",
         "bearer": "imt_gwraw123456",
     }
-    sidecar = json.loads(sidecar_path.read_text(encoding="utf-8"))
-    assert sidecar["tok_gw"] == "imt_gwraw123456"
+    assert not sidecar_path.exists(), "gateway 分支不得写明文 sidecar"
 
 
 def test_delete_token_gateway_branch_drops_sidecar(

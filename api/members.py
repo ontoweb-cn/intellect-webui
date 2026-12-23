@@ -4396,7 +4396,16 @@ def _post_invite(handler, parsed, actor: str, body: dict[str, Any]) -> None:
 
     reserved_raw = body.get("member_id")
     reserved = str(reserved_raw).strip() if reserved_raw is not None and str(reserved_raw).strip() else None
-    ttl_hours = float(body.get("ttl_hours") or 168)
+    # 评审 P2⑥：ttl 解析失败返回 400 而非裸 500（无包形态不裸崩原则；
+    # 网关侧会再做上界校验）。
+    ttl_raw = body.get("ttl_hours")
+    if ttl_raw is None:
+        ttl_hours = 168.0
+    else:
+        try:
+            ttl_hours = float(ttl_raw)
+        except (TypeError, ValueError):
+            return bad(handler, "ttl_hours must be a number", status=400)
     if _gateway_manage_member_call(
         handler,
         lambda tk: _gmc.create_invite(
@@ -4611,8 +4620,10 @@ def _get_tokens(handler, parsed, actor: str) -> None:
 
 def _post_token(handler, parsed, actor: str, body: dict[str, Any]) -> None:
     # W-5 C 方案轮 1: 建令牌经 gateway（POST /api/members/{actor}/token）。
-    # 响应映射 {token, token_id} → {token_id, bearer}（webui 前端契约），
-    # 并写入本地 sidecar（tokens 列表的 preview/copy 依赖 raw bearer）。
+    # 响应映射 {token, token_id} → {token_id, bearer}（webui 前端契约）。
+    # 评审 P1③：不写 sidecar——_get_tokens 的 gateway 分支原样中继网关列表
+    # （不合并 sidecar），写入的明文 bearer 永不可读，纯增落盘攻击面；
+    # 网关语义本就是「响应里出示一次」。python 兜底路径保留 sidecar（有消费）。
     from api import gateway_members_client as _gmc
     from api.gateway_members_client import (
         GatewayMembersError,
@@ -4644,8 +4655,6 @@ def _post_token(handler, parsed, actor: str, body: dict[str, Any]) -> None:
         if payload is not None:
             token_id = str(payload.get("token_id") or "")
             bearer = str(payload.get("token") or "")
-            if token_id and bearer:
-                _remember_api_token_plain(token_id, bearer)
             json_response(handler, {"token_id": token_id, "bearer": bearer})
             return
     from agent.membership import Action, Resource, authorize
