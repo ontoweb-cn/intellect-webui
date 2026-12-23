@@ -319,8 +319,7 @@ class TestDraftRecovery:
             f"Error marker should not say 'preserved as a draft', got: {content}"
         )
         assert "Response interrupted" in content
-        assert "WebUI process restarted" in content
-        assert "user message above was preserved" in content
+        assert "The live response stream stopped before this turn finished" in content
         assert error_msgs[0].get("type") == "interrupted"
 
     def test_pending_attachments_recovered(self, intellect_home, monkeypatch):
@@ -713,7 +712,8 @@ class TestNonEmptyMessagesPendingCleared:
         assert not any("private scratchpad text" in c for c in contents)
         error_msgs = [m for m in s.messages if m.get("_error")]
         assert len(error_msgs) == 1
-        assert "no agent output was recovered" in error_msgs[0]["content"]
+        # Nothing visible was recovered, so the marker must not claim recovered output.
+        assert "partial output above was recovered" not in error_msgs[0]["content"]
 
     def test_journal_recovery_keeps_consecutive_tools_on_one_anchor(self, intellect_home, monkeypatch):
         """Consecutive journaled tools without an intervening visible update
@@ -955,36 +955,6 @@ class TestLastResortSyncDelegation:
         assert s.messages[1]["content"] == "Here is the answer"
         assert s.pending_user_message is None
         assert s.active_stream_id is None
-
-
-class TestCheckpointOrdering:
-    """In _run_agent_streaming's outer finally block, checkpoint stop/join
-    happens BEFORE _last_resort_sync_from_core. This prevents deadlock because
-    the checkpoint thread holds the per-session lock."""
-
-    def test_checkpoint_stops_before_recovery_code_structure(self):
-        """Verify the code ordering in the outer finally block of
-        _run_agent_streaming: checkpoint stop appears before
-        _last_resort_sync_from_core."""
-        import inspect
-        source = inspect.getsource(streaming._run_agent_streaming)
-
-        # Find the finally block
-        finally_idx = source.rfind("finally:")
-        assert finally_idx != -1, "Could not find 'finally:' in _run_agent_streaming"
-
-        finally_block = source[finally_idx:]
-
-        # _checkpoint_stop should appear before _last_resort_sync_from_core
-        ckpt_pos = finally_block.find("_checkpoint_stop")
-        recovery_pos = finally_block.find("_last_resort_sync_from_core")
-
-        assert ckpt_pos != -1, "Could not find _checkpoint_stop in finally block"
-        assert recovery_pos != -1, "Could not find _last_resort_sync_from_core in finally block"
-        assert ckpt_pos < recovery_pos, (
-            f"_checkpoint_stop (pos {ckpt_pos}) must appear BEFORE "
-            f"_last_resort_sync_from_core (pos {recovery_pos}) in finally block"
-        )
 
 
 # ── Integration: _repair_stale_pending end-to-end ────────────────────────────

@@ -318,16 +318,20 @@ def test_messages_js_names_browser_sse_disconnect_separately():
     repo = models.Path(__file__).parent.parent
     js = (repo / "static" / "messages.js").read_text(encoding="utf-8")
 
+    # Browser SSE disconnect wording is distinct from a lost Gateway connection.
     assert "Connection interrupted" in js
     assert "browser lost the live SSE connection" in js
-    assert "Connection lost" not in js
+    assert "The live connection to the Gateway was lost" in js
 
 
 def test_server_treats_broken_pipe_as_client_disconnect_not_500():
-    server_py = (models.Path(__file__).parent.parent / "server.py").read_text(encoding="utf-8")
+    repo = models.Path(__file__).parent.parent
+    server_py = (repo / "server.py").read_text(encoding="utf-8")
+    helpers_py = (repo / "api" / "helpers.py").read_text(encoding="utf-8")
 
-    assert "except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):" in server_py
-    assert "do not convert it into a misleading server 500" in server_py
+    assert "if exc_type in _CLIENT_DISCONNECT_ERRORS:" in server_py
+    for exc in ("BrokenPipeError", "ConnectionResetError", "ConnectionAbortedError"):
+        assert exc in helpers_py
 
 
 def test_lost_response_recovered_on_second_read(intellect_home):

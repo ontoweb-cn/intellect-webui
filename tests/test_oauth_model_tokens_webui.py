@@ -2,10 +2,13 @@
 
 from pathlib import Path
 
+from tests.agent_gate import requires_team
+
 REPO_ROOT = Path(__file__).parent.parent.resolve()
 
 
 class TestOAuthModelTokensWebui:
+    @requires_team
     def test_provider_dict_includes_has_token_field(self):
         from api.oauth_providers import _provider_to_public_dict
         from agent.oauth import OAuthProviderConfig  # type: ignore[import-not-found]

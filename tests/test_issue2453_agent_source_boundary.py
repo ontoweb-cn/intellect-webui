@@ -20,12 +20,12 @@ def test_agent_source_boundary_rfc_inventories_import_coupling():
 
     required_terms = [
         "run_agent.AIAgent",
-        "hermes_cli.profiles",
-        "hermes_cli.goals",
-        "hermes_cli.commands",
-        "hermes_cli.plugins",
-        "hermes_cli.models",
-        "hermes_cli.auth",
+        "intellect_cli.profiles",
+        "intellect_cli.goals",
+        "intellect_cli.commands",
+        "intellect_cli.plugins",
+        "intellect_cli.models",
+        "intellect_cli.auth",
         "agent.credential_pool",
         "agent.redact.redact_sensitive_text",
         "state.db",

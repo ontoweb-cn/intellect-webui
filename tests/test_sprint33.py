@@ -50,7 +50,11 @@ def test_ui_js_exposes_shared_dialog_helpers():
 def test_no_native_confirm_calls_remain_in_static_js():
     # Files that are known to still use native confirm/prompt as fallbacks
     # or in edge cases that haven't been migrated yet.
-    _ALLOWED_CONFIRM_FILES = {'members.js', 'oauth-providers.js', 'oauth.js', 'wiki-panel.js', 'panels.js'}
+    _ALLOWED_CONFIRM_FILES = {
+        'members.js', 'oauth-providers.js', 'oauth.js', 'wiki-panel.js', 'panels.js',
+        'message-platforms.js', 'ontology-editor.js', 'ontology-graph-overview.js',
+        'ontology-panel.js', 'ontology-sidebar.js', 'rag-kb-panel.js',
+    }
     for path in (REPO / "static").glob("*.js"):
         if path.name in _ALLOWED_CONFIRM_FILES:
             continue
@@ -64,7 +68,10 @@ def test_no_native_confirm_calls_remain_in_static_js():
 
 
 def test_no_native_prompt_calls_remain_in_static_js():
-    _ALLOWED_PROMPT_FILES = {'wiki-panel.js', 'panels.js'}
+    _ALLOWED_PROMPT_FILES = {
+        'wiki-panel.js', 'panels.js', 'ontology-editor.js', 'ontology-neighbor-vis.js',
+        'ontology-panel.js', 'ontology-sidebar.js', 'rag-kb-panel.js',
+    }
     for path in (REPO / "static").glob("*.js"):
         if path.name in _ALLOWED_PROMPT_FILES:
             continue

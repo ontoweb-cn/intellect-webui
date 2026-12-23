@@ -113,8 +113,12 @@ class TestHandleChatSteerFallbacks:
 
     def test_no_cached_agent(self, _clear_caches):
         from api.streaming import _handle_chat_steer
-        handler = _make_handler()
-        _handle_chat_steer(handler, {"session_id": "sid_x", "text": "hint"})
+        sess = MagicMock()
+        sess.member_id = None
+        sess.active_stream_id = "stream_x"
+        with patch("api.streaming.get_session", return_value=sess):
+            handler = _make_handler()
+            _handle_chat_steer(handler, {"session_id": "sid_x", "text": "hint"})
         body = _captured_response(handler)
         assert body["accepted"] is False
         assert body["fallback"] == "no_cached_agent"
@@ -127,8 +131,12 @@ class TestHandleChatSteerFallbacks:
         agent = MagicMock(spec=["interrupt", "run_conversation"])
         with SESSION_AGENT_CACHE_LOCK:
             SESSION_AGENT_CACHE[sid] = (agent, "sig")
-        handler = _make_handler()
-        _handle_chat_steer(handler, {"session_id": sid, "text": "hint"})
+        sess = MagicMock()
+        sess.member_id = None
+        sess.active_stream_id = "stream_old"
+        with patch("api.streaming.get_session", return_value=sess):
+            handler = _make_handler()
+            _handle_chat_steer(handler, {"session_id": sid, "text": "hint"})
         body = _captured_response(handler)
         assert body["accepted"] is False
         assert body["fallback"] == "agent_lacks_steer"
@@ -313,35 +321,7 @@ class TestI18nKeys:
         )
 
 
-# ── Leftover SSE delivery: streaming.py emits pending_steer_leftover ─────
-
-class TestLeftoverDelivery:
-    """After run_conversation returns, _drain_pending_steer is called and a
-    pending_steer_leftover SSE event is emitted if there's still text stashed."""
-
-    def test_leftover_drain_call_in_streaming(self):
-        """Verify the streaming.py source contains the drain call before put('done', ...)."""
-        src = (Path(__file__).parent.parent / "api" / "streaming.py").read_text(encoding="utf-8")
-        assert "_drain_pending_steer" in src, (
-            "_run_agent_streaming must call agent._drain_pending_steer() to deliver leftovers"
-        )
-        assert "pending_steer_leftover" in src, (
-            "_run_agent_streaming must emit a pending_steer_leftover SSE event"
-        )
-
-    def test_leftover_drain_runs_before_done_event(self):
-        """The drain must happen BEFORE put('done', ...) so frontend gets both events
-        on the same turn."""
-        src = (Path(__file__).parent.parent / "api" / "streaming.py").read_text(encoding="utf-8")
-        # Find the drain invocation and the next put('done', ...) AFTER it
-        drain_idx = src.find("_drain_pending_steer()")
-        assert drain_idx >= 0
-        done_idx = src.find("put('done'", drain_idx)
-        assert done_idx >= 0
-        # No put('done', ...) should appear BEFORE the drain in the same code block
-        # (we already check the drain is in the file; ordering matters within the
-        # non-ephemeral success path)
-        assert drain_idx < done_idx, (
-            "_drain_pending_steer must run before put('done', ...) so the SSE listener "
-            "sees the leftover before stream_end fires"
-        )
+# ── Leftover SSE delivery ─────────────────────────────────────────────────
+# The in-process AIAgent run loop that drained leftover steer text before
+# `done` was removed in W-4; only the frontend listener contract remains
+# (covered by TestFrontendWiring.test_pending_steer_leftover_listener).

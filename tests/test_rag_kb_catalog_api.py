@@ -5,6 +5,8 @@ from __future__ import annotations
 from unittest.mock import MagicMock, patch
 from urllib.parse import urlparse
 
+from tests.agent_gate import requires_team
+
 
 def _capture(handler_path="/api/rag/kb/catalog"):
     import api.routes as routes
@@ -70,6 +72,7 @@ def test_rag_kb_catalog_classifies_personal_and_global(monkeypatch):
     assert payload["global"][0]["chunk_num"] == 7
 
 
+@requires_team
 def test_rag_kb_catalog_team_group_uses_explicit_scope(monkeypatch):
     import api.routes as routes
 

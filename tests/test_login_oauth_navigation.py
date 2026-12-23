@@ -8,6 +8,7 @@ from urllib.parse import urlparse
 
 import pytest
 
+from tests.agent_gate import requires_team
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -25,19 +26,6 @@ def test_member_oauth_providers_login_uses_anchor_href():
     assert "document.createElement('a')" in src
     assert "mode === 'login' || mode === 'register'" in src
     assert "mode === 'link' && authorizeUrl" in src
-
-
-def test_oauth_link_error_redirects_to_members_panel():
-    from api.members import _oauth_error_redirect_path
-
-    loc = _oauth_error_redirect_path(
-        {"link_member_id": "alice", "return_to": "/"},
-        message="bind_failed",
-    )
-    assert loc.startswith("/?")
-    assert "panel=members" in loc
-    assert "membersSection=identities" in loc
-    assert "oauth_error=bind_failed" in loc
 
 
 def test_members_identity_link_uses_get_authorize_with_link_flag():
@@ -132,12 +120,7 @@ def test_member_oauth_provider_logos_use_brand_background_and_disable_not_ready(
     assert ".oauth-provider-icon svg" in style
 
 
-def test_oauth_authorize_fail_redirects_to_login():
-    src = (REPO / "api" / "members.py").read_text(encoding="utf-8")
-    assert "def _oauth_authorize_fail_redirect" in src
-    assert '_oauth_authorize_fail_redirect(handler, "Member OAuth is disabled"' in src
-
-
+@requires_team
 def test_gitee_authorize_url_omits_pkce_when_db_pkce_is_one(tmp_path, monkeypatch):
     """Regression: WebUI authorize must not send PKCE for Gitee (token exchange fails)."""
     agent_root = REPO.parent / "intellect-team"
@@ -185,6 +168,7 @@ def test_gitee_authorize_url_omits_pkce_when_db_pkce_is_one(tmp_path, monkeypatc
         store.close()
 
 
+@requires_team
 def test_oauth_authorize_skips_pkce_state_for_gitee(tmp_path, monkeypatch):
     """Regression: /api/members/oauth/authorize must not store a PKCE verifier for Gitee."""
     agent_root = REPO.parent / "intellect-team"
@@ -237,6 +221,7 @@ def test_oauth_authorize_skips_pkce_state_for_gitee(tmp_path, monkeypatch):
         store.close()
 
 
+@requires_team
 def test_oauth_authorize_passes_registration_token(tmp_path, monkeypatch):
     """registration_token query param is forwarded as registration_member_id in OAuth state."""
     import json

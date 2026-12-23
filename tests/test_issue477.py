@@ -6,13 +6,13 @@ Mermaid assets loaded from jsDelivr.
 import pathlib
 
 REPO = pathlib.Path(__file__).parent.parent
-HELPERS_PY = (REPO / "api" / "helpers.py").read_text(encoding="utf-8")
+CSP_PY = (REPO / "api" / "csp.py").read_text(encoding="utf-8")
 INDEX_HTML = (REPO / "static" / "index.html").read_text(encoding="utf-8")
 UI_JS = (REPO / "static" / "ui.js").read_text(encoding="utf-8")
 
 
 def _font_src() -> str:
-    return HELPERS_PY.split("font-src", 1)[1].split(";", 1)[0]
+    return CSP_PY.split("font-src", 1)[1].split(";", 1)[0]
 
 
 def test_font_src_allows_jsdelivr_for_prism_and_mermaid():

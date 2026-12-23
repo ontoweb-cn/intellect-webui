@@ -40,29 +40,39 @@ def test_stream_last_event_id_dict_exists_in_config():
 
 
 def test_put_writes_event_id_to_side_channel_dict():
-    """The `put()` helper must capture the event_id from the journal and
-    write it to STREAM_LAST_EVENT_ID[stream_id]."""
-    put_def_idx = STREAMING_PY.find("def put(event, data):")
-    assert put_def_idx != -1, "put(event, data) not found in api/streaming.py"
-    put_body = STREAMING_PY[put_def_idx:put_def_idx + 2500]
-    assert "journaled = run_journal.append_sse_event(event, data)" in put_body, (
-        "put() must capture append_sse_event return value"
+    """Every backend's per-stream `_put()` helper must capture the event_id
+    from the journal and write it to STREAM_LAST_EVENT_ID[stream_id]."""
+    assert "journaled = run_journal.append_sse_event(event_name, data)" in STREAMING_PY, (
+        "_put() must capture append_sse_event return value"
     )
-    assert "STREAM_LAST_EVENT_ID[stream_id]" in put_body, (
-        "put() must write event_id to STREAM_LAST_EVENT_ID[stream_id] — "
+    assert "STREAM_LAST_EVENT_ID[stream_id] = event_id" in STREAMING_PY, (
+        "_put() must write event_id to STREAM_LAST_EVENT_ID[stream_id] — "
         "this is the side-channel the SSE consumer reads at emit time"
     )
+    # Each `_put` closure body must wire the side-channel.
+    cursor = 0
+    puts = 0
+    while True:
+        idx = STREAMING_PY.find("def _put(", cursor)
+        if idx == -1:
+            break
+        puts += 1
+        body = STREAMING_PY[idx:idx + 1200]
+        assert "append_sse_event(event_name, data)" in body
+        assert "STREAM_LAST_EVENT_ID[stream_id] = event_id" in body
+        cursor = idx + 1
+    assert puts >= 4, f"expected a per-backend _put helper; found {puts}"
 
 
 def test_queue_tuple_shape_preserved_as_two_tuple():
-    """The queue still uses 2-tuples (event, data) so existing consumers
+    """The queue still uses 2-tuples (event_type, data) so existing consumers
     that unpack `event, data = q.get()` are not broken."""
-    put_def_idx = STREAMING_PY.find("def put(event, data):")
-    put_body = STREAMING_PY[put_def_idx:put_def_idx + 2500]
-    assert "q.put_nowait((event, data))" in put_body, (
-        "Queue tuple shape must remain (event, data) — changing to 3-tuple "
-        "breaks 4 existing tests in test_cancel_interrupt, test_sprint42, "
-        "test_sprint51, test_issue1857_usage_overwrite"
+    assert 'q.put_nowait((event.get("type", "message"), event))' in STREAMING_PY, (
+        "Queue tuple shape must remain (event_type, data) — changing to 3-tuple "
+        "breaks consumers that unpack two values"
+    )
+    assert "q.put_nowait((event_name, event))" in STREAMING_PY, (
+        "Named SSE events must keep the same (event_type, data) two-tuple shape"
     )
 
 
@@ -82,15 +92,18 @@ def test_sse_handler_reads_event_id_from_side_channel():
 
 
 def test_cleanup_pops_stream_last_event_id():
-    """The streaming worker's finally block must pop STREAM_LAST_EVENT_ID
+    """Each backend worker's finally block must pop STREAM_LAST_EVENT_ID
     alongside the other STREAM_* dicts to prevent memory leak."""
-    # Find the cleanup block — multiple .pop(stream_id, None) lines
-    cleanup_idx = STREAMING_PY.find("STREAM_LIVE_TOOL_CALLS.pop(stream_id, None)")
-    assert cleanup_idx != -1, "cleanup block not found"
+    pop_count = STREAMING_PY.count("STREAM_LAST_EVENT_ID.pop(stream_id, None)")
+    assert pop_count >= 4, (
+        "STREAM_LAST_EVENT_ID must be popped on every backend worker exit to "
+        f"prevent unbounded memory growth across streams; found {pop_count} pops"
+    )
+    # Cleanup is co-located with the STREAMS registry pop.
+    cleanup_idx = STREAMING_PY.find("STREAM_LAST_EVENT_ID.pop(stream_id, None)")
     cleanup_block = STREAMING_PY[cleanup_idx:cleanup_idx + 500]
-    assert "STREAM_LAST_EVENT_ID.pop(stream_id, None)" in cleanup_block, (
-        "STREAM_LAST_EVENT_ID must be popped on worker finally to prevent "
-        "unbounded memory growth across streams"
+    assert "STREAMS.pop(stream_id, None)" in cleanup_block, (
+        "STREAM_LAST_EVENT_ID cleanup should sit next to the STREAMS pop"
     )
 
 
