@@ -2,7 +2,7 @@ from pathlib import Path
 
 SESSIONS_JS = Path("static/sessions.js").read_text(encoding="utf-8")
 MESSAGES_JS = Path("static/messages.js").read_text(encoding="utf-8")
-CHANGELOG = Path("CHANGELOG.md").read_text(encoding="utf-8")
+CHANGELOG = Path("docs/CHANGELOG.md").read_text(encoding="utf-8")
 
 
 def _extract_function(source: str, signature: str) -> str:

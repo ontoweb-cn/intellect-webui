@@ -8,7 +8,7 @@ PANELS = REPO_ROOT / "static" / "panels.js"
 BOOT = REPO_ROOT / "static" / "boot.js"
 I18N = REPO_ROOT / "static" / "i18n.js"
 CONFIG = REPO_ROOT / "api" / "config.py"
-CHANGELOG = REPO_ROOT / "CHANGELOG.md"
+CHANGELOG = REPO_ROOT / "docs" / "CHANGELOG.md"
 
 
 def test_hide_suggestions_setting_is_default_off_and_allowed():

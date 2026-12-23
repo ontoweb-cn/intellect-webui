@@ -2,7 +2,7 @@ from pathlib import Path
 
 SESSIONS_JS = Path("static/sessions.js").read_text(encoding="utf-8")
 PANELS_JS = Path("static/panels.js").read_text(encoding="utf-8")
-CHANGELOG = Path("CHANGELOG.md").read_text(encoding="utf-8")
+CHANGELOG = Path("docs/CHANGELOG.md").read_text(encoding="utf-8")
 
 
 def test_session_events_reconnect_uses_jittered_backoff_not_fixed_delay():
