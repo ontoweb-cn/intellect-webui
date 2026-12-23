@@ -160,3 +160,85 @@ def test_sidecar_file_roundtrip_is_json(tmp_path, monkeypatch):
 
     data = json.loads(path.read_text(encoding="utf-8"))
     assert data == {"t2": "imt_y"}
+
+
+# ── W-5 C 方案轮 1: gateway branches (no team package) ─────────────────────
+
+
+def _use_gateway_chain(monkeypatch, bearer="imt_gwtoken"):
+    """Force the gateway chain usable + stub the request bearer."""
+    from api import gateway_members_client as gmc
+
+    monkeypatch.setattr(gmc, "gateway_chain_usable", lambda max_age=0: True)
+    monkeypatch.setattr(members_api, "_gateway_token_from_request", lambda h: bearer)
+    return gmc
+
+
+def test_create_token_gateway_branch_maps_and_sidecars(
+    monkeypatch, sidecar_path, captured_response
+):
+    gmc = _use_gateway_chain(monkeypatch)
+    seen = {}
+
+    def _fake_create(token, member_id, label=None):
+        seen.update(token=token, member_id=member_id, label=label)
+        return {"token": "imt_gwraw123456", "token_id": "tok_gw"}
+
+    monkeypatch.setattr(gmc, "create_member_token", _fake_create)
+
+    members_api._post_token(_Handler(), None, "m1", {"label": "ci"})
+
+    assert seen == {"token": "imt_gwtoken", "member_id": "m1", "label": "ci"}
+    # webui 契约映射：gateway {token, token_id} → {token_id, bearer}
+    assert captured_response.payloads[0] == {
+        "token_id": "tok_gw",
+        "bearer": "imt_gwraw123456",
+    }
+    sidecar = json.loads(sidecar_path.read_text(encoding="utf-8"))
+    assert sidecar["tok_gw"] == "imt_gwraw123456"
+
+
+def test_delete_token_gateway_branch_drops_sidecar(
+    monkeypatch, sidecar_path, captured_response
+):
+    gmc = _use_gateway_chain(monkeypatch)
+    revoked = []
+    monkeypatch.setattr(
+        gmc, "revoke_member_token",
+        lambda token, member_id, token_id: revoked.append(token_id) or {
+            "ok": True, "token_id": token_id,
+        },
+    )
+    members_api._remember_api_token_plain("tok_gw", "imt_gwraw123456")
+
+    members_api._delete_token(_Handler(), None, "m1", "tok_gw")
+
+    assert revoked == ["tok_gw"]
+    sidecar = json.loads(sidecar_path.read_text(encoding="utf-8"))
+    assert "tok_gw" not in sidecar
+    assert captured_response.payloads[-1] == {"ok": True, "token_id": "tok_gw"}
+
+
+def test_post_token_gateway_unavailable_falls_back_to_store(
+    monkeypatch, sidecar_path, captured_response
+):
+    from api import gateway_members_client as gmc
+
+    monkeypatch.setattr(gmc, "gateway_chain_usable", lambda max_age=0: True)
+    monkeypatch.setattr(members_api, "_gateway_token_from_request", lambda h: "imt_gwtoken")
+    monkeypatch.setattr(
+        gmc, "create_member_token",
+        lambda *a, **k: (_ for _ in ()).throw(gmc.GatewayMembersUnavailable("blip")),
+    )
+    monkeypatch.setattr(members_api, "agent_membership_available", lambda: True)
+    _install_membership_stub(monkeypatch)
+    store = _FakeStore()
+    monkeypatch.setattr(members_api, "_store", lambda: store)
+
+    members_api._post_token(_Handler(), None, "m1", {"label": "ci"})
+
+    # 网关瞬断 + 包可用 → python store 兜底（sidecar 照常）
+    token_id = captured_response.payloads[0]["token_id"]
+    assert token_id.startswith("tok_")
+    sidecar = json.loads(sidecar_path.read_text(encoding="utf-8"))
+    assert token_id in sidecar

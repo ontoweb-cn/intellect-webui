@@ -1645,7 +1645,9 @@ def _gateway_managed_member_path(path: str, method: str) -> bool:
     rest = seg[2:]
     if method == "GET":
         if rest == []:
-            return True  # /api/members — full list
+            return True  # /api/members — full list（轮 1: 含 registration_pending 列）
+        if rest == ["registrations", "pending"]:
+            return True  # W-5 C 方案轮 1: pending 列表经成员列表过滤
         if len(rest) == 1 and rest[0] == "tokens":
             return True
         if len(rest) == 2 and rest[1] == "tokens" and rest[0] != "oauth":
@@ -1654,6 +1656,17 @@ def _gateway_managed_member_path(path: str, method: str) -> bool:
             return True  # W-5 batch 3: identity-link authorize (browser redirect)
         return False
     if method == "POST":
+        if rest == ["invites"]:
+            return True  # W-5 C 方案轮 1: invite 创建（owner/admin 网关裁定）
+        if len(rest) == 3 and rest[2] in ("approve", "reject") and (
+            # gateway 形态 /{id}/registration/approve → rest=[id, registration, v]
+            rest[1] == "registration"
+            # webui 契约形态 /registrations/{id}/approve → rest=[registrations, id, v]
+            or rest[0] == "registrations"
+        ):
+            # W-5 C 方案轮 1: 注册审批——webui 契约复数（registrations），
+            # gateway 路由单数（registration），代理 handler 负责映射。
+            return True
         if len(rest) == 2 and rest[1] in (
             "activate",
             "deactivate",
@@ -1661,6 +1674,8 @@ def _gateway_managed_member_path(path: str, method: str) -> bool:
             "set-owner",
         ):
             return True
+        if rest == ["tokens"]:
+            return True  # W-5 C 方案轮 1: 自助建令牌（响应映射+sidecar）
         if rest == ["me", "identities", "link"]:
             return True  # W-5 batch 3: identity-link authorize (JSON)
         return False
@@ -4038,6 +4053,29 @@ def _post_register_local(handler, body: dict[str, Any]) -> bool:
 
 
 def _get_pending_registrations(handler, parsed, actor: str) -> None:
+    # W-5 C 方案轮 1: pending 列表经 gateway 成员列表过滤
+    # (enabled=false && registration_pending)——无 team 包可用。
+    # 本地审批开关闸只约束 python 路径（gateway 数据本身权威：未开审批
+    # 时不存在 pending 行）。
+    from api import gateway_members_client as _gmc
+
+    def _pending_from_members(tk: str) -> dict[str, Any]:
+        data = _gmc.list_members(tk)
+        rows = [
+            {
+                "id": m.get("id"),
+                "display_name": m.get("display_name"),
+                "created_at": m.get("created_at"),
+            }
+            for m in data.get("members", [])
+            if not m.get("enabled") and m.get("registration_pending")
+        ]
+        return {"registrations": rows}
+
+    if _gateway_manage_member_call(
+        handler, _pending_from_members, error_title="Cannot list registrations"
+    ):
+        return
     from agent.membership import Action, authorize, is_members_enabled
 
     config = _load_config()
@@ -4073,6 +4111,15 @@ def _get_pending_registrations(handler, parsed, actor: str) -> None:
 
 
 def _post_registration_approve(handler, parsed, actor: str, member_id: str) -> None:
+    # W-5 C 方案轮 1: 审批经 gateway（pending → active，授权/守卫网关裁定），
+    # 响应 {ok, member_id, status:"active"} 与 python 契约同形。
+    from api import gateway_members_client as _gmc
+
+    if _gateway_manage_member_call(
+        handler, lambda tk: _gmc.approve_registration(tk, member_id),
+        error_title="Approval failed",
+    ):
+        return
     from agent.membership import can_manage_registrations, is_members_enabled
 
     config = _load_config()
@@ -4100,6 +4147,14 @@ def _post_registration_approve(handler, parsed, actor: str, member_id: str) -> N
 
 
 def _post_registration_reject(handler, parsed, actor: str, member_id: str) -> None:
+    # W-5 C 方案轮 1: 驳回经 gateway（pending → deleted），契约同形中继。
+    from api import gateway_members_client as _gmc
+
+    if _gateway_manage_member_call(
+        handler, lambda tk: _gmc.reject_registration(tk, member_id),
+        error_title="Rejection failed",
+    ):
+        return
     from agent.membership import can_manage_registrations, is_members_enabled
 
     config = _load_config()
@@ -4333,6 +4388,23 @@ def _post_member_password(handler, parsed, actor: str, body: dict[str, Any]) -> 
 
 
 def _post_invite(handler, parsed, actor: str, body: dict[str, Any]) -> None:
+    # W-5 C 方案轮 1: gateway invite CRUD — owner/admin 授权由 gateway 裁定，
+    # 响应 {code, expires_in_hours} 与 python 契约同形，原样中继。
+    # reserved member_id 的 hex 校验由 gateway 执行（无包模式下本地无
+    # agent.membership 可用）；python 路径保留本地校验。
+    from api import gateway_members_client as _gmc
+
+    reserved_raw = body.get("member_id")
+    reserved = str(reserved_raw).strip() if reserved_raw is not None and str(reserved_raw).strip() else None
+    ttl_hours = float(body.get("ttl_hours") or 168)
+    if _gateway_manage_member_call(
+        handler,
+        lambda tk: _gmc.create_invite(
+            tk, reserved_member_id=reserved, ttl_hours=ttl_hours
+        ),
+        error_title="Invite creation failed",
+    ):
+        return
     from agent.membership import can_create_invites
 
     config = _load_config()
@@ -4341,21 +4413,18 @@ def _post_invite(handler, parsed, actor: str, body: dict[str, Any]) -> None:
         if not can_create_invites(store, actor, config):
             bad(handler, "Owner or admin required", status=403)
             return
-        reserved = body.get("member_id")
-        if reserved is not None and str(reserved).strip():
+        if reserved is not None:
             from agent.membership import validate_hex_member_id
 
-            reserved = validate_hex_member_id(str(reserved).strip())
-        else:
-            reserved = None
+            reserved = validate_hex_member_id(reserved)
         code = store.create_invite(
             actor,
             reserved_member_id=reserved,
-            ttl_hours=float(body.get("ttl_hours") or 168),
+            ttl_hours=ttl_hours,
         )
         json_response(
             handler,
-            {"code": code, "expires_in_hours": float(body.get("ttl_hours") or 168)},
+            {"code": code, "expires_in_hours": ttl_hours},
         )
     finally:
         store.close()
@@ -4541,6 +4610,44 @@ def _get_tokens(handler, parsed, actor: str) -> None:
 
 
 def _post_token(handler, parsed, actor: str, body: dict[str, Any]) -> None:
+    # W-5 C 方案轮 1: 建令牌经 gateway（POST /api/members/{actor}/token）。
+    # 响应映射 {token, token_id} → {token_id, bearer}（webui 前端契约），
+    # 并写入本地 sidecar（tokens 列表的 preview/copy 依赖 raw bearer）。
+    from api import gateway_members_client as _gmc
+    from api.gateway_members_client import (
+        GatewayMembersError,
+        GatewayMembersUnavailable,
+        gateway_chain_usable,
+    )
+
+    if gateway_chain_usable():
+        gw_token = _gateway_token_from_request(handler)
+        if not gw_token:
+            bad(handler, "Member session required", status=401)
+            return
+        try:
+            payload = _gmc.create_member_token(
+                gw_token, actor, body.get("label") or None
+            )
+        except GatewayMembersUnavailable:
+            if not agent_membership_available():
+                bad(handler, "Members feature requires gateway members surface", status=503)
+                return
+            payload = None  # 网关瞬断：包可用 → python 路径兜底
+        except GatewayMembersError as exc:
+            json_response(
+                handler,
+                {"error": exc.message or exc.error, "error_code": exc.error},
+                status=exc.status,
+            )
+            return
+        if payload is not None:
+            token_id = str(payload.get("token_id") or "")
+            bearer = str(payload.get("token") or "")
+            if token_id and bearer:
+                _remember_api_token_plain(token_id, bearer)
+            json_response(handler, {"token_id": token_id, "bearer": bearer})
+            return
     from agent.membership import Action, Resource, authorize
 
     store = _store()
@@ -4561,6 +4668,38 @@ def _post_token(handler, parsed, actor: str, body: dict[str, Any]) -> None:
 
 
 def _delete_token(handler, parsed, actor: str, token_id: str) -> None:
+    # W-5 C 方案轮 1: 吊销经 gateway（DELETE /api/members/{actor}/tokens/{id}，
+    # self-or-admin 网关裁定）；成功后清理本地 sidecar。
+    from api import gateway_members_client as _gmc
+    from api.gateway_members_client import (
+        GatewayMembersError,
+        GatewayMembersUnavailable,
+        gateway_chain_usable,
+    )
+
+    if gateway_chain_usable():
+        gw_token = _gateway_token_from_request(handler)
+        if not gw_token:
+            bad(handler, "Member session required", status=401)
+            return
+        try:
+            payload = _gmc.revoke_member_token(gw_token, actor, token_id)
+        except GatewayMembersUnavailable:
+            if not agent_membership_available():
+                bad(handler, "Members feature requires gateway members surface", status=503)
+                return
+            payload = None  # 网关瞬断：包可用 → python 路径兜底
+        except GatewayMembersError as exc:
+            json_response(
+                handler,
+                {"error": exc.message or exc.error, "error_code": exc.error},
+                status=exc.status,
+            )
+            return
+        if payload is not None:
+            _forget_api_token_plain(token_id)
+            json_response(handler, payload or {"ok": True})
+            return
     from agent.membership import Action, Resource, authorize
 
     store = _store()

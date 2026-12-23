@@ -306,3 +306,49 @@ def revoke_member_token(token: str, member_id: str, token_id: str) -> dict:
         "DELETE", f"/api/members/{member_id}/tokens/{token_id}", token=token
     )
     return payload or {}
+
+
+# ── W-5 C 方案轮 1: invite CRUD + local-registration approval + tokens ──
+
+
+def create_member_token(token: str, member_id: str, label: str | None = None) -> dict:
+    """POST /api/members/{member_id}/token — {token, token_id} (bearer shown once)."""
+    body = {"label": label} if label else None
+    _, payload = _request(
+        "POST", f"/api/members/{member_id}/token", token=token, body=body
+    )
+    return payload or {}
+
+
+def list_invites(token: str) -> dict:
+    _, payload = _request("GET", "/api/members/invites", token=token)
+    return payload or {}
+
+
+def create_invite(token: str, reserved_member_id: str | None = None, ttl_hours: float | None = None) -> dict:
+    """POST /api/members/invites — {code, expires_in_hours}."""
+    body: dict = {}
+    if reserved_member_id:
+        body["member_id"] = reserved_member_id
+    if ttl_hours is not None:
+        body["ttl_hours"] = ttl_hours
+    _, payload = _request(
+        "POST", "/api/members/invites", token=token, body=body or None
+    )
+    return payload or {}
+
+
+def approve_registration(token: str, member_id: str) -> dict:
+    """POST /api/members/{member_id}/registration/approve — pending → active."""
+    _, payload = _request(
+        "POST", f"/api/members/{member_id}/registration/approve", token=token
+    )
+    return payload or {}
+
+
+def reject_registration(token: str, member_id: str) -> dict:
+    """POST /api/members/{member_id}/registration/reject — pending → deleted."""
+    _, payload = _request(
+        "POST", f"/api/members/{member_id}/registration/reject", token=token
+    )
+    return payload or {}

@@ -381,3 +381,116 @@ class CommitMessagesTest(unittest.TestCase):
 
 
 
+
+
+# ── W-5 C 方案轮 1: invite CRUD + registration approval client contracts ──
+class CPlanRound1ClientTest(unittest.TestCase):
+    """Client methods hit the exact gateway paths with the exact payloads."""
+
+    def _capture(self):
+        calls = []
+
+        def _fake_request(method, path, *, token=None, body=None, timeout=0):
+            calls.append({"method": method, "path": path, "body": body})
+            return 200, {"ok": True}
+
+        return calls, _fake_request
+
+    def test_create_invite_posts_admin_body(self):
+        from api import gateway_members_client as gmc
+
+        calls, fake = self._capture()
+        with mock.patch.object(gmc, "_request", side_effect=fake):
+            gmc.create_invite("imt_t", reserved_member_id="abc123def456", ttl_hours=24.0)
+        self.assertEqual(calls[0]["method"], "POST")
+        self.assertEqual(calls[0]["path"], "/api/members/invites")
+        self.assertEqual(calls[0]["body"], {"member_id": "abc123def456", "ttl_hours": 24.0})
+
+    def test_create_invite_minimal_body_omitted(self):
+        from api import gateway_members_client as gmc
+
+        calls, fake = self._capture()
+        with mock.patch.object(gmc, "_request", side_effect=fake):
+            gmc.create_invite("imt_t")
+        self.assertIsNone(calls[0]["body"], "无参创建不携带 body")
+
+    def test_list_invites_gets(self):
+        from api import gateway_members_client as gmc
+
+        calls, fake = self._capture()
+        with mock.patch.object(gmc, "_request", side_effect=fake):
+            gmc.list_invites("imt_t")
+        self.assertEqual(calls[0]["method"], "GET")
+        self.assertEqual(calls[0]["path"], "/api/members/invites")
+
+    def test_approve_registration_posts(self):
+        from api import gateway_members_client as gmc
+
+        calls, fake = self._capture()
+        with mock.patch.object(gmc, "_request", side_effect=fake):
+            gmc.approve_registration("imt_t", "mem_abc123")
+        self.assertEqual(calls[0]["method"], "POST")
+        self.assertEqual(calls[0]["path"], "/api/members/mem_abc123/registration/approve")
+
+    def test_reject_registration_posts(self):
+        from api import gateway_members_client as gmc
+
+        calls, fake = self._capture()
+        with mock.patch.object(gmc, "_request", side_effect=fake):
+            gmc.reject_registration("imt_t", "mem_abc123")
+        self.assertEqual(calls[0]["method"], "POST")
+        self.assertEqual(calls[0]["path"], "/api/members/mem_abc123/registration/reject")
+
+    def test_create_member_token_posts(self):
+        from api import gateway_members_client as gmc
+
+        calls, fake = self._capture()
+        with mock.patch.object(gmc, "_request", side_effect=fake):
+            gmc.create_member_token("imt_t", "mem_abc123", "ci")
+        self.assertEqual(calls[0]["method"], "POST")
+        self.assertEqual(calls[0]["path"], "/api/members/mem_abc123/token")
+        self.assertEqual(calls[0]["body"], {"label": "ci"})
+
+
+class CPlanRound1PathGateTest(unittest.TestCase):
+    """_gateway_managed_member_path 放行面：轮 1 新路径 + 既有路径不回退。"""
+
+    def _gate(self):
+        from api import members
+
+        return members._gateway_managed_member_path
+
+    def test_get_allowlist(self):
+        gate = self._gate()
+        self.assertTrue(gate("/api/members", "GET"))
+        self.assertTrue(gate("/api/members/registrations/pending", "GET"))
+        self.assertTrue(gate("/api/members/tokens", "GET"))
+        self.assertTrue(gate("/api/members/me/identities/link", "GET"))
+
+    def test_post_allowlist_round1(self):
+        gate = self._gate()
+        self.assertTrue(gate("/api/members/invites", "POST"))
+        self.assertTrue(gate("/api/members/tokens", "POST"))
+        self.assertTrue(gate("/api/members/mem_x/registration/approve", "POST"))
+        self.assertTrue(gate("/api/members/mem_x/registration/reject", "POST"))
+
+    def test_post_allowlist_regression(self):
+        gate = self._gate()
+        self.assertTrue(gate("/api/members/mem_x/activate", "POST"))
+        self.assertTrue(gate("/api/members/mem_x/deactivate", "POST"))
+        self.assertTrue(gate("/api/members/mem_x/set-admin", "POST"))
+        self.assertTrue(gate("/api/members/mem_x/set-owner", "POST"))
+        self.assertTrue(gate("/api/members/me/identities/link", "POST"))
+
+    def test_negatives(self):
+        gate = self._gate()
+        self.assertFalse(gate("/api/members/invites/xyz", "POST"))
+        self.assertFalse(gate("/api/members/mem_x/registration", "POST"))
+        self.assertFalse(gate("/api/members/mem_x/registration/other", "POST"))
+        self.assertFalse(gate("/api/teams", "POST"), "团队域属轮 2，不放行")
+
+    def test_delete_allowlist_regression(self):
+        gate = self._gate()
+        self.assertTrue(gate("/api/members/tokens/tok_1", "DELETE"))
+        self.assertTrue(gate("/api/members/mem_x", "DELETE"))
+        self.assertFalse(gate("/api/members/session", "DELETE"))
