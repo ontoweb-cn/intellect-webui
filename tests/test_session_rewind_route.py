@@ -54,6 +54,43 @@ def test_rewind_command_and_panel_present():
         assert fn in COMMANDS, fn
 
 
+def test_rewind_panel_has_keyboard_support():
+    block = COMMANDS.split("function openRewindPanel(", 1)[1].split("function _rewindHighlight", 1)[0]
+    assert "addEventListener('keydown'" in block
+    assert "Escape" in block and "ArrowDown" in block and "ArrowUp" in block
+
+
+def test_rewind_panel_probes_durability():
+    block = COMMANDS.split("async function cmdRewind(", 1)[1].split("function openRewindPanel(", 1)[0]
+    assert "dry_run:true" in block
+    assert "probe.durable" in block
+
+
+def test_rewind_fork_reports_mirror_mismatch():
+    assert "r.mirror_synced===false" in COMMANDS
+
+
+def test_remote_visibility_guard_present():
+    assert "def _remote_session_visible(" in ROUTES
+    assert "not _remote_session_visible(sid)" in ROUTES
+    # _rewind_last_user_via_gateway must fail closed when the sidecar is absent.
+    helper = ROUTES.split("def _rewind_last_user_via_gateway(", 1)[1].split("\ndef ", 1)[0]
+    assert "_remote_session_visible(session_id)" in helper
+
+
+def test_usage_fallback_checks_visibility():
+    block = ROUTES.split('parsed.path == "/api/session/usage"', 1)[1].split('parsed.path == "/api/background/status"', 1)[0]
+    assert "session_row_visible_for_request" in block
+    assert "read_importable_agent_session_rows_for_profile" not in block
+
+
+def test_truncate_to_user_drops_stale_context():
+    ops = (ROOT / "api" / "session_ops.py").read_text(encoding="utf-8")
+    block = ops.split("def truncate_to_user(", 1)[1].split("\ndef ", 1)[0]
+    assert "s.context_messages = []" in block
+    assert "_truncate_at_last_user(s.context_messages)" not in block
+
+
 def test_rewind_arm_runs_before_send():
     messages = (ROOT / "static" / "messages.js").read_text(encoding="utf-8")
     assert "rewindExecuteArmed(activeSid)" in messages

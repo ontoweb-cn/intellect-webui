@@ -1193,6 +1193,25 @@ from api.config import get_remote_client as _get_remote_client
 from api.remote_agent_client import RemoteAgentError
 
 
+def _remote_session_visible(session_id: str) -> bool:
+    """Fail-closed ownership check for sessions that only exist in the team store.
+
+    The sidecar is the implicit ownership gate for local sessions; without it we
+    must verify the row against the request's member/team scope before touching
+    the gateway with the process-level service credential (see review major #1).
+    """
+    try:
+        from api.session_visibility import session_row_visible_for_request
+
+        meta = _lookup_cli_session_metadata(session_id)
+        if not meta:
+            return False
+        return bool(session_row_visible_for_request(meta))
+    except Exception:
+        logger.warning("remote session visibility check failed for %s", session_id, exc_info=True)
+        return False
+
+
 def _rewind_last_user_via_gateway(session_id: str) -> tuple[dict | None, bool]:
     """Phase 3：`/undo` `/retry` 的权威路径——调用 gateway durable rewind。
 
@@ -1207,6 +1226,11 @@ def _rewind_last_user_via_gateway(session_id: str) -> tuple[dict | None, bool]:
     client = _get_remote_client()
     if client is None:
         return None, False
+    try:
+        get_session(session_id)
+    except KeyError:
+        if not _remote_session_visible(session_id):
+            return None, False
     try:
         return client.session_rewind(session_id, user_ordinal=-1, mode="truncate"), False
     except RemoteAgentError as e:
@@ -7194,30 +7218,27 @@ def handle_get(handler, parsed) -> bool:
             return j(handler, usage)
         except KeyError:
             # Phase 3 (F-CTW-P3-02): sessions that only exist in the team store
-            # have no sidecar transcript.  Read the importable row (backend
-            # agnostic: PG in remote mode) before declaring it missing.
+            # have no sidecar transcript.  Check visibility first (fail-closed)
+            # and read that single row instead of scanning the whole profile.
             if is_remote_mode():
                 try:
-                    from api.agent_sessions import (
-                        read_importable_agent_session_rows_for_profile,
-                    )
+                    from api.session_visibility import session_row_visible_for_request
 
-                    rows = read_importable_agent_session_rows_for_profile(
-                        None, limit=2000, log=logger
-                    )
-                    row = next(
-                        (r for r in rows if r.get("session_id") == sid), None
-                    )
+                    meta = _lookup_cli_session_metadata(sid)
+                    if not meta or not session_row_visible_for_request(meta):
+                        return bad(handler, "Session not found", 404, code="session_not_found")
+                    messages = get_cli_session_messages(sid) or []
                 except Exception:
-                    row = None
-                if row is not None:
+                    logger.debug("team-store usage fallback failed for %s", sid, exc_info=True)
+                    messages = []
+                if messages:
                     return j(handler, {
                         "input_tokens": 0,
                         "output_tokens": 0,
                         "total_tokens": 0,
                         "estimated_cost": None,
-                        "model": row.get("model"),
-                        "message_count": int(row.get("message_count") or 0),
+                        "model": meta.get("model"),
+                        "message_count": len(messages),
                         "api_calls": 0,
                         "source": "team_store",
                     })
@@ -9127,7 +9148,9 @@ def handle_post(handler, parsed) -> bool:
             if getattr(local_session, "is_cli_session", False):
                 # 与 /undo /retry 的既有口径一致：CLI 导入会话不支持网页端回溯。
                 return bad(handler, "cli_session_unsupported")
-        elif not is_remote_mode():
+        elif not is_remote_mode() or not _remote_session_visible(sid):
+            # Fail-closed: without a sidecar we cannot prove ownership locally,
+            # so never forward an unknown id to the gateway with the shared key.
             return bad(handler, "Session not found", 404, code="session_not_found")
 
         degraded = False

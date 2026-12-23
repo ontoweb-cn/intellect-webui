@@ -5787,5 +5787,6 @@ html[data-screen-reader="1"] button,html[data-screen-reader="1"] a,html[data-scr
 .rewind-row-meta{font-size:10.5px;color:var(--muted);margin-top:4px;}
 .rewind-row-actions{display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;}
 .rewind-row-actions .ghost-btn{font-size:11px;padding:3px 8px;}
+.rewind-row.active{outline:1px solid var(--accent,#4a9eff);outline-offset:1px;}
 .rewind-footer{display:flex;justify-content:flex-end;margin-top:12px;}
 

@@ -1051,8 +1051,11 @@ async function undoLastExchange(){await cmdUndo();}
 //   • 从此分支：mode=fork_before，源会话保持不变
 // 目标用「尾部负序号」定位（-1 = 最后一轮），避免压缩/前缀截断造成序号漂移。
 let _rewindPanelEl=null;
+let _rewindKeyHandler=null;
+let _rewindActiveIdx=0;
 
 function closeRewindPanel(){
+  if(_rewindKeyHandler){document.removeEventListener('keydown',_rewindKeyHandler);_rewindKeyHandler=null;}
   if(_rewindPanelEl){_rewindPanelEl.remove();_rewindPanelEl=null;}
 }
 
@@ -1083,13 +1086,22 @@ async function cmdRewind(){
   }
   const turns=_rewindUserTurns();
   if(!turns.length){showToast(t('rewind_no_turns'));return;}
-  openRewindPanel(turns);
+  // Probe durability (dry_run, no write) so the hint reflects the real store
+  // instead of an optimistic session flag.
+  let durable=null;
+  try{
+    const probe=await api('/api/session/rewind',{method:'POST',body:JSON.stringify({
+      session_id:S.session.session_id,user_ordinal:-1,mode:'truncate',dry_run:true,
+    })});
+    if(probe&&probe.ok)durable=!!probe.durable;
+  }catch(_){}
+  openRewindPanel(turns,durable);
 }
 
-function openRewindPanel(turns){
+function openRewindPanel(turns,durable){
   closeRewindPanel();
   const sid=S.session.session_id;
-  const legacy=!!S.session.legacy_sidecar;
+  const legacy=durable===false;
   const overlay=document.createElement('div');
   overlay.className='kanban-modal-overlay';
   overlay.onclick=(ev)=>{if(ev.target===overlay)closeRewindPanel();};
@@ -1107,10 +1119,12 @@ function openRewindPanel(turns){
   list.className='rewind-list';
   // 倒序展示：最近一轮在顶部；负序号从尾部计数。
   const ordered=turns.slice().reverse();
+  const rowEls=[];
   ordered.forEach((turn,pos)=>{
     const userOrdinal=-(pos+1);
     const row=document.createElement('div');
     row.className='rewind-row';
+    row.setAttribute('data-ordinal',String(userOrdinal));
     const text=document.createElement('div');
     text.className='rewind-row-text';
     text.textContent=turn.text.length>160?turn.text.slice(0,160)+'…':turn.text;
@@ -1122,17 +1136,21 @@ function openRewindPanel(turns){
     const editBtn=document.createElement('button');
     editBtn.className='ghost-btn';
     editBtn.textContent=t('rewind_edit');
+    editBtn.setAttribute('data-action','edit');
     editBtn.onclick=()=>rewindEditTurn(sid,turn,userOrdinal);
     const forkBtn=document.createElement('button');
     forkBtn.className='ghost-btn';
     forkBtn.textContent=t('rewind_fork');
+    forkBtn.setAttribute('data-action','fork');
     forkBtn.onclick=()=>rewindForkTurn(sid,userOrdinal);
     actions.appendChild(editBtn);
     actions.appendChild(forkBtn);
     row.appendChild(text);
     row.appendChild(meta);
     row.appendChild(actions);
+    row.onclick=()=>{_rewindActiveIdx=pos;_rewindHighlight(rowEls);};
     list.appendChild(row);
+    rowEls.push(row);
   });
   box.appendChild(list);
   const footer=document.createElement('div');
@@ -1146,6 +1164,34 @@ function openRewindPanel(turns){
   overlay.appendChild(box);
   document.body.appendChild(overlay);
   _rewindPanelEl=overlay;
+  _rewindActiveIdx=0;
+  _rewindHighlight(rowEls);
+
+  // 键盘：Esc 关闭、↑/↓ 移动、Enter 编辑、f 分支（手册 §5.5.2）。
+  _rewindKeyHandler=(ev)=>{
+    if(ev.key==='Escape'){ev.preventDefault();closeRewindPanel();return;}
+    if(ev.key==='ArrowDown'||ev.key==='ArrowUp'){
+      ev.preventDefault();
+      const delta=ev.key==='ArrowDown'?1:-1;
+      _rewindActiveIdx=Math.max(0,Math.min(rowEls.length-1,_rewindActiveIdx+delta));
+      _rewindHighlight(rowEls);
+      return;
+    }
+    const row=rowEls[_rewindActiveIdx];
+    if(!row)return;
+    const action=ev.key==='f'||ev.key==='F'?'fork':(ev.key==='Enter'?'edit':null);
+    if(!action)return;
+    ev.preventDefault();
+    const btn=row.querySelector(`button[data-action="${action}"]`);
+    if(btn)btn.click();
+  };
+  document.addEventListener('keydown',_rewindKeyHandler);
+}
+
+function _rewindHighlight(rowEls){
+  rowEls.forEach((el,i)=>el.classList.toggle('active',i===_rewindActiveIdx));
+  const active=rowEls[_rewindActiveIdx];
+  if(active&&typeof active.scrollIntoView==='function')active.scrollIntoView({block:'nearest'});
 }
 
 function rewindEditTurn(sid,turn,userOrdinal){
@@ -1165,6 +1211,7 @@ async function rewindForkTurn(sid,userOrdinal){
     if(r&&r.error){showToast(t('rewind_failed')+r.error,4000,'error');return;}
     const forkSid=r&&r.fork_session_id;
     if(forkSid){
+      if(r.mirror_synced===false)showToast(t('mirror_out_of_sync'),4000,'error');
       await loadSession(forkSid);
       if(typeof renderSessionList==='function') await renderSessionList();
       showToast(t('branch_forked'));

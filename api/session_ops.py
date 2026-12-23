@@ -181,9 +181,10 @@ def truncate_to_user(session_id: str, user_ordinal: int) -> dict[str, Any]:
             s.messages = history[:target]
             s.truncation_watermark = _truncation_watermark_for(s.messages)
             if isinstance(getattr(s, 'context_messages', None), list) and s.context_messages:
-                truncated_context = _truncate_at_last_user(s.context_messages)
-                if truncated_context is not None:
-                    s.context_messages = truncated_context
+                # The compressed context cannot be mapped back to the target
+                # turn reliably; keeping it would resend removed turns on the
+                # next request. Drop it and let the next turn rebuild.
+                s.context_messages = []
         s.save()
     return {
         'removed_count': removed_count,
