@@ -59,17 +59,19 @@ def test_long_lived_stream_urls_resolve_against_document_base():
         assert "document.baseURI||location.href" in src
 
 
-def test_session_url_route_serves_index_and_base_href_handles_session_path():
+def test_session_url_route_serves_index_and_injects_base_path():
     assert 'parsed.path.startswith("/session/")' in ROUTES_PY
-    assert "marker='/session/'" in INDEX_HTML
-    assert "path.slice(0,i+1)" in INDEX_HTML
+    assert "__INTELLECT_BASE_PATH_JSON__" in INDEX_HTML
+    assert '.replace("__INTELLECT_BASE_PATH_JSON__", json.dumps(BASE_PATH))' in ROUTES_PY
 
 
-def _evaluate_base_href_for_path(path: str) -> str:
+def _evaluate_base_href_for_path(path: str, base_path: str = "") -> str:
     script_match = re.search(r"<script>\(function\(\).*?</script>", INDEX_HTML)
-    assert script_match, "index.html should include the dynamic base href script"
+    assert script_match, "index.html should include the base href script"
     script = script_match.group(0).removeprefix("<script>").removesuffix("</script>")
+    script = script.replace("__INTELLECT_BASE_PATH_JSON__", json.dumps(base_path))
     node = f"""
+const window={{}};
 const location={{origin:'https://example.test', pathname:{json.dumps(path)}}};
 let written='';
 const document={{write:(s)=>{{written+=s;}}}};
@@ -79,9 +81,13 @@ console.log(written);
     return subprocess.check_output(["node", "-e", node], text=True).strip()
 
 
-def test_base_href_resolution_handles_session_urls_under_subpath_mounts():
+def test_base_href_resolution_uses_server_base_path_under_subpath_mounts():
+    # The base href comes from the server-confirmed mount prefix, never from
+    # guessing at the URL path (session deep links can't disambiguate it).
     assert _evaluate_base_href_for_path("/session/abc123") == '<base href="https://example.test/">'
-    assert _evaluate_base_href_for_path("/myapp/session/abc123") == '<base href="https://example.test/myapp/">'
-    assert _evaluate_base_href_for_path("/myapp/session/abc123/extra") == '<base href="https://example.test/myapp/">'
-    assert _evaluate_base_href_for_path("/session-tools/session/abc123") == '<base href="https://example.test/session-tools/">'
-    assert _evaluate_base_href_for_path("/session-tools/page") == '<base href="https://example.test/session-tools/">'
+    assert _evaluate_base_href_for_path("/myapp/session/abc123", "/myapp") == '<base href="https://example.test/myapp/">'
+    assert _evaluate_base_href_for_path("/myapp/session/abc123/extra", "/myapp") == '<base href="https://example.test/myapp/">'
+    assert _evaluate_base_href_for_path("/session-tools/session/abc123", "/session-tools") == '<base href="https://example.test/session-tools/">'
+    assert _evaluate_base_href_for_path("/session-tools/page", "/session-tools") == '<base href="https://example.test/session-tools/">'
+    # Same session URL under a different mount must follow the injected prefix.
+    assert _evaluate_base_href_for_path("/session/abc123", "/session-tools") == '<base href="https://example.test/session-tools/">'

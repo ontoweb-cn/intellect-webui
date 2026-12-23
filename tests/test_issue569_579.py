@@ -56,11 +56,11 @@ def test_569_skips_root_uid():
 
 
 def test_569_fallback_preserved():
-    """Hardcoded default 1024 fallback must still exist after auto-detect."""
-    assert "WANTED_UID=${WANTED_UID:-1024}" in INIT_SH, (
+    """Hardcoded default 1000 fallback must still exist after auto-detect."""
+    assert "WANTED_UID=${WANTED_UID:-1000}" in INIT_SH, (
         "WANTED_UID default fallback must remain so explicit env var still works"
     )
-    assert "WANTED_GID=${WANTED_GID:-1024}" in INIT_SH, (
+    assert "WANTED_GID=${WANTED_GID:-1000}" in INIT_SH, (
         "WANTED_GID default fallback must remain"
     )
 

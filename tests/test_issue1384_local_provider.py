@@ -53,9 +53,9 @@ class TestAutoDetectWritesCustom:
         src = Path(cfg.__file__).read_text(encoding="utf-8")
         # Find the auto-detect block (host-keyword classifier).
         m = re.search(
-            r'if "ollama" in host or "127\.0\.0\.1" in host or "localhost" in host:\s*\n'
+            r'if "ollama" in hostname_labels or parsed\.hostname in \("127\.0\.0\.1", "localhost"\):\s*\n'
             r'\s*provider = "ollama"\s*\n'
-            r'\s*elif "lmstudio" in host or "lm-studio" in host:\s*\n'
+            r'\s*elif hostname_labels & \{"lmstudio", "lm-studio"\}:\s*\n'
             r'\s*provider = "lmstudio"\s*\n'
             r'\s*else:',
             src,

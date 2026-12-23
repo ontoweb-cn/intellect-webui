@@ -38,7 +38,7 @@ class TestMemberContextChatRefresh:
         assert "memberScopedSessionStorageKey" in SESSIONS_JS
         assert "clearSavedWebuiSessionIds" in SESSIONS_JS
         assert "allMembers:true" in SESSIONS_JS.replace(" ", "")
-        assert "/api/auth/logout" in body
+        assert "api/auth/logout" in body
         assert "location.replace" in MEMBER_AUTH_JS
         assert "signed_out" in MEMBER_AUTH_JS
         assert "_memberLoginNextAfterSignOut" in MEMBER_AUTH_JS
@@ -72,10 +72,11 @@ class TestMemberContextChatRefresh:
         assert "refreshMemberChrome" not in body
 
     def test_teams_use_buttons_use_data_attribute_not_inline_onclick(self):
-        load_body = _function_body(TEAMS_JS, "async function loadTeamsPanel")
-        assert "data-team-use" in load_body
-        assert "querySelectorAll('button[data-team-use]')" in load_body
-        assert "onclick=\"teamsUseTeam(" not in load_body
+        body = _function_body(TEAMS_JS, "async function renderTeamsPaneMine")
+        assert "data-team-use" in body
+        assert "querySelectorAll('button[data-team-use]')" in body
+        assert "onclick=\"teamsUseTeam(" not in body
+        assert "onclick=\"teamsUseTeam(" not in TEAMS_JS
 
     def test_set_active_project_triggers_chat_refresh(self):
         body = _function_body(MEMBER_AUTH_JS, "async function setActiveProject")
