@@ -179,7 +179,40 @@ def test_cli_continuation_session_opens_nonempty(monkeypatch, tmp_path):
     conn.commit()
     conn.close()
 
-    monkeypatch.setattr(models, '_active_state_db_path', lambda: db_path)
+    class _SqliteSessionDbAdapter:
+        """SessionDB-shaped read adapter over the sqlite fixture DB.
+
+        Production api.storage_bridge.get_session_db() is PG-only and needs the
+        private intellect_state package; this test pins the continuation
+        transcript stitching, so serve the fixture rows through the same
+        get_session/get_messages interface.
+        """
+
+        def __init__(self, path):
+            self._conn = sqlite3.connect(path)
+            self._conn.row_factory = sqlite3.Row
+
+        def get_session(self, sid, actor_member_id=None):
+            row = self._conn.execute(
+                "SELECT * FROM sessions WHERE id = ?", (sid,)
+            ).fetchone()
+            return dict(row) if row is not None else None
+
+        def get_messages(self, sid):
+            rows = self._conn.execute(
+                "SELECT * FROM messages WHERE session_id = ? ORDER BY id ASC", (sid,)
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+        def close(self):
+            self._conn.close()
+
+    import api.storage_bridge as storage_bridge
+    monkeypatch.setattr(
+        storage_bridge,
+        "get_session_db",
+        lambda profile=None: _SqliteSessionDbAdapter(db_path),
+    )
 
     messages = models.get_cli_session_messages('child-session')
 

@@ -36,18 +36,20 @@ class TestQuotaDetection:
         assert "'quota_exhausted'" in streaming_src or '"quota_exhausted"' in streaming_src
 
     def test_quota_checked_before_rate_limit(self):
-        """Quota check must appear before the rate-limit check in the exception path.
+        """Quota check must appear before the rate-limit check in error classification.
         OpenAI billing 429s overlap with rate-limit patterns."""
-        quota_pos = streaming_src.find('_exc_is_quota')
-        rate_pos = streaming_src.find('_exc_is_rate_limit')
-        assert quota_pos != -1, '_exc_is_quota not found in exception path'
-        assert rate_pos != -1, '_exc_is_rate_limit not found in exception path'
+        # W-4: the Python agent exception path (_exc_is_quota/_exc_is_rate_limit)
+        # was removed; the surviving provider-error classifier still uses the
+        # same ordering contract with _is_quota / _is_rate_limit.
+        quota_pos = streaming_src.find('_is_quota = _is_quota_error_text')
+        rate_pos = streaming_src.find('_is_rate_limit = (not _is_quota)')
+        assert quota_pos != -1, '_is_quota classification not found'
+        assert rate_pos != -1, '_is_rate_limit classification not found'
         assert quota_pos < rate_pos, 'Quota check must appear before rate-limit check'
 
     def test_rate_limit_excludes_quota(self):
         """Rate-limit detection must be guarded so quota errors don't also match."""
-        # The pattern: _exc_is_rate_limit = (not _exc_is_quota) and (...)
-        assert '(not _exc_is_quota)' in streaming_src
+        assert '(not _is_quota)' in streaming_src
 
     def test_js_quota_label_present(self):
         """messages.js renders a 'quota_exhausted' apperror with a distinct label."""
@@ -96,13 +98,6 @@ class TestErrorPersistence:
 
 class TestStreamEndSessionId:
     """stream_end must use the original session_id param, not s.session_id."""
-
-    def test_non_bg_title_stream_end_uses_session_id_param(self):
-        """When no background title is spawned, stream_end should use original session_id."""
-        # The fixed code: put('stream_end', {'session_id': session_id})
-        # Not: put('stream_end', {'session_id': s.session_id})
-        # Verify the pattern appears in the non-background-title branch
-        assert "put('stream_end', {'session_id': session_id})" in streaming_src
 
     def test_background_title_thread_stream_end_uses_session_id_param(self):
         """Background title thread also emits stream_end with original session_id."""

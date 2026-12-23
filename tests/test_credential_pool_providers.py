@@ -185,7 +185,9 @@ def test_copilot_mixed_credential_pool_remains_visible(monkeypatch, tmp_path):
     assert "GitHub Copilot" in groups, f"Expected GitHub Copilot in {list(groups)}"
     model_ids = [m["id"] for m in groups["GitHub Copilot"]]
     assert "@copilot:gpt-5.4" in model_ids, model_ids
-    assert "@copilot:claude-opus-4.6" in model_ids, model_ids
+    # The generated catalog (from the agent manifest) is authoritative for
+    # Copilot's Claude offerings and lists claude-sonnet-4.6.
+    assert "@copilot:claude-sonnet-4.6" in model_ids, model_ids
 
 
 def test_copilot_empty_field_entries_are_treated_as_explicit(monkeypatch, tmp_path):

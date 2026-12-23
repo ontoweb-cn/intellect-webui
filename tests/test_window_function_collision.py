@@ -72,7 +72,11 @@ def _classify_rhs(rhs: str) -> str:
         return "number"
     # Bare identifier reference: looks like `_foo;` or `_foo,` or `_foo ` etc.
     # Allow ||, &&, ? chains too (e.g. `window.X = window.X || false;`).
-    if re.match(r"[A-Za-z_\$][A-Za-z_\$0-9]*[\s;,)|&?.]", rhs):
+    # Use a word boundary instead of an explicit delimiter: rhs_snippet is
+    # truncated to 33 chars, so long identifiers (e.g.
+    # `_resetSessionsForMemberContextChange`) end mid-name and previously
+    # fell through to 'other'.
+    if re.match(r"[A-Za-z_\$][A-Za-z_\$0-9]*\b", rhs):
         return "identifier"
     return "other"
 
