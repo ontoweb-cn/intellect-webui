@@ -60,8 +60,7 @@ def test_deferred_model_resolution_refreshes_context_metadata():
 def test_boot_does_not_block_session_restore_on_model_catalog():
     src = (ROOT / "static" / "boot.js").read_text(encoding="utf-8")
 
-    assert "if(s.default_model){" in src
-    assert "window._defaultModel=s.default_model;" in src
+    assert "if(s.default_model) window._defaultModel=s.default_model;" in src
     assert "const _hydrateBootModelDropdown=()=>populateModelDropdown({preferProfileDefaultOnFreshBoot:true}).then" in src
     assert "window._modelDropdownReady=null;" in src
     assert "window._ensureModelDropdownReady=_startBootModelDropdown;" in src
@@ -110,25 +109,35 @@ def test_failed_boot_model_catalog_prime_is_retryable():
         except ValueError:
             continue
     assert start >= 0, "boot.js missing _hydrateBootModelDropdown wrapper around populateModelDropdown()"
-    end = src.index("const _startBootModelDropdown=()=>", start)
+    end = src.index("window._ensureModelDropdownReady=_startBootModelDropdown;", start)
     block = src[start:end]
 
+    assert "const _startBootModelDropdown=()=>{" in block
     assert "window._modelDropdownReady=null;" in block
-    assert "throw e;" in block
+    assert "return _hydrateBootModelDropdown().then(()=>{" in block
+    assert "window._modelDropdownReady=Promise.resolve();" in block
+    assert "window._ensureModelDropdownReady=_startBootModelDropdown;" in src[start:]
 
 
 def test_boot_primes_visible_default_model_without_catalog_fetch():
     src = (ROOT / "static" / "boot.js").read_text(encoding="utf-8")
-    default_block_start = src.index("if(s.default_model){")
-    default_block = src[default_block_start:src.index("window._sessionJumpButtonsEnabled", default_block_start)]
+    default_block_start = src.index("if(s && s.default_model){")
+    default_block = src[
+        default_block_start:src.index(
+            "// Hard refresh starts from the static HTML model list.",
+            default_block_start,
+        )
+    ]
 
-    assert "if(s.default_model_provider) window._activeProvider=s.default_model_provider;" in src
-    assert "const existingDefaultOpt=Array.from(sel.options).find(o=>o.value===s.default_model);" in default_block
-    assert "existingDefaultOpt.dataset.provider=window._activeProvider;" in default_block
-    assert "if(!existingDefaultOpt)" in default_block
-    assert "opt.dataset.custom='1'" in default_block
-    assert "opt.dataset.provider=window._activeProvider||''" in default_block
-    assert "_applyModelToDropdown(s.default_model,sel,window._activeProvider||null)" in default_block
+    assert "if(s.default_model_provider) window._activeProvider = s.default_model_provider;" in src
+    assert "const existingDefaultOpt = Array.from(sel.options).find(o=>o.value===s.default_model);" in default_block
+    assert "if(existingDefaultOpt){" in default_block
+    assert "sel.value = s.default_model;" in default_block
+    assert "const opt = document.createElement('option');" in default_block
+    assert "opt.value = s.default_model;" in default_block
+    assert "opt.textContent = s.default_model;" in default_block
+    assert "sel.insertBefore(opt, sel.firstChild);" in default_block
+    assert "if(typeof syncModelChip==='function') syncModelChip();" in default_block
     assert "populateModelDropdown()" not in default_block
 
 
@@ -139,16 +148,19 @@ def test_settings_exposes_default_model_provider_for_lazy_boot_catalog():
     assert 'model_cfg = get_config().get("model", {})' in src
 
 
-def test_boot_renders_session_list_before_workspace_and_onboarding_settle():
+def test_boot_renders_session_list_concurrently_with_member_auth():
     src = (ROOT / "static" / "boot.js").read_text(encoding="utf-8")
     workspace_start = src.index("const _workspaceListReady = loadWorkspaceList();")
-    onboarding_start = src.index(
-        "const _onboardingReady=_bootSettings.onboarding_completed"
-    )
+    onboarding_start = src.index("const _onboardingReady=loadOnboardingWizard();")
+    await_onboarding = src.index("await _onboardingReady;")
+    sessions_start = src.index("const _sessions=renderSessionList();")
     init_auth = src.index("await initMemberAuth();")
-    parallel_block = src.index("await Promise.all([renderSessionList(),_onboardingReady]);")
+    await_sessions = src.index("await _sessions;")
 
-    assert workspace_start < init_auth < parallel_block
-    assert onboarding_start < parallel_block
-    assert "_bootSettings.onboarding_completed" in src
+    assert workspace_start < onboarding_start < await_onboarding
+    assert await_onboarding < sessions_start < init_auth < await_sessions, (
+        "session list render must start concurrently with initMemberAuth and "
+        "must not wait for the fire-and-forget workspace list"
+    )
+    assert "await _workspaceListReady" not in src
     assert "_sessionIdVisibleInSidebar" in src

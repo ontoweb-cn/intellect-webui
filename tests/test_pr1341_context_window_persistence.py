@@ -26,44 +26,30 @@ ROUTES = ROOT / "api" / "routes.py"
 
 
 def test_streaming_persists_context_fields_on_session_before_save():
-    """The post-merge per-turn save block must write the three fields to the
-    session BEFORE calling s.save(), otherwise the values never reach disk."""
+    """The remote post-turn save block persists Gateway token counts and the
+    context threshold before calling s.save(). context_length itself is resolved
+    when a model is selected in routes.py, not written by streaming."""
     src = STREAMING.read_text(encoding="utf-8")
 
-    # Find the post-merge save block — anchored on the unique reasoning trace
-    # marker right above the persistence block.
-    block_start = src.find("if _reasoning_text and s.messages:")
-    assert block_start != -1, "Reasoning-trace marker not found in streaming.py"
+    block_start = src.find('_usage = done_event.get("usage", {})')
+    assert block_start != -1, "remote usage persistence block not found in streaming.py"
 
-    # Save call follows shortly after
-    save_call = src.find("\n                s.save()", block_start)
-    assert save_call != -1, "s.save() not found after the post-merge marker"
-    # Limit bumped to 9000 by cancellation finalization guards: the block now also
-    # checks for a late user cancel immediately before the durable final save,
-    # preventing a race that would otherwise save/emit a completed turn after Stop.
-    # The context_length fallback is still a single focused resolver call with
-    # arg-prep scaffold and commentary explaining the failure mode it prevents.
-    assert save_call - block_start < 9000, (
-        "s.save() should be close to the post-merge marker — block expanded unexpectedly. "
-        "If you've added a new pre-save mutation block here, bump this limit."
-    )
-
+    save_call = src.find("s.save()", block_start)
+    assert save_call != -1, "s.save() not found after the usage persistence anchor"
     block = src[block_start:save_call]
 
-    # The three fields must all be assigned on s within this block
-    assert "s.context_length" in block, (
-        "s.context_length must be written before s.save() in the post-merge block"
+    assert "s.last_prompt_tokens = _total" in block, (
+        "s.last_prompt_tokens must be written before s.save()"
     )
     assert "s.threshold_tokens" in block, (
-        "s.threshold_tokens must be written before s.save() in the post-merge block"
+        "s.threshold_tokens must be written before s.save()"
     )
-    assert "s.last_prompt_tokens" in block, (
-        "s.last_prompt_tokens must be written before s.save() in the post-merge block"
-    )
+    assert "if s.threshold_tokens is None:" in block
+    assert "int((s.context_length or 200000) * 0.8)" in block
 
-    # The values must come from the agent's context_compressor
-    assert "context_compressor" in block, (
-        "Values must be sourced from agent.context_compressor"
+    routes_src = ROUTES.read_text(encoding="utf-8")
+    assert "s.context_length = _resolve_context_length_for_session_model(" in routes_src, (
+        "context_length must be resolved on model selection in routes.py"
     )
 
 

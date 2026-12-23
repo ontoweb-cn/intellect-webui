@@ -48,8 +48,8 @@ def test_remote_backend_does_not_import_run_agent(tmp_path):
 # test_require_agent_class_raises_domain_error 已移除（W-4：require_agent_class 已删除）
 
 
-def test_binary_only_checkout_is_not_ready(tmp_path):
-    """有 ``bin/intellect-agent`` 但没有 ``run_agent.py`` 的目录不算可导入。"""
+def test_binary_only_checkout_is_not_importable_under_rust_backend(tmp_path):
+    """W-4: python 后端已退役；rust 后端可使用仅有二进制的目录，但 run_agent 仍不可导入。"""
     agent_dir = tmp_path / "intellect-team"
     (agent_dir / "bin").mkdir(parents=True)
     (agent_dir / "bin" / "intellect-agent").write_text("#!/bin/sh\n")
@@ -59,15 +59,38 @@ def test_binary_only_checkout_is_not_ready(tmp_path):
     result = _run(
         "import json\n"
         "import api.config as cfg\n"
+        "from api.agent_runtime import backend_status\n"
         "print(json.dumps({\n"
+        "    'backend': cfg.agent_backend(),\n"
         "    'dir': str(cfg._AGENT_DIR) if cfg._AGENT_DIR is not None else None,\n"
         "    'found': cfg._INTELLECT_FOUND,\n"
+        "    'status': backend_status(),\n"
         "}))\n",
+        {
+            "INTELLECT_WEBUI_AGENT_BACKEND": "rust",
+            "INTELLECT_WEBUI_AGENT_DIR": str(agent_dir),
+            "INTELLECT_HOME": str(home),
+        },
+    )
+    assert result["backend"] == "rust"
+    assert result["dir"] == str(agent_dir.resolve())
+    assert result["found"] is True, "rust 后端不依赖 run_agent.py 判定就绪"
+    assert result["status"]["backend"] == "rust"
+    assert result["status"]["in_process"] is False
+    assert result["status"]["importable"] is False, (
+        "仅有二进制、没有 run_agent.py 的目录不得被判为可导入"
+    )
+
+    retired = _run(
+        "import json\n"
+        "import api.config as cfg\n"
+        "print(json.dumps({'backend': cfg.agent_backend(), 'dir': cfg._AGENT_DIR}))\n",
         {
             "INTELLECT_WEBUI_AGENT_BACKEND": "python",
             "INTELLECT_WEBUI_AGENT_DIR": str(agent_dir),
             "INTELLECT_HOME": str(home),
         },
     )
-    assert result["dir"] == str(agent_dir.resolve())
-    assert result["found"] is False, "目录存在但 run_agent 不可导入，不得判为就绪"
+    assert retired == {"backend": "remote", "dir": None}, (
+        "W-4: python 后端已退役，非法值应回退到 remote"
+    )

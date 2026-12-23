@@ -40,14 +40,15 @@ class TestApiRetryOnNetworkError:
             "api() retry must be limited to TypeError (network errors), not all errors"
 
     def test_api_max_3_attempts(self):
-        """api() must limit retries (max 3 attempts total = 1 initial + 2 retries)."""
+        """api() must limit retries: 3 attempts by default, 5 for idempotent calls."""
         src = _src()
         m = re.search(r'async function api\(path,opts.*?\n\}(?!\n[\s]*function)', src, re.DOTALL)
         assert m, "api() function must exist"
         body = m.group(0)
-        # Should have attempt < 2 (0, 1, 2 = 3 attempts max)
-        assert re.search(r'attempt\s*<\s*2', body), \
-            "api() must limit to 3 attempts max (attempt < 2)"
+        assert "const maxAttempts=idempotent?5:3;" in body, \
+            "api() must cap default calls at 3 attempts and idempotent calls at 5"
+        assert re.search(r'for\s*\(\s*let\s+attempt\s*=\s*0\s*;\s*attempt\s*<\s*maxAttempts\s*;', body), \
+            "api() retry loop must be bounded by maxAttempts"
 
     def test_api_preserves_401_redirect(self):
         """api() must still redirect to login on 401 without escaping subpath mounts."""
