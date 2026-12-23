@@ -54,6 +54,23 @@ def test_import_cli_initializes_model_before_metadata_loop():
     )
 
 
+def _stub_cli_import_db(monkeypatch, session_id):
+    """Bypass the state.db existence gate so the refresh/import logic is exercised."""
+
+    class _FakeDB:
+        def get_session(self, sid, **kwargs):
+            return {"session_id": sid} if sid == session_id else None
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr("api.storage_bridge.get_session_db", lambda profile=None: _FakeDB())
+    monkeypatch.setattr(
+        "api.session_visibility.resolve_actor_member_id_for_state_db_reads",
+        lambda *args, **kwargs: None,
+    )
+
+
 def test_import_cli_passes_model_to_import_helper():
     """Sanity: the handler still passes the resolved model down to
     `import_cli_session` — the regression test would not catch a refactor
@@ -112,6 +129,7 @@ def test_session_import_cli_refresh_matches_messages_despite_timestamp_type_diff
     monkeypatch.setattr(routes, "j", lambda _handler, payload, status=200, extra_headers=None: payload)
     monkeypatch.setattr(routes, "get_cli_session_messages", lambda sid: fresh if sid == session_id else [])
     monkeypatch.setattr(routes, "get_cli_sessions", lambda: [{"session_id": session_id, "source_tag": "weixin", "raw_source": "weixin", "session_source": "messaging", "source_label": "WeChat"}])
+    _stub_cli_import_db(monkeypatch, session_id)
 
     response = routes._handle_session_import_cli(object(), {"session_id": session_id})
 
@@ -164,6 +182,7 @@ def test_session_import_cli_refresh_rejects_prefix_if_non_timing_content_diverge
     monkeypatch.setattr(routes, "j", lambda _handler, payload, status=200, extra_headers=None: payload)
     monkeypatch.setattr(routes, "get_cli_session_messages", lambda sid: fresh if sid == session_id else [])
     monkeypatch.setattr(routes, "get_cli_sessions", lambda: [{"session_id": session_id, "source_tag": "telegram", "raw_source": "telegram", "session_source": "messaging", "source_label": "Telegram"}])
+    _stub_cli_import_db(monkeypatch, session_id)
 
     response = routes._handle_session_import_cli(object(), {"session_id": session_id})
 
@@ -215,6 +234,7 @@ def test_session_import_cli_preserves_parent_metadata_on_existing_import(monkeyp
             "parent_session_id": parent_id,
         }],
     )
+    _stub_cli_import_db(monkeypatch, session_id)
 
     response = routes._handle_session_import_cli(object(), {"session_id": session_id})
 
@@ -254,6 +274,7 @@ def test_read_only_import_payload_includes_parent_session_id(monkeypatch):
             "read_only": True,
         }],
     )
+    _stub_cli_import_db(monkeypatch, session_id)
 
     response = routes._handle_session_import_cli(object(), {"session_id": session_id})
 

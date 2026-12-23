@@ -14,7 +14,7 @@ def test_root_does_not_shadow_agents_md_with_intellect_context_file():
 
 def test_why_intellect_doc_remains_linked_from_readme():
     repo_root = Path(__file__).resolve().parents[1]
-    readme = (repo_root / "README.md").read_text(encoding="utf-8")
+    readme = (repo_root / "docs" / "README.md").read_text(encoding="utf-8")
 
     assert (repo_root / "docs" / "why-intellect.md").exists()
     assert "docs/why-intellect.md" in readme

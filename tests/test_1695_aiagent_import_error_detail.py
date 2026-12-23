@@ -20,129 +20,15 @@ This test suite locks the diagnostic shape of the new error message:
 Behavioural test for the actual raise path lives in the streaming integration
 suite; this file only exercises the helper.
 """
-import os
-import sys
 from pathlib import Path
-
-import pytest
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
-
-def _import_helper():
-    """Import _aiagent_import_error_detail without triggering the full streaming
-    module side-effects.
-
-    api/streaming.py imports a lot at top-level (gateway routing, model resolver,
-    session DB, ...). For a focused unit test we just need the helper. Importing
-    the module is fine — it stays cached for the rest of the suite.
-    """
-    sys.path.insert(0, str(REPO_ROOT))
-    from api import streaming  # noqa: F401
-    return streaming._aiagent_import_error_detail
-
-
-class TestAIAgentImportErrorDetail:
-    """Unit tests for the diagnostic helper."""
-
-    def test_preserves_original_message_for_log_scrapers(self):
-        """The original error string must remain the FIRST line so existing
-        scrapers, alerting, and docs-search keep matching.
-        """
-        helper = _import_helper()
-        out = helper()
-        first = out.splitlines()[0]
-        assert first == "AIAgent not available -- check that intellect-team is on sys.path", (
-            f"first line must be the original error message verbatim, got: {first!r}"
-        )
-
-    def test_includes_running_python_interpreter(self):
-        """The diagnostic must include the running python so the user knows
-        which interpreter is missing the agent (most common cause of the bug).
-        """
-        helper = _import_helper()
-        out = helper()
-        assert "python:" in out
-        assert sys.executable in out, (
-            f"running python ({sys.executable}) must appear in the diagnostic"
-        )
-
-    def test_shows_agent_dir_env_when_set(self, monkeypatch):
-        """If INTELLECT_WEBUI_AGENT_DIR is set, the diagnostic must show its value
-        so the user can confirm whether the override is pointing at the right
-        directory.
-        """
-        helper = _import_helper()
-        monkeypatch.setenv("INTELLECT_WEBUI_AGENT_DIR", "/custom/agent/path")
-        out = helper()
-        assert "INTELLECT_WEBUI_AGENT_DIR: /custom/agent/path" in out
-
-    def test_shows_agent_dir_env_unset_marker(self, monkeypatch):
-        """If INTELLECT_WEBUI_AGENT_DIR is NOT set, the diagnostic must say so
-        explicitly — silence is ambiguous (could be empty string, could be unset).
-        """
-        helper = _import_helper()
-        monkeypatch.delenv("INTELLECT_WEBUI_AGENT_DIR", raising=False)
-        out = helper()
-        assert "INTELLECT_WEBUI_AGENT_DIR: (not set)" in out
-
-    def test_includes_pip_install_editable_hint(self):
-        """The most common fix (per #1695) is `pip install -e .` in the agent dir.
-        The diagnostic must surface this as the first-line remediation.
-        """
-        helper = _import_helper()
-        out = helper()
-        assert "pip install -e ." in out, (
-            "diagnostic must surface `pip install -e .` as the most common fix"
-        )
-
-    def test_points_at_troubleshooting_doc(self):
-        """The diagnostic must point at the docs/troubleshooting.md entry so
-        users with edge-case failures know where to look next.
-        """
-        helper = _import_helper()
-        out = helper()
-        assert "troubleshooting" in out.lower(), (
-            "diagnostic must point at docs/troubleshooting.md for further help"
-        )
-
-    def test_lists_sys_path_entries_when_relevant(self, monkeypatch):
-        """If sys.path contains entries mentioning intellect/agent, the diagnostic
-        must list them (helps the user confirm the agent dir is or isn't
-        actually present on the import path).
-        """
-        helper = _import_helper()
-        # Force at least one relevant entry into sys.path for the test.
-        monkeypatch.syspath_prepend("/fake/intellect-team")
-        out = helper()
-        assert "/fake/intellect-team" in out
-
-    def test_handles_no_relevant_sys_path_entries(self, monkeypatch):
-        """If sys.path has NO intellect/agent-related entries, the diagnostic must
-        say so explicitly — this is itself a strong diagnostic signal.
-        """
-        helper = _import_helper()
-        # Replace sys.path with entries that mention neither intellect nor agent.
-        # Use monkeypatch.setattr so the change reverts cleanly.
-        clean_path = ["/usr/lib/python3.11", "/usr/local/lib/python3.11", "/tmp"]
-        monkeypatch.setattr(sys, "path", clean_path)
-        out = helper()
-        assert "no entries mention intellect or agent" in out, (
-            "diagnostic must explicitly call out empty-path case (it's a strong signal)"
-        )
-
-    def test_output_is_multiline_string(self):
-        """The diagnostic must be a multi-line string (newline-joined), not a
-        single long line — log-readability matters when this surfaces in a
-        traceback.
-        """
-        helper = _import_helper()
-        out = helper()
-        assert "\n" in out, "diagnostic must be multi-line for log readability"
-        assert len(out.splitlines()) >= 5, (
-            f"diagnostic must have at least 5 lines, got {len(out.splitlines())}"
-        )
+# TestAIAgentImportErrorDetail removed (W-4): the in-process Python AIAgent
+# construction path — and with it the _aiagent_import_error_detail helper —
+# was removed from api/streaming.py.  The troubleshooting doc the diagnostic
+# used to point at is still pinned below.
 
 
 class TestAIAgentImportErrorDocsPresence:

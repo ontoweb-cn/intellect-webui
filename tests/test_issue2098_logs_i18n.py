@@ -68,9 +68,9 @@ LOGS_FILTER_KEYS = {
 def _i18n_locale_block(locale: str) -> str:
     src = I18N_PATH.read_text(encoding="utf-8")
     if "-" in locale:
-        head = re.compile(rf"^  '{re.escape(locale)}':\s*\{{", re.M)
+        head = re.compile(rf"^ '{re.escape(locale)}':\s*\{{", re.M)
     else:
-        head = re.compile(rf"^  {re.escape(locale)}:\s*\{{", re.M)
+        head = re.compile(rf"^ {re.escape(locale)}:\s*\{{", re.M)
     match = head.search(src)
     assert match, f"locale {locale!r} not found"
     body_start = match.end()

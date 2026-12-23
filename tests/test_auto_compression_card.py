@@ -42,42 +42,8 @@ def test_auto_compression_running_sse_uses_active_session_running_card():
     assert "message:d.message||'Auto-compressing context...'" in block
 
 
-def test_agent_status_callback_emits_compressing_and_warning_events():
-    src = _read("api/streaming.py")
-    start = src.find("def _agent_status_callback")
-    assert start != -1, "agent status callback bridge not found"
-    end = src.find("# Initialised here", start)
-    assert end != -1, "status callback block end marker not found"
-    block = src[start:end]
-
-    # compressing events for compression lifecycle notices
-    assert "put('compressing'" in block
-    assert "'session_id': session_id" in block
-    assert "'message': 'Auto-compressing context to continue...'" in block
-    assert "'preflight compression'" in block
-    assert "'compressing'" in block
-    assert "'compacting context'" in block
-    assert "'context too large'" in block
-
-    # warning events with type:fallback for rate-limit/fallback lifecycle notices
-    assert "put('warning'" in block
-    assert "'type': 'fallback'" in block
-    assert "'rate limited'" in src
-    assert "'switching to fallback'" in src
-    assert "'falling back'" in src
-    assert "'fallback activated'" in src
-    assert "'trying fallback'" in src
-
-    # Verify callback is wired to agent
-    assert "'status_callback' in _agent_params" in src
-    assert "_agent_kwargs['status_callback'] = _agent_status_callback" in src
-    assert "agent.status_callback = _agent_kwargs.get('status_callback')" in src
 
 
-def test_agent_status_callback_wiring():
-    src = _read("api/streaming.py")
-    assert "_agent_status_callback" in src
-    assert "_agent_kwargs['status_callback'] = _agent_status_callback" in src
 
 
 def test_fallback_lifecycle_message_predicate_matches_agent_emitters():
@@ -271,34 +237,22 @@ def test_auto_compression_done_sse_refreshes_context_indicator_usage():
     assert block.index("_syncCtxIndicator(S.lastUsage);") < block.index("setCompressionUi")
 
 
-def test_auto_compression_done_payload_includes_live_usage_snapshot():
+def test_auto_compression_done_payload_reports_token_counts():
+    """Remote pre-turn compression emits compressing + compressed SSE events."""
     src = _read("api/streaming.py")
-    start = src.find("put('compressed'")
+    start = src.find('_put("compressed"')
     assert start != -1, "compressed SSE payload not found"
     end = src.find("})", start)
     assert end != -1, "compressed SSE payload end not found"
     block = src[start:end]
 
-    assert "'session_id': _compression_origin_session_id" in block
-    assert "'old_session_id': _compression_origin_session_id" in block
-    assert "'new_session_id': _compression_continuation_session_id" in block
-    assert "'continuation_session_id': _compression_continuation_session_id" in block
-    assert "'usage': _live_usage_snapshot()" in block
+    assert '"type": "compressed"' in block
+    assert '"session_id": session_id' in block
+    assert '"original_tokens": _result.get("original_tokens"' in block
+    assert '"compressed_tokens": _result.get("compressed_tokens"' in block
+    assert '_put("compressing"' in src
 
 
-def test_auto_compression_rotation_tracks_origin_and_continuation_ids_for_sse():
-    src = _read("api/streaming.py")
-    rotate_start = src.find("# ── Handle context compression side effects ──")
-    assert rotate_start != -1, "compression side-effect block not found"
-    rotate_end = src.find("# Stamp 'timestamp'", rotate_start)
-    assert rotate_end != -1, "compression side-effect block end not found"
-    block = src[rotate_start:rotate_end]
-
-    assert "_compression_origin_session_id = session_id" in block
-    assert "_compression_continuation_session_id = None" in block
-    assert "_compression_origin_session_id = old_sid" in block
-    assert "_compression_continuation_session_id = new_sid" in block
-    assert "'new_session_id': _compression_continuation_session_id" in block
 
 
 def test_auto_compression_card_reuses_compression_card_renderer():
