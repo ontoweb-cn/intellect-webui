@@ -29,7 +29,7 @@ def test_member_scoped_storage_no_shared_key_when_multi_user():
 def test_bfcache_refetches_session_list():
     pageshow = BOOT_JS.split("window.addEventListener('pageshow'", 1)[1]
     handler = pageshow.split("});", 1)[0]
-    assert "await renderSessionList()" in handler
+    assert "await Promise.all([_bfcacheChrome, renderSessionList()])" in handler
 
 
 def test_load_session_rejects_foreign_member():

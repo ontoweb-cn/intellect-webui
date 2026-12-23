@@ -11,6 +11,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.agent_gate import requires_team
+
 REPO = Path(__file__).resolve().parents[1]
 
 
@@ -187,6 +189,7 @@ def test_expired_flow_reports_expired_and_drops_sensitive_lifecycle(tmp_path):
     assert "device_auth_id" not in oauth._OAUTH_FLOWS[flow_id]
 
 
+@requires_team
 def test_codex_credentials_written_to_active_profile_state_db(monkeypatch, tmp_path):
     import api.oauth as oauth
     from api.onboarding import _provider_oauth_authenticated
@@ -481,6 +484,7 @@ def test_anthropic_worker_reports_link_errors(monkeypatch, tmp_path):
     }
 
 
+@requires_team
 def test_anthropic_link_clears_env_and_writes_secret_free_marker(monkeypatch, tmp_path):
     import api.oauth as oauth
     from api.onboarding import _provider_oauth_authenticated
@@ -562,6 +566,7 @@ def test_runtime_provider_reads_use_anthropic_env_lock():
     assert "resolve_runtime_provider_with_anthropic_env_lock" in routes_src
 
 
+@requires_team
 def test_anthropic_onboarding_setup_allows_linked_oauth_without_api_key(monkeypatch, tmp_path):
     import api.onboarding as onboarding
 

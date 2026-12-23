@@ -12,7 +12,7 @@ def read(path: Path) -> str:
 
 def test_russian_locale_block_exists():
     src = read(REPO / "static" / "i18n.js")
-    assert "\n  ru: {" in src
+    assert re.search(r"(?m)^\s*ru:\s*\{", src)
     assert "_label: 'Русский'" in src
     assert "_speech: 'ru-RU'" in src
 
