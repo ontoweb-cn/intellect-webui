@@ -1212,20 +1212,38 @@ def _rewind_last_user_via_gateway(session_id: str) -> dict | None:
         raise
 
 
-def _truncate_local_mirror(session_id: str) -> None:
-    """gateway 已完成权威截断：同步本地 sidecar 镜像（尽力而为）。
+def _truncate_local_mirror(session_id: str) -> bool:
+    """gateway 已完成权威截断：同步本地 sidecar 镜像，返回是否已一致。
 
-    本地镜像可能没有对应用户消息（会话只存在团队库）；此时静默跳过，镜像
-    落后不能阻塞已经提交的 gateway 截断。
+    本地镜像可能不存在（会话只存在团队库）或没有用户轮次——这两种情况视为
+    已一致；磁盘/锁等真实失败会 warn 并在响应里回写 ``mirror_synced=false``，
+    避免旧实现把失败静默吞掉、前端继续展示已截断的旧对话。
     """
     try:
         from api.session_ops import undo_last
 
         undo_last(session_id)
-    except (KeyError, ValueError):
-        pass
+        return True
+    except KeyError:
+        # 本地没有该会话的镜像，无需同步。
+        return True
+    except ValueError as e:
+        # 本地没有用户轮次：空会话视为一致，非空则说明镜像落后。
+        try:
+            from api.models import get_session
+
+            session = get_session(session_id)
+            if not (getattr(session, "messages", None) or []):
+                return True
+        except Exception:
+            return False
+        logger.warning("rewind mirror not truncatable for %s: %s", session_id, e)
+        return False
     except Exception:
-        logger.debug("local sidecar rewind mirror sync failed", exc_info=True)
+        logger.warning(
+            "local sidecar rewind mirror sync failed for %s", session_id, exc_info=True
+        )
+        return False
 
 
 # W-1/W-2：进程内 agent 只允许经由适配层构造，remote 路径不导入 run_agent。
@@ -8972,12 +8990,13 @@ def handle_post(handler, parsed) -> bool:
                 status=e.code if e.code and e.code >= 400 else 502,
             )
         if outcome is not None:
-            _truncate_local_mirror(sid)
+            mirror_synced = _truncate_local_mirror(sid)
             target = outcome.get("target") or {}
             return j(handler, {
                 "ok": True,
                 "last_user_text": str(target.get("text") or ""),
                 "removed_count": int(outcome.get("rewound_count") or 0),
+                "mirror_synced": mirror_synced,
             })
         try:
             from api.session_ops import retry_last
@@ -9006,7 +9025,7 @@ def handle_post(handler, parsed) -> bool:
                 status=e.code if e.code and e.code >= 400 else 502,
             )
         if outcome is not None:
-            _truncate_local_mirror(sid)
+            mirror_synced = _truncate_local_mirror(sid)
             target = outcome.get("target") or {}
             text = str(target.get("text") or "")
             preview = (text[:40] + "...") if len(text) > 40 else text
@@ -9014,6 +9033,7 @@ def handle_post(handler, parsed) -> bool:
                 "ok": True,
                 "removed_count": int(outcome.get("rewound_count") or 0),
                 "removed_preview": preview,
+                "mirror_synced": mirror_synced,
             })
         try:
             from api.session_ops import undo_last
