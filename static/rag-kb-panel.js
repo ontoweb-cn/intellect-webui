@@ -134,7 +134,7 @@ function renderRagKbCatalog() {
   }
   if (!personal.length && !teams.length && !projects.length && !global.length) {
     html += '<div style="padding:12px;color:var(--muted);font-size:12px">' + _ragKbT('rag_kb_empty', 'No knowledge bases') + '</div>';
-    html += '<div style="padding:0 12px 12px"><button type="button" class="btn-tiny" onclick="createRagKbForScope(\'organization\',\'\')">' + _ragKbT('settings_rag_kb_create', 'Create KB') + '</button></div>';
+    html += '<div style="padding:0 12px 12px"><button type="button" class="btn-tiny" data-rag-kb-create="organization">' + _ragKbT('settings_rag_kb_create', 'Create KB') + '</button></div>';
   }
   html += '</div>';
   el.innerHTML = html;
@@ -493,6 +493,11 @@ function _bindRagCatalogClicks() {
   if (!el || el.dataset.ragBound === '1') return;
   el.dataset.ragBound = '1';
   el.addEventListener('click', function (ev) {
+    const createBtn = ev.target && ev.target.closest ? ev.target.closest('[data-rag-kb-create]') : null;
+    if (createBtn) {
+      createRagKbForScope(createBtn.getAttribute('data-rag-kb-create') || 'organization', '');
+      return;
+    }
     const btn = ev.target && ev.target.closest ? ev.target.closest('[data-rag-kb-id]') : null;
     if (!btn) return;
     selectRagKb(btn.getAttribute('data-rag-kb-id'));

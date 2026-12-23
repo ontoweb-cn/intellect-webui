@@ -209,6 +209,10 @@ def get_remote_client():
 
     For one-shot use (e.g. ``session_commit`` outside a streaming turn)
     call :func:`build_remote_client` instead.
+
+    Returns ``None`` when ``INTELLECT_REMOTE_AGENT_URL`` is not configured,
+    matching :func:`build_remote_client` and the ``if client is None`` guards
+    at call sites (previous behaviour raised a bare ValueError -> HTTP 500).
     """
     global _remote_client
     if _remote_client is not None:
@@ -216,9 +220,12 @@ def get_remote_client():
     with _remote_client_lock:
         if _remote_client is not None:
             return _remote_client
+        _url = remote_agent_url()
+        if not _url:
+            return None
         from api.remote_agent_client import RemoteAgentClient
         _remote_client = RemoteAgentClient(
-            remote_agent_url(),
+            _url,
             api_token=_resolve_remote_token(),
         )
         return _remote_client
@@ -3946,9 +3953,15 @@ def _read_custom_endpoint_models(
     import urllib.error
     import urllib.request
 
+    def _endpoint_error(kind: str, code: int | None, message: str, detail: str = "") -> dict:
+        err = {"error": message, "kind": kind, "code": code, "message": message}
+        if detail:
+            err["detail"] = detail
+        return err
+
     base = base_url.strip()
     if not base:
-        return [], {"error": "Empty base URL"}
+        return [], _endpoint_error("config", None, f"{provider} base_url is empty — configure it in Settings")
 
     # Short-TTL cache: same (base_url, api_key) within a few minutes reuses the
     # prior result, so the active-provider probe and every matching
@@ -3972,7 +3985,9 @@ def _read_custom_endpoint_models(
     # SSRF protection
     parsed = urlparse(endpoint_url if "://" in endpoint_url else f"http://{endpoint_url}")
     if parsed.scheme not in ("", "http", "https"):
-        return [], {"error": f"Invalid URL scheme: {parsed.scheme}"}
+        return [], _endpoint_error(
+            "config", None, f"{provider} base_url has an invalid URL scheme — use http or https"
+        )
     if parsed.hostname:
         try:
             # DNS resolution can block indefinitely (no socket timeout applies to
@@ -4007,7 +4022,11 @@ def _read_custom_endpoint_models(
                         or host_l in {urlparse(b if "://" in b else f"http://{b}").hostname for b in trusted_base_urls if b}
                     )
                     if not is_known:
-                        return [], {"error": f"SSRF blocked: resolved to private IP {addr[0]}"}
+                        return [], _endpoint_error(
+                            "config",
+                            None,
+                            f"SSRF blocked: resolved to private IP {addr[0]} — verify base_url",
+                        )
         except socket.gaierror:
             pass
 
@@ -4023,11 +4042,30 @@ def _read_custom_endpoint_models(
             err_body = exc.read().decode("utf-8", errors="replace")[:500]
         except Exception:
             pass
-        _store_custom_endpoint_cache(_cache_key, [], {"error": f"HTTP {exc.code} from {provider} models endpoint", "detail": err_body})
-        return [], {"error": f"HTTP {exc.code} from {provider} models endpoint", "detail": err_body}
+        if exc.code in (401, 403):
+            _err = _endpoint_error(
+                "auth",
+                int(exc.code),
+                f"{provider} models endpoint returned {exc.code} — check the API key for {provider}",
+                err_body,
+            )
+        else:
+            _err = _endpoint_error(
+                "http",
+                int(exc.code),
+                f"{provider} models endpoint returned {exc.code} — verify base_url and provider settings",
+                err_body,
+            )
+        # Do not cache transient endpoint errors — a retry / next refresh
+        # should probe again (and tests swap the fake transport per case).
+        return [], _err
     except Exception as exc:
-        _store_custom_endpoint_cache(_cache_key, [], {"error": f"Failed to reach {provider} models endpoint: {exc}"})
-        return [], {"error": f"Failed to reach {provider} models endpoint: {exc}"}
+        _err = _endpoint_error(
+            "network",
+            None,
+            f"Failed to reach {provider} models endpoint — verify base_url and network connectivity: {exc}",
+        )
+        return [], _err
 
     raw_models: list[dict] = []
     if isinstance(data, dict):
@@ -4419,6 +4457,9 @@ def get_available_models() -> dict:
             if all_env.get(env_var):
                 for pid in providers:
                     detected_providers.add(pid)
+        # AWS Bedrock uses an access-key pair rather than a single API key.
+        if all_env.get("AWS_ACCESS_KEY_ID") and all_env.get("AWS_SECRET_ACCESS_KEY"):
+            detected_providers.add("bedrock")
         # LM Studio: requires both LM_API_KEY + LM_BASE_URL
         if all_env.get("LM_API_KEY") and all_env.get("LM_BASE_URL"):
             detected_providers.add("lmstudio")
@@ -5647,6 +5688,11 @@ _SETTINGS_DEFAULTS = {
     "inflight_state_max_json_chars": 1500000,  # max serialized recovery snapshot payload before pruning
     "members_local_requires_approval": True,  # show local self-registration tab; pending admin approval
     "password_hash": None,  # PBKDF2-HMAC-SHA256 hash; None = auth disabled
+    "pinned_sessions_limit": 3,  # max pinned sessions in sidebar (1-99)
+    "hidden_tabs": [],  # sidebar nav tabs hidden by the user (chat/settings always visible)
+    "hide_empty_state_suggestions": False,  # hide the empty-chat suggestion grid
+    "show_previous_messaging_sessions": False,  # show previous messaging-platform sessions in sidebar
+    "ignore_agent_updates": False,  # ignore agent update banner
 }
 _SETTINGS_LEGACY_DROP_KEYS = {"assistant_language", "bubble_layout", "default_model"}
 _SETTINGS_THEME_VALUES = {"light", "dark", "system"}

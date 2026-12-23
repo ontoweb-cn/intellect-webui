@@ -1115,13 +1115,18 @@ const MODEL_STATE_KEY='intellect-webui-model-state';
 function _getOptionProviderId(opt){
   if(!opt) return '';
   if(opt.dataset && opt.dataset.provider) return opt.dataset.provider;
+  let pid='';
   const group=opt.parentElement;
   if(group && group.tagName==='OPTGROUP' && group.dataset && group.dataset.provider){
-    return group.dataset.provider;
+    pid=group.dataset.provider;
+  } else {
+    const value=String(opt.value||'');
+    if(value.startsWith('@') && value.includes(':')) return value.slice(1,value.lastIndexOf(':'));
   }
-  const value=String(opt.value||'');
-  if(value.startsWith('@') && value.includes(':')) return value.slice(1,value.lastIndexOf(':'));
-  return '';
+  // Overflow catalog groups carry a synthetic `<provider>_all` id; normalize
+  // back to the real provider id for selection/provider comparisons.
+  if(pid.endsWith('_all')) pid=pid.slice(0,-4);
+  return pid;
 }
 function _providerFromModelValue(modelId){
   const value=String(modelId||'').trim();
@@ -1176,6 +1181,62 @@ function _reconcileModelDropdownSelection(sel,data,previousState,opts){
   }
   return null;
 }
+const PENDING_SESSION_MODEL_PREFIX='intellect-webui-pending-session-model:';
+const _PENDING_SESSION_MODEL_TTL=10*60*1000;
+function _pendingSessionModelKey(sid){
+  return PENDING_SESSION_MODEL_PREFIX+String(sid||'');
+}
+function _rememberPendingSessionModel(sid, model, modelProvider){
+  if(!sid||!model) return;
+  try{
+    sessionStorage.setItem(_pendingSessionModelKey(sid),JSON.stringify({
+      model:String(model),
+      model_provider:modelProvider?String(modelProvider):null,
+      ts:Date.now(),
+    }));
+  }catch(_){}
+}
+function _clearPendingSessionModel(sid){
+  try{
+    if(sid) sessionStorage.removeItem(_pendingSessionModelKey(sid));
+  }catch(_){}
+}
+function _applyPendingSessionModelForSession(sid){
+  if(!sid) return false;
+  let entry=null;
+  try{
+    const raw=sessionStorage.getItem(_pendingSessionModelKey(sid));
+    if(!raw) return false;
+    entry=JSON.parse(raw);
+    if(!entry||!entry.model||(Date.now()-(entry.ts||0))>_PENDING_SESSION_MODEL_TTL){
+      sessionStorage.removeItem(_pendingSessionModelKey(sid));
+      return false;
+    }
+  }catch(_){ return false; }
+  let applied=false;
+  try{
+    if(typeof S!=='undefined'&&S.session&&S.session.session_id===sid){
+      S.session.model=entry.model;
+      S.session.model_provider=entry.model_provider||null;
+      const sel=$('modelSelect');
+      if(sel&&typeof _applyModelToDropdown==='function'){
+        _applyModelToDropdown(entry.model,sel,entry.model_provider||null);
+      }
+      if(typeof syncModelChip==='function') syncModelChip();
+      applied=true;
+    }
+  }catch(_){}
+  if(applied&&typeof api==='function'){
+    try{
+      const body={session_id:sid,model:entry.model,model_provider:entry.model_provider||null};
+      api('/api/session/update',{method:'POST',body:JSON.stringify(body),propagateErrors:true})
+        .then(()=>{_clearPendingSessionModel(sid);})
+        .catch(()=>{});
+    }catch(_){}
+  }
+  return applied;
+}
+
 function _providerQualifiedModelValueForSelect(sel, modelId){
   return _modelStateForSelect(sel,modelId).model;
 }
@@ -1435,7 +1496,8 @@ async function populateModelDropdown(opts={}){
     // Build new options in a fragment first — only replace the existing
     // content atomically after all options are constructed. This prevents
     // the select from being left empty when a mid-loop error occurs.
-    const _fragment=document.createDocumentFragment();
+    const _fragment=typeof document.createDocumentFragment==='function'?document.createDocumentFragment():null;
+    const _stagedGroups=[];
     _dynamicModelLabels={};
     for(const g of groups){
       const og=document.createElement('optgroup');
@@ -1462,12 +1524,19 @@ async function populateModelDropdown(opts={}){
           if(m && m.id) _dynamicModelLabels[m.id]=m.id;
         }
       }
-      _fragment.appendChild(og);
+      if(_fragment) _fragment.appendChild(og);
+      else _stagedGroups.push(og);
     }
     // Atomically replace the select content — old options stay visible
     // until the fragment is fully built, avoiding a blank intermediate state.
     sel.innerHTML='';
-    sel.appendChild(_fragment);
+    if(_fragment){
+      sel.appendChild(_fragment);
+    }else{
+      // Minimal DOM harness fallback (no DocumentFragment): append staged groups.
+      for(const _og of _stagedGroups) sel.appendChild(_og);
+    }
+    _reconcileModelDropdownSelection(sel,data,previousSelection,opts);
     // Set default model from server if no localStorage preference.
     // Use _ensureModelOptionInDropdown (not _applyModelToDropdown) so a
     // configured default absent from the static catalog still materializes a

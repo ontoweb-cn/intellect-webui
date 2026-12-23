@@ -1740,6 +1740,62 @@ def _gateway_manage_member_call(handler, client_call, *, error_title: str = "Ope
     return True
 
 
+def _session_cookie_lines(
+    member_id: str,
+    *,
+    provider_id: str = "",
+    external_id: str = "",
+    ttl_hours: float = 168,
+) -> list[str]:
+    """Issue a local member browser session and return its Set-Cookie lines."""
+    from intellect_cli.members_http import member_cookie_name
+    from agent.member_session import create_member_session, member_session_cookie_name
+
+    session_id = create_member_session(
+        member_id,
+        provider_id=provider_id,
+        external_id=external_id,
+        ttl_hours=ttl_hours,
+    )
+    try:
+        store = _store()
+        try:
+            _record_db_member_session(store, member_id, session_id)
+        finally:
+            store.close()
+    except Exception:
+        logger.debug("DB member session record skipped", exc_info=True)
+    max_age = int(max(float(ttl_hours), 0.01) * 3600)
+    lines = _legacy_root_cookie_clear_lines(
+        member_cookie_name(),
+        member_session_cookie_name(),
+    )
+    lines.extend([
+        _morsel(member_cookie_name(), member_id, max_age=60 * 60 * 24 * 365),
+        _morsel(member_session_cookie_name(), session_id, max_age=max_age),
+    ])
+    return lines
+
+
+def member_session_cookie_lines(member_id: str) -> list[str]:
+    """Compat wrapper used by the WebUI login/passkey routes.
+
+    W-5 batch 3 removed this symbol together with the local Python session
+    issuer, but api/routes.py still imports it (login + passkey login).
+    Re-issued here via the local session helper; the gateway-token path uses
+    :func:`_gateway_session_cookie_lines` instead.
+    """
+    ttl = 168.0
+    try:
+        from agent.members_oauth import get_oauth_config
+
+        oauth_cfg = get_oauth_config(_load_config())
+        ttl = float(oauth_cfg.get("session_ttl_hours") or 168)
+    except Exception:
+        logger.debug("member_session_cookie_lines: oauth ttl lookup failed", exc_info=True)
+    return _session_cookie_lines(member_id, ttl_hours=ttl)
+
+
 def _gateway_session_cookie_lines(
     token: str,
     member_id: str,
@@ -1767,6 +1823,16 @@ def _gateway_session_cookie_lines(
     if secure:
         lines = [line + "; Secure" for line in lines]
     return lines
+
+
+def session_ttl_hours() -> float:
+    try:
+        from agent.members_oauth import get_oauth_config
+
+        oauth_cfg = get_oauth_config(_load_config())
+        return float(oauth_cfg.get("session_ttl_hours") or 168)
+    except Exception:
+        return 168.0
 
 
 def _clear_session_cookie_lines(handler) -> list[str]:

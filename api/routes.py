@@ -7480,6 +7480,13 @@ def handle_get(handler, parsed) -> bool:
                 personalities.append({"name": name, "description": desc})
         return j(handler, {"personalities": personalities})
 
+    if parsed.path == "/api/git/status":
+        return _handle_git_status(handler, parsed)
+    if parsed.path == "/api/git/branches":
+        return _handle_git_branches(handler, parsed)
+    if parsed.path == "/api/git/diff":
+        return _handle_git_diff(handler, parsed)
+
     if parsed.path == "/api/git-info":
         qs = parse_qs(parsed.query)
         sid = qs.get("session_id", [""])[0]
@@ -18507,6 +18514,7 @@ def _handle_handoff_summary(handler, body):
         )
         summary_user_text = f"Conversation transcript:\n{transcript}"
 
+        _fallback_warning = None
         if is_remote_mode():
             # In remote mode, use run_turn_sync instead of constructing
             # AIAgent and calling internal methods (_build_api_kwargs, etc.)
@@ -18540,6 +18548,7 @@ def _handle_handoff_summary(handler, body):
                 logger.warning("Remote handoff summary failed: %s", _remote_exc)
                 summary_text = _fallback_handoff_summary(msgs)
                 fallback = True
+                _fallback_warning = f"Summary generation used local fallback: {_sanitize_error(_remote_exc)}"
         else:
             # W-4：python 后端退役（Phase 5，2026-12-20），非 remote 回退永久移除
             return bad(handler, "Python agent backend has been retired. Use remote mode.", status=501)
@@ -18559,13 +18568,16 @@ def _handle_handoff_summary(handler, body):
             fallback=fallback,
         )
 
-        return j(handler, {
+        _payload = {
             "ok": True,
             "summary": summary_text,
             "message_count": len(msgs),
             "rounds": rounds,
             "fallback": fallback,
-        })
+        }
+        if _fallback_warning:
+            _payload["warning"] = _fallback_warning
+        return j(handler, _payload)
     except Exception as e:
         logger.warning("Handoff summary generation failed: %s", e)
         summary_text = _fallback_handoff_summary(msgs)
@@ -18725,8 +18737,10 @@ def _handle_memory_write(handler, body):
         target = mem_dir / "MEMORY.md"
     elif section == "user":
         target = mem_dir / "USER.md"
+    elif section == "soul":
+        target = resolve_active_intellect_home() / "SOUL.md"
     else:
-        return bad(handler, 'section must be "memory" or "user"')
+        return bad(handler, 'section must be "memory", "user" or "soul"')
     target.write_text(body["content"], encoding="utf-8")
     return j(handler, {"ok": True, "section": section, "path": str(target)})
 

@@ -970,6 +970,9 @@ def test_server(_pg_test_db):
         # ~/.intellect/profiles/webui/ and overwrite real API keys.
         "INTELLECT_BASE_HOME":               str(TEST_STATE_DIR),
         "INTELLECT_WEBUI_PASSWORD":          "",
+        # The isolated test workspace is disposable; enable destructive workspace
+        # git operations for the git route contract tests (discard/commit/checkout).
+        "INTELLECT_WEBUI_WORKSPACE_GIT_DESTRUCTIVE": "1",
     })
 
     # Pass agent dir if discovered so server.py doesn't have to re-discover

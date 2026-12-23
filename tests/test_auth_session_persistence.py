@@ -14,13 +14,18 @@ import time
 import unittest
 from pathlib import Path
 
-# Isolate state dir so tests never touch real sessions
+# Isolate state dir so tests never touch real sessions.
+# NOTE: do not mutate INTELLECT_WEBUI_STATE_DIR at module import — that leaks
+# into api.config.STATE_DIR for every later test module in the same pytest
+# process (test_pytest_state_isolation). Point the auth module at our temp
+# sessions file directly instead.
 _TEST_STATE = Path(tempfile.mkdtemp())
-os.environ["INTELLECT_WEBUI_STATE_DIR"] = str(_TEST_STATE)
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 import api.auth as auth
+
+auth._SESSIONS_FILE = _TEST_STATE / ".sessions.json"
 
 
 class TestSessionPersistence(unittest.TestCase):

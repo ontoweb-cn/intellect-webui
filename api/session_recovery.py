@@ -142,43 +142,42 @@ def _state_db_has_session(session_id: str, state_db_path: Path | None) -> bool:
     locked, absent, or older-schema DB. When a store is readable and has no
     row, treat the orphan backup as a tombstoned/deleted session and skip it.
     """
-    if _recovery_uses_session_bridge(state_db_path):
-        try:
-            from api.storage_bridge import open_session_db, state_storage_available
-
-            if not state_storage_available():
-                return True
-            with open_session_db() as db:
-                if db is None:
-                    return True
-                row = db._conn.execute(
-                    "SELECT 1 FROM sessions WHERE id = ? LIMIT 1",
-                    (session_id,),
-                ).fetchone()
-                return row is not None
-        except Exception as exc:
-            logger.debug("session store tombstone check failed for %s: %s", session_id, exc)
-            return True
-    if state_db_path is not None and not state_db_path.exists():
-        return True
+    # Prefer the storage bridge (PG or injected test store). It is authoritative
+    # when available; only on failure/unavailability fall back to an explicit
+    # sqlite state_db_path (local installs), and never fail open for a readable
+    # sqlite file that simply lacks the row.
     try:
         from api.storage_bridge import open_session_db, state_storage_available
 
-        if not state_storage_available():
-            return True
-        with open_session_db() as db:
-            if db is None:
-                return True
-            cur = db._conn.execute(
-                "SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'sessions'"
-            )
-            if cur.fetchone() is None:
-                return True
-            cur = db._conn.execute("SELECT 1 FROM sessions WHERE id = ? LIMIT 1", (session_id,))
-            return cur.fetchone() is not None
+        if state_storage_available():
+            with open_session_db() as db:
+                if db is not None:
+                    cur = db._conn.execute(
+                        "SELECT 1 FROM sessions WHERE id = ? LIMIT 1", (session_id,)
+                    )
+                    return cur.fetchone() is not None
     except Exception as exc:
-        logger.debug("state_db session tombstone check failed for %s: %s", session_id, exc)
-        return True
+        logger.debug("session store tombstone check failed for %s: %s", session_id, exc)
+    if state_db_path is not None:
+        if not state_db_path.exists():
+            return True
+        try:
+            import sqlite3
+
+            with sqlite3.connect(state_db_path) as conn:
+                cur = conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sessions'"
+                )
+                if cur.fetchone() is None:
+                    return False
+                cur = conn.execute(
+                    "SELECT 1 FROM sessions WHERE id = ? LIMIT 1",
+                    (session_id,),
+                )
+                return cur.fetchone() is not None
+        except Exception as exc:
+            logger.debug("sqlite state_db tombstone check failed for %s: %s", session_id, exc)
+    return True
 
 
 def _orphaned_backup_live_paths(

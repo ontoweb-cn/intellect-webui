@@ -2030,12 +2030,25 @@ def get_session(sid, metadata_only=False):
     messages list. Use this when you only need compact() metadata and not the
     actual message history (e.g., for fast sidebar switching).
     """
+    cached = None
     with LOCK:
         if sid in SESSIONS:
             SESSIONS.move_to_end(sid)  # LRU: mark as recently used
             cached = SESSIONS[sid]
-            _enforce_request_session_access(cached, sid)
-            return cached
+    if cached is not None:
+        if not metadata_only and _session_has_pending_journal_retry(cached):
+            # Cache hits must also run the lazy journal-retry hook so a
+            # pending marker can promote/demote without a cold reload.
+            # Run outside LOCK to avoid lock-order inversions with session I/O.
+            try:
+                _try_retry_journal_recovery_in_place(cached)
+            except Exception:
+                logger.debug(
+                    "lazy journal-retry failed on cache hit for session %s",
+                    sid, exc_info=True,
+                )
+        _enforce_request_session_access(cached, sid)
+        return cached
     if metadata_only:
         s = Session.load_metadata_only(sid)
         if s:

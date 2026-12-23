@@ -617,12 +617,22 @@ async function refreshChatAfterMemberContextChange(opts={}){
 if(typeof window!=='undefined') window.refreshChatAfterMemberContextChange=refreshChatAfterMemberContextChange;
 
 let _newSessionInFlight=null;
-function _setNewSessionPending(v){
-  _newSessionInFlight=v?true:null;
+function _setNewSessionPending(pending){
+  const btn=$('btnNewChat')||document.getElementById('btnNewChat');
+  if(btn){
+    btn.disabled=!!pending;
+    btn.setAttribute('aria-busy',pending?'true':'false');
+  }
+  const pendingText=pending?t('new_session_creating'):'';
+  if(typeof setComposerStatus==='function') setComposerStatus(pendingText);
   // Update UI busy state so the send button shows a spinner / disables during creation.
   if(typeof updateSendBtn==='function') updateSendBtn();
 }
 async function newSession(flash, options={}){
+  if(_newSessionInFlight){
+    return _newSessionInFlight;
+  }
+  _newSessionInFlight=(async()=>{
   _setNewSessionPending(true);
   try{
     updateQueueBadge();
@@ -662,11 +672,13 @@ async function newSession(flash, options={}){
     if(_projectBinding&&_projectBinding.model){
       newModelState={model:_projectBinding.model,model_provider:_projectBinding.model_provider||null};
     }
+    const prevSessionId=(S.session&&S.session.session_id)||null;
     const reqBody={
       model:newModelState.model,
       model_provider:newModelState.model_provider||null,
       workspace:inheritWs,
       profile:S.activeProfile||'default',
+      prev_session_id:prevSessionId,
     };
     if(options&&options.worktree) reqBody.worktree=true;
     if(_activeProject&&_activeProject!==NO_PROJECT_FILTER) reqBody.project_id=_activeProject;
@@ -719,6 +731,8 @@ async function newSession(flash, options={}){
     _newSessionInFlight=null;
     _setNewSessionPending(false);
   }
+  })();
+  return _newSessionInFlight;
 }
 
 async function loadSession(sid, options={}){

@@ -267,8 +267,9 @@ def _build_redact_fn():
         r"|brv_[A-Za-z0-9]{10,}"          # ByteRover API key
         # Telegram bot token as it appears inside a request URL
         # (https://api.telegram.org/bot<id>:<secret>/...) — the P1-1b leak
-        # path. Without this, the fallback redactor missed it whenever the
-        # intellect-team package was absent and only our patterns ran.
+        # path.  The leading lookbehind excludes tokens attached to a word
+        # (e.g. `foo12345678:...`), so allow the `bot` URL prefix explicitly.
+        r"|bot\d{8,}:[A-Za-z0-9_-]{30,}"
         r"|\d{8,}:[A-Za-z0-9_-]{30,}"
         r")(?![A-Za-z0-9_-])"
     )

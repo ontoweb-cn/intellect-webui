@@ -14,6 +14,12 @@ def _write_session(session_dir, sid, messages=1):
 
 def test_repair_safe_session_recovery_restores_backup_and_rebuilds_index(tmp_path, monkeypatch):
     import api.models as _m
+    import api.storage_bridge as _sb
+
+    # Isolate from the shared test state.db: other tests in the same shard may
+    # have created rows there, which would surface as unrelated sidecar
+    # reconciliation findings during this pure sidecar-recovery test.
+    monkeypatch.setattr(_sb, "state_storage_available", lambda profile=None: False)
 
     sid = "abc123"
     live = _write_session(tmp_path, sid, messages=4)

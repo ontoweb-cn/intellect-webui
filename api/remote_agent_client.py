@@ -198,6 +198,11 @@ class RemoteAgentClient:
         # Keep-Alive handler for connection reuse
         self._opener.add_handler(request.HTTPHandler())
         self._opener.add_handler(request.HTTPSHandler())
+        # Manual OpenerDirector() does not include urllib's default handlers;
+        # without HTTPErrorProcessor non-2xx responses are returned as normal
+        # responses and every `except HTTPError` branch below is dead code.
+        self._opener.add_handler(request.HTTPErrorProcessor())
+        self._opener.add_handler(request.HTTPDefaultErrorHandler())
 
     # ── Public API ───────────────────────────────────────────────────────
 
@@ -873,7 +878,13 @@ class RemoteAgentClient:
             try:
                 err_body = e.read().decode("utf-8", errors="replace")
                 err_data = json.loads(err_body)
-                err_msg = err_data.get("error", {}).get("message", str(e))
+                _err = err_data.get("error") if isinstance(err_data, dict) else None
+                if isinstance(_err, dict):
+                    err_msg = str(_err.get("message") or e)
+                elif isinstance(_err, str) and _err:
+                    err_msg = _err
+                else:
+                    err_msg = str(e)
             except Exception:
                 err_msg = str(e)
             if e.code in (500, 502, 503, 504):
@@ -902,11 +913,13 @@ class RemoteAgentClient:
 
         if isinstance(data, dict) and "error" in data:
             err = data["error"]
-            raise RemoteAgentError(
-                err.get("code", -32603),
-                err.get("message", "Unknown remote error"),
-                err.get("data"),
-            )
+            if isinstance(err, dict):
+                raise RemoteAgentError(
+                    err.get("code", -32603),
+                    err.get("message", "Unknown remote error"),
+                    err.get("data"),
+                )
+            raise RemoteAgentError(-32603, str(err) or "Unknown remote error")
 
         return data
 
@@ -929,7 +942,13 @@ class RemoteAgentClient:
             try:
                 err_body = e.read().decode("utf-8", errors="replace")
                 err_data = json.loads(err_body)
-                err_msg = err_data.get("error", {}).get("message", str(e))
+                _err = err_data.get("error") if isinstance(err_data, dict) else None
+                if isinstance(_err, dict):
+                    err_msg = str(_err.get("message") or e)
+                elif isinstance(_err, str) and _err:
+                    err_msg = _err
+                else:
+                    err_msg = str(e)
             except Exception:
                 err_msg = str(e)
             raise RemoteAgentError(
@@ -989,7 +1008,13 @@ class RemoteAgentClient:
             try:
                 err_body = e.read().decode("utf-8", errors="replace")
                 err_data = json.loads(err_body)
-                err_msg = err_data.get("error", {}).get("message", str(e))
+                _err = err_data.get("error") if isinstance(err_data, dict) else None
+                if isinstance(_err, dict):
+                    err_msg = str(_err.get("message") or e)
+                elif isinstance(_err, str) and _err:
+                    err_msg = _err
+                else:
+                    err_msg = str(e)
             except Exception:
                 err_msg = str(e)
             raise RemoteAgentError(
@@ -1051,7 +1076,13 @@ class RemoteAgentClient:
             try:
                 err_body = e.read().decode("utf-8", errors="replace")
                 err_data = json.loads(err_body)
-                err_msg = err_data.get("error", {}).get("message", str(e))
+                _err = err_data.get("error") if isinstance(err_data, dict) else None
+                if isinstance(_err, dict):
+                    err_msg = str(_err.get("message") or e)
+                elif isinstance(_err, str) and _err:
+                    err_msg = _err
+                else:
+                    err_msg = str(e)
             except Exception:
                 err_msg = str(e)
             raise RemoteAgentError(
@@ -1140,7 +1171,13 @@ class RemoteAgentClient:
             try:
                 err_body = e.read().decode("utf-8", errors="replace")
                 err_data = json.loads(err_body)
-                err_msg = err_data.get("error", {}).get("message", str(e))
+                _err = err_data.get("error") if isinstance(err_data, dict) else None
+                if isinstance(_err, dict):
+                    err_msg = str(_err.get("message") or e)
+                elif isinstance(_err, str) and _err:
+                    err_msg = _err
+                else:
+                    err_msg = str(e)
             except Exception:
                 err_msg = str(e)
             raise RemoteAgentError(
@@ -1302,7 +1339,13 @@ class RemoteAgentClient:
             try:
                 err_body = e.read().decode("utf-8", errors="replace")
                 err_data = json.loads(err_body)
-                err_msg = err_data.get("error", {}).get("message", str(e))
+                _err = err_data.get("error") if isinstance(err_data, dict) else None
+                if isinstance(_err, dict):
+                    err_msg = str(_err.get("message") or e)
+                elif isinstance(_err, str) and _err:
+                    err_msg = _err
+                else:
+                    err_msg = str(e)
             except Exception:
                 err_msg = str(e)
             raise RemoteAgentError(

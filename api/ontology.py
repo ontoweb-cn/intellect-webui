@@ -2151,8 +2151,13 @@ def _handle_create_graph(handler, parsed) -> bool:
         g.add((has_father_uri, RDFS.domain, person_uri))
         g.add((has_father_uri, RDFS.range, person_uri))
         
+        def _rdf_term(o):
+            if isinstance(o, URIRef):
+                return f"<{o}>"
+            return '"' + _sparql_escape(str(o)) + '"'
+
         triples = " ".join(
-            f"<{s}> <{p}> {'<' + str(o) + '>' if isinstance(o, URIRef) else '\"' + _sparql_escape(str(o)) + '\"'} ."
+            f"<{s}> <{p}> {_rdf_term(o)} ."
             for s, p, o in g
         )
         if triples:

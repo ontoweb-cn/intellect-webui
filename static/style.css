@@ -5790,3 +5790,5 @@ html[data-screen-reader="1"] button,html[data-screen-reader="1"] a,html[data-scr
 .rewind-row.active{outline:1px solid var(--accent,#4a9eff);outline-offset:1px;}
 .rewind-footer{display:flex;justify-content:flex-end;margin-top:12px;}
 
+
+.empty-state.no-suggestions .suggestion-grid{display:none}
