@@ -9,6 +9,11 @@ from unittest.mock import patch
 
 import api.agent_sessions as agent_sessions
 import api.routes as routes
+from tests._ctw_r04_pg_adapter import (
+    make_fake_session_db,
+    patch_agent_sessions_conn,
+    patch_columns,
+)
 
 
 def _ensure_state_db(path):
@@ -59,7 +64,8 @@ def _insert_message(conn, sid, *, timestamp=None, role="user"):
     conn.commit()
 
 
-def test_lineage_report_returns_bounded_read_only_tip_and_hidden_segments(tmp_path):
+def test_lineage_report_returns_bounded_read_only_tip_and_hidden_segments(tmp_path, monkeypatch):
+    patch_agent_sessions_conn(monkeypatch, tmp_path / "state.db")
     conn = _ensure_state_db(tmp_path / "state.db")
     t0 = time.time() - 100
     try:
@@ -89,7 +95,8 @@ def test_lineage_report_returns_bounded_read_only_tip_and_hidden_segments(tmp_pa
         conn.close()
 
 
-def test_lineage_report_keeps_cross_surface_parent_out_of_hidden_segments(tmp_path):
+def test_lineage_report_keeps_cross_surface_parent_out_of_hidden_segments(tmp_path, monkeypatch):
+    patch_agent_sessions_conn(monkeypatch, tmp_path / "state.db")
     conn = _ensure_state_db(tmp_path / "state.db")
     t0 = time.time() - 100
     try:
@@ -120,7 +127,8 @@ def test_lineage_report_keeps_cross_surface_parent_out_of_hidden_segments(tmp_pa
         conn.close()
 
 
-def test_lineage_report_keeps_explicit_forks_out_of_hidden_segments(tmp_path):
+def test_lineage_report_keeps_explicit_forks_out_of_hidden_segments(tmp_path, monkeypatch):
+    patch_agent_sessions_conn(monkeypatch, tmp_path / "state.db")
     conn = _ensure_state_db(tmp_path / "state.db")
     t0 = time.time() - 100
     try:
@@ -146,7 +154,8 @@ def test_lineage_report_keeps_explicit_forks_out_of_hidden_segments(tmp_path):
         conn.close()
 
 
-def test_importable_agent_projection_keeps_explicit_forks_out_of_compression_lineage(tmp_path):
+def test_importable_agent_projection_keeps_explicit_forks_out_of_compression_lineage(tmp_path, monkeypatch):
+    patch_agent_sessions_conn(monkeypatch, tmp_path / "state.db")
     conn = _ensure_state_db(tmp_path / "state.db")
     t0 = time.time() - 100
     try:
@@ -173,7 +182,8 @@ def test_importable_agent_projection_keeps_explicit_forks_out_of_compression_lin
         conn.close()
 
 
-def test_lineage_report_surfaces_non_continuation_children_without_mutation(tmp_path):
+def test_lineage_report_surfaces_non_continuation_children_without_mutation(tmp_path, monkeypatch):
+    patch_agent_sessions_conn(monkeypatch, tmp_path / "state.db")
     conn = _ensure_state_db(tmp_path / "state.db")
     t0 = time.time() - 100
     try:
@@ -203,7 +213,8 @@ def test_lineage_report_surfaces_non_continuation_children_without_mutation(tmp_
         conn.close()
 
 
-def test_lineage_report_marks_bounded_parent_walk_for_manual_review(tmp_path):
+def test_lineage_report_marks_bounded_parent_walk_for_manual_review(tmp_path, monkeypatch):
+    patch_agent_sessions_conn(monkeypatch, tmp_path / "state.db")
     conn = _ensure_state_db(tmp_path / "state.db")
     t0 = time.time() - 100
     try:
@@ -221,7 +232,8 @@ def test_lineage_report_marks_bounded_parent_walk_for_manual_review(tmp_path):
         conn.close()
 
 
-def test_lineage_report_endpoint_is_read_only_and_uses_active_state_db(tmp_path):
+def test_lineage_report_endpoint_is_read_only_and_uses_active_state_db(tmp_path, monkeypatch):
+    patch_columns(monkeypatch)
     conn = _ensure_state_db(tmp_path / "state.db")
     t0 = time.time() - 100
     try:
@@ -237,9 +249,7 @@ def test_lineage_report_endpoint_is_read_only_and_uses_active_state_db(tmp_path)
         handler = SimpleNamespace()
         parsed = urlparse("/api/session/lineage/report?session_id=lineage_report_tip")
         def _session_db(_profile=None):
-            from intellect_state import SessionDB
-
-            return SessionDB(db_path=tmp_path / "state.db")
+            return make_fake_session_db(tmp_path / "state.db")
 
         with patch("api.storage_bridge.get_session_db", side_effect=_session_db), patch.object(routes, "j", side_effect=fake_j):
             routes.handle_get(handler, parsed)
@@ -252,7 +262,8 @@ def test_lineage_report_endpoint_is_read_only_and_uses_active_state_db(tmp_path)
         conn.close()
 
 
-def test_lineage_report_endpoint_returns_404_for_unknown_session(tmp_path):
+def test_lineage_report_endpoint_returns_404_for_unknown_session(tmp_path, monkeypatch):
+    patch_columns(monkeypatch)
     conn = _ensure_state_db(tmp_path / "state.db")
     conn.close()
     captured = {}
@@ -265,9 +276,7 @@ def test_lineage_report_endpoint_returns_404_for_unknown_session(tmp_path):
     handler = SimpleNamespace()
     parsed = urlparse("/api/session/lineage/report?session_id=missing_lineage_report_session")
     def _session_db(_profile=None):
-        from intellect_state import SessionDB
-
-        return SessionDB(db_path=tmp_path / "state.db")
+        return make_fake_session_db(tmp_path / "state.db")
 
     with patch("api.storage_bridge.get_session_db", side_effect=_session_db), patch.object(routes, "bad", side_effect=fake_bad):
         routes.handle_get(handler, parsed)

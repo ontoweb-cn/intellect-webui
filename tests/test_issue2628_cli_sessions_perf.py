@@ -5,6 +5,7 @@ import sqlite3
 import time
 
 import api.agent_sessions as agent_sessions
+from tests._ctw_r04_pg_adapter import patch_agent_sessions_conn
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 
@@ -57,10 +58,11 @@ def _make_state_db(path, *, sessions=80, messages_per_session=3):
     conn.close()
 
 
-def test_importable_agent_rows_push_sidebar_limit_into_sql(tmp_path):
+def test_importable_agent_rows_push_sidebar_limit_into_sql(tmp_path, monkeypatch):
     """A capped sidebar scan should not aggregate the entire state.db first."""
     db = tmp_path / "state.db"
     _make_state_db(db, sessions=120, messages_per_session=5)
+    patch_agent_sessions_conn(monkeypatch, db)
 
     rows = agent_sessions.read_importable_agent_session_rows(db, limit=20, exclude_sources=("webui",))
 
@@ -75,10 +77,11 @@ def test_importable_agent_rows_push_sidebar_limit_into_sql(tmp_path):
     assert "candidate_limit = max(result_limit * 8, result_limit)" in src
 
 
-def test_importable_agent_rows_limit_includes_resumed_old_session(tmp_path):
+def test_importable_agent_rows_limit_includes_resumed_old_session(tmp_path, monkeypatch):
     """The capped candidate window must not hide old sessions resumed recently."""
     db = tmp_path / "state.db"
     _make_state_db(db, sessions=200, messages_per_session=1)
+    patch_agent_sessions_conn(monkeypatch, db)
 
     old_started = time.time() - 60 * 60 * 24 * 30
     recent_activity = time.time() + 60
@@ -108,8 +111,9 @@ def test_importable_agent_rows_limit_includes_resumed_old_session(tmp_path):
     assert rows[0]["actual_message_count"] == 2
 
 
-def test_importable_agent_rows_zero_limit_skips_query_work(tmp_path):
+def test_importable_agent_rows_zero_limit_skips_query_work(tmp_path, monkeypatch):
     db = tmp_path / "state.db"
     _make_state_db(db, sessions=5, messages_per_session=1)
+    patch_agent_sessions_conn(monkeypatch, db)
 
     assert agent_sessions.read_importable_agent_session_rows(db, limit=0, exclude_sources=("webui",)) == []

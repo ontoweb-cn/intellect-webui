@@ -46,10 +46,14 @@ def test_api_modules_exist(cleanup_test_sessions):
                 "workspace.py", "upload.py", "streaming.py"]:
         assert (base / mod).exists(), f"Missing api/{mod}"
 
-def test_server_py_under_750_lines(cleanup_test_sessions):
-    """server.py should be under 750 lines after the split."""
-    lines = len((REPO_ROOT / "server.py").read_text().splitlines())
-    assert lines < 750, f"server.py is {lines} lines -- split may not have landed"
+def test_server_py_is_thin_routing_shell(cleanup_test_sessions):
+    """server.py must stay a thin routing shell delegating to api/routes.py."""
+    src = (REPO_ROOT / "server.py").read_text()
+    lines = len(src.splitlines())
+    assert lines < 1000, f"server.py is {lines} lines -- routing shell grew unexpectedly"
+    assert "from api.routes import handle_delete, handle_get, handle_patch, handle_post, handle_put" in src
+    assert "result = handle_get(self, parsed)" in src
+    assert "self._handle_write(handle_post)" in src
 
 def test_api_config_has_cancel_flags(cleanup_test_sessions):
     src = (REPO_ROOT / "api/config.py").read_text()

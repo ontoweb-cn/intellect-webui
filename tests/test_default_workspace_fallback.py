@@ -9,7 +9,7 @@ def test_resolve_default_workspace_falls_back_to_existing_home_work(monkeypatch,
     preferred.mkdir()
     state_dir = tmp_path / "state"
 
-    monkeypatch.setattr(config, "HOME", tmp_path)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setattr(config, "STATE_DIR", state_dir)
     monkeypatch.delenv("INTELLECT_WEBUI_DEFAULT_WORKSPACE", raising=False)
 
@@ -25,7 +25,7 @@ def test_save_settings_rewrites_bad_default_workspace_to_fallback(monkeypatch, t
     state_dir = tmp_path / "state"
     settings_file = tmp_path / "settings.json"
 
-    monkeypatch.setattr(config, "HOME", tmp_path)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setattr(config, "STATE_DIR", state_dir)
     monkeypatch.setattr(config, "SETTINGS_FILE", settings_file)
     monkeypatch.setattr(config, "DEFAULT_WORKSPACE", preferred)
@@ -41,7 +41,7 @@ def test_save_settings_rewrites_bad_default_workspace_to_fallback(monkeypatch, t
 def test_resolve_default_workspace_creates_home_workspace_when_missing(monkeypatch, tmp_path):
     """When no preferred dir exists, resolve falls back to creating ~/workspace."""
     state_dir = tmp_path / "state"
-    monkeypatch.setattr(config, "HOME", tmp_path)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setattr(config, "STATE_DIR", state_dir)
     monkeypatch.delenv("INTELLECT_WEBUI_DEFAULT_WORKSPACE", raising=False)
     # Neither ~/work nor ~/workspace exists yet
@@ -56,7 +56,7 @@ def test_resolve_default_workspace_raises_when_all_candidates_fail(monkeypatch, 
     # Make tmp_path read-only so mkdir inside it fails
     tmp_path.chmod(stat.S_IRUSR | stat.S_IXUSR)
     state_dir = tmp_path / "state"
-    monkeypatch.setattr(config, "HOME", tmp_path)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setattr(config, "STATE_DIR", state_dir)
     monkeypatch.delenv("INTELLECT_WEBUI_DEFAULT_WORKSPACE", raising=False)
     try:
@@ -71,7 +71,7 @@ def test_workspace_candidates_deduplicates_home_workspace(monkeypatch, tmp_path)
     ws = tmp_path / "workspace"
     ws.mkdir()
     state_dir = tmp_path / "state"
-    monkeypatch.setattr(config, "HOME", tmp_path)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setattr(config, "STATE_DIR", state_dir)
     monkeypatch.delenv("INTELLECT_WEBUI_DEFAULT_WORKSPACE", raising=False)
     candidates = config._workspace_candidates(None)
@@ -84,7 +84,7 @@ def test_env_var_workspace_takes_priority_over_passed_raw(monkeypatch, tmp_path)
     env_ws = tmp_path / "env_workspace"
     env_ws.mkdir()
     state_dir = tmp_path / "state"
-    monkeypatch.setattr(config, "HOME", tmp_path)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setattr(config, "STATE_DIR", state_dir)
     monkeypatch.setenv("INTELLECT_WEBUI_DEFAULT_WORKSPACE", str(env_ws))
     # When raw is None, env var should be used
@@ -127,7 +127,7 @@ def test_env_var_wins_over_settings_json_on_startup(monkeypatch, tmp_path):
         _json.dumps({"default_workspace": str(settings_ws)}), encoding="utf-8"
     )
 
-    monkeypatch.setattr(config, "HOME", tmp_path)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setattr(config, "STATE_DIR", state_dir)
     monkeypatch.setattr(config, "SETTINGS_FILE", settings_file)
     # Simulate DEFAULT_WORKSPACE already set correctly from env var at import time

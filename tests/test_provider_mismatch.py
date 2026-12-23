@@ -14,10 +14,23 @@ import json
 import pathlib
 import re
 import urllib.request
+
+import pytest
+
 from tests.conftest import TEST_STATE_DIR
 
 REPO_ROOT = pathlib.Path(__file__).parent.parent.resolve()
 from tests._pytest_port import BASE
+
+
+@pytest.fixture(autouse=True)
+def _clear_session_model_resolve_cache():
+    """Tests monkeypatch get_available_models; the resolver TTL cache must not bleed."""
+    import api.routes as routes
+
+    routes._SESSION_MODEL_RESOLVE_CACHE.clear()
+    yield
+    routes._SESSION_MODEL_RESOLVE_CACHE.clear()
 
 
 def _read(rel_path: str) -> str:
@@ -55,49 +68,43 @@ class TestStreamingAuthErrorDetection:
         )
 
     def test_auth_error_detects_401(self):
-        """'401' must be part of the auth error detection logic."""
-        src = _read("api/streaming.py")
-        # Find the is_auth_error block
-        # Variable renamed to _exc_is_auth in exception path, _is_auth in silent-failure path
-        idx = src.find("_exc_is_auth")
-        assert idx != -1
-        block = src[idx:idx + 500]
-        assert "'401'" in block or '"401"' in block, (
-            "'401' not in auth error detection block"
-        )
+        """Provider failures carrying HTTP 401 classify as auth_mismatch."""
+        from api.streaming import _classify_provider_error
+
+        result = _classify_provider_error("HTTP 401: invalid authentication credentials")
+        assert result["type"] == "auth_mismatch"
 
     def test_auth_error_detects_unauthorized(self):
-        """'unauthorized' must be part of the auth error detection logic."""
-        src = _read("api/streaming.py")
-        # Variable renamed to _exc_is_auth in exception path
-        idx = src.find("_exc_is_auth")
-        block = src[idx:idx + 500]
-        assert "unauthorized" in block.lower(), (
-            "'unauthorized' not in auth error detection block"
-        )
+        """'unauthorized' failures classify as auth_mismatch."""
+        from api.streaming import _classify_provider_error
+
+        result = _classify_provider_error("Unauthorized: token expired")
+        assert result["type"] == "auth_mismatch"
 
     def test_auth_error_hint_mentions_intellect_model(self):
         """The auth_mismatch hint must mention 'intellect model' command."""
-        src = _read("api/streaming.py")
-        # Find the auth_mismatch apperror block
-        idx = src.find("auth_mismatch")
-        block = src[idx:idx + 500]
-        assert "intellect model" in block, (
+        from api.streaming import _classify_provider_error
+
+        result = _classify_provider_error("401 Unauthorized")
+        assert result["type"] == "auth_mismatch"
+        assert "intellect model" in result["hint"], (
             "auth_mismatch hint must mention 'intellect model' command "
             "so users know how to fix provider mismatch"
         )
 
     def test_auth_error_does_not_catch_rate_limit(self):
         """Rate limit errors must not be reclassified as auth_mismatch."""
+        from api.streaming import _classify_provider_error
+
+        assert _classify_provider_error("429 rate limit exceeded")["type"] == "rate_limit"
+        assert _classify_provider_error("rate limit reached for model")["type"] == "rate_limit"
+
         src = _read("api/streaming.py")
-        # Variables renamed: _exc_is_rate_limit / _exc_is_auth in exception path
-        # Quota check comes first (before rate limit), then rate limit, then auth
-        rl_idx = src.find("_exc_is_rate_limit")
-        ae_idx = src.find("_exc_is_auth")
-        assert rl_idx != -1, "_exc_is_rate_limit not found in streaming.py exception path"
-        assert ae_idx != -1, "_exc_is_auth not found in streaming.py exception path"
+        # The rate-limit branch (and quota check) must be evaluated before auth.
+        rl_idx = src.index("if _is_rate_limit:")
+        ae_idx = src.index("if _is_auth:")
         assert rl_idx < ae_idx, (
-            "_exc_is_rate_limit check should precede _exc_is_auth — "
+            "rate limit check should precede auth check — "
             "rate limit errors must not be mistaken for auth errors"
         )
 
@@ -212,46 +219,45 @@ class TestI18nProviderMismatch:
     """All locales must have provider_mismatch_warning and provider_mismatch_label."""
 
     REQUIRED_KEYS = ["provider_mismatch_warning", "provider_mismatch_label"]
+    LOCALES = ("en", "it", "ja", "ru", "es", "de", "zh", "pt", "ko", "fr", "tr")
 
-    def _locale_names(self, src: str) -> list[str]:
-        pattern = re.compile(
-            r"^\s{2}(?:'(?P<quoted>[A-Za-z0-9-]+)'|(?P<plain>[A-Za-z0-9-]+))\s*:\s*\{",
-            re.MULTILINE,
-        )
-        names = []
-        for match in pattern.finditer(src):
-            names.append(match.group("quoted") or match.group("plain"))
-        return names
-
-    def _count_key(self, src: str, key: str) -> int:
-        return len(re.findall(r'\b' + re.escape(key) + r'\b', src))
+    def _locale_block(self, src: str, locale: str) -> str:
+        match = re.search(rf"\n {re.escape(locale)}: \{{", src)
+        assert match, f"{locale} locale block not found in static/i18n.js"
+        start = src.index("{", match.start())
+        depth = 0
+        for pos in range(start, len(src)):
+            char = src[pos]
+            if char == "{":
+                depth += 1
+            elif char == "}":
+                depth -= 1
+                if depth == 0:
+                    return src[start:pos + 1]
+        raise AssertionError(f"unbalanced braces for locale {locale!r}")
 
     def test_all_locales_have_warning_key(self):
         """provider_mismatch_warning must appear in all locales."""
         src = _read("static/i18n.js")
-        locale_count = len(self._locale_names(src))
-        count = self._count_key(src, "provider_mismatch_warning")
-        assert count >= locale_count, (
-            f"provider_mismatch_warning found {count} times, expected >= {locale_count} "
-            f"(one per locale)"
-        )
+        for locale in self.LOCALES:
+            block = self._locale_block(src, locale)
+            assert "provider_mismatch_warning" in block, (
+                f"provider_mismatch_warning missing from {locale} locale"
+            )
 
     def test_all_locales_have_label_key(self):
         """provider_mismatch_label must appear in all locales."""
         src = _read("static/i18n.js")
-        locale_count = len(self._locale_names(src))
-        count = self._count_key(src, "provider_mismatch_label")
-        assert count >= locale_count, (
-            f"provider_mismatch_label found {count} times, expected >= {locale_count}"
-        )
+        for locale in self.LOCALES:
+            block = self._locale_block(src, locale)
+            assert "provider_mismatch_label" in block, (
+                f"provider_mismatch_label missing from {locale} locale"
+            )
 
     def test_warning_is_function_in_en(self):
         """English provider_mismatch_warning must be a function (m, p) => ..."""
         src = _read("static/i18n.js")
-        # Find the en block
-        en_start = src.find("\n  en: {")
-        es_start = src.find("\n  es: {")
-        en_block = src[en_start:es_start]
+        en_block = self._locale_block(src, "en")
         assert "provider_mismatch_warning" in en_block, "Key not in en block"
         idx = en_block.find("provider_mismatch_warning")
         line = en_block[idx:idx + 200]
@@ -264,9 +270,7 @@ class TestI18nProviderMismatch:
     def test_spanish_locale_key_coverage(self):
         """Spanish locale must have the new keys (parity with English)."""
         src = _read("static/i18n.js")
-        es_start = src.find("\n  es: {")
-        de_start = src.find("\n  de: {")
-        es_block = src[es_start:de_start]
+        es_block = self._locale_block(src, "es")
         for key in self.REQUIRED_KEYS:
             assert key in es_block, f"Key '{key}' missing from Spanish locale"
 
@@ -1203,8 +1207,8 @@ class TestFrontendModelProviderState:
         start = src.index("async function newSession(")
         body = src[start:src.index("const data=await api('/api/session/new'", start)]
         assert "profile:S.activeProfile||'default'" in body
-        assert "reqBody.model=newModelState.model" in body
-        assert "reqBody.model_provider=newModelState.model_provider||null" in body
+        assert "model:newModelState.model," in body
+        assert "model_provider:newModelState.model_provider||null," in body
 
     def test_ui_has_json_model_state_storage(self):
         src = _read("static/ui.js")

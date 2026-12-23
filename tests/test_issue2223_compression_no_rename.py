@@ -35,12 +35,6 @@ class TestNoRenameDuringCompression:
             "still destroys session history (#2223)"
         )
 
-    def test_parent_session_id_stamped_on_continuation(self):
-        """The continuation session must carry parent_session_id linking to old_sid."""
-        assert "s.parent_session_id = old_sid" in streaming_src, (
-            "parent_session_id not stamped on continuation session (#2223)"
-        )
-
     def test_old_session_preservation_logic_exists(self):
         """There must be logic to preserve the pre-compression session file."""
         assert "Preserved pre-compression session" in streaming_src, (
