@@ -7,6 +7,7 @@ import os
 import re as _re
 import ssl
 from pathlib import Path
+from urllib.parse import urlsplit
 from api.config import IMAGE_EXTS, MD_EXTS, cookie_path
 
 # Treat stalled/closed HTTP clients as normal disconnects.  Long-lived SSE
@@ -27,6 +28,20 @@ def require(body: dict, *fields) -> None:
     missing = [f for f in fields if not body.get(f) and body.get(f) != 0]
     if missing:
         raise ValueError(f"Missing required field(s): {', '.join(missing)}")
+
+
+def is_http_url(url: str) -> bool:
+    """Return True when *url* is an absolute http(s) URL with a hostname.
+
+    Outbound ``urlopen`` targets (gateway URLs, OIDC endpoints) are config- or
+    discovery-provided; rejecting non-http(s) schemes keeps ``file:``/custom
+    handlers out of the request path.
+    """
+    try:
+        parsed = urlsplit(str(url or ""))
+    except ValueError:
+        return False
+    return parsed.scheme in ("http", "https") and bool(parsed.netloc)
 
 
 def bad(handler, msg, status: int=400, *, code: str | None = None):

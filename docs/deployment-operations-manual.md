@@ -70,7 +70,7 @@ intellect-webui/
 **前置条件：**
 - Python 3 环境
 - Nuitka 已安装：`pip3 install nuitka`
-- 依赖包已安装：`pip3 install -r requirements.txt`（需要 `yaml`、`cryptography`）
+- 依赖包已安装：`pip3 install -r requirements.txt`（需要 `yaml`、`cryptography>=50`）
 
 **编译命令：**
 
@@ -753,6 +753,8 @@ kubectl logs -n intellect <pod-name> -f
 | `native-windows-startup.yml` | PR 推送 | Windows 启动脚本验证（PowerShell guard 覆盖） |
 | `tests.yml` | PR 推送 | Python 3.11/3.12/3.13 分片测试 + ruff lint + 覆盖率 |
 | `security-scan.yml` | PR / 推送到 main / 每周一 | bandit (SAST) + pip-audit (依赖漏洞) + gitleaks (密钥扫描) |
+
+> **依赖安全基线（2026-12-24）**：`requirements.txt` 要求 `cryptography>=50,<51`（上游 intellect-team `uv.lock` 钉 `50.0.0`，清除 46.0.7 的 7 条 advisory）；`pip-audit` 与 `bandit -ll` 为阻断门禁。本轮新增/整理的网关与 OIDC 出站调用点在 `urlopen` 前经 `api.helpers.is_http_url` 校验 http/https（历史 `# nosec B310/B323` 点位维持既有管理员配置口径；`verify_tls=false` 仅限管理员显式配置、自签 IdP 场景）。
 
 ---
 

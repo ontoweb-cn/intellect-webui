@@ -16545,6 +16545,10 @@ def _handle_git_discard(handler, body):
         return _git_bad(handler, e)
 
 
+class _RetiredAgentBackendError(RuntimeError):
+    """Raised when a retired in-process (Python) agent path is reached."""
+
+
 def _llm_git_commit_message(system_prompt: str, user_prompt: str, session=None) -> str:
     from api import profiles as profiles_api
 
@@ -16629,7 +16633,9 @@ def _llm_git_commit_message(system_prompt: str, user_prompt: str, session=None) 
 
         # W-1/W-2: 先分支后构造——remote 路径不再导入 run_agent。
         # W-4：python 后端退役（Phase 5，2026-12-20），非 remote 回退永久移除
-        raise RuntimeError("Python agent backend has been retired. Use remote mode.")
+        raise _RetiredAgentBackendError(
+            "Python agent backend has been retired. Use remote mode."
+        )
 
 
 def _handle_git_commit_message(handler, body):
@@ -16657,6 +16663,8 @@ def _handle_git_commit_message(handler, body):
         return bad(handler, str(e))
     except GitWorkspaceError as e:
         return _git_bad(handler, e)
+    except _RetiredAgentBackendError as e:
+        return bad(handler, str(e), status=501)
     except Exception as e:
         logger.exception("git commit message generation failed")
         return bad(handler, _sanitize_error(e), 500)
@@ -16688,6 +16696,8 @@ def _handle_git_commit_message_selected(handler, body):
         return bad(handler, str(e))
     except GitWorkspaceError as e:
         return _git_bad(handler, e)
+    except _RetiredAgentBackendError as e:
+        return bad(handler, str(e), status=501)
     except Exception as e:
         logger.exception("selected git commit message generation failed")
         return bad(handler, _sanitize_error(e), 500)

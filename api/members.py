@@ -21,7 +21,7 @@ from typing import Any, Optional
 _MIN_PASSWORD_LENGTH = 8
 _WEBUI_PLATFORM = "webui"
 _ACTIVITY_TOUCH_INTERVAL = 300.0  # seconds between DB presence refreshes
-_ACTIVITY_TOUCH_MAX_ENTRIES = 4096
+_ACTIVITY_TOUCH_MAX_ENTRIES = 4096  # prune expired entries above this bound
 _activity_touch_at: dict[tuple[str, str], float] = {}  # (member_id, external_id) → last touch time
 _activity_touch_lock = threading.Lock()
 
@@ -73,7 +73,7 @@ def _validate_display_name(raw: str) -> str:
     return v
 from urllib.parse import parse_qs, urlparse
 
-from api.helpers import MAX_BODY_BYTES, bad, j_with_cookies, login_redirect_location, redirect, read_body
+from api.helpers import MAX_BODY_BYTES, bad, is_http_url, j_with_cookies, login_redirect_location, redirect, read_body
 from api.helpers import j as json_response
 from api.config import cookie_path, public_path
 
@@ -715,6 +715,8 @@ def _gateway_provider_readiness(config: dict[str, Any]) -> Optional[dict[str, bo
     gateway = _oauth_gateway_settings(config)
     if gateway["mode"] != "gateway" or not gateway["gateway_url"]:
         return None
+    if not is_http_url(gateway["gateway_url"]):
+        return None
     url = f"{gateway['gateway_url']}/api/members/oauth/providers"
     now = time.time()
     with _GATEWAY_PROVIDERS_CACHE_LOCK:
@@ -761,6 +763,8 @@ def _gateway_login_providers(config: dict[str, Any], locale: str | None) -> list
     """
     gateway = _oauth_gateway_settings(config)
     if gateway["mode"] != "gateway" or not gateway["gateway_url"]:
+        return None
+    if not is_http_url(gateway["gateway_url"]):
         return None
     url = f"{gateway['gateway_url']}/api/members/oauth/providers"
     try:
@@ -904,6 +908,8 @@ def _oauth_gateway_exchange(
     # 防御异常长参数：避免构造超大 URL（日志/代理层注入面）。
     if not code or not state or len(code) > 4096 or len(state) > 4096:
         return None, None, "token_exchange_failed"
+    if not is_http_url(gateway_url):
+        return None, None, "token_exchange_failed"
     url = (
         f"{gateway_url}/api/oauth/callback?"
         f"{urlencode({'code': code, 'state': state, 'include_idp_tokens': '1'})}"
@@ -1039,6 +1045,8 @@ def _oauth_gateway_refresh(
 
     token = str(refresh_token or "").strip()
     if not provider_id or not token or len(token) > 4096:
+        return None, "invalid_grant"
+    if not is_http_url(gateway_url):
         return None, "invalid_grant"
     body = json.dumps(
         {"provider_id": provider_id, "refresh_token": token}
@@ -1598,7 +1606,12 @@ def _end_db_member_session(store, member_id: str, external_id: str = "") -> None
 
 
 def _touch_db_member_activity(store, member_id: str, external_id: str = "") -> None:
-    """Refresh DB online status while the browser session cookie is valid."""
+    """Refresh DB online status while the browser session cookie is valid.
+
+    Throttled per ``(member_id, session cookie)`` for ``_ACTIVITY_TOUCH_INTERVAL``.
+    The map is lock-guarded and pruned once it exceeds ``_ACTIVITY_TOUCH_MAX_ENTRIES``
+    so session churn cannot grow it without bound.
+    """
     if not member_id:
         return
     key = (member_id, external_id or "")

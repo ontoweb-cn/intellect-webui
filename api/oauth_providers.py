@@ -1089,6 +1089,10 @@ def _dcr_register(handler, parsed, body: dict[str, Any]) -> None:
     if not registration_endpoint:
         bad(handler, "dcr_not_supported", status=400)
         return
+    parsed_registration = urllib.parse.urlsplit(registration_endpoint)
+    if parsed_registration.scheme not in ("http", "https") or not parsed_registration.hostname:
+        bad(handler, "invalid_registration_endpoint", status=400)
+        return
     redirect_uris = body.get("redirect_uris")
     if not redirect_uris or not isinstance(redirect_uris, list):
         bad(handler, "redirect_uris_required", status=400)

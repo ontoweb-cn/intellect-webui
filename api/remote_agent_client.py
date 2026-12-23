@@ -36,6 +36,8 @@ import uuid
 from typing import Any, Callable
 from urllib import request, error as urllib_error
 
+from api.helpers import is_http_url
+
 logger = logging.getLogger(__name__)
 
 
@@ -182,6 +184,10 @@ class RemoteAgentClient:
                 to the Gateway (``X-Intellect-User/Team/Project/Tenant``).
         """
         self._base_url = str(base_url).rstrip("/")
+        if not is_http_url(self._base_url):
+            raise ValueError(
+                f"RemoteAgentClient base_url must use http or https: {base_url!r}"
+            )
         self._api_token = api_token
         self._timeout = timeout
         self._connect_timeout = connect_timeout

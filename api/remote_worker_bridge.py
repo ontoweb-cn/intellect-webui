@@ -28,6 +28,8 @@ import urllib.request
 from typing import Any, Dict, Optional
 from urllib.parse import urlencode
 
+from api.helpers import is_http_url
+
 logger = logging.getLogger(__name__)
 
 
@@ -154,6 +156,8 @@ def _request(
     url = f"{bridge_base_url()}{path}"
     if query:
         url = f"{url}?{urlencode(query)}"
+    if not is_http_url(url):
+        raise RemoteWorkerError("gateway URL must use http or https")
 
     headers = {"Content-Type": "application/json"}
     token = bridge_token()
