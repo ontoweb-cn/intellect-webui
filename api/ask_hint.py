@@ -159,7 +159,7 @@ def get_ask_hint(session_id: str) -> dict[str, Any]:
         last_user_text = next(
             (t["content"] for t in reversed(history) if t["role"] == "user"), ""
         )
-        digest = hashlib.sha1(
+        digest = hashlib.sha1(  # nosec B324 -- cache key only, not security-sensitive
             json.dumps(history, ensure_ascii=False).encode("utf-8")
         ).hexdigest()[:16]
         cache_key = f"{session_id}\0{digest}"

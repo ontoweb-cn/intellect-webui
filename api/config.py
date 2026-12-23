@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 
 # agent_module_available 仍由 W-4 瘦身后的 agent_runtime.py 提供（backend_status 消费）
+from api.agent_runtime import agent_module_available
 
 if TYPE_CHECKING:  # annotation-only: importing agent.* at module load is not allowed
     from agent.credential_pool import CredentialPool

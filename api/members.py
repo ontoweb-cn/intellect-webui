@@ -21,6 +21,7 @@ from typing import Any, Optional
 _MIN_PASSWORD_LENGTH = 8
 _WEBUI_PLATFORM = "webui"
 _ACTIVITY_TOUCH_INTERVAL = 300.0  # seconds between DB presence refreshes
+_activity_touch_at: dict[tuple[str, str], float] = {}  # (member_id, external_id) → last touch time
 
 
 def _webui_worker_count() -> int:
@@ -722,7 +723,7 @@ def _gateway_provider_readiness(config: dict[str, Any]) -> Optional[dict[str, bo
         from urllib.request import Request, urlopen
 
         req = Request(url, headers={"Accept": "application/json"}, method="GET")
-        with urlopen(req, timeout=2) as resp:
+        with urlopen(req, timeout=2) as resp:  # nosec B310
             payload = json.loads(resp.read().decode("utf-8"))
         items = payload.get("data") if isinstance(payload, dict) else payload
         if not isinstance(items, list):
@@ -761,7 +762,7 @@ def _gateway_login_providers(config: dict[str, Any], locale: str | None) -> list
         from urllib.request import Request, urlopen
 
         req = Request(url, headers={"Accept": "application/json"}, method="GET")
-        with urlopen(req, timeout=3) as resp:
+        with urlopen(req, timeout=3) as resp:  # nosec B310
             payload = json.loads(resp.read().decode("utf-8"))
         items = payload.get("data") if isinstance(payload, dict) else payload
         if not isinstance(items, list):
@@ -906,7 +907,7 @@ def _oauth_gateway_exchange(
     if service_token:
         headers["Authorization"] = f"Bearer {service_token}"
     try:
-        with urlopen(Request(url, headers=headers, method="GET"), timeout=10) as resp:
+        with urlopen(Request(url, headers=headers, method="GET"), timeout=10) as resp:  # nosec B310
             data = json.loads(resp.read().decode("utf-8"))
     except HTTPError as exc:
         error_code = _oauth_gateway_error_code(exc)
@@ -1047,7 +1048,7 @@ def _oauth_gateway_refresh(
         headers=headers,
     )
     try:
-        with urlopen(request, timeout=20) as resp:
+        with urlopen(request, timeout=20) as resp:  # nosec B310
             data = json.loads(resp.read().decode("utf-8"))
     except HTTPError as exc:
         status = int(getattr(exc, "code", 0) or 0)

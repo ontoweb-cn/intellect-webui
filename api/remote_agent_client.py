@@ -374,7 +374,7 @@ class RemoteAgentClient:
 
         req = request.Request(url, headers=headers, method="DELETE")
         try:
-            with request.urlopen(req, timeout=use_timeout) as resp:
+            with request.urlopen(req, timeout=use_timeout) as resp:  # nosec B310
                 raw = resp.read()
             return json.loads(raw) if raw else {"ok": True}
         except urllib_error.HTTPError as e:
@@ -461,7 +461,7 @@ class RemoteAgentClient:
         use_timeout = timeout if timeout is not None else min(self._timeout, 60.0)
         req = request.Request(url, data=body, headers=headers, method="POST")
         try:
-            with request.urlopen(req, timeout=use_timeout) as resp:
+            with request.urlopen(req, timeout=use_timeout) as resp:  # nosec B310
                 raw = resp.read()
             return json.loads(raw) if raw else {}
         except urllib_error.HTTPError as e:

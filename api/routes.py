@@ -987,8 +987,9 @@ def _run_cron_tracked(job, profile_home=None, execution_profile_home=None):
         _with_cron_home(profile_home, _persist_success)
     except Exception as e:
         logger.exception("Manual cron run failed for job %s", job_id)
+        error_text = str(e)
         try:
-            _with_cron_home(profile_home, lambda: mark_job_run(job_id, False, str(e)))
+            _with_cron_home(profile_home, lambda: mark_job_run(job_id, False, error_text))
         except Exception:
             logger.debug("Failed to mark manual cron run failure for %s", job_id)
     finally:
@@ -10395,23 +10396,6 @@ def handle_post(handler, parsed) -> bool:
                 # W-1/W-2: 先分支后构造——remote 路径不再导入 run_agent。
                 # W-4：python 后端退役（Phase 5，2026-12-20），非 remote 回退永久移除
                 return bad(handler, "Python agent backend has been retired. Use remote mode.", status=501)
-                agent = build_agent(
-                    model=_main_model,
-                    provider=_main_provider,
-                    base_url=_main_base_url,
-                    api_key=_main_api_key,
-                    platform="webui",
-                    quiet_mode=True,
-                    enabled_toolsets=[],
-                    session_id=f"updates-summary-{uuid.uuid4().hex[:8]}",
-                )
-                result = agent.run_conversation(
-                    user_message=user_prompt,
-                    system_message=system_prompt,
-                    conversation_history=[],
-                    task_id=f"updates-summary-{uuid.uuid4().hex[:8]}",
-                )
-                return str(result.get("final_response") or "").strip()
 
         return j(handler, summarize_update_payload(updates, llm_callback=_llm_update_summary, target=target))
 
@@ -16216,177 +16200,11 @@ def _handle_chat_sync(handler, body):
     if not msg:
         return j(handler, {"error": "empty message"}, status=400)
     try:
-        workspace = str(resolve_trusted_workspace(body.get("workspace") or s.workspace))
+        resolve_trusted_workspace(body.get("workspace") or s.workspace)
     except ValueError as e:
         return bad(handler, str(e))
-    with _get_session_agent_lock(s.session_id):
-        s.workspace = workspace
-        model, model_provider = _resolve_compatible_session_model_state(
-            body.get("model") or s.model,
-            body.get("model_provider") if "model_provider" in body else getattr(s, "model_provider", None),
-        )[:2]
-        s.model = model
-        s.model_provider = model_provider
-    from api.streaming import _ENV_LOCK
-
-    with _ENV_LOCK:
-        old_cwd = os.environ.get("TERMINAL_CWD")
-        os.environ["TERMINAL_CWD"] = str(workspace)
-        old_exec_ask = os.environ.get("INTELLECT_EXEC_ASK")
-        old_session_key = os.environ.get("INTELLECT_SESSION_KEY")
-        os.environ["INTELLECT_EXEC_ASK"] = "1"
-        os.environ["INTELLECT_SESSION_KEY"] = s.session_id
-    try:
-        with CHAT_LOCK:
-            from api.config import (
-                resolve_model_provider,
-                resolve_custom_provider_connection,
-            )
-
-            _model, _provider, _base_url = resolve_model_provider(
-                model_with_provider_context(s.model, getattr(s, "model_provider", None))
-            )
-            # Resolve API key via Intellect runtime provider (matches gateway behaviour)
-            _api_key = None
-            try:
-                from api.oauth import resolve_runtime_provider_with_anthropic_env_lock
-                from intellect_cli.runtime_provider import resolve_runtime_provider
-
-                _rt = resolve_runtime_provider_with_anthropic_env_lock(
-                    resolve_runtime_provider,
-                    requested=_provider,
-                )
-                _api_key = _rt.get("api_key")
-                # Also use runtime provider/base_url if the webui config didn't resolve them
-                if not _provider:
-                    _provider = _rt.get("provider")
-                if not _base_url:
-                    _base_url = _rt.get("base_url")
-            except Exception as _e:
-                print(
-                    f"[webui] WARNING: resolve_runtime_provider failed: {_e}",
-                    flush=True,
-                )
-            if isinstance(_provider, str) and _provider.startswith("custom:"):
-                _cp_key, _cp_base = resolve_custom_provider_connection(_provider)
-                if not _api_key and _cp_key:
-                    _api_key = _cp_key
-                if not _base_url and _cp_base:
-                    _base_url = _cp_base
-            # W-4：python 后端退役（Phase 5，2026-12-20），非 remote 回退永久移除
-            return bad(handler, "Python agent backend has been retired. Use remote mode.", status=501)
-            agent = build_agent(
-                model=_model,
-                provider=_provider,
-                base_url=_base_url,
-                api_key=_api_key,
-                # Identify browser-originated sessions as WebUI so Intellect Agent
-                # does not inject CLI-specific terminal/output guidance.
-                platform="webui",
-                quiet_mode=True,
-                enabled_toolsets=_resolve_cli_toolsets(),
-                session_id=s.session_id,
-            )
-            from api.streaming import (
-                _dedupe_replayed_context_messages,
-                _merge_display_messages_after_agent_result,
-                _restore_display_reasoning_metadata,
-                _restore_reasoning_metadata,
-                _sanitize_messages_for_api,
-                _context_messages_for_new_turn,
-                _workspace_context_prefix,
-            )
-            workspace_ctx = _workspace_context_prefix(str(s.workspace))
-            workspace_system_msg = (
-                f"Active workspace at session start: {s.workspace}\n"
-                "Every user message is prefixed with [Workspace::v1: /absolute/path] indicating the "
-                "workspace the user has selected in the web UI at the time they sent that message. "
-                "This tag is the single authoritative source of the active workspace and updates "
-                "with every message. It overrides any prior workspace mentioned in this system "
-                "prompt, memory, or conversation history. Always use the value from the most recent "
-                "[Workspace::v1: ...] tag as your default working directory for ALL file operations: "
-                "write_file, read_file, search_files, terminal workdir, and patch. "
-                "Never fall back to a hardcoded path when this tag is present."
-            )
-
-            _previous_messages = list(s.messages or [])
-            _previous_context_messages = list(_context_messages_for_new_turn(s, msg))
-
-            result = agent.run_conversation(
-                user_message=workspace_ctx + msg,
-                system_message=workspace_system_msg,
-                conversation_history=_sanitize_messages_for_api(_previous_context_messages, cfg=get_config()),
-                task_id=s.session_id,
-                persist_user_message=msg,
-            )
-    finally:
-        with _ENV_LOCK:
-            if old_cwd is None:
-                os.environ.pop("TERMINAL_CWD", None)
-            else:
-                os.environ["TERMINAL_CWD"] = old_cwd
-            if old_exec_ask is None:
-                os.environ.pop("INTELLECT_EXEC_ASK", None)
-            else:
-                os.environ["INTELLECT_EXEC_ASK"] = old_exec_ask
-            if old_session_key is None:
-                os.environ.pop("INTELLECT_SESSION_KEY", None)
-            else:
-                os.environ["INTELLECT_SESSION_KEY"] = old_session_key
-    with _get_session_agent_lock(s.session_id):
-        _result_messages = result.get("messages") or _previous_context_messages
-        _next_context_messages = _restore_reasoning_metadata(
-            _previous_context_messages,
-            _result_messages,
-        )
-        _next_context_messages = _dedupe_replayed_context_messages(
-            _previous_context_messages,
-            _next_context_messages,
-        )
-        s.context_messages = _next_context_messages
-        s.messages = _merge_display_messages_after_agent_result(
-            _previous_messages,
-            _previous_context_messages,
-            _restore_display_reasoning_metadata(_previous_messages, _result_messages),
-            msg,
-        )
-        # Only auto-generate title when still default; preserves user renames
-        if s.title == "Untitled":
-            s.title = title_from(s.messages, s.title)
-        s.save()
-    # Sync to the session store for /insights (opt-in setting)
-    try:
-        if load_settings().get("sync_to_insights"):
-            from api.state_sync import sync_session_usage
-
-            sync_session_usage(
-                session_id=s.session_id,
-                input_tokens=s.input_tokens or 0,
-                output_tokens=s.output_tokens or 0,
-                estimated_cost=s.estimated_cost,
-                model=s.model,
-                title=s.title,
-                message_count=len(s.messages),
-                # #2762 / #2827 parity with api/streaming.py:5078: pass the
-                # session's profile explicitly so a future refactor that
-                # backgrounds this handler doesn't silently leak writes to
-                # the wrong profile's state.db. HTTP thread today, but
-                # defense-in-depth. Opus pre-release advisor MUST-FIX.
-                profile=getattr(s, 'profile', None),
-                member_id=getattr(s, 'member_id', None),
-                team_id=getattr(s, 'team_id', None),
-            )
-    except Exception:
-        logger.debug("Failed to update session cost tracking")
-    return j(
-        handler,
-        {
-            "answer": result.get("final_response") or "",
-            "status": "done" if result.get("completed", True) else "partial",
-            "session": s.compact() | {"messages": s.messages},
-            "result": {k: v for k, v in result.items() if k != "messages"},
-        },
-    )
+    # W-4：python 后端退役（Phase 5，2026-12-20），非 remote 回退永久移除
+    return bad(handler, "Python agent backend has been retired. Use remote mode.", status=501)
 
 
 def _handle_cron_create(handler, body):
@@ -16811,24 +16629,7 @@ def _llm_git_commit_message(system_prompt: str, user_prompt: str, session=None) 
 
         # W-1/W-2: 先分支后构造——remote 路径不再导入 run_agent。
         # W-4：python 后端退役（Phase 5，2026-12-20），非 remote 回退永久移除
-        return bad(handler, "Python agent backend has been retired. Use remote mode.", status=501)
-        agent = build_agent(
-            model=_main_model,
-            provider=_main_provider,
-            base_url=_main_base_url,
-            api_key=_main_api_key,
-            platform="webui",
-            quiet_mode=True,
-            enabled_toolsets=[],
-            session_id=f"git-commit-message-{uuid.uuid4().hex[:8]}",
-        )
-        result = agent.run_conversation(
-            user_message=user_prompt,
-            system_message=system_prompt,
-            conversation_history=[],
-            task_id=f"git-commit-message-{uuid.uuid4().hex[:8]}",
-        )
-        return str(result.get("final_response") or "").strip()
+        raise RuntimeError("Python agent backend has been retired. Use remote mode.")
 
 
 def _handle_git_commit_message(handler, body):
@@ -18057,23 +17858,6 @@ def _handle_session_compress(handler, body):
         else:
             # W-4：python 后端退役（Phase 5，2026-12-20），非 remote 回退永久移除
             return bad(handler, "Python agent backend has been retired. Use remote mode.", status=501)
-            agent = build_agent(
-                model=resolved_model,
-                provider=resolved_provider,
-                base_url=resolved_base_url,
-                api_key=resolved_api_key,
-                # Identify browser-originated sessions as WebUI so Intellect Agent
-                # does not inject CLI-specific terminal/output guidance.
-                platform="webui",
-                quiet_mode=True,
-                enabled_toolsets=_resolve_cli_toolsets(),
-                session_id=sid,
-            )
-            compressed = agent.context_compressor.compress(
-                original_messages,
-                current_tokens=approx_tokens,
-                focus_topic=focus_topic,
-            )
         new_tokens = _estimate_messages_tokens_rough(compressed)
         summary = _summarize_manual_compression(
             original_messages,
@@ -18749,45 +18533,6 @@ def _handle_handoff_summary(handler, body):
         else:
             # W-4：python 后端退役（Phase 5，2026-12-20），非 remote 回退永久移除
             return bad(handler, "Python agent backend has been retired. Use remote mode.", status=501)
-            agent = build_agent(
-                model=resolved_model,
-                provider=resolved_provider,
-                base_url=resolved_base_url,
-                api_key=resolved_api_key,
-                platform="webui",
-                quiet_mode=True,
-                enabled_toolsets=[],
-                session_id=sid,
-            )
-
-            try:
-                first_pass = _agent_text_completion(
-                    agent,
-                    summary_system_prompt,
-                    summary_user_text,
-                    max_tokens=700,
-                )
-                summary_text = first_pass.get("text") if isinstance(first_pass, dict) else ""
-                if _agent_summary_incomplete(first_pass):
-                    second_pass = _agent_text_completion(
-                        agent,
-                        summary_system_prompt,
-                        summary_user_text,
-                        max_tokens=1400,
-                    )
-                    summary_text = second_pass.get("text") if isinstance(second_pass, dict) else ""
-                    if _agent_summary_incomplete(second_pass):
-                        summary_text = _fallback_handoff_summary(msgs)
-                        fallback = True
-                    else:
-                        fallback = False
-                else:
-                    fallback = False
-            finally:
-                try:
-                    agent.release_clients()
-                except Exception:
-                    pass
         if not summary_text:
             summary_text = _fallback_handoff_summary(msgs)
             fallback = True

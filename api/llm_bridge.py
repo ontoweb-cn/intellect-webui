@@ -64,7 +64,7 @@ def chat_completion(
     )
     deadline = time.monotonic() + max(0.1, float(timeout))
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with urllib.request.urlopen(request, timeout=timeout) as response:  # nosec B310
             chunks: list[bytes] = []
             total = 0
             while True:
