@@ -3820,6 +3820,7 @@ def _run_agent_streaming_rust(
     member_id=None,
     member_team_id=None,
     member_project_id=None,
+    member_tenant_id=None,
     ephemeral=False,
     workspace=None,
     attachments=None,
@@ -3961,7 +3962,7 @@ def _run_agent_streaming_rust(
     _backend_error: list = [""]
 
     try:
-        mc = _build_member_context(member_id, member_team_id, member_project_id)
+        mc = _build_member_context(member_id, member_team_id, member_project_id, member_tenant_id)
 
         create_params: dict = {
             "session_id": session_id,
@@ -4345,6 +4346,7 @@ def _run_agent_streaming_python_binary(
     member_id=None,
     member_team_id=None,
     member_project_id=None,
+    member_tenant_id=None,
     ephemeral=False,
     workspace=None,
     attachments=None,
@@ -4463,7 +4465,7 @@ def _run_agent_streaming_python_binary(
     _backend_error: list = [""]
 
     try:
-        mc = _build_member_context(member_id, member_team_id, member_project_id)
+        mc = _build_member_context(member_id, member_team_id, member_project_id, member_tenant_id)
 
         create_params: dict = {
             "session_id": session_id,
@@ -4787,6 +4789,7 @@ def _run_agent_streaming_remote_worker(
     member_id=None,
     member_team_id=None,
     member_project_id=None,
+    member_tenant_id=None,
     extra_context="",
     worker=None,
 ):
@@ -5010,6 +5013,7 @@ def _run_agent_streaming_remote(
     member_id=None,
     member_team_id=None,
     member_project_id=None,
+    member_tenant_id=None,
     ephemeral=False,
     workspace=None,
     attachments=None,
@@ -5065,9 +5069,19 @@ def _run_agent_streaming_remote(
         _write_to_queue(q, {"type": "stream_end"})
         return
 
+    _identity_headers = {}
+    if member_id:
+        _identity_headers["X-Intellect-User"] = str(member_id)
+    if member_team_id:
+        _identity_headers["X-Intellect-Team"] = str(member_team_id)
+    if member_project_id:
+        _identity_headers["X-Intellect-Project"] = str(member_project_id)
+    if member_tenant_id:
+        _identity_headers["X-Intellect-Tenant"] = str(member_tenant_id)
     client = RemoteAgentClient(
         remote_url,
         api_token=_remote_agent_api_token(member_id),
+        identity_headers=_identity_headers,
     )
 
     # ── Run journal ────────────────────────────────────────────────────
@@ -5121,7 +5135,7 @@ def _run_agent_streaming_remote(
     meter().begin_session(stream_id)
 
     try:
-        mc = _build_member_context(member_id, member_team_id, member_project_id)
+        mc = _build_member_context(member_id, member_team_id, member_project_id, member_tenant_id)
 
         # ── Resolve config-level agent params for the Gateway ──────────
         # Shared helper returns toolsets, reasoning_config, max_iterations,
@@ -5714,7 +5728,7 @@ def _run_agent_streaming_remote(
         unregister_active_run(stream_id)
 
 
-def _build_member_context(member_id, team_id=None, project_id=None) -> dict | None:
+def _build_member_context(member_id, team_id=None, project_id=None, tenant_id=None) -> dict | None:
     """Build a member_context dict for Rust JSON-RPC params."""
     if not member_id:
         return None
@@ -5723,6 +5737,8 @@ def _build_member_context(member_id, team_id=None, project_id=None) -> dict | No
         ctx["team_id"] = team_id
     if project_id:
         ctx["project_id"] = project_id
+    if tenant_id:
+        ctx["tenant_id"] = tenant_id
     return ctx
 
 
@@ -6153,6 +6169,7 @@ def _run_agent_streaming(
     member_id=None,
     member_team_id=None,
     member_project_id=None,
+    member_tenant_id=None,
     session_scope=None,
     extra_context="",
     knowledge_base_ids=None,
@@ -6276,6 +6293,7 @@ def _run_agent_streaming(
                     member_id=member_id,
                     member_team_id=member_team_id,
                     member_project_id=member_project_id,
+                    member_tenant_id=member_tenant_id,
                     extra_context=extra_context,
                     worker=_routed_worker,
                 ),
@@ -6297,6 +6315,7 @@ def _run_agent_streaming(
                 member_id=member_id,
                 member_team_id=member_team_id,
                 member_project_id=member_project_id,
+                member_tenant_id=member_tenant_id,
                 ephemeral=bool(ephemeral),
                 workspace=workspace,
                 attachments=attachments,
@@ -6321,6 +6340,7 @@ def _run_agent_streaming(
                 member_id=member_id,
                 member_team_id=member_team_id,
                 member_project_id=member_project_id,
+                member_tenant_id=member_tenant_id,
                 ephemeral=bool(ephemeral),
                 workspace=workspace,
                 attachments=attachments,

@@ -170,6 +170,7 @@ class RemoteAgentClient:
         api_token: str | None = None,
         timeout: float = _DEFAULT_TIMEOUT,
         connect_timeout: float = _DEFAULT_CONNECT_TIMEOUT,
+        identity_headers: dict[str, str] | None = None,
     ) -> None:
         """
         Args:
@@ -177,11 +178,14 @@ class RemoteAgentClient:
             api_token: Optional Bearer token for ``Authorization`` header.
             timeout: Default timeout for synchronous calls (seconds).
             connect_timeout: TCP connection timeout (seconds).
+            identity_headers: Optional per-request identity headers forwarded
+                to the Gateway (``X-Intellect-User/Team/Project/Tenant``).
         """
         self._base_url = str(base_url).rstrip("/")
         self._api_token = api_token
         self._timeout = timeout
         self._connect_timeout = connect_timeout
+        self._identity_headers = dict(identity_headers or {})
         self._seq = 0
         self._lock = threading.Lock()
         self._opener = request.OpenerDirector()
@@ -751,6 +755,8 @@ class RemoteAgentClient:
         }
         if self._api_token:
             headers["Authorization"] = f"Bearer {self._api_token}"
+        if self._identity_headers:
+            headers.update(self._identity_headers)
 
         req = request.Request(
             url,
@@ -1180,6 +1186,8 @@ class RemoteAgentClient:
         }
         if self._api_token:
             headers["Authorization"] = f"Bearer {self._api_token}"
+        if self._identity_headers:
+            headers.update(self._identity_headers)
 
         req = request.Request(url, data=body, headers=headers, method="POST")
 

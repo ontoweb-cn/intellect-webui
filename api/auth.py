@@ -1143,7 +1143,10 @@ def check_auth(handler, parsed) -> bool:
         return True
     # Not authorized
     if parsed.path.startswith('/api/'):
-        body = b'{"error":"Authentication required"}'
+        body = (
+            b'{"error":{"code":"authentication_required",'
+            b'"message":"Authentication required"}}'
+        )
         handler.send_response(401)
         handler.send_header('Content-Type', 'application/json')
         handler.send_header('Content-Length', str(len(body)))
