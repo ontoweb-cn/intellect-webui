@@ -124,7 +124,16 @@ class MockAgentHandler(BaseHTTPRequestHandler):
         # Check for canned route response first
         route_key = parsed.path
         if route_key in self.__class__.routes:
-            self._send_json(self.__class__.routes[route_key])
+            canned = self.__class__.routes[route_key]
+            if isinstance(canned, bytes):
+                # Raw body (e.g. invalid JSON) for parser-error tests.
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(canned)))
+                self.end_headers()
+                self.wfile.write(canned)
+            else:
+                self._send_json(canned)
             return
 
         if parsed.path.startswith("/api/sessions/") and parsed.path.endswith("/rewind"):
@@ -281,8 +290,9 @@ def test_health_check_connection_error():
 
 def test_health_check_500(client):
     MockAgentHandler.simulate_500 = True
-    with pytest.raises(RemoteAgentConnectionError):
+    with pytest.raises(RemoteAgentError) as exc_info:
         client.health_check()
+    assert exc_info.value.code == 500
 
 
 # ── Session Management ────────────────────────────────────────────────────────
@@ -522,9 +532,9 @@ def test_compress(client):
 
 def test_get_model_catalog(client):
     result = client.get_model_catalog()
-    assert "providers" in result
-    assert "anthropic" in result["providers"]
-    assert result["providers"]["anthropic"]["models"][0]["id"] == "claude-sonnet-4-6"
+    assert isinstance(result["providers"], list)
+    anthropic = next(p for p in result["providers"] if p["id"] == "anthropic")
+    assert anthropic["models"][0]["id"] == "claude-sonnet-4-6"
 
 
 def test_get_model_catalog_with_filter(client):
@@ -582,8 +592,8 @@ def test_404_unknown_endpoint(client):
     """A 404 on a non-existent path should raise RemoteAgentError."""
     with pytest.raises(RemoteAgentError) as exc_info:
         client._get("/nonexistent")
-    # Either a connection error (500+) or application error (404)
-    assert exc_info.value.code in (-32603, -32601, -32001)
+    assert exc_info.value.code == 404
+    assert "not found" in exc_info.value.message.lower()
 
 
 # ── Error Hierarchy ───────────────────────────────────────────────────────────
@@ -781,7 +791,7 @@ class TestResolveApproval:
     def test_invalid_json_response_raises_error(self, client):
         """Gateway returns non-JSON → RemoteAgentError with code -32700."""
         MockAgentHandler.routes = {
-            "/v1/runs/test-session/approval": "not json",
+            "/v1/runs/test-session/approval": b"not json",
         }
         with pytest.raises(RemoteAgentError) as exc_info:
             client.resolve_approval("test-session", "once")

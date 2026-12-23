@@ -55,7 +55,7 @@ def test_active_session_idle_reconcile_clears_stale_busy_and_inflight_state():
 def test_session_list_payload_reconciles_active_idle_state_before_optimistic_merge_and_render():
     body = _function_body(SESSIONS_SRC, "function _applySessionListPayload(")
 
-    reconcile_pos = body.find("_reconcileActiveSessionIdleStateFromList(sessData.sessions||[])")
+    reconcile_pos = body.find("_reconcileActiveSessionIdleStateFromList(serverSessions)")
     merge_pos = body.find("_allSessions = _mergeOptimisticFirstTurnSessions")
     render_pos = body.find("renderSessionListFromCache()")
 

@@ -15,8 +15,10 @@ import re
 
 MODELS_PY = pathlib.Path(__file__).parent.parent / 'api' / 'models.py'
 AGENT_SESSIONS_PY = pathlib.Path(__file__).parent.parent / 'api' / 'agent_sessions.py'
+STORAGE_BRIDGE_PY = pathlib.Path(__file__).parent.parent / 'api' / 'storage_bridge.py'
 src = MODELS_PY.read_text(encoding='utf-8')
 agent_src = AGENT_SESSIONS_PY.read_text(encoding='utf-8')
+storage_bridge_src = STORAGE_BRIDGE_PY.read_text(encoding='utf-8')
 combined_src = src + "\n" + agent_src
 
 
@@ -25,7 +27,8 @@ class TestCliSessionsErrorSurface:
 
     def test_schema_introspection_present(self):
         """The function must check for the 'source' column before querying."""
-        assert "PRAGMA table_info(sessions)" in combined_src
+        assert 'table_column_names_from_conn(conn, "sessions")' in agent_src
+        assert "PRAGMA table_info" in storage_bridge_src
 
     def test_missing_source_column_logs_warning(self):
         """If 'source' column is absent, a warning is logged."""
@@ -70,9 +73,9 @@ class TestCliSessionsErrorSurface:
 
     def test_source_column_check_before_sql_query(self):
         """Schema check must happen before the main SQL SELECT."""
-        pragma_pos = agent_src.find("PRAGMA table_info(sessions)")
+        schema_pos = agent_src.find('table_column_names_from_conn(conn, "sessions")')
         select_pos = agent_src.find("SELECT s.id, s.title, s.model")
-        assert pragma_pos != -1, "PRAGMA check not found"
+        assert schema_pos != -1, "session column introspection not found"
         assert select_pos != -1, "SELECT query not found"
-        assert pragma_pos < select_pos, \
+        assert schema_pos < select_pos, \
             "Schema introspection must run before the main SQL query"

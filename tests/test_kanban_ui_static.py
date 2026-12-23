@@ -12,8 +12,14 @@ COMPACT_STYLE = re.sub(r"\s+", "", STYLE)
 
 
 def _locale_blocks_with_body(i18n_text: str):
+    # Only parse the main LOCALES table; later overlays such as REWIND_I18N
+    # hold partial per-locale dictionaries and are not full locales.
+    start = i18n_text.find("const LOCALES = {")
+    end = i18n_text.find("const REWIND_I18N")
+    if start != -1 and end != -1:
+        i18n_text = i18n_text[start:end]
     locale_blocks = re.findall(
-        r"\n\s*(?:'(?P<quoted>[a-z]{2}(?:-[A-Z][A-Za-z]+)?)'|(?P<plain>[a-z]{2}(?:-[A-Z]{2})?))\s*:\s*\{(.*?)\n\s*\},",
+        r"\n\s*(?:'(?P<quoted>[a-z]{2}(?:-[A-Z][A-Za-z]+)?)'|(?P<plain>[a-z]{2}(?:-[A-Z]{2})?))\s*:\s*\{(.*?)\n\s*\},?",
         i18n_text,
         flags=re.S,
     )

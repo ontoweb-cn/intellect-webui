@@ -61,6 +61,19 @@ def _iso(dt: datetime) -> str:
     return dt.isoformat()
 
 
+@pytest.fixture(autouse=True)
+def _local_gateway_backend(monkeypatch):
+    """Exercise the local gateway liveness path regardless of the default backend.
+
+    The WebUI defaults to the remote agent backend, which short-circuits
+    build_agent_health_payload() to a remote /health probe and never inspects
+    gateway_state.json. These tests pin the local cross-container fallback.
+    """
+    import api.config as config
+
+    monkeypatch.setattr(config, "is_remote_mode", lambda: False)
+
+
 # -- Fresh updated_at, no PID -------------------------------------------------
 
 

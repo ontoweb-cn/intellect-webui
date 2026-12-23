@@ -15,8 +15,12 @@ import bootstrap
 
 
 def _make_agent_install(tmp_path, *, with_run_agent: bool = True):
-    """Build a fake intellect-team install with venv/bin/python3 + run_agent.py."""
-    install = tmp_path / "agent"
+    """Build a fake intellect-team install with venv/bin/python3 + run_agent.py.
+
+    Placed under the isolated Path.home() root because shebang-based discovery
+    only trusts agent roots inside home / INTELLECT_HOME.
+    """
+    install = tmp_path / "isolated-home" / "agent"
     venv_python = install / "venv" / "bin" / "python3"
     venv_python.parent.mkdir(parents=True)
     venv_python.write_text("", encoding="utf-8")

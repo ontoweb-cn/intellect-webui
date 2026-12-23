@@ -262,6 +262,9 @@ class TestMediaEndpointUnit(unittest.TestCase):
         ($HOME, ~/.intellect, etc.). A state.db sitting under such a workspace
         must still be denied (403), not served.
         """
+        from types import SimpleNamespace
+        from unittest import mock
+
         from api import routes
 
         class _Handler:

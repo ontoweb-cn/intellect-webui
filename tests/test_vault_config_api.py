@@ -6,9 +6,11 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+from tests.agent_gate import requires_team
 from tests.conftest import TEST_BASE
 
 
+@requires_team
 def test_vault_config_get_returns_merged_defaults(monkeypatch):
     import api.routes as routes
 
@@ -41,6 +43,7 @@ def test_vault_config_save_rejects_invalid_trigger(monkeypatch):
     assert captured["status"] == 400
 
 
+@requires_team
 def test_vault_config_save_persists_routing(tmp_path, monkeypatch):
     import api.routes as routes
 
@@ -120,6 +123,7 @@ def test_vault_config_patch_route_registered(monkeypatch):
     assert routes.handle_patch(handler, SimpleNamespace(path="/api/vault/config")) is True
 
 
+@requires_team
 def test_vault_config_http_get_and_post():
     import urllib.request
     import urllib.error

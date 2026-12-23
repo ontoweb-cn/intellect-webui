@@ -57,11 +57,14 @@ def test_load_session_clears_saved_stale_404_and_rethrows_to_boot():
     """A missing saved session should be removed and let boot show the empty state."""
     block = _load_session_error_block()
     assert "e.status===404" in block, "loadSession must keep a 404-specific branch"
-    assert "localStorage.getItem('intellect-webui-session')===sid" in block, (
+    assert "getSavedWebuiSessionId()===sid" in block, (
         "loadSession must only clear the saved active session key"
     )
-    assert "localStorage.removeItem('intellect-webui-session')" in block, (
+    assert "clearSavedWebuiSessionIds()" in block, (
         "loadSession must clear stale saved session IDs on 404"
+    )
+    assert "clearSavedWebuiSessionIds({allMembers:true})" not in block, (
+        "404 cleanup must not wipe other members' saved session keys"
     )
     assert "_loadingSessionId = null" in block, (
         "loadSession must clear the in-flight load marker before rethrowing"

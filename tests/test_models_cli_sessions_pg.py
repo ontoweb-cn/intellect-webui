@@ -8,6 +8,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from tests.agent_gate import requires_team
+
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
@@ -25,7 +27,7 @@ def pg_home(tmp_path, monkeypatch):
     monkeypatch.setenv("INTELLECT_CONFIG_PATH", str(home / "config.yaml"))
     monkeypatch.setattr(
         "api.profiles.get_active_intellect_home",
-        lambda: str(home),
+        lambda: home,
     )
     monkeypatch.setattr(
         "api.profiles.get_active_profile_name",
@@ -34,6 +36,7 @@ def pg_home(tmp_path, monkeypatch):
     return home
 
 
+@requires_team
 def test_state_storage_available_postgresql_with_dsn(pg_home, monkeypatch):
     from api.storage_bridge import state_storage_available
 
@@ -54,7 +57,7 @@ def test_get_cli_sessions_uses_for_profile_on_pg(pg_home, monkeypatch):
         }
     ]
     monkeypatch.setattr(
-        "api.agent_sessions.read_importable_agent_session_rows_for_profile",
+        "api.models.read_importable_agent_session_rows_for_profile",
         lambda *a, **k: fake_rows,
     )
     monkeypatch.setattr(

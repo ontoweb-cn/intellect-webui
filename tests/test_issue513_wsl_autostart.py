@@ -9,7 +9,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 DOC = REPO_ROOT / "docs" / "wsl-autostart.md"
 WSL_SCRIPT = REPO_ROOT / "scripts" / "wsl" / "intellect_webui_autostart.sh"
 POWERSHELL_SCRIPT = REPO_ROOT / "scripts" / "windows" / "setup_webui_autostart.ps1"
-README = REPO_ROOT / "README.md"
+README = REPO_ROOT / "docs" / "README.md"
 
 
 def _read(path: Path) -> str:

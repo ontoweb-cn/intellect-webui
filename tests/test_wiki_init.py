@@ -6,10 +6,13 @@ from unittest.mock import patch
 
 import pytest
 
+from tests.agent_gate import requires_team
+
 
 REPO = Path(__file__).resolve().parents[1]
 
 
+@requires_team
 def test_wiki_init_creates_scaffold_global_env(tmp_path, monkeypatch):
     import api.routes as routes
 
@@ -45,6 +48,7 @@ def test_wiki_init_creates_scaffold_global_env(tmp_path, monkeypatch):
     assert "Test domain" in (wiki / "SCHEMA.md").read_text(encoding="utf-8")
 
 
+@requires_team
 def test_wiki_init_member_scoped(tmp_path, monkeypatch):
     import api.routes as routes
 
@@ -79,6 +83,7 @@ def test_wiki_init_member_scoped(tmp_path, monkeypatch):
     assert "Sensitive" not in repr(captured["payload"])
 
 
+@requires_team
 def test_wiki_init_refuses_existing(tmp_path, monkeypatch):
     import api.routes as routes
 
@@ -107,6 +112,7 @@ def test_wiki_init_refuses_existing(tmp_path, monkeypatch):
     assert captured["payload"]["error_code"] == "wiki_already_exists"
 
 
+@requires_team
 def test_wiki_init_single_user_scope_global_legacy_path(tmp_path, monkeypatch):
     """Wiki panel sends scope=global for personal wiki; single-user must not require admin."""
     import api.routes as routes
