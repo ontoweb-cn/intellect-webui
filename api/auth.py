@@ -949,6 +949,47 @@ def build_login_context(handler, parsed) -> dict:
     actor: str | None = None
     agent_ok = agent_membership_available()
 
+    # W-5 batch 3: gateway chain takes precedence — the gateway members BFF
+    # IS the multi-user authority; the team package is not needed.  Mode is
+    # always multi_user when the gateway surface is reachable (system
+    # capability, not login state).
+    from api.gateway_members_client import gateway_chain_usable, gateway_members_enabled
+
+    if gateway_members_enabled() and gateway_chain_usable():
+        mode = "multi_user"
+        # Resolve actor from the gateway member token cookie (if present).
+        from http.cookies import SimpleCookie
+
+        cookies = SimpleCookie(handler.headers.get("Cookie", ""))
+        token = cookies.get("intellect_member_session")
+        token_value = token.value.strip() if token else ""
+        actor = None
+        display_name = None
+        if token_value.startswith("imt_"):
+            from api.gateway_members_client import member_me
+
+            me = member_me(token_value)
+            if me:
+                actor = me.get("id")
+                display_name = me.get("display_name")
+        return {
+            "mode": mode,
+            "webui_auth_enabled": webui_auth,
+            "webui_logged_in": webui_logged_in,
+            "member_logged_in": bool(actor),
+            "actor_member_id": actor,
+            "actor_display_name": display_name,
+            "show_local_dev_form": False,
+            "login_complete": bool(actor),
+            "agent_available": True,
+            "members": {
+                "enabled": True,
+                "gateway": True,
+                "teams_enabled": False,
+                "oauth_enabled": False,
+            },
+        }
+
     if agent_ok:
         from agent.membership import is_members_enabled
         from api.members import get_status, load_members_config

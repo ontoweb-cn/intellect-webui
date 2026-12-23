@@ -388,9 +388,17 @@ class RemoteAgentClient:
                 f"session_delete unreachable: {e.reason}"
             ) from e
 
-    def session_commit(self, session_id: str) -> dict:
-        """POST /v1/agent/session.commit — commit session memory."""
-        return self.get_result("session.commit", {"session_id": session_id})
+    def session_commit(self, session_id: str, messages: list[dict] | None = None) -> dict:
+        """POST /v1/agent/session.commit — commit session memory.
+
+        ``messages``: WebUI 持有的会话历史（[{role, content}, …]）。gateway
+        合约要求 ≥2 条（user+assistant with content）；缺省时网关自 v0.8.24
+        起返回 400（远端形态下网关不持久化 user 消息，DB 回退不可用）。
+        """
+        params: dict[str, Any] = {"session_id": session_id}
+        if messages:
+            params["messages"] = messages
+        return self.get_result("session.commit", params)
 
     def session_get_usage(self, session_id: str) -> dict:
         """POST /v1/agent/session.get_usage — get session token usage."""
@@ -1265,10 +1273,11 @@ class RemoteAgentClient:
             "params": params,
         }).encode("utf-8")
 
+        # W-5: gateway 拒绝流式请求携带 Idempotency-Key（流式无法安全去重，
+        # 见 gateway idempotency.rs STREAM_UNSUPPORTED_*）；非流式 JSON-RPC 仍携带。
         headers: dict[str, str] = {
             "Content-Type": "application/json",
             "Accept": "application/x-ndjson",
-            "Idempotency-Key": uuid.uuid4().hex,
         }
         if self._api_token:
             headers["Authorization"] = f"Bearer {self._api_token}"

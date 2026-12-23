@@ -303,6 +303,17 @@ async function refreshMemberChrome() {
     }
 
     if (!status.actor_member_id) {
+        // W-5 batch 3: gateway chain usable + multi_user mode + anonymous
+        // → redirect to the login page (no anonymous browsing).
+        if (status.enabled && status.mode === 'multi_user' && !_isLoginPagePath()) {
+            var loginUrl = new URL('login', document.baseURI || window.location.href);
+            var nextPath = window.location.pathname + window.location.search;
+            if (nextPath && nextPath !== '/') {
+                loginUrl.searchParams.set('next', nextPath);
+            }
+            window.location.replace(loginUrl.href);
+            return;
+        }
         hideMemberPasswordOverlay();
         // Defer to refreshUserProfileChrome which checks whether the user
         // already has a valid webui session. Only redirect if they are

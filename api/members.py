@@ -180,6 +180,7 @@ def is_loopback_client(handler) -> bool:
 
 _CONFIG_CACHE: tuple[float, dict[str, Any]] | None = None
 _CONFIG_CACHE_TTL = 30.0
+_CONFIG_CACHE_LOCK = threading.Lock()
 
 
 def _load_config() -> dict[str, Any]:
@@ -191,22 +192,24 @@ def _load_config() -> dict[str, Any]:
     parsing `~/.intellect/config.yaml` directly with PyYAML so the SSO
     gateway-login mode (`members.oauth.*`) and feature flags keep working
     from configuration alone.  Result cached briefly (config is static at
-    runtime; reload happens on next TTL window).
+    runtime; reload happens on next TTL window).  Access is serialized via
+    ``_CONFIG_CACHE_LOCK`` to prevent concurrent threads from double-parsing.
     """
     global _CONFIG_CACHE
     import time as _time
 
-    now = _time.monotonic()
-    if _CONFIG_CACHE and now - _CONFIG_CACHE[0] < _CONFIG_CACHE_TTL:
-        return _CONFIG_CACHE[1]
-    try:
-        from intellect_cli.config import load_config
+    with _CONFIG_CACHE_LOCK:
+        now = _time.monotonic()
+        if _CONFIG_CACHE and now - _CONFIG_CACHE[0] < _CONFIG_CACHE_TTL:
+            return _CONFIG_CACHE[1]
+        try:
+            from intellect_cli.config import load_config
 
-        cfg = load_config()
-    except Exception:
-        cfg = _load_config_fallback()
-    _CONFIG_CACHE = (now, cfg)
-    return cfg
+            cfg = load_config()
+        except Exception:
+            cfg = _load_config_fallback()
+        _CONFIG_CACHE = (now, cfg)
+        return cfg
 
 
 def _load_config_fallback() -> dict[str, Any]:

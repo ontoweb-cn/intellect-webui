@@ -339,3 +339,45 @@ class ResolveMemberIdTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CommitMessagesTest(unittest.TestCase):
+    """K-1: commit_session_memory 携带 WebUI 自有历史（gateway ≥2 合约）。"""
+
+    def test_client_commit_sends_messages(self):
+        from api.remote_agent_client import RemoteAgentClient
+        import inspect
+
+        src = inspect.getsource(RemoteAgentClient.session_commit)
+        self.assertIn("messages", src)
+        self.assertIn("params[\"messages\"] = messages", src)
+
+    def test_load_commit_messages_filters_roles(self):
+        from api.session_lifecycle import _load_commit_messages
+
+        with mock.patch("api.models.get_session") as gs:
+            session = mock.Mock()
+            session.messages = [
+                {"role": "user", "content": "问题"},
+                {"role": "assistant", "content": "回答"},
+                {"role": "tool", "content": "工具结果"},
+                {"role": "assistant", "content": ""},
+            ]
+            gs.return_value = session
+            msgs = _load_commit_messages("sess-x")
+        self.assertEqual(
+            msgs,
+            [{"role": "user", "content": "问题"}, {"role": "assistant", "content": "回答"}],
+        )
+
+    def test_load_commit_messages_none_without_pair(self):
+        from api.session_lifecycle import _load_commit_messages
+
+        with mock.patch("api.models.get_session") as gs:
+            session = mock.Mock()
+            session.messages = [{"role": "user", "content": "只有问题"}]
+            gs.return_value = session
+            self.assertIsNone(_load_commit_messages("sess-x"))
+
+
+
