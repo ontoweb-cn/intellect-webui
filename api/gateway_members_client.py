@@ -21,7 +21,7 @@ import urllib.error
 import urllib.request
 
 _DEFAULT_TIMEOUT = 3.0  # identity hot path — fail fast, cache absorbs blips
-_PROBE_TIMEOUT = 8.0  # probe may hit a cold gateway pool (~8s first-acquire observed)
+_PROBE_TIMEOUT = 12.0  # busy-window stalls (dev pbkdf2 ~3s/register ×N 并发) 实测可达 8s+，12s 覆盖
 _LOGIN_TIMEOUT = 15.0  # gateway login cold-acquires PG connections (~8s observed)
 _PROBE_NEGATIVE_TTL = 5.0  # a failed probe re-checks quickly (cold pool warms in ~8s)
 _PROBE_TTL = 60.0
