@@ -191,9 +191,50 @@ function scheduleRenderSessionArtifacts(){
   }, 100);
 }
 
+function _workspacePanelTabButtons(){
+  return {
+    files: $('workspaceFilesTab'),
+    artifacts: $('workspaceArtifactsTab'),
+    status: $('workspaceStatusTab'),
+  };
+}
+
+function _initWorkspacePanelTabKeyboard(){
+  if(typeof document === 'undefined' || typeof document.querySelector !== 'function') return;
+  const tablist = document.querySelector('.workspace-panel-tabs');
+  if(!tablist || typeof tablist.addEventListener !== 'function') return;
+  if(tablist.dataset){
+    if(tablist.dataset.keyboardBound === '1') return;
+    tablist.dataset.keyboardBound = '1';
+  }
+  tablist.addEventListener('keydown', (e)=>{
+    const key = e && e.key;
+    if(key !== 'ArrowLeft' && key !== 'ArrowRight' && key !== 'Home' && key !== 'End') return;
+    const tabs = WORKSPACE_PANEL_TABS;
+    let idx = tabs.indexOf(_workspacePanelActiveTab);
+    if(idx < 0) idx = 0;
+    if(key === 'ArrowRight') idx = (idx + 1) % tabs.length;
+    else if(key === 'ArrowLeft') idx = (idx - 1 + tabs.length) % tabs.length;
+    else if(key === 'Home') idx = 0;
+    else if(key === 'End') idx = tabs.length - 1;
+    if(typeof e.preventDefault === 'function') e.preventDefault();
+    const next = tabs[idx];
+    switchWorkspacePanelTab(next);
+    const btn = _workspacePanelTabButtons()[next];
+    if(btn && typeof btn.focus === 'function') btn.focus();
+  });
+}
+
 if(typeof document !== 'undefined'){
-  if(document.readyState === 'loading') document.addEventListener('DOMContentLoaded', _setWorkspacePanelTabDataset, {once:true});
-  else _setWorkspacePanelTabDataset();
+  if(document.readyState === 'loading' && typeof document.addEventListener === 'function'){
+    document.addEventListener('DOMContentLoaded', ()=>{
+      _setWorkspacePanelTabDataset();
+      _initWorkspacePanelTabKeyboard();
+    }, {once:true});
+  }else{
+    _setWorkspacePanelTabDataset();
+    _initWorkspacePanelTabKeyboard();
+  }
 }
 
 function switchWorkspacePanelTab(tab){
@@ -201,11 +242,7 @@ function switchWorkspacePanelTab(tab){
   const prev = _workspacePanelActiveTab;
   _workspacePanelActiveTab = next;
   _setWorkspacePanelTabDataset();
-  const tabButtons = {
-    files: $('workspaceFilesTab'),
-    artifacts: $('workspaceArtifactsTab'),
-    status: $('workspaceStatusTab'),
-  };
+  const tabButtons = _workspacePanelTabButtons();
   WORKSPACE_PANEL_TABS.forEach((key)=>{
     const btn = tabButtons[key];
     if(!btn) return;

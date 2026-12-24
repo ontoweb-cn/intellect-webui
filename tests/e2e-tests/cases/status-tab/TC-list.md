@@ -42,8 +42,24 @@
 | 4 | 打开面板 Status | 指标行 model 行消失，duration 仍在 | 05-status-model-filtered.png |
 | 5 | 重新开启 model chip | 偏好恢复 true | — |
 
+## TC-ST-5 评审修复与 P1/P2 收尾（自动化/静态验证）
+
+| # | 验证项 | 预期 | 覆盖 |
+|---|-----------|------|------|
+| 1 | CSS `display:none`（平板隐藏）/ `visibility:hidden` / fixed 抽屉无 `mobile-open` | `_statusBarWorkspaceVisible()` 返回 false，duration 计时器停止，`git_branch` 不请求 | Node harness `test_status_bar_frontend_visibility_gating_respects_css_layout` |
+| 2 | 切换/新建会话（`_resetStatusBarSessionState`） | 清空活动文本与最近事件历史，旧会话 TTL 定时器不清除新会话状态 | Node harness `test_status_bar_frontend_session_reset_clears_activity_events` |
+| 3 | 活动状态存在时切换语言 | 动态文本不被静态 `data-i18n` 覆盖；`applyLocaleToDOM` 末尾重渲染当前活动/空闲文本 | 静态契约断言 + 现有活动状态测试 |
+| 4 | 焦点在 Files/Artifacts/Status 页签按左右键/Home/End | 循环切换并聚焦目标页签，aria-selected 与面板显隐同步 | Node harness `test_workspace_panel_tabs_three_state_harness` |
+| 5 | 面板关闭且有活动状态 | Status 页签点、边缘按钮点、输入框工作区按钮点同时显示；面板打开 Status 后全部隐藏 | Node harness 活动状态断言 |
+| 6 | 输入框/右侧面板宽度变化时已打开下拉 | ResizeObserver 触发 `_repositionOpenComposerDropdowns()` 重定位 6 类下拉 | 静态 wiring 断言（`.composer-footer`/`.composer-left`/`.rightpanel`） |
+| 7 | 12 个 locale 覆盖 | 32 个状态栏/Status key 每个出现在全部 12 个 locale；设置说明本地化 | `test_status_bar_i18n_keys_and_parity`（≥12） |
+| 8 | 流式运行中 `Ctrl/Cmd + 反引号` | 面板切换可用（无 `!S.busy` 阻断）；会话写操作仍保持 busy 保护 | boot.js 静态断言 + S.busy 审计记录（方案 §8） |
+| 9 | `Configure fields` | 具备 `aria-label` 与 `data-i18n-aria-label`，语言切换同步更新 | HTML wiring 断言 |
+
+决策记录：workspace active tab 不持久化（默认 `Files`）；641–900px 平板维持既有隐藏右侧面板规则。
+
 ## 自动化回归（非 UI 用例）
 
-- `tests/test_status_bar_d03.py`：18 passed（后端字段契约、偏好 API、HTML/CSS/hook/i18n wiring、Node VM harness：行渲染/opt-in/空态、context_detail、git_branch 可见性门控、增量节点复用、活动状态 seq 竞态/事件上限/圆点与页签点、workspace 三态 Tab）。
-- 相关前端回归批次：145 passed, 2 skipped（含 `test_mobile_layout.py`、`test_issue2655_frontend.py`、`test_regressions.py`、`test_run_journal_frontend_static.py`、`test_issue2518_new_session_inflight.py`、`test_goal_command_webui.py`）。
+- `tests/test_status_bar_d03.py`：20 passed（后端字段契约、偏好 API、HTML/CSS/hook/i18n wiring、Node VM harness：行渲染/opt-in/空态、context_detail、git_branch 与 CSS 真实可见性门控、增量节点复用、活动状态 seq 竞态/事件上限/三处提示点、会话重置清状态、workspace 三态 Tab 与键盘导航、i18n 12 locale parity）。
+- 相关回归批次：180 passed, 2 skipped（含 `test_mobile_layout.py`、`test_issue2655_frontend.py`、`test_regressions.py`、`test_run_journal_frontend_static.py`、`test_issue2518_new_session_inflight.py`、`test_goal_command_webui.py` 及多语言 locale 测试）。
 - `node --check`：`status-bar.js` / `workspace.js` / `ui.js` / `messages.js` / `boot.js` / `i18n.js` 全通过。

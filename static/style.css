@@ -4179,6 +4179,13 @@ main.main > .main-view:not([id="mainChat"]):not([id="mainSettings"]) .main-view-
 .workspace-status-dot[hidden]{display:none;}
 .workspace-status-dot.level-warning{background:var(--warning);}
 .workspace-status-dot.level-error{background:var(--error);}
+.workspace-activity-hint-dot{pointer-events:none;z-index:1;background:var(--accent);}
+.workspace-panel-edge-dot{position:absolute;top:7px;right:7px;width:6px;height:6px;border-radius:50%;}
+.composer-workspace-files-btn{position:relative;}
+.composer-workspace-dot{position:absolute;top:7px;right:7px;width:6px;height:6px;border-radius:50%;}
+.workspace-panel-edge-dot[hidden],.composer-workspace-dot[hidden]{display:none!important;}
+.workspace-panel-edge-dot.level-warning,.composer-workspace-dot.level-warning{background:var(--warning);}
+.workspace-panel-edge-dot.level-error,.composer-workspace-dot.level-error{background:var(--error);}
 
 .rightpanel[data-active-tab="artifacts"] .breadcrumb-bar,.rightpanel[data-active-tab="artifacts"] .file-tree,.rightpanel[data-active-tab="artifacts"] #wsEmptyState{display:none!important;}
 .rightpanel[data-active-tab="artifacts"] .workspace-artifacts{display:block;}

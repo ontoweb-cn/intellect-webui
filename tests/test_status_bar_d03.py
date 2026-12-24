@@ -283,6 +283,8 @@ def test_status_bar_html_css_wiring():
         'aria-controls="workspaceStatusPanel"',
         'aria-controls="workspaceArtifacts"',
         'id="workspaceStatusDot"',
+        'id="workspacePanelEdgeDot"',
+        'id="composerWorkspaceDot"',
         'id="workspaceStatusPanel"',
         'id="workspaceStatusActivityIndicator"',
         'id="workspaceStatusActivityText"',
@@ -296,6 +298,7 @@ def test_status_bar_html_css_wiring():
         'data-i18n="status_section_metrics"',
         'data-i18n="status_empty_metrics"',
         'data-i18n="status_configure_fields"',
+        'data-i18n-aria-label="status_configure_fields"',
         'onclick="openWorkspaceStatusTab()"',
     ):
         assert token in html, token
@@ -343,7 +346,12 @@ def test_status_bar_hook_wiring():
     assert "window._onWorkspaceStatusTabShown" in workspace
     assert "window._onWorkspaceStatusTabHidden" in workspace
     assert "function openWorkspaceStatusTab" in workspace
+    assert "function _initWorkspacePanelTabKeyboard" in workspace
     assert "WORKSPACE_PANEL_TABS = ['files', 'artifacts', 'status']" in workspace
+    # P2 decoupling: Ctrl+` panel toggle is pure UI navigation and must not be
+    # blocked while a turn is streaming.
+    assert "e.key==='`'&&(e.metaKey||e.ctrlKey)&&!S.busy" not in boot
+    assert "e.key==='`'&&(e.metaKey||e.ctrlKey)" in boot
     assert "_onWorkspaceStatusTabShown" in statusbar
     assert "function _setComposerActivity" in statusbar
     assert "function _statusBarWorkspaceVisible" in statusbar
@@ -352,6 +360,11 @@ def test_status_bar_hook_wiring():
     assert "window._setComposerActivity" in ui
     i18n = (STATIC / "i18n.js").read_text(encoding="utf-8")
     assert "window._renderWorkspaceActivity" in i18n
+    assert "function _initComposerDropdownResizeObserver" in ui
+    assert "new ResizeObserver(schedule)" in ui
+    assert "'.composer-footer','.composer-left','.rightpanel'" in ui
+    for fn in ("_positionModelDropdown", "_positionReasoningDropdown", "_positionToolsetsDropdown", "_positionProfileDropdown", "_positionComposerWsDropdown", "_positionComposerRagDropdown"):
+        assert fn in ui, fn
 
     # Timer-based status stays seq-guarded; bare clear timeouts are gone.
     assert "{ttl: 3000}" in messages
@@ -396,7 +409,8 @@ def test_status_bar_i18n_keys_and_parity():
         "status_queue_fmt",
     ]
     for key in keys:
-        assert len(re.findall(rf"^\s+{re.escape(key)}:", i18n, re.MULTILINE)) >= 5, key
+        matches = len(re.findall(rf"^\s+{re.escape(key)}:", i18n, re.MULTILINE))
+        assert matches >= 12, f"{key} should exist in all 12 locales, found {matches}"
 
 
 # ── Node VM frontend harness ────────────────────────────────────────────────
@@ -493,6 +507,10 @@ activityDot.hidden = true; // matches hidden attribute in index.html
 const composerStatusEl = reg('span', 'composerStatus');
 const statusTabDot = reg('span', 'workspaceStatusDot');
 statusTabDot.hidden = true;
+const edgeDot = reg('span', 'workspacePanelEdgeDot');
+edgeDot.hidden = true;
+const composerWorkspaceDot = reg('span', 'composerWorkspaceDot');
+composerWorkspaceDot.hidden = true;
 activityText.textContent = 'Idle';
 empty.hidden = true;
 statusPanel.hidden = true;
@@ -932,12 +950,16 @@ def test_status_bar_frontend_activity_seq_and_badges():
   assert.strictEqual(activityEvents.hidden, false);
   assert.strictEqual(activityEvents.children.length, 1);
   assert.strictEqual(activityEvents.children[0].children[1].textContent, 'Running: bash...');
-  // Status tab is not visible => tab badge dot shows.
+  // Status tab is not visible => tab badge and entry hint dots show.
   assert.strictEqual(statusTabDot.hidden, false);
-  // Showing Status tab clears the dot while activity stays visible.
+  assert.strictEqual(edgeDot.hidden, false);
+  assert.strictEqual(composerWorkspaceDot.hidden, false);
+  // Showing Status tab clears all hint dots while activity stays visible.
   rightpanel.dataset.activeTab = 'status';
   sandbox._onWorkspaceStatusTabShown();
   assert.strictEqual(statusTabDot.hidden, true);
+  assert.strictEqual(edgeDot.hidden, true);
+  assert.strictEqual(composerWorkspaceDot.hidden, true);
   assert.strictEqual(activityText.textContent, 'Running: bash...');
 
   // Error level with toast.
@@ -993,6 +1015,7 @@ function makeNode(id) {
   };
   n.setAttribute = (k, v) => { n.attrs[k] = String(v); };
   n.getAttribute = (k) => (k in n.attrs ? n.attrs[k] : null);
+  n.focus = () => { n.focused = true; };
   return n;
 }
 const nodes = {
@@ -1003,11 +1026,18 @@ const nodes = {
   workspaceStatusPanel: makeNode('workspaceStatusPanel'),
 };
 const panel = makeNode('rightpanel');
+const tablist = makeNode('workspacePanelTabs');
+let tablistKeydown = null;
+tablist.addEventListener = (type, fn) => { if (type === 'keydown') tablistKeydown = fn; };
 const hooks = [];
 const sandbox = {
   document: {
     readyState: 'complete',
-    querySelector(sel) { return sel === '.rightpanel' ? panel : null; },
+    querySelector(sel) {
+      if (sel === '.rightpanel') return panel;
+      if (sel === '.workspace-panel-tabs') return tablist;
+      return null;
+    },
   },
   window: null,
   S: { session: null, toolCalls: [], messages: [] },
@@ -1050,6 +1080,31 @@ sandbox.switchWorkspacePanelTab('status');
 sandbox.switchWorkspacePanelTab('status');
 sandbox.switchWorkspacePanelTab('files');
 assert.deepStrictEqual(hooks, ['shown', 'hidden', 'shown', 'hidden']);
+
+// Keyboard navigation cycles tabs with ArrowLeft/ArrowRight/Home/End and
+// moves focus to the newly selected tab button.
+assert.strictEqual(typeof tablistKeydown, 'function');
+const keyEv = (key) => {
+  let prevented = false;
+  tablistKeydown({ key, preventDefault() { prevented = true; } });
+  return prevented;
+};
+assert.strictEqual(keyEv('ArrowRight'), true); // files -> artifacts
+assert.strictEqual(panel.dataset.activeTab, 'artifacts');
+assert.strictEqual(nodes.workspaceArtifactsTab.focused, true);
+assert.strictEqual(keyEv('ArrowRight'), true); // artifacts -> status
+assert.strictEqual(panel.dataset.activeTab, 'status');
+assert.strictEqual(nodes.workspaceStatusTab.focused, true);
+assert.strictEqual(keyEv('ArrowRight'), true); // status -> files (wrap)
+assert.strictEqual(panel.dataset.activeTab, 'files');
+assert.strictEqual(keyEv('ArrowLeft'), true); // files -> status (wrap)
+assert.strictEqual(panel.dataset.activeTab, 'status');
+assert.strictEqual(keyEv('Home'), true);
+assert.strictEqual(panel.dataset.activeTab, 'files');
+assert.strictEqual(keyEv('End'), true);
+assert.strictEqual(panel.dataset.activeTab, 'status');
+assert.strictEqual(keyEv('Escape'), false);
+assert.strictEqual(panel.dataset.activeTab, 'status');
 """
     proc = subprocess.run(
         [NODE, "-e", script, str(STATIC / "workspace.js")],

@@ -537,6 +537,16 @@
     } catch (_) { return ''; }
   }
 
+  function _syncActivityHintDot(el, show, level) {
+    if (!el) return;
+    el.hidden = !show;
+    if (el.classList && typeof el.classList.toggle === 'function') {
+      ['info', 'warning', 'error'].forEach((name) => {
+        el.classList.toggle('level-' + name, !!show && level === name);
+      });
+    }
+  }
+
   function _pushComposerActivityEvent(text, level, ts) {
     const last = _composerActivityEvents[_composerActivityEvents.length - 1];
     if (last && last.text === text && last.level === level) {
@@ -621,13 +631,13 @@
       });
     }
 
-    const tabDot = document.getElementById('workspaceStatusDot');
-    if (tabDot) {
-      const show = active && !_statusBarWorkspaceVisible();
-      tabDot.hidden = !show;
-      const nextTabDotClass = 'workspace-status-dot' + (show ? ' level-' + level : '');
-      if (tabDot.className !== nextTabDotClass) tabDot.className = nextTabDotClass;
-    }
+    // Unread/running hints: Status tab dot when the tab isn't visible, plus
+    // entry hints on the edge toggle and composer workspace button so users
+    // still notice activity while the right panel is closed.
+    const showHint = active && !_statusBarWorkspaceVisible();
+    _syncActivityHintDot(document.getElementById('workspaceStatusDot'), showHint, level);
+    _syncActivityHintDot(document.getElementById('workspacePanelEdgeDot'), showHint, level);
+    _syncActivityHintDot(document.getElementById('composerWorkspaceDot'), showHint, level);
   }
 
   function _setComposerActivity(text, opts) {

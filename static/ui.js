@@ -2444,6 +2444,53 @@ function closeToolsetsDropdown() {
   if (chip) chip.classList.remove('active');
 }
 
+// Re-align every open composer-anchored dropdown after container-width changes
+// (right panel toggle, activity dot appearing, sidebar collapse, etc.).  Window
+// resize events alone miss layout changes that don't resize the viewport.
+function _repositionOpenComposerDropdowns(){
+  const modelDd=$('composerModelDropdown');
+  if(modelDd&&modelDd.classList.contains('open')&&typeof _positionModelDropdown==='function') _positionModelDropdown();
+  const reasonDd=$('composerReasoningDropdown');
+  if(reasonDd&&reasonDd.classList.contains('open')&&typeof _positionReasoningDropdown==='function') _positionReasoningDropdown();
+  const toolDd=$('composerToolsetsDropdown');
+  if(toolDd&&toolDd.classList.contains('open')&&typeof _positionToolsetsDropdown==='function') _positionToolsetsDropdown();
+  const profileDd=$('profileDropdown');
+  if(profileDd&&profileDd.classList.contains('open')&&typeof _positionProfileDropdown==='function') _positionProfileDropdown();
+  const wsDd=$('composerWsDropdown');
+  if(wsDd&&wsDd.classList.contains('open')&&typeof _positionComposerWsDropdown==='function') _positionComposerWsDropdown();
+  const ragDd=$('composerRagDropdown');
+  if(ragDd&&ragDd.classList.contains('open')&&typeof _positionComposerRagDropdown==='function') _positionComposerRagDropdown();
+}
+
+function _initComposerDropdownResizeObserver(){
+  if(typeof ResizeObserver!=='function'||typeof document==='undefined'||typeof document.querySelector!=='function') return null;
+  const targets=['.composer-footer','.composer-left','.rightpanel']
+    .map((sel)=>document.querySelector(sel))
+    .filter((el,idx,arr)=>el&&arr.indexOf(el)===idx);
+  if(!targets.length) return null;
+  let raf=0;
+  const schedule=()=>{
+    if(raf) return;
+    const run=()=>{
+      raf=0;
+      try{ _repositionOpenComposerDropdowns(); }catch(_){}
+    };
+    if(typeof requestAnimationFrame==='function') raf=requestAnimationFrame(run);
+    else raf=setTimeout(run,0);
+  };
+  const ro=new ResizeObserver(schedule);
+  targets.forEach((el)=>{ try{ ro.observe(el); }catch(_){} });
+  return ro;
+}
+
+if(typeof document!=='undefined'){
+  if(document.readyState==='loading'&&typeof document.addEventListener==='function'){
+    document.addEventListener('DOMContentLoaded',()=>{ _initComposerDropdownResizeObserver(); },{once:true});
+  }else{
+    _initComposerDropdownResizeObserver();
+  }
+}
+
 function _applySessionToolsets(toolsets) {
   if (typeof S === 'undefined' || !S || !S.session) return;
   const sid = S.session.session_id;

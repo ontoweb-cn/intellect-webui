@@ -58,4 +58,27 @@
 ## 6. 九步闭环声明
 
 本次按九步交付法在既定方案基础上完成实施与回归：调研/手册/检视/用例/执行（含隔离临时服浏览器验收）/修复（含方案推荐项落地）/静态检查与回归/报告归档；
-批准门因用户指令「按九步交付技能基于推荐意见开始实施」视为预授权。未进行生产部署与提交（用户未要求 commit）。
+批准门因用户指令「按九步交付技能基于推荐意见开始实施」视为预授权。
+
+## 7. 后续 P1/P2 收尾迭代（2026-12-24）
+
+### 7.1 代码评审修复（对应评审报告 3 项 finding）
+
+| # | 级别 | 评审问题 | 修复与验收 |
+|---|------|----------|------------|
+| R-1 | major | `_statusBarWorkspaceVisible()` 只看 JS 状态标记，CSS 隐藏/移动抽屉未 `mobile-open` 时误判可见，导致计时器/请求空转、未读点被抑制 | 新增 `_statusBarPanelRendered()` 检查 computed `display`/`visibility` 与 fixed 抽屉的 `mobile-open`；新增防抖 `resize` 监听重同步；Node harness `test_status_bar_frontend_visibility_gating_respects_css_layout` PASS |
+| R-2 | minor | 切换/新建会话未清 `_composerActivity`/`_composerActivityEvents`，上一会话错误历史残留 | `_resetStatusBarSessionState()` 清空活动与事件历史、递增 seq 使旧会话 TTL 定时器失效并重渲染；`test_status_bar_frontend_session_reset_clears_activity_events` PASS |
+| R-3 | minor | `#workspaceStatusActivityText` 挂静态 `data-i18n`，切换语言会把进行中活动文本覆盖为 Idle | 移除动态节点 `data-i18n`；`applyLocaleToDOM()` 末尾调用 `window._renderWorkspaceActivity()` 刷新当前文本；静态契约断言 + 活动测试 PASS |
+
+安全复核：新增 DOM 写入均使用 `textContent`/`setAttribute`，未发现新增 XSS/注入/不安全 URL 拼接；R-2 的跨会话事件残留已修复。
+
+### 7.2 P1/P2 收尾项
+
+- P1 下拉重定位：`ui.js` 新增 ResizeObserver（`.composer-footer` / `.composer-left` / `.rightpanel`）重定位已打开的 composer 下拉。
+- P1 入口提示：`index.html`/`status-bar.js`/`style.css` 为边缘展开按钮与移动端工作区按钮增加运行/警告/错误提示点，与 Status 页签未读点统一同步。
+- P1 i18n parity：补齐 `it` / `de` / `zh-Hant` / `pt` / `fr` 全部 32 个状态栏/Status key 并本地化设置说明；parity 断言提升为 12 个 locale 全覆盖。
+- P2 门禁审查：完成 `S.busy` 使用点审计；移除无会话副作用的 `Ctrl/Cmd + 反引号` 面板切换的 busy 门禁，其余会话/消息写操作、发送路由与刷新守卫保持原有保护。
+- P2 无障碍：Status 页签支持左右方向键/Home/End 切换并移动焦点；`Configure fields` 补 `aria-label` 与 `data-i18n-aria-label`。
+- 决策：workspace active tab 不持久化（仍默认 `Files`）；641–900px 平板维持既有隐藏 rightpanel 规则；真实 Agent 流式 E2E 仍受 R6-1 环境限制；PR 创建/合入 `main` 与 `simon` cherry-pick 待发布操作。
+- 验证：`tests/test_status_bar_d03.py` 20 passed；相关回归批次（前端布局/回归/多语言）180 passed, 2 skipped；`node --check` 与 `git diff --check` 通过。
+- 提交状态：`acb79e9` 已推送 `origin/feat/webui-workspace-status-tab`；本轮收尾改动已落地并验证，待提交。
