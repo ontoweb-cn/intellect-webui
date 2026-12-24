@@ -3907,16 +3907,21 @@ function setStatus(t){
   showToast(t, 4000);
 }
 
-function setComposerStatus(t){
-  const el=$('composerStatus');
-  if(!el)return;
-  if(!t){
-    el.style.display='none';
-    el.textContent='';
-    return;
+function setComposerStatus(t, opts){
+  if(typeof window._setComposerActivity==='function'){
+    try{ return window._setComposerActivity(t, opts||{}); }catch(_){}
   }
-  el.textContent=t;
-  el.style.display='';
+  const el=$('composerStatus');
+  if(!el)return 0;
+  const text=t?String(t):'';
+  if(el.textContent!==text) el.textContent=text;
+  return 0;
+}
+
+function clearComposerStatusIfSeq(seq){
+  if(typeof window._clearComposerStatusIfSeq==='function'){
+    try{ window._clearComposerStatusIfSeq(seq); }catch(_){}
+  }
 }
 
 function renderMemoryStatusHint(status){

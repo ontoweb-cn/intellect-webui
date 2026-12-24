@@ -260,7 +260,13 @@ def test_status_bar_html_css_wiring():
     html = (STATIC / "index.html").read_text(encoding="utf-8")
     css = (STATIC / "style.css").read_text(encoding="utf-8")
 
-    assert html.index('id="composerStatusBar"') < html.index('id="composerStatus"')
+    # Composer footer no longer hosts a status bar; transient status is a
+    # fixed-size dot + an sr-only live region that does not affect layout.
+    assert 'id="composerStatusBar"' not in html
+    assert 'id="composerActivityDot"' in html
+    assert 'id="composerStatus"' in html
+    assert 'class="composer-status sr-only"' in html
+    assert 'role="status"' in html and 'aria-live="polite"' in html
     assert html.index("static/status-bar.js") < html.index("static/boot.js")
     assert 'id="composerMobileStatusSection"' in html
     assert 'id="composerMobileStatusRows"' in html
@@ -268,17 +274,54 @@ def test_status_bar_html_css_wiring():
     assert 'id="btnResetStatusBarFields"' in html
     assert 'data-i18n="settings_label_status_bar_fields"' in html
     assert 'data-i18n="settings_desc_status_bar_fields"' in html
+    assert "Workspace Status panel" in html
     assert 'onclick="resetStatusBarFields()"' in html
 
+    # Workspace Status tab + panel wiring.
     for token in (
-        ".composer-statusbar",
-        ".composer-status-slot-hidden",
-        ".status-bar-explicit",
-        ".ctx-detail-off",
+        'id="workspaceStatusTab"',
+        'aria-controls="workspaceStatusPanel"',
+        'aria-controls="workspaceArtifacts"',
+        'id="workspaceStatusDot"',
+        'id="workspaceStatusPanel"',
+        'id="workspaceStatusActivityIndicator"',
+        'id="workspaceStatusActivityText"',
+        'id="workspaceStatusActivityMeta"',
+        'id="workspaceStatusActivityEvents"',
+        'id="workspaceStatusRows"',
+        'id="workspaceStatusEmpty"',
+        'id="workspaceStatusFooter"',
+        'data-i18n="workspace_tab_status"',
+        'data-i18n="status_section_activity"',
+        'data-i18n="status_section_metrics"',
+        'data-i18n="status_empty_metrics"',
+        'data-i18n="status_configure_fields"',
+        'onclick="openWorkspaceStatusTab()"',
+    ):
+        assert token in html, token
+
+    for token in (
+        ".workspace-status",
+        ".workspace-status-row",
+        ".workspace-status-indicator",
+        ".workspace-status-dot",
+        ".composer-activity-dot",
+        '.rightpanel[data-active-tab="status"]',
+        ".workspace-panel-tab",
         ".composer-mobile-status-section",
         ".composer-mobile-status-row",
     ):
         assert token in css, token
+    for removed in (
+        ".composer-statusbar",
+        ".composer-status-slot-hidden",
+        ".status-bar-explicit",
+        ".ctx-detail-off",
+    ):
+        assert removed not in css, removed
+    # Dynamic activity text must not carry a static data-i18n attribute, or
+    # applyLocaleToDOM() would overwrite an active status with localized "Idle".
+    assert 'data-i18n="status_activity_idle"' not in html
 
 
 def test_status_bar_hook_wiring():
@@ -286,6 +329,8 @@ def test_status_bar_hook_wiring():
     ui = (STATIC / "ui.js").read_text(encoding="utf-8")
     sessions = (STATIC / "sessions.js").read_text(encoding="utf-8")
     boot = (STATIC / "boot.js").read_text(encoding="utf-8")
+    workspace = (STATIC / "workspace.js").read_text(encoding="utf-8")
+    statusbar = (STATIC / "status-bar.js").read_text(encoding="utf-8")
 
     assert "_recordStatusBarMetering(d, activeSid)" in messages
     assert messages.count("_scheduleStatusBarRender") >= 2
@@ -293,12 +338,38 @@ def test_status_bar_hook_wiring():
     assert ui.count("_scheduleStatusBarRender") >= 3
     assert sessions.count("_resetStatusBarSessionState") >= 3
     assert "_initStatusBarPrefs" in boot
+    assert "_onWorkspacePanelVisibilityChange" in boot
+
+    assert "window._onWorkspaceStatusTabShown" in workspace
+    assert "window._onWorkspaceStatusTabHidden" in workspace
+    assert "function openWorkspaceStatusTab" in workspace
+    assert "WORKSPACE_PANEL_TABS = ['files', 'artifacts', 'status']" in workspace
+    assert "_onWorkspaceStatusTabShown" in statusbar
+    assert "function _setComposerActivity" in statusbar
+    assert "function _statusBarWorkspaceVisible" in statusbar
+    assert "function _statusBarPanelRendered" in statusbar
+    assert "addEventListener('resize'" in statusbar
+    assert "window._setComposerActivity" in ui
+    i18n = (STATIC / "i18n.js").read_text(encoding="utf-8")
+    assert "window._renderWorkspaceActivity" in i18n
+
+    # Timer-based status stays seq-guarded; bare clear timeouts are gone.
+    assert "{ttl: 3000}" in messages
+    assert "setTimeout(()=>setComposerStatus(''),3000)" not in messages
+    assert "setTimeout(()=>setComposerStatus(''),4000)" not in messages
 
 
 def test_status_bar_i18n_keys_and_parity():
     i18n = (STATIC / "i18n.js").read_text(encoding="utf-8")
     keys = [
         "status_bar_label",
+        "workspace_tab_status",
+        "status_section_activity",
+        "status_activity_idle",
+        "status_activity_updated_at",
+        "status_section_metrics",
+        "status_empty_metrics",
+        "status_configure_fields",
         "settings_label_status_bar_fields",
         "settings_desc_status_bar_fields",
         "settings_status_bar_reset",
@@ -403,7 +474,28 @@ function reg(tag, id) {
   byId[id] = n;
   return n;
 }
-const bar = reg('div', 'composerStatusBar');
+const rightpanel = makeNode('aside');
+rightpanel.dataset = { activeTab: 'status' };
+const panelStyle = { display: 'flex', visibility: 'visible', position: 'relative' };
+function getComputedStyle(el) {
+  if (el === rightpanel) return panelStyle;
+  return { display: '', visibility: '', position: '' };
+}
+const rows = reg('div', 'workspaceStatusRows');
+const empty = reg('div', 'workspaceStatusEmpty');
+const statusPanel = reg('div', 'workspaceStatusPanel');
+const activityText = reg('span', 'workspaceStatusActivityText');
+const activityIndicator = reg('span', 'workspaceStatusActivityIndicator');
+const activityMeta = reg('div', 'workspaceStatusActivityMeta');
+const activityEvents = reg('div', 'workspaceStatusActivityEvents');
+const activityDot = reg('button', 'composerActivityDot');
+activityDot.hidden = true; // matches hidden attribute in index.html
+const composerStatusEl = reg('span', 'composerStatus');
+const statusTabDot = reg('span', 'workspaceStatusDot');
+statusTabDot.hidden = true;
+activityText.textContent = 'Idle';
+empty.hidden = true;
+statusPanel.hidden = true;
 const mobileSection = reg('div', 'composerMobileStatusSection');
 const mobileRows = reg('div', 'composerMobileStatusRows');
 const chips = reg('div', 'statusBarFieldChips');
@@ -417,7 +509,12 @@ modelSelect.value = '';
 
 const document = {
   hidden: false,
+  documentElement: { dataset: { workspacePanel: 'open' } },
   getElementById(id) { return byId[id] || null; },
+  querySelector(sel) {
+    if (sel === '.rightpanel') return rightpanel;
+    return null;
+  },
   querySelectorAll(selector) {
     const out = [];
     selector.split(',').map(s => s.trim()).forEach(sel => {
@@ -456,10 +553,22 @@ const window = {
   _statusBarQueueDepth: 0,
   addEventListener() {},
 };
+let nextIntervalId = 1;
+const activeIntervals = new Map();
+const clearedIntervals = [];
+function setIntervalStub(fn, ms) {
+  const id = nextIntervalId++;
+  activeIntervals.set(id, { fn, ms });
+  return id;
+}
+function clearIntervalStub(id) {
+  activeIntervals.delete(id);
+  clearedIntervals.push(id);
+}
 const sandbox = {
-  window, document, localStorage, S, api, showToast, _fmtTokens,
+  window, document, localStorage, S, api, showToast, _fmtTokens, getComputedStyle,
   requestAnimationFrame: (cb) => { cb(); return 1; },
-  setInterval: () => 1, clearInterval: () => {},
+  setInterval: setIntervalStub, clearInterval: clearIntervalStub,
   setTimeout, clearTimeout, console,
   Date, Math, Number, String, Array, Object, Set, Map, JSON, Promise, encodeURIComponent,
   _bgActiveTasks: new Set(),
@@ -520,21 +629,40 @@ S.lastMetering = { cacheHitPercent: 55, latencyMs: 850, tokensPerSec: 42.5 };
 sandbox._bgActiveTasks.add('task-1');
 window._statusBarQueueDepth = 2;
 
+function rowField(field) {
+  return rows.children.find(n => n.getAttribute('data-status-field') === field);
+}
+function rowValue(field) {
+  const row = rowField(field);
+  return row && row.children[1] ? row.children[1].textContent : undefined;
+}
+
 // Default set: fixed order, no opt-in total_tokens/git_branch.
 sb.applyPrefs({ saved_fields: [], effective_fields: sb.defaultFields.slice(), source: 'default' });
 sb.render();
-assert.strictEqual(bar.hidden, false);
-assert.strictEqual(bar.classList.contains('status-bar-explicit'), false);
-const metrics = bar.children.map(n => n.getAttribute('data-status-field'));
-eqDeep(metrics, ['duration', 'cache_hit', 'tps', 'latency']);
-assert(bar.children.every(n => n.classList.contains('status-default-field')));
-assert.strictEqual(bar.children.find(n => n.getAttribute('data-status-field') === 'duration').textContent, '01:05');
-assert.strictEqual(bar.children.find(n => n.getAttribute('data-status-field') === 'cache_hit').textContent, 'cache 55%');
-assert.strictEqual(bar.children.find(n => n.getAttribute('data-status-field') === 'tps').textContent, '42.5 tok/s');
-assert.strictEqual(bar.children.find(n => n.getAttribute('data-status-field') === 'latency').textContent, '850 ms');
-assert(!bar.children.some(n => n.getAttribute('data-status-field') === 'total_tokens'));
-assert(!bar.children.some(n => n.getAttribute('data-status-field') === 'git_branch'));
+assert.strictEqual(rows.children.length, 9);
+eqDeep(rows.children.map(n => n.getAttribute('data-status-field')), [
+  'model', 'duration', 'context_pct', 'cache_hit', 'tps', 'latency',
+  'context_detail', 'bg_tasks', 'queue_depth',
+]);
+assert.strictEqual(empty.hidden, true);
+assert.strictEqual(rowValue('model'), 'gpt-x');
+assert.strictEqual(rowValue('duration'), '01:05');
+assert.strictEqual(rowValue('context_pct'), '50%');
+assert.strictEqual(rowValue('cache_hit'), 'cache 55%');
+assert.strictEqual(rowValue('tps'), '42.5 tok/s');
+assert.strictEqual(rowValue('latency'), '850 ms');
+assert(rowValue('context_detail').includes('64.0k / 128.0k'));
+assert.strictEqual(rowValue('bg_tasks'), '1 bg');
+assert.strictEqual(rowValue('queue_depth'), '2 queued');
+assert(!rowField('total_tokens'));
+assert(!rowField('git_branch'));
+assert.strictEqual(rowField('duration').getAttribute('aria-label'), 'Duration: 01:05');
+assert.strictEqual(rowField('duration').children[0].textContent, 'Duration');
+// Field preferences only filter the Status tab; composer controls stay intact.
 assert(!ctxWrap.classList.contains('composer-status-slot-hidden'));
+assert(!ctxWrap.classList.contains('ctx-detail-off'));
+assert(!modelWrap.classList.contains('composer-status-slot-hidden'));
 assert(!bgBadge.classList.contains('composer-status-slot-hidden'));
 assert(!queuePill.classList.contains('composer-status-slot-hidden'));
 // Mobile Status section lists all effective fields in fixed order.
@@ -543,30 +671,30 @@ eqDeep(mobileFields, ['model', 'duration', 'context_pct', 'cache_hit', 'tps', 'l
 assert.strictEqual(mobileSection.style.display, '');
 // No git_branch probe when not explicitly requested.
 assert(!apiCalls.some(c => String(c.path).includes('/api/git-info')));
+// Visible Status tab starts the duration interval.
+assert.strictEqual(activeIntervals.size, 1);
 
 // Opt-in total_tokens appears only when explicitly listed, with fixed order.
 sb.applyPrefs({ saved_fields: ['total_tokens', 'model', 'tps'], effective_fields: ['model', 'total_tokens', 'tps'], source: 'member' });
 sb.render();
-assert.strictEqual(bar.classList.contains('status-bar-explicit'), true);
-const explicitMetrics = bar.children.map(n => n.getAttribute('data-status-field'));
-eqDeep(explicitMetrics, ['total_tokens', 'tps']);
-assert.strictEqual(bar.children[0].textContent, '1.5k tok');
-assert(bar.children.every(n => n.classList.contains('status-explicit-field')));
-// model enabled => slot visible; tps only in bar; other delegated slots hidden.
+eqDeep(rows.children.map(n => n.getAttribute('data-status-field')), ['model', 'total_tokens', 'tps']);
+assert.strictEqual(rowValue('total_tokens'), '1.5k tok');
+// Delegated fields excluded from prefs must NOT hide composer controls.
 assert(!modelWrap.classList.contains('composer-status-slot-hidden'));
-assert(ctxWrap.classList.contains('composer-status-slot-hidden'));
-assert(bgBadge.classList.contains('composer-status-slot-hidden'));
-assert(queuePill.classList.contains('composer-status-slot-hidden'));
+assert(!ctxWrap.classList.contains('composer-status-slot-hidden'));
+assert(!bgBadge.classList.contains('composer-status-slot-hidden'));
+assert(!queuePill.classList.contains('composer-status-slot-hidden'));
+// Duration field is off now => interval cleared.
+assert.strictEqual(activeIntervals.size, 0);
 
-// No data => no fabricated metrics and bar hidden.
+// No data => no fabricated metrics and empty-state shown.
 S.session = { session_id: 's2' };
 S.lastUsage = {};
 S.lastMetering = {};
 sb.applyPrefs({ saved_fields: ['tps', 'latency', 'cache_hit'], effective_fields: ['cache_hit', 'tps', 'latency'], source: 'member' });
 sb.render();
-assert.strictEqual(bar.children.length, 0);
-assert.strictEqual(bar.hidden, true);
-assert.strictEqual(bar.style.display, 'none');
+assert.strictEqual(rows.children.length, 0);
+assert.strictEqual(empty.hidden, false);
 assert.strictEqual(mobileSection.style.display, 'none');
 """)
 
@@ -579,22 +707,31 @@ def test_status_bar_frontend_context_detail_and_git_branch():
   S.lastUsage = { last_prompt_tokens: 64000, context_length: 128000, input_tokens: 100, output_tokens: 50 };
   S.lastMetering = {};
 
-  // context_detail off => ctx ring stays, detail lines hidden via class.
+  function rowField(field) {
+    return rows.children.find(n => n.getAttribute('data-status-field') === field);
+  }
+  function rowValue(field) {
+    const row = rowField(field);
+    return row && row.children[1] ? row.children[1].textContent : undefined;
+  }
+
+  // model + context_pct enabled: both rows render, composer ctx ring untouched.
   sb.applyPrefs({ saved_fields: ['model', 'context_pct'], effective_fields: ['model', 'context_pct'], source: 'member' });
   sb.render();
+  eqDeep(rows.children.map(n => n.getAttribute('data-status-field')), ['model', 'context_pct']);
+  assert.strictEqual(rowValue('context_pct'), '50%');
   assert(!ctxWrap.classList.contains('composer-status-slot-hidden'));
-  assert(ctxWrap.classList.contains('ctx-detail-off'));
-  assert(mobileCtx.classList.contains('ctx-detail-off'));
+  assert(!ctxWrap.classList.contains('ctx-detail-off'));
+  assert(!mobileCtx.classList.contains('ctx-detail-off'));
 
-  // context_pct off, context_detail on => detail promoted into metric bar (never dropped).
+  // context_pct off, context_detail on => detail still rendered as a Status row.
   sb.applyPrefs({ saved_fields: ['context_detail'], effective_fields: ['context_detail'], source: 'member' });
   sb.render();
-  assert(ctxWrap.classList.contains('composer-status-slot-hidden'));
-  const detailMetric = bar.children.find(n => n.getAttribute('data-status-field') === 'context_detail');
-  assert(detailMetric, 'context_detail metric missing');
-  assert(detailMetric.textContent.includes('64.0k / 128.0k'));
+  eqDeep(rows.children.map(n => n.getAttribute('data-status-field')), ['context_detail']);
+  assert(rowValue('context_detail').includes('64.0k / 128.0k'));
+  assert(!ctxWrap.classList.contains('composer-status-slot-hidden'));
 
-  // git_branch opt-in => lazy fetch, no request on default set, cached display.
+  // git_branch opt-in => lazy fetch only while Status tab is visible.
   apiCalls.length = 0;
   apiHandler = async (path) => {
     if (String(path).includes('/api/git-info')) return { git: { branch: 'feat/d03' } };
@@ -604,16 +741,41 @@ def test_status_bar_frontend_context_detail_and_git_branch():
   sb.render();
   assert.strictEqual(apiCalls.filter(c => String(c.path).includes('/api/git-info')).length, 0);
 
-  sb.applyPrefs({ saved_fields: ['git_branch', 'model'], effective_fields: ['model', 'git_branch'], source: 'member' });
+  // Hidden panel/tab: opt-in git_branch must not issue requests and duration
+  // timer must stay stopped.
+  rightpanel.dataset.activeTab = 'files';
+  sb.applyPrefs({ saved_fields: ['git_branch', 'model', 'duration'], effective_fields: ['model', 'duration', 'git_branch'], source: 'member' });
   sb.render();
   await new Promise(r => setTimeout(r, 10));
+  assert.strictEqual(apiCalls.filter(c => String(c.path).includes('/api/git-info')).length, 0);
+  assert.strictEqual(activeIntervals.size, 0);
+  document.documentElement.dataset.workspacePanel = 'closed';
+  rightpanel.dataset.activeTab = 'status';
   sb.render();
+  await new Promise(r => setTimeout(r, 10));
+  assert.strictEqual(apiCalls.filter(c => String(c.path).includes('/api/git-info')).length, 0);
+  assert.strictEqual(activeIntervals.size, 0);
+
+  // Showing the Status tab triggers lazy fetch + render + duration interval.
+  document.documentElement.dataset.workspacePanel = 'open';
+  sandbox._onWorkspaceStatusTabShown();
+  await new Promise(r => setTimeout(r, 10));
+  sandbox._onWorkspaceStatusTabShown();
   const gitCalls = apiCalls.filter(c => String(c.path).includes('/api/git-info'));
   assert(gitCalls.length >= 1);
   assert(gitCalls[0].path.includes('/api/git-info?session_id=s3'));
-  const branchEl = bar.children.find(n => n.getAttribute('data-status-field') === 'git_branch');
-  assert(branchEl, 'git_branch metric missing');
-  assert.strictEqual(branchEl.textContent, '\u2387 feat/d03');
+  assert.strictEqual(rowValue('git_branch'), '\u2387 feat/d03');
+  assert.strictEqual(activeIntervals.size, 1);
+
+  // Visibility change while page hidden stops the timer.
+  document.hidden = true;
+  sandbox._onWorkspacePanelVisibilityChange();
+  assert.strictEqual(activeIntervals.size, 0);
+  assert.strictEqual(sb.workspaceVisible(), false);
+  document.hidden = false;
+  rightpanel.dataset.activeTab = 'status';
+  sandbox._onWorkspacePanelVisibilityChange();
+  assert.strictEqual(activeIntervals.size, 1);
 
   // Session switch resets metering, branch cache and queue depth.
   S.lastMetering = { cacheHitPercent: 55 };
@@ -623,6 +785,283 @@ def test_status_bar_frontend_context_detail_and_git_branch():
   assert.strictEqual(window._statusBarQueueDepth, 0);
 })().catch(e => { console.error(e); process.exit(1); });
 """)
+
+
+def test_status_bar_frontend_visibility_gating_respects_css_layout():
+    _run_node(r"""
+(async () => {
+  S.session = { session_id: 's6', model: 'gpt-x', workspace: '/tmp/ws', created_at: Date.now() / 1000 - 10 };
+  S.lastUsage = {};
+  S.lastMetering = {};
+  rightpanel.dataset.activeTab = 'status';
+  document.documentElement.dataset.workspacePanel = 'open';
+  panelStyle.display = 'flex';
+  panelStyle.visibility = 'visible';
+  panelStyle.position = 'relative';
+  sb.applyPrefs({ saved_fields: ['duration'], effective_fields: ['duration'], source: 'member' });
+  sb.render();
+  assert.strictEqual(sb.workspaceVisible(), true);
+  assert.strictEqual(activeIntervals.size, 1);
+
+  // 641–900px tablet rule hides .rightpanel even though JS state says open.
+  panelStyle.display = 'none';
+  sandbox._onWorkspacePanelVisibilityChange();
+  assert.strictEqual(sb.workspaceVisible(), false);
+  assert.strictEqual(activeIntervals.size, 0);
+  sb.render();
+  assert.strictEqual(activeIntervals.size, 0);
+  assert.strictEqual(sandbox._onWorkspaceStatusTabShown(), undefined);
+  assert.strictEqual(activeIntervals.size, 0);
+
+  // Compact/mobile drawer is fixed/off-screen until .mobile-open is set.
+  panelStyle.display = 'flex';
+  panelStyle.position = 'fixed';
+  rightpanel.classList.toggle('mobile-open', false);
+  sandbox._onWorkspacePanelVisibilityChange();
+  assert.strictEqual(sb.workspaceVisible(), false);
+  assert.strictEqual(activeIntervals.size, 0);
+
+  rightpanel.classList.add('mobile-open');
+  sandbox._onWorkspacePanelVisibilityChange();
+  assert.strictEqual(sb.workspaceVisible(), true);
+  assert.strictEqual(activeIntervals.size, 1);
+
+  // Hidden page, non-status tab, and CSS visibility:hidden all disable gating.
+  document.hidden = true;
+  sandbox._onWorkspacePanelVisibilityChange();
+  assert.strictEqual(sb.workspaceVisible(), false);
+  assert.strictEqual(activeIntervals.size, 0);
+  document.hidden = false;
+  panelStyle.position = 'relative';
+  panelStyle.visibility = 'hidden';
+  sandbox._onWorkspacePanelVisibilityChange();
+  assert.strictEqual(sb.workspaceVisible(), false);
+  assert.strictEqual(activeIntervals.size, 0);
+  panelStyle.visibility = 'visible';
+  rightpanel.dataset.activeTab = 'files';
+  sandbox._onWorkspacePanelVisibilityChange();
+  assert.strictEqual(sb.workspaceVisible(), false);
+  assert.strictEqual(activeIntervals.size, 0);
+})().catch(e => { console.error(e); process.exit(1); });
+""")
+
+
+def test_status_bar_frontend_session_reset_clears_activity_events():
+    _run_node(r"""
+(async () => {
+  sandbox._setComposerActivity('Running: bash...', { level: 'info' });
+  sandbox._setComposerActivity('Error: boom', { level: 'error' });
+  assert.strictEqual(sb.activity().events.length, 2);
+  assert.strictEqual(activityDot.hidden, false);
+  assert.strictEqual(activityEvents.hidden, false);
+  S.session = { session_id: 'old' };
+  S.lastMetering = { cacheHitPercent: 50 };
+  window._statusBarQueueDepth = 4;
+  sb.resetSession();
+  eqDeep(S.lastMetering, {});
+  assert.strictEqual(window._statusBarQueueDepth, 0);
+  assert.strictEqual(sb.activity().text, '');
+  assert.strictEqual(sb.activity().level, 'idle');
+  assert.strictEqual(sb.activity().events.length, 0);
+  assert.strictEqual(activityDot.hidden, true);
+  assert.strictEqual(activityText.textContent, 'Idle');
+  assert.strictEqual(activityEvents.hidden, true);
+  assert.strictEqual(activityEvents.children.length, 0);
+  assert.strictEqual(composerStatusEl.textContent, '');
+
+  // Pending TTL timers from the previous session must not clear new activity.
+  sandbox._setComposerActivity('old-ttl', { ttl: 30 });
+  sb.resetSession();
+  sandbox._setComposerActivity('new-session');
+  await new Promise(r => setTimeout(r, 60));
+  assert.strictEqual(sb.activity().text, 'new-session');
+})().catch(e => { console.error(e); process.exit(1); });
+""")
+
+
+def test_status_bar_frontend_incremental_rows_reuse_nodes():
+    _run_node(r"""
+const nowSec = Date.now() / 1000;
+S.session = { session_id: 's5', model: 'gpt-z', created_at: nowSec - 5 };
+S.lastUsage = { last_prompt_tokens: 32000, context_length: 128000 };
+S.lastMetering = { cacheHitPercent: 40, latencyMs: 200, tokensPerSec: 10 };
+
+sb.applyPrefs({ saved_fields: [], effective_fields: sb.defaultFields.slice(), source: 'default' });
+sb.render();
+const durationRow = rows.children.find(n => n.getAttribute('data-status-field') === 'duration');
+const cacheRow = rows.children.find(n => n.getAttribute('data-status-field') === 'cache_hit');
+assert(durationRow && cacheRow);
+assert.strictEqual(cacheRow.children[1].textContent, 'cache 40%');
+
+// Same field set: rows are reused (no rebuild), only changed values are written.
+S.lastMetering = { cacheHitPercent: 66, latencyMs: 200, tokensPerSec: 10 };
+sb.render();
+const cacheRowAfter = rows.children.find(n => n.getAttribute('data-status-field') === 'cache_hit');
+assert.strictEqual(cacheRowAfter, cacheRow, 'row node should be reused on value-only update');
+assert.strictEqual(cacheRowAfter.children[1].textContent, 'cache 66%');
+
+// Field set changes => rows rebuilt in canonical order.
+sb.applyPrefs({ saved_fields: ['latency', 'model'], effective_fields: ['model', 'latency'], source: 'member' });
+sb.render();
+eqDeep(rows.children.map(n => n.getAttribute('data-status-field')), ['model', 'latency']);
+assert.notStrictEqual(rows.children[0], durationRow);
+""")
+
+
+def test_status_bar_frontend_activity_seq_and_badges():
+    _run_node(r"""
+(async () => {
+  // Idle defaults.
+  assert.strictEqual(activityDot.hidden, true);
+  assert.strictEqual(activityText.textContent, 'Idle');
+  assert.strictEqual(composerStatusEl.textContent, '');
+  assert.strictEqual(statusTabDot.hidden, true);
+
+  // Running activity updates live region, dot, Status tab Activity + events.
+  rightpanel.dataset.activeTab = 'files';
+  const seq1 = sandbox._setComposerActivity('Running: bash...');
+  assert.strictEqual(activityText.textContent, 'Running: bash...');
+  assert.strictEqual(composerStatusEl.textContent, 'Running: bash...');
+  assert.strictEqual(activityDot.hidden, false);
+  assert(activityDot.className.includes('has-activity'));
+  assert(activityDot.className.includes('level-info'));
+  assert.strictEqual(activityDot.getAttribute('aria-label'), 'Running: bash...');
+  assert.strictEqual(activityIndicator.hidden, false);
+  assert(activityIndicator.className.includes('level-info'));
+  assert(activityMeta.textContent.includes('Updated'));
+  assert.strictEqual(activityEvents.hidden, false);
+  assert.strictEqual(activityEvents.children.length, 1);
+  assert.strictEqual(activityEvents.children[0].children[1].textContent, 'Running: bash...');
+  // Status tab is not visible => tab badge dot shows.
+  assert.strictEqual(statusTabDot.hidden, false);
+  // Showing Status tab clears the dot while activity stays visible.
+  rightpanel.dataset.activeTab = 'status';
+  sandbox._onWorkspaceStatusTabShown();
+  assert.strictEqual(statusTabDot.hidden, true);
+  assert.strictEqual(activityText.textContent, 'Running: bash...');
+
+  // Error level with toast.
+  toasts.length = 0;
+  sandbox._setComposerActivity('Boom', { level: 'error', toast: true });
+  assert.strictEqual(toasts.length, 1);
+  assert(toasts[0].includes('Boom'));
+  assert(activityDot.className.includes('level-error'));
+  assert(activityIndicator.className.includes('level-error'));
+
+  // TTL timers are seq-guarded: stale timer must not clear newer activity.
+  sandbox._setComposerActivity('first', { ttl: 30 });
+  await new Promise(r => setTimeout(r, 5));
+  const seq2 = sandbox._setComposerActivity('second');
+  await new Promise(r => setTimeout(r, 50));
+  assert.strictEqual(sb.activity().text, 'second');
+  assert.strictEqual(sb.activity().seq, seq2);
+  sandbox._clearComposerStatusIfSeq(seq1);
+  assert.strictEqual(sb.activity().text, 'second');
+  sandbox._clearComposerStatusIfSeq(seq2);
+  assert.strictEqual(sb.activity().text, '');
+  assert.strictEqual(activityText.textContent, 'Idle');
+  assert.strictEqual(activityMeta.textContent, '');
+  assert.strictEqual(activityDot.hidden, true);
+  assert.strictEqual(composerStatusEl.textContent, '');
+
+  // Event history caps at 5 most recent entries.
+  for (let i = 0; i < 7; i++) sandbox._setComposerActivity('step-' + i);
+  const events = sb.activity().events;
+  assert.strictEqual(events.length, 5);
+  assert.strictEqual(events[0].text, 'step-2');
+  assert.strictEqual(events[4].text, 'step-6');
+})().catch(e => { console.error(e); process.exit(1); });
+""")
+
+
+def test_workspace_panel_tabs_three_state_harness():
+    assert NODE, "node is required for D-03 frontend harness tests"
+    script = r"""
+const fs = require('fs');
+const vm = require('vm');
+const assert = require('assert');
+const src = fs.readFileSync(process.argv[process.argv.length - 1], 'utf8');
+function makeNode(id) {
+  const n = {
+    id, hidden: false, attrs: {}, classes: new Set(), children: [], textContent: '', innerHTML: '',
+    dataset: {},
+  };
+  n.classList = {
+    toggle(c, on) { if (on) n.classes.add(c); else n.classes.delete(c); return !!on; },
+    contains(c) { return n.classes.has(c); },
+    add(c) { n.classes.add(c); },
+  };
+  n.setAttribute = (k, v) => { n.attrs[k] = String(v); };
+  n.getAttribute = (k) => (k in n.attrs ? n.attrs[k] : null);
+  return n;
+}
+const nodes = {
+  workspaceFilesTab: makeNode('workspaceFilesTab'),
+  workspaceArtifactsTab: makeNode('workspaceArtifactsTab'),
+  workspaceStatusTab: makeNode('workspaceStatusTab'),
+  workspaceArtifacts: makeNode('workspaceArtifacts'),
+  workspaceStatusPanel: makeNode('workspaceStatusPanel'),
+};
+const panel = makeNode('rightpanel');
+const hooks = [];
+const sandbox = {
+  document: {
+    readyState: 'complete',
+    querySelector(sel) { return sel === '.rightpanel' ? panel : null; },
+  },
+  window: null,
+  S: { session: null, toolCalls: [], messages: [] },
+  console, setTimeout, clearTimeout, Date, Math, JSON, Set, Map, Promise,
+  Object, Array, String, Number, Boolean, RegExp,
+};
+sandbox.$ = (id) => nodes[id] || null;
+sandbox.window = sandbox;
+sandbox.window._onWorkspaceStatusTabShown = () => hooks.push('shown');
+sandbox.window._onWorkspaceStatusTabHidden = () => hooks.push('hidden');
+vm.createContext(sandbox);
+vm.runInContext(src, sandbox, { filename: 'workspace.js' });
+
+assert.strictEqual(panel.dataset.activeTab, 'files');
+
+sandbox.switchWorkspacePanelTab('status');
+assert.strictEqual(panel.dataset.activeTab, 'status');
+assert.strictEqual(nodes.workspaceStatusTab.getAttribute('aria-selected'), 'true');
+assert.strictEqual(nodes.workspaceFilesTab.getAttribute('aria-selected'), 'false');
+assert.strictEqual(nodes.workspaceArtifactsTab.getAttribute('aria-selected'), 'false');
+assert.strictEqual(nodes.workspaceStatusTab.classes.has('active'), true);
+assert.strictEqual(nodes.workspaceStatusPanel.hidden, false);
+assert.strictEqual(nodes.workspaceArtifacts.hidden, true);
+assert.deepStrictEqual(hooks, ['shown']);
+
+sandbox.switchWorkspacePanelTab('artifacts');
+assert.strictEqual(panel.dataset.activeTab, 'artifacts');
+assert.strictEqual(nodes.workspaceArtifactsTab.getAttribute('aria-selected'), 'true');
+assert.strictEqual(nodes.workspaceArtifacts.hidden, false);
+assert.strictEqual(nodes.workspaceStatusPanel.hidden, true);
+assert.deepStrictEqual(hooks, ['shown', 'hidden']);
+
+// Unknown tab names normalize to files.
+sandbox.switchWorkspacePanelTab('bogus');
+assert.strictEqual(panel.dataset.activeTab, 'files');
+assert.strictEqual(nodes.workspaceFilesTab.getAttribute('aria-selected'), 'true');
+
+// Re-enter status then leave: hooks fire on transitions only.
+sandbox.switchWorkspacePanelTab('status');
+sandbox.switchWorkspacePanelTab('status');
+sandbox.switchWorkspacePanelTab('files');
+assert.deepStrictEqual(hooks, ['shown', 'hidden', 'shown', 'hidden']);
+"""
+    proc = subprocess.run(
+        [NODE, "-e", script, str(STATIC / "workspace.js")],
+        cwd=str(REPO),
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    if proc.returncode != 0:
+        raise AssertionError(
+            f"workspace node harness failed ({proc.returncode})\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+        )
 
 
 def test_status_bar_frontend_metering_toggle_and_cache():

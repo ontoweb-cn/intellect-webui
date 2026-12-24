@@ -857,8 +857,10 @@
             </div>
           </div>
           <div class="composer-right">
-            <div class="composer-statusbar" id="composerStatusBar" role="group" aria-label="Session status" data-i18n-aria-label="status_bar_label" hidden></div>
-            <span class="composer-status" id="composerStatus" style="display:none"></span>
+            <button type="button" class="composer-activity-dot" id="composerActivityDot" hidden onclick="openWorkspaceStatusTab()" aria-label="" title="">
+              <span class="composer-activity-dot-core" aria-hidden="true"></span>
+            </button>
+            <span class="composer-status sr-only" id="composerStatus" role="status" aria-live="polite" aria-atomic="true"></span>
             <div class="ctx-indicator-wrap" id="ctxIndicatorWrap" style="display:none">
               <button class="ctx-indicator" id="ctxIndicator" type="button" aria-label="Context window usage" aria-describedby="ctxTooltip">
                 <span class="ctx-ring">
@@ -1304,7 +1306,7 @@
               <label id="statusBarFieldsLabel" data-i18n="settings_label_status_bar_fields">Chat status bar fields</label>
               <div id="statusBarFieldChips" class="tab-visibility-chips" role="group" aria-labelledby="statusBarFieldsLabel"></div>
               <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px;margin-top:4px">
-                <div style="font-size:11px;color:var(--muted)" data-i18n="settings_desc_status_bar_fields">Choose which status fields appear in the composer footer. Field order is fixed; unknown or unsupported fields are ignored.</div>
+                <div style="font-size:11px;color:var(--muted)" data-i18n="settings_desc_status_bar_fields">Choose which status fields appear in the Workspace Status panel. Field order is fixed; unknown or unsupported fields are ignored.</div>
                 <button type="button" id="btnResetStatusBarFields" class="settings-btn" style="font-size:12px;padding:4px 12px;border-radius:6px;white-space:nowrap" onclick="resetStatusBarFields()" data-i18n="settings_status_bar_reset">Reset to default</button>
               </div>
             </div>
@@ -1720,12 +1722,32 @@
       </div>
     </div>
     <div class="workspace-panel-tabs" role="tablist" aria-label="Workspace panel views">
-      <button class="workspace-panel-tab active" id="workspaceFilesTab" type="button" onclick="switchWorkspacePanelTab('files')" role="tab" aria-selected="true">Files</button>
-      <button class="workspace-panel-tab" id="workspaceArtifactsTab" type="button" onclick="switchWorkspacePanelTab('artifacts')" role="tab" aria-selected="false">Artifacts <span id="workspaceArtifactsCount" class="workspace-artifacts-count">0</span></button>
+      <button class="workspace-panel-tab active" id="workspaceFilesTab" type="button" onclick="switchWorkspacePanelTab('files')" role="tab" aria-selected="true" aria-controls="fileTree">Files</button>
+      <button class="workspace-panel-tab" id="workspaceArtifactsTab" type="button" onclick="switchWorkspacePanelTab('artifacts')" role="tab" aria-selected="false" aria-controls="workspaceArtifacts">Artifacts <span id="workspaceArtifactsCount" class="workspace-artifacts-count">0</span></button>
+      <button class="workspace-panel-tab" id="workspaceStatusTab" type="button" onclick="switchWorkspacePanelTab('status')" role="tab" aria-selected="false" aria-controls="workspaceStatusPanel" data-i18n="workspace_tab_status">Status <span id="workspaceStatusDot" class="workspace-status-dot" hidden aria-hidden="true"></span></button>
     </div>
     <div class="breadcrumb-bar" id="breadcrumbBar" style="display:none"></div>
     <div class="file-tree" id="fileTree"></div>
     <div class="workspace-artifacts" id="workspaceArtifacts" hidden></div>
+    <div class="workspace-status" id="workspaceStatusPanel" role="tabpanel" aria-labelledby="workspaceStatusTab" hidden>
+      <section class="workspace-status-section" id="workspaceStatusActivitySection">
+        <div class="workspace-status-heading" data-i18n="status_section_activity">Activity</div>
+        <div class="workspace-status-current">
+          <span id="workspaceStatusActivityIndicator" class="workspace-status-indicator" hidden></span>
+          <span id="workspaceStatusActivityText" class="workspace-status-activity-text">Idle</span>
+        </div>
+        <div class="workspace-status-meta" id="workspaceStatusActivityMeta"></div>
+        <div class="workspace-status-events" id="workspaceStatusActivityEvents" hidden></div>
+      </section>
+      <section class="workspace-status-section" id="workspaceStatusMetricsSection">
+        <div class="workspace-status-heading" data-i18n="status_section_metrics">Session metrics</div>
+        <div class="workspace-status-rows" id="workspaceStatusRows"></div>
+        <div class="workspace-status-empty" id="workspaceStatusEmpty" hidden data-i18n="status_empty_metrics">No session metrics yet</div>
+      </section>
+      <div class="workspace-status-footer" id="workspaceStatusFooter">
+        <button type="button" class="workspace-status-settings-link" onclick="switchPanel('settings');switchSettingsSection('appearance')" data-i18n="status_configure_fields">Configure fields</button>
+      </div>
+    </div>
     <div id="wsEmptyState" style="display:none;flex:1;align-items:center;justify-content:center;padding:24px 16px;text-align:center;color:var(--muted);font-size:12px;line-height:1.6"></div>
     <div class="preview-area" id="previewArea">
       <div class="preview-path" id="previewPath">

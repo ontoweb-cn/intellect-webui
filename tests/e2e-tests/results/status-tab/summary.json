@@ -1,0 +1,333 @@
+{
+  "results": [
+    {
+      "name": "Fresh new chat is idle with empty activity",
+      "ok": true
+    },
+    {
+      "name": "Desktop workspace panel opens via edge toggle",
+      "ok": true
+    },
+    {
+      "name": "Status tab active + panel visible",
+      "ok": true,
+      "detail": {
+        "activeTab": "status",
+        "statusHidden": false,
+        "statusDisplay": "flex",
+        "activity": "Idle",
+        "rows": [
+          "model=openai/gpt-5.4-mini",
+          "duration=00:00"
+        ],
+        "emptyHidden": true,
+        "filesDisplay": "none",
+        "composerStatusBar": false,
+        "liveRegionRole": "status",
+        "liveRegionLive": "polite",
+        "liveRegionBox": {
+          "w": 1,
+          "h": 1
+        },
+        "activityDotHidden": true,
+        "tabs": [
+          "workspaceFilesTab:false",
+          "workspaceArtifactsTab:false",
+          "workspaceStatusTab:true"
+        ]
+      }
+    },
+    {
+      "name": "Files content hidden on Status tab",
+      "ok": true
+    },
+    {
+      "name": "No composerStatusBar in composer footer",
+      "ok": true
+    },
+    {
+      "name": "sr-only live region contract",
+      "ok": true,
+      "detail": {
+        "w": 1,
+        "h": 1
+      }
+    },
+    {
+      "name": "Composer activity dot hidden while idle",
+      "ok": true
+    },
+    {
+      "name": "Status metrics rows render",
+      "ok": true,
+      "detail": [
+        "model=openai/gpt-5.4-mini",
+        "duration=00:00"
+      ]
+    },
+    {
+      "name": "Duration ticks while Status tab visible",
+      "ok": true,
+      "detail": {
+        "dur0": "00:00",
+        "dur1": "00:03"
+      }
+    },
+    {
+      "name": "Duration timer stops while panel closed",
+      "ok": true,
+      "detail": {
+        "closed": true,
+        "hiddenState": {
+          "mode": "closed",
+          "data": "closed",
+          "visible": false
+        },
+        "dur2": "00:03",
+        "dur3": "00:03"
+      }
+    },
+    {
+      "name": "Reopening panel refreshes duration on Status tab",
+      "ok": true,
+      "detail": {
+        "reopenState": {
+          "mode": "browse",
+          "tab": "status",
+          "visible": true,
+          "statusDisplay": "flex"
+        },
+        "dur3": "00:03",
+        "dur4": "00:07"
+      }
+    },
+    {
+      "name": "Layout 1440px: panel within viewport, Status visible, no overflow",
+      "ok": true,
+      "detail": {
+        "iw": 1440,
+        "docOverflow": false,
+        "panelRect": {
+          "x": 1140,
+          "w": 300,
+          "right": 1440
+        },
+        "activeTab": "status",
+        "statusVisible": true,
+        "statusOverflow": false,
+        "tabOverflow": false,
+        "composerRightW": 34,
+        "composerStatusBar": false
+      }
+    },
+    {
+      "name": "Layout 1024px: panel within viewport, Status visible, no overflow",
+      "ok": true,
+      "detail": {
+        "iw": 1024,
+        "docOverflow": false,
+        "panelRect": {
+          "x": 724,
+          "w": 300,
+          "right": 1024
+        },
+        "activeTab": "status",
+        "statusVisible": true,
+        "statusOverflow": false,
+        "tabOverflow": false,
+        "composerRightW": 34,
+        "composerStatusBar": false
+      }
+    },
+    {
+      "name": "Layout 768px: composer intact; rightpanel hidden by pre-existing tablet media query (R6 note)",
+      "ok": true,
+      "detail": {
+        "iw": 768,
+        "docOverflow": false,
+        "panelDisplay": "none",
+        "statusDomExists": true,
+        "composerRightW": 34,
+        "composerStatusBar": false
+      }
+    },
+    {
+      "name": "New chat before activity test",
+      "ok": true
+    },
+    {
+      "name": "Sending shows fixed 16x16 composer activity dot + tab dot (panel closed)",
+      "ok": true,
+      "detail": {
+        "running": {
+          "busy": true,
+          "dotHidden": false,
+          "dotClass": "composer-activity-dot has-activity level-info",
+          "dotRect": {
+            "x": 1264.5,
+            "y": 860,
+            "w": 16,
+            "h": 16
+          },
+          "tabDotHidden": false,
+          "activity": "Reconnecting…",
+          "composerRightW": 58,
+          "sendX": 1281,
+          "modelChipX": 994
+        },
+        "closedBeforeSend": true,
+        "msgVal": "e2e status dot click check"
+      }
+    },
+    {
+      "name": "Activity keeps left controls/send anchored (fixed-size dot only)",
+      "ok": true,
+      "detail": {
+        "layoutBefore": {
+          "composerRightW": 34,
+          "sendX": 1281,
+          "modelChipX": 994
+        },
+        "during": {
+          "busy": true,
+          "dotHidden": false,
+          "dotClass": "composer-activity-dot has-activity level-info",
+          "dotRect": {
+            "x": 1264.5,
+            "y": 860,
+            "w": 16,
+            "h": 16
+          },
+          "tabDotHidden": false,
+          "activity": "Reconnecting…",
+          "composerRightW": 58,
+          "sendX": 1281,
+          "modelChipX": 994
+        }
+      }
+    },
+    {
+      "name": "Clicking composer dot opens Status tab and clears tab badge",
+      "ok": true,
+      "detail": {
+        "tab": "status",
+        "mode": "browse",
+        "statusHidden": false,
+        "statusDisplay": "flex",
+        "activityText": "Reconnecting…",
+        "tabDotHidden": true,
+        "events": [
+          "Reconnecting…",
+          "Error: Remote agent URL not configured. Set INTELLECT_REMOTE_AGENT_URL.",
+          "Creating new conversation…"
+        ]
+      }
+    },
+    {
+      "name": "Status Activity shows live text + event history",
+      "ok": true,
+      "detail": {
+        "activityText": "Reconnecting…",
+        "events": [
+          "Reconnecting…",
+          "Error: Remote agent URL not configured. Set INTELLECT_REMOTE_AGENT_URL.",
+          "Creating new conversation…"
+        ]
+      }
+    },
+    {
+      "name": "Activity dot hides after run settles",
+      "ok": true
+    },
+    {
+      "name": "Configure fields link opens Settings → Appearance with chips",
+      "ok": true,
+      "detail": {
+        "panel": "settings",
+        "appearanceActive": true,
+        "chipsVisible": true,
+        "chips": [
+          "model:true",
+          "total_tokens:false",
+          "duration:true",
+          "context_pct:true",
+          "cache_hit:true",
+          "tps:true",
+          "latency:true",
+          "context_detail:true",
+          "bg_tasks:true",
+          "queue_depth:true",
+          "git_branch:false"
+        ]
+      }
+    },
+    {
+      "name": "Clicking model chip toggles preference off and persists",
+      "ok": true,
+      "detail": {
+        "modelBefore": "true",
+        "modelAfter": "false",
+        "toastNow": "Setup skipped — using existing config."
+      }
+    },
+    {
+      "name": "Prefs do not hide composer model/ctx controls (Q3)",
+      "ok": true,
+      "detail": {
+        "composerModelChipVisible": true,
+        "composerCtxWrapHiddenClass": false,
+        "composerCtxDetailOff": false,
+        "bgBadgeHiddenClass": false,
+        "queuePillHiddenClass": false
+      }
+    },
+    {
+      "name": "Status metrics filtered by prefs (no model row)",
+      "ok": true,
+      "detail": {
+        "rowsBefore": [
+          "model",
+          "duration"
+        ],
+        "rowsAfter": [
+          "duration"
+        ]
+      }
+    },
+    {
+      "name": "Model preference restored",
+      "ok": true
+    },
+    {
+      "name": "Mobile 375: drawer opens Status tab, within viewport, no overflow",
+      "ok": true,
+      "detail": {
+        "iw": 375,
+        "panelOpen": true,
+        "panelRect": {
+          "x": 75,
+          "w": 300,
+          "right": 375
+        },
+        "activeTab": "status",
+        "statusDisplay": "flex",
+        "statusOverflow": false,
+        "docOverflow": false,
+        "composerStatusBar": false,
+        "tabLabel": "Status"
+      }
+    },
+    {
+      "name": "No uncaught exceptions during E2E",
+      "ok": true,
+      "detail": []
+    },
+    {
+      "name": "No console.error during E2E",
+      "ok": true,
+      "detail": []
+    }
+  ],
+  "exceptions": [],
+  "consoleErrors": []
+}

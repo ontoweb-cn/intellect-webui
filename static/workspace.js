@@ -170,8 +170,13 @@ function _restoreExpandedDirs(){
   }catch(e){S._expandedDirs=new Set();}
 }
 
+const WORKSPACE_PANEL_TABS = ['files', 'artifacts', 'status'];
 let _workspacePanelActiveTab = 'files';
 let _renderSessionArtifactsTimer = null;
+
+function _normalizeWorkspacePanelTab(tab){
+  return WORKSPACE_PANEL_TABS.includes(tab) ? tab : 'files';
+}
 
 function _setWorkspacePanelTabDataset(){
   const panel = document.querySelector('.rightpanel');
@@ -192,21 +197,43 @@ if(typeof document !== 'undefined'){
 }
 
 function switchWorkspacePanelTab(tab){
-  _workspacePanelActiveTab = tab === 'artifacts' ? 'artifacts' : 'files';
+  const next = _normalizeWorkspacePanelTab(tab);
+  const prev = _workspacePanelActiveTab;
+  _workspacePanelActiveTab = next;
   _setWorkspacePanelTabDataset();
-  const filesTab = $('workspaceFilesTab');
-  const artifactsTab = $('workspaceArtifactsTab');
-  if(filesTab){
-    filesTab.classList.toggle('active', _workspacePanelActiveTab === 'files');
-    filesTab.setAttribute('aria-selected', _workspacePanelActiveTab === 'files' ? 'true' : 'false');
-  }
-  if(artifactsTab){
-    artifactsTab.classList.toggle('active', _workspacePanelActiveTab === 'artifacts');
-    artifactsTab.setAttribute('aria-selected', _workspacePanelActiveTab === 'artifacts' ? 'true' : 'false');
-  }
+  const tabButtons = {
+    files: $('workspaceFilesTab'),
+    artifacts: $('workspaceArtifactsTab'),
+    status: $('workspaceStatusTab'),
+  };
+  WORKSPACE_PANEL_TABS.forEach((key)=>{
+    const btn = tabButtons[key];
+    if(!btn) return;
+    const active = next === key;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-selected', active ? 'true' : 'false');
+  });
   const artifacts = $('workspaceArtifacts');
-  if(artifacts) artifacts.hidden = _workspacePanelActiveTab !== 'artifacts';
-  if(_workspacePanelActiveTab === 'artifacts') renderSessionArtifacts();
+  if(artifacts) artifacts.hidden = next !== 'artifacts';
+  const statusPanel = $('workspaceStatusPanel');
+  if(statusPanel) statusPanel.hidden = next !== 'status';
+  if(next === 'artifacts') renderSessionArtifacts();
+  if(next === 'status' && prev !== 'status'){
+    if(typeof window._onWorkspaceStatusTabShown === 'function') window._onWorkspaceStatusTabShown();
+  }else if(prev === 'status' && next !== 'status'){
+    if(typeof window._onWorkspaceStatusTabHidden === 'function') window._onWorkspaceStatusTabHidden();
+  }
+}
+
+function openWorkspaceStatusTab(){
+  if(typeof openWorkspacePanel === 'function') openWorkspacePanel('browse');
+  // openWorkspacePanel('browse') declines to open when there is no session yet;
+  // the Status tab is still viewable (Idle + empty metrics), so force it open.
+  if(typeof _workspacePanelIsVisible === 'function' && !_workspacePanelIsVisible()
+      && typeof _setWorkspacePanelMode === 'function'){
+    _setWorkspacePanelMode('browse');
+  }
+  switchWorkspacePanelTab('status');
 }
 
 const ARTIFACT_IGNORE_RE = /(^|\/)(?:\.git|\.hg|\.svn|node_modules|\.venv|venv|__pycache__|dist|build|\.next|\.cache)(?:\/|$)/;

@@ -144,6 +144,11 @@ function _setWorkspacePanelMode(mode){
     panel.classList.remove('mobile-open');
   }
   syncWorkspacePanelUI();
+  if(typeof window._onWorkspacePanelVisibilityChange==='function'){
+    try{ window._onWorkspacePanelVisibilityChange(); }catch(_){ }
+  }else if(typeof _scheduleStatusBarRender==='function'){
+    _scheduleStatusBarRender();
+  }
 }
 
 function syncWorkspacePanelState(){
