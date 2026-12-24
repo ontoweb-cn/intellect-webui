@@ -1453,24 +1453,30 @@ async function populateModelDropdown(opts={}){
 
     if(!groups.length) return; // no server groups and no configured fallback
 
-    // W-5: 默认只显示 configured_model_badges 中已配置的模型；
-    // 全量模型收进折叠的 optgroup（可通过 toggle 展开查看）。
+    // W-5: 默认只保留 configured_model_badges（primary/fallback + 默认模型）
+    // 中已有效配置的模型；未配置模型只放入尾部 "⤵ ... (全部)" 组，作为隐藏
+    // <select> 的完整目录（供 /model 斜杠补全等使用），composer 下拉不再展示。
+    const _configuredKey=(modelId)=>{
+      if(typeof _normalizeConfiguredModelKey==='function') return _normalizeConfiguredModelKey(modelId);
+      let s=String(modelId||'').trim().toLowerCase();
+      if(s.startsWith('@')&&s.includes(':')){const last=s.split(':').pop();s=last||s;}
+      if(s.includes('/')){const last=s.split('/').pop();s=last||s;}
+      return s.replace(/-/g,'.');
+    };
     const _badges=window._configuredModelBadges||{};
     const _configuredSet=new Set();
     for(const mid of Object.keys(_badges)){
-      var _m=String(mid||'').trim();
-      if(!_m||_m.startsWith('@')) continue;
-      if(_m.indexOf('/')>-1) _m=_m.split('/').pop()||_m;
-      if(_m) _configuredSet.add(_m.toLowerCase());
+      var _m=_configuredKey(mid);
+      if(_m) _configuredSet.add(_m);
     }
-    if(data.default_model) _configuredSet.add(String(data.default_model).toLowerCase());
+    if(data.default_model) _configuredSet.add(_configuredKey(data.default_model));
     if(_configuredSet.size){
       var _shown=[],_overflow=[];
       for(const g of groups){
         var _cfg=[],_extra=[];
         for(const m of (Array.isArray(g.models)?g.models:[])){
-          var _mid=String(m.id||'').trim().toLowerCase();
-          if(_configuredSet.has(_mid)){ _cfg.push(m); }
+          var _mid=_configuredKey(m.id);
+          if(_mid && _configuredSet.has(_mid)){ _cfg.push(m); }
           else{ _extra.push(m); }
         }
         if(_cfg.length){
@@ -1481,15 +1487,15 @@ async function populateModelDropdown(opts={}){
           _overflow.push({provider:g.provider+' (全部)',provider_id:g.provider_id+'_all',models:_extra});
         }
       }
-      if(_overflow.length && _shown.length){
-        // 把全量模型组放在 groups 尾部——前端可通过 CSS class 折叠
+      if(_shown.length){
+        // 把全量模型组放在 groups 尾部——仅保留在隐藏 select 中，不参与下拉渲染
         for(const og of _overflow){
           og.provider='⤵ '+og.provider;
           _shown.push(og);
         }
+        groups.length=0;
+        groups.push(..._shown);
       }
-      groups.length=0;
-      groups.push(..._shown);
     }
 
     const previousSelection=_captureModelDropdownSelection(sel);
@@ -1860,7 +1866,7 @@ function renderModelDropdown(){
         const displayName=rawValue.startsWith('@custom:')
           ? getModelLabel(rawValue)
           : (opt.textContent||getModelLabel(rawValue));
-        _modelData.push({value:opt.value,name:esc(displayName),id:esc(opt.value),group:child.label||'',providerId,modelsEndpointError,badge:_getConfiguredModelBadge(opt.value,_badgeMap,providerId)});
+        _modelData.push({value:opt.value,name:esc(displayName),id:esc(opt.value),group:child.label||'',providerId,modelsEndpointError,custom:!!(opt.dataset&&opt.dataset.custom==='1'),badge:_getConfiguredModelBadge(opt.value,_badgeMap,providerId)});
       }
       if(modelsEndpointError && !child.children.length){
         _modelData.push({value:`__models_endpoint_error__:${providerId||child.label||''}`,name:'',id:'',group:child.label||'',providerId,modelsEndpointError,endpointErrorOnly:true});
@@ -1871,7 +1877,7 @@ function renderModelDropdown(){
       const displayName=rawValue.startsWith('@custom:')
         ? getModelLabel(rawValue)
         : (child.textContent||getModelLabel(rawValue));
-      _modelData.push({value:child.value,name:esc(displayName),id:esc(child.value),group:'',badge:_getConfiguredModelBadge(child.value,_badgeMap)});
+      _modelData.push({value:child.value,name:esc(displayName),id:esc(child.value),group:'',custom:!!(child.dataset&&child.dataset.custom==='1'),badge:_getConfiguredModelBadge(child.value,_badgeMap)});
     }
   }
   const _existingConfiguredKeys=new Set(_modelData.map(existing=>_normalizeConfiguredModelKey(existing.value)));
@@ -1885,6 +1891,21 @@ function renderModelDropdown(){
       badge,
     });
     _existingConfiguredKeys.add(_normalizeConfiguredModelKey(modelId));
+  }
+  // 默认只展示有效配置的模型：configured_model_badges（primary/fallback）命中的模型，
+  // 以及当前选中项和用户显式输入的自定义模型。服务端没有任何配置信息时保留全量目录兜底。
+  const _hasConfiguredCatalog=Object.keys(_badgeMap).length>0||!!window._defaultModel;
+  let _visibleModelData=_modelData;
+  if(_hasConfiguredCatalog){
+    const _selectedValue=String(sel.value||'');
+    const _defaultModelKey=window._defaultModel?_normalizeConfiguredModelKey(window._defaultModel):'';
+    _visibleModelData=_modelData.filter(m=>{
+      if(m.badge||m.custom) return true;
+      if(_selectedValue&&m.value===_selectedValue) return true;
+      if(_defaultModelKey&&_normalizeConfiguredModelKey(m.value)===_defaultModelKey) return true;
+      return false;
+    });
+    if(!_visibleModelData.length) _visibleModelData=_modelData;
   }
   // Create search input FIRST before filterModels definition
   const _scopeNote=document.createElement('div');
@@ -1917,7 +1938,7 @@ function renderModelDropdown(){
   const _filterModels=(term)=>{
     term=term.trim().toLowerCase();
     const found=new Set();
-    for(const m of _modelData){
+    for(const m of _visibleModelData){
       const name=m.name.toLowerCase();
       const id=m.id.toLowerCase();
       if(name.includes(term)||id.includes(term)){
@@ -1925,7 +1946,7 @@ function renderModelDropdown(){
       }
     }
     const matches=(m)=>!term||found.has(m.value);
-    const configuredCandidates=_modelData
+    const configuredCandidates=_visibleModelData
       .filter(m=>m.badge&&matches(m));
     const configuredBySemanticKey=new Map();
     const _configuredProviderKey=(m)=>String((m&&m.badge&&m.badge.provider)||_providerFromModelValue(m&&m.value)||'').toLowerCase();
@@ -2000,20 +2021,20 @@ function renderModelDropdown(){
     let _lastGroup=null;
     // Count models per group for heading labels (#1425)
     const _groupCounts={};
-    for(const m of _modelData){
+    for(const m of _visibleModelData){
       if(configuredIds.has(m.value)) continue;
       if(m.group&&!m.endpointErrorOnly) _groupCounts[m.group]=(_groupCounts[m.group]||0)+1;
     }
     const _renderProviderEndpointHint=(groupName)=>{
       if(!groupName) return;
-      const entry=_modelData.find(m=>m.group===groupName&&m.modelsEndpointError);
+      const entry=_visibleModelData.find(m=>m.group===groupName&&m.modelsEndpointError);
       if(!entry||!entry.modelsEndpointError) return;
       const hint=document.createElement('div');
       hint.className='model-provider-hint';
       hint.textContent=entry.modelsEndpointError.message||'Models endpoint could not be reached for this provider.';
       dd.appendChild(hint);
     };
-    for(const m of _modelData){
+    for(const m of _visibleModelData){
       if(configuredIds.has(m.value)||!matches(m)) continue;
       if(m.group&&m.group!==_lastGroup){
         const heading=document.createElement('div');
