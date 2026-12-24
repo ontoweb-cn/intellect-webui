@@ -1646,7 +1646,14 @@ def _gateway_token_from_request(handler, parsed=None) -> Optional[str]:
 def _gateway_managed_member_path(path: str, method: str) -> bool:
     """Batch-2 management paths servable by the gateway chain (no team package)."""
     seg = path.strip("/").split("/")
-    if len(seg) < 2 or seg[0] != "api" or seg[1] != "members":
+    if len(seg) < 2 or seg[0] != "api":
+        return False
+    if seg[1] == "teams":
+        # W-5 轮 2: /api/teams 与 /api/teams/{ref} 的读路径走 gateway 既有面
+        if method == "GET" and len(seg) <= 3:
+            return True
+        return False
+    if seg[1] != "members":
         return False
     rest = seg[2:]
     if method == "GET":
@@ -1662,6 +1669,14 @@ def _gateway_managed_member_path(path: str, method: str) -> bool:
             return True
         if rest == ["me", "identities", "link"]:
             return True  # W-5 batch 3: identity-link authorize (browser redirect)
+        if rest == ["me", "identities"]:
+            return True  # W-5 轮 2: identities 列表（gateway 面无包可用）
+        if rest == ["audit"]:
+            return True  # W-5 轮 2: 成员管理审计（gateway admin 闸）
+        if rest == ["teams"] or (len(rest) == 2 and rest[0] == "teams"):
+            return True  # W-5 轮 2: 团队列表/详情（gateway api_server 既有面）
+        if rest == ["me", "teams"]:
+            return True  # W-5 轮 2: 成员团队列表
         return False
     if method == "POST":
         if rest == ["register"]:
@@ -1694,6 +1709,8 @@ def _gateway_managed_member_path(path: str, method: str) -> bool:
     if method == "DELETE":
         if len(rest) == 1 and rest[0] not in ("session",):
             return True
+        if len(rest) == 3 and rest[0] == "me" and rest[1] == "identities":
+            return True  # W-5 轮 2: identity 解绑（末身份守卫 gateway 侧 409）
         if len(rest) == 2 and (rest[0] == "tokens" or rest[1] == "delete"):
             return True
         if len(rest) == 3 and rest[1] == "tokens":
@@ -4245,6 +4262,45 @@ def _post_registration_reject(handler, parsed, actor: str, member_id: str) -> No
 
 
 def _get_member_audit(handler, parsed, actor: str) -> None:
+    # W-5 轮 2: audit 查询经 gateway（GET /api/members/audit，admin 闸）。
+    from api import gateway_members_client as _gmc
+    from api.gateway_members_client import GatewayMembersError, gateway_chain_usable
+
+    from urllib.parse import parse_qs as _parse_qs
+
+    if gateway_chain_usable():
+        token = _gateway_token_from_request(handler)
+        if not token:
+            bad(handler, "Member session required", status=401)
+            return
+        qs = _parse_qs(parsed.query or "", keep_blank_values=True)
+        from urllib.parse import urlencode as _urlencode
+
+        clean = {
+            k: v
+            for k, v in {
+                "limit": (qs.get("limit") or ["50"])[0],
+                "before_id": (qs.get("before_id") or [None])[0],
+                "action": (qs.get("action") or [None])[0],
+                "target": (qs.get("target") or [None])[0],
+            }.items()
+            if v is not None and v != ""
+        }
+        suffix = ("?" + _urlencode(clean)) if clean else ""
+        try:
+            payload = _gmc._request(
+                "GET", "/api/members/audit" + suffix, token=token
+            )[1]
+        except GatewayMembersError as exc:
+            json_response(
+                handler,
+                {"error": exc.message or exc.error, "error_code": exc.error},
+                status=exc.status,
+            )
+            return
+        entries = (payload or {}).get("audit") or []
+        json_response(handler, {"entries": entries})
+        return
     from agent.membership import can_view_member_audit, is_members_enabled
     from urllib.parse import parse_qs
 
@@ -4503,6 +4559,34 @@ def _post_invite(handler, parsed, actor: str, body: dict[str, Any]) -> None:
 
 
 def _get_identities(handler, parsed, actor: str) -> None:
+    # W-5 轮 2: identities 列表经 gateway（provider 值为 rust 原生形态，
+    # 补 oauth: 前缀镜像 python format_member_identities 契约）。
+    from api import gateway_members_client as _gmc
+    from api.gateway_members_client import GatewayMembersError, gateway_chain_usable
+
+    if gateway_chain_usable():
+        token = _gateway_token_from_request(handler)
+        if not token:
+            bad(handler, "Member session required", status=401)
+            return
+        try:
+            payload = _gmc._request("GET", "/api/members/me/identities", token=token)[1]
+        except GatewayMembersError as exc:
+            json_response(
+                handler,
+                {"error": exc.message or exc.error, "error_code": exc.error},
+                status=exc.status,
+            )
+            return
+        identities = []
+        for i in (payload or {}).get("identities") or []:
+            i = dict(i)
+            prov = str(i.get("provider") or "")
+            if prov and not prov.startswith("oauth:"):
+                i["provider"] = f"oauth:{prov}"
+            identities.append(i)
+        json_response(handler, {"identities": identities})
+        return
     from agent.members_oauth import format_member_identities
 
     store = _store()
@@ -4563,6 +4647,35 @@ def _identity_link(handler, parsed, actor: str, body: dict[str, Any]) -> None:
 
 
 def _delete_identity(handler, parsed, actor: str, provider_id: str, external_id: str) -> None:
+    # W-5 轮 2: 解绑经 gateway（DELETE /api/members/me/identities?provider=…，
+    # 末身份守卫已网关化→409）。provider_id 的 oauth: 前缀剥除镜像 rust 语义。
+    from api import gateway_members_client as _gmc
+    from api.gateway_members_client import GatewayMembersError, gateway_chain_usable
+
+    if gateway_chain_usable():
+        provider = str(provider_id or "")
+        if provider.startswith("oauth:"):
+            provider = provider[len("oauth:"):]
+        token = _gateway_token_from_request(handler)
+        if not token:
+            bad(handler, "Member session required", status=401)
+            return
+        try:
+            _gmc._request(
+                "DELETE",
+                "/api/members/me/identities",
+                token=token,
+                query={"provider": provider},
+            )
+        except GatewayMembersError as exc:
+            json_response(
+                handler,
+                {"error": exc.message or exc.error, "error_code": exc.error},
+                status=exc.status,
+            )
+            return
+        json_response(handler, {"ok": True})
+        return
     config = _load_config()
     platform = _oauth_platform(provider_id)
     store = _store()
@@ -4799,6 +4912,45 @@ def _delete_token(handler, parsed, actor: str, token_id: str) -> None:
 
 
 def _get_me_teams(handler, parsed, actor: str) -> None:
+    # W-5 轮 2: 成员团队列表经 gateway（GET /api/members/me/teams）；
+    # active_team_id/requires_team_selection 由本侧按 config 兜底合成。
+    from api import gateway_members_client as _gmc
+    from api.gateway_members_client import GatewayMembersError, gateway_chain_usable
+
+    if gateway_chain_usable():
+        token = _gateway_token_from_request(handler)
+        if not token:
+            bad(handler, "Member session required", status=401)
+            return
+        try:
+            payload = _gmc._request("GET", "/api/members/me/teams", token=token)[1]
+        except GatewayMembersError as exc:
+            json_response(
+                handler,
+                {"error": exc.message or exc.error, "error_code": exc.error},
+                status=exc.status,
+            )
+            return
+        teams = (payload or {}).get("teams") or []
+        # resolve_team_id 内部依赖 intellect_cli.members_http（宿主能力）——
+        # 无包形态降级为「唯一 active 团队自动选中」。
+        try:
+            active_team_id = resolve_team_id(handler, parsed, member_id=actor)
+        except Exception:
+            active_team_id = None
+        if not active_team_id:
+            active = [t for t in teams if t.get("status") == "active"]
+            if len(active) == 1:
+                active_team_id = str(active[0]["id"])
+        json_response(
+            handler,
+            {
+                "teams": teams,
+                "active_team_id": active_team_id,
+                "requires_team_selection": False,
+            },
+        )
+        return
     try:
         from agent.members_team import member_requires_team_selection
     except ImportError:
@@ -4905,6 +5057,26 @@ def _get_teams_list(handler, parsed, actor: str) -> None:
 
 
 def _get_team_detail(handler, parsed, actor: str, team_id: str) -> None:
+    # W-5 轮 2: 团队详情经 gateway（GET /api/teams/{ref}，api_server 既有面）。
+    from api import gateway_members_client as _gmc
+    from api.gateway_members_client import GatewayMembersError, gateway_chain_usable
+
+    if gateway_chain_usable():
+        token = _gateway_token_from_request(handler)
+        if not token:
+            bad(handler, "Member session required", status=401)
+            return
+        try:
+            payload = _gmc._request("GET", f"/api/teams/{team_id}", token=token)[1]
+        except GatewayMembersError as exc:
+            json_response(
+                handler,
+                {"error": exc.message or exc.error, "error_code": exc.error},
+                status=exc.status,
+            )
+            return
+        json_response(handler, payload)
+        return
     from agent.membership import Action, Resource, authorize, is_teams_enabled, validate_team_id
     from agent.members_teams_webui import team_row_for_api
 

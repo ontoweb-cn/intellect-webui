@@ -152,8 +152,19 @@ def probe_members_surface(max_age: float = _PROBE_TTL) -> bool:
 
 
 def gateway_chain_usable(max_age: float = _PROBE_TTL) -> bool:
-    """Single predicate for "gateway auth chain is usable" (env + reachability)."""
-    return gateway_members_enabled() and probe_members_surface(max_age)
+    """Single predicate for "gateway auth chain is usable" (env + reachability).
+
+    A cached NEGATIVE (one slow probe during a busy window — dev pbkdf2 runs
+    ~3s per register/login hash) is re-verified with a fresh live probe once
+    before declaring the chain dead, otherwise a single 8s stall cascades
+    503s to every panel for the negative-TTL window.
+    """
+    if not gateway_members_enabled():
+        return False
+    if probe_members_surface(max_age):
+        return True
+    invalidate_probe_cache()
+    return probe_members_surface(0)
 
 
 def invalidate_probe_cache() -> None:
