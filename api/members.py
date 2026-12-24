@@ -1733,8 +1733,8 @@ def _gateway_managed_member_path(path: str, method: str) -> bool:
     if method == "DELETE":
         if len(rest) == 1 and rest[0] not in ("session",):
             return True
-        if len(rest) == 3 and rest[0] == "me" and rest[1] == "identities":
-            return True  # W-5 轮 2: identity 解绑（末身份守卫 gateway 侧 409）
+        if len(rest) == 4 and rest[0] == "me" and rest[1] == "identities":
+            return True  # W-5 轮 2: identity 解绑 /me/identities/{provider}/{external_id}
         if len(rest) == 2 and (rest[0] == "tokens" or rest[1] == "delete"):
             return True
         if len(rest) == 3 and rest[1] == "tokens":
