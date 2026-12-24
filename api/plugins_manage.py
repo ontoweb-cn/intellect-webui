@@ -238,7 +238,11 @@ def _error(
 # ── PluginManager access ────────────────────────────────────────────────────
 
 
-_PLUGIN_HOST_UNAVAILABLE_MSG = _PLUGIN_HOST_UNAVAILABLE_MSG
+# 503 业务文案：宿主没有 intellect_cli.plugins（仅 toolkit 部署 / 远程 gateway 模式）
+_PLUGIN_HOST_UNAVAILABLE_MSG = (
+    "插件宿主不可用：当前运行环境未提供 intellect_cli.plugins（仅 toolkit 部署或远程网关模式）。"
+    "插件的启停/安装/配置需要在主程序宿主中执行。"
+)
 
 def _host_plugins_available() -> bool:
     """True when the host-provided plugin manager can be imported.
