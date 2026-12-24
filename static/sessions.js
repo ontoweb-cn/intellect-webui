@@ -640,6 +640,23 @@ async function newSession(flash, options={}){
   }
   _newSessionInFlight=(async()=>{
   _setNewSessionPending(true);
+  // Wait for the model catalog before picking a model so a quick "New chat"
+  // during boot/profile-switch doesn't send the stale static HTML default
+  // instead of the server/profile default (R6-06). Reuse an already-resolved
+  // catalog instead of forcing a fresh /api/models request on every new chat.
+  if(typeof window._ensureModelDropdownReady==='function'){
+    const _modelReady=window._modelDropdownReady;
+    if(_modelReady && typeof _modelReady.then==='function'){
+      try{ await _modelReady; }catch(_e){}
+    }else{
+      try{ await window._ensureModelDropdownReady(); }catch(_e){}
+    }
+  } else if(window._modelBootReadyPromise && typeof window._modelBootReadyPromise.then==='function'){
+    try{ await window._modelBootReadyPromise; }catch(_e){}
+    if(typeof window._ensureModelDropdownReady==='function'){
+      try{ await window._ensureModelDropdownReady(); }catch(_e){}
+    }
+  }
   try{
     updateQueueBadge();
     S.toolCalls=[];

@@ -18,6 +18,14 @@ window._resolveUrl = function(path) {
   } catch(_) {}
 })();
 
+// Resolves once the async boot below installs the model-catalog readiness hook.
+// Allows newSession() clicks during early boot to wait instead of skipping.
+if(!window._modelBootReadyPromise){
+  let _resolveModelBootReady;
+  window._modelBootReadyPromise=new Promise((resolve)=>{_resolveModelBootReady=resolve;});
+  window._resolveModelBootReady=()=>{try{_resolveModelBootReady();}catch(_e){}};
+}
+
 async function cancelStream(){
   const streamId = S.activeStreamId;
   if(!streamId) return;
@@ -1853,16 +1861,28 @@ function applyBotName(){
     if(S.session) syncTopbar();
   }).catch(()=>{});
   // _startBootModelDropdown is the canonical hydrated-boot ready signal.
-  // It is safe to call multiple times (profile switch, saved-session restore).
+  // It is safe to call multiple times (profile switch, saved-session restore);
+  // concurrent callers share the in-flight hydration instead of issuing
+  // duplicate /api/models requests.
   // The fire-and-forget prime below runs at boot to pre-warm the catalog
   // without blocking sidebar render (#2726).
+  let _modelDropdownInFlight=null;
   const _startBootModelDropdown=()=>{
     window._modelDropdownReady=null;
-    return _hydrateBootModelDropdown().then(()=>{
-      window._modelDropdownReady=Promise.resolve();
-    });
+    if(_modelDropdownInFlight) return _modelDropdownInFlight;
+    const _runHydration=()=>{
+      return _hydrateBootModelDropdown().then(()=>{
+        window._modelDropdownReady=Promise.resolve();
+      }).finally(()=>{ _modelDropdownInFlight=null; });
+    };
+    _modelDropdownInFlight=_runHydration();
+    return _modelDropdownInFlight;
   };
   window._ensureModelDropdownReady=_startBootModelDropdown;
+  if(typeof window._resolveModelBootReady==='function'){
+    window._resolveModelBootReady();
+    window._resolveModelBootReady=null;
+  }
   // Fire-and-forget prime — must be a bare Promise.resolve so the sidebar
   // can render before /api/models returns.
   Promise.resolve(_startBootModelDropdown()).catch(()=>{});
