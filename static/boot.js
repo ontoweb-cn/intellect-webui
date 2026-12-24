@@ -144,6 +144,11 @@ function _setWorkspacePanelMode(mode){
     panel.classList.remove('mobile-open');
   }
   syncWorkspacePanelUI();
+  if(typeof window._onWorkspacePanelVisibilityChange==='function'){
+    try{ window._onWorkspacePanelVisibilityChange(); }catch(_){ }
+  }else if(typeof _scheduleStatusBarRender==='function'){
+    _scheduleStatusBarRender();
+  }
 }
 
 function syncWorkspacePanelState(){
@@ -1244,8 +1249,9 @@ document.addEventListener('keydown',async e=>{
     // stream running on its own session; the user just gets a fresh blank one.
     await newSession();await renderSessionList();closeMobileSidebar();$('msg').focus();
   }
-  // P5-12: Ctrl+` (backtick) toggles between chat and last-used panel
-  if(e.key==='`'&&(e.metaKey||e.ctrlKey)&&!S.busy){
+  // P5-12: Ctrl+` (backtick) toggles between chat and last-used panel.
+  // Pure UI navigation, so allow it while a turn is streaming (like Cmd/Ctrl+K).
+  if(e.key==='`'&&(e.metaKey||e.ctrlKey)){
     e.preventDefault();
     if(_currentPanel!=='chat'){switchPanel('chat');}else if(_lastUsedPanel&&_lastUsedPanel!=='chat'){switchPanel(_lastUsedPanel);}
     return;

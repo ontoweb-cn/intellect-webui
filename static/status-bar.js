@@ -1,9 +1,13 @@
-// ── D-03 WebUI status bar (composer footer status/metrics) ──────────────────
+// ── D-03 WebUI status metrics + Workspace Status Tab activity ────────────────
 // Field contract mirrors `display.status_bar.fields` (CLI/TUI):
 //   * [] / unset => default set; non-empty => filter only, fixed order;
 //   * unknown/unsupported fields are preserved in storage but not rendered;
 //   * total_tokens / git_branch are opt-in (only when explicitly listed);
 //   * member preferences live in the member profile (not settings.json).
+// Rendering target: Workspace → Status tab (Metrics rows).  Field preferences
+// only filter this panel; they never hide existing composer controls.
+// Composer transient activity (`setComposerStatus`) is tracked here too and
+// surfaced in the Status tab Activity section plus a fixed-size indicator dot.
 (() => {
   const STATUS_BAR_FIELD_ORDER = [
     'model', 'total_tokens', 'duration', 'context_pct', 'cache_hit',
@@ -49,6 +53,19 @@
   let _statusBarSavePromise = null;
   let _statusBarPendingSave = null;
   let _statusBarConfirmedState = null;
+  let _statusBarRowsSig = '';
+  let _statusBarRowEls = {};
+  let _statusBarRowContainer = null;
+  let _statusBarResizeTimer = null;
+
+  let _composerActivity = { text: '', level: 'idle', ts: 0, seq: 0 };
+  const _composerActivityEvents = [];
+  const COMPOSER_ACTIVITY_MAX_EVENTS = 5;
+  const STATUS_ACTIVITY_LEVELS = {
+    info: 'info',
+    warning: 'warning',
+    error: 'error',
+  };
 
   function _statusBarT(key, fallback, ...args) {
     if (typeof t === 'function') {
@@ -181,17 +198,18 @@
     const key = _statusBarCurrentSessionKey();
     if (!key) return '';
     if (_statusBarGitBranchCache.key !== key) {
-      _statusBarEnsureGitBranch();
+      if (_statusBarWorkspaceVisible()) _statusBarEnsureGitBranch();
       return '';
     }
     if (Date.now() - (_statusBarGitBranchCache.ts || 0) >= 60000) {
-      _statusBarEnsureGitBranch();
+      if (_statusBarWorkspaceVisible()) _statusBarEnsureGitBranch();
     }
     return _statusBarGitBranchCache.branch || '';
   }
 
   async function _statusBarEnsureGitBranch() {
     if (!_statusBarFieldOn('git_branch')) return;
+    if (!_statusBarWorkspaceVisible()) return;
     if (typeof api !== 'function') return;
     const key = _statusBarCurrentSessionKey();
     if (!key) return;
@@ -333,30 +351,49 @@
     }
   }
 
-  function _statusBarSetHidden(selector, hidden) {
-    if (typeof document === 'undefined' || !document.querySelectorAll) return;
+  function _statusBarPanelEl() {
     try {
-      document.querySelectorAll(selector).forEach((el) => {
-        el.classList.toggle('composer-status-slot-hidden', !!hidden);
-      });
-    } catch (_) { /* ignore */ }
+      if (typeof document === 'undefined' || typeof document.querySelector !== 'function') return null;
+      return document.querySelector('.rightpanel');
+    } catch (_) { return null; }
   }
 
-  function _statusBarSetClass(selector, cls, on) {
-    if (typeof document === 'undefined' || !document.querySelectorAll) return;
+  function _statusBarPanelRendered(panel) {
+    if (!panel) return false;
+    let style = null;
     try {
-      document.querySelectorAll(selector).forEach((el) => {
-        el.classList.toggle(cls, !!on);
-      });
-    } catch (_) { /* ignore */ }
+      if (typeof getComputedStyle === 'function') {
+        style = getComputedStyle(panel);
+      } else if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+        style = window.getComputedStyle(panel);
+      }
+    } catch (_) { style = null; }
+    if (style) {
+      // Tablet/layout rules may hide the whole workspace panel even while the
+      // JS panel state still says "open".
+      if (style.display === 'none' || style.visibility === 'hidden') return false;
+      // Compact/mobile turns the panel into a fixed drawer parked off-screen
+      // until .mobile-open moves it into the viewport.
+      if (style.position === 'fixed' && panel.classList && !panel.classList.contains('mobile-open')) {
+        return false;
+      }
+    }
+    return true;
   }
 
-  function _statusBarApplySlotVisibility() {
-    _statusBarSetHidden('.composer-model-wrap, #composerMobileModelAction', !_statusBarFieldOn('model'));
-    _statusBarSetHidden('#ctxIndicatorWrap, #composerMobileContextAction', !_statusBarFieldOn('context_pct'));
-    _statusBarSetHidden('#bgBadge', !_statusBarFieldOn('bg_tasks'));
-    _statusBarSetHidden('#queuePill', !_statusBarFieldOn('queue_depth'));
-    _statusBarSetClass('#ctxIndicatorWrap, #composerMobileContextAction', 'ctx-detail-off', !_statusBarFieldOn('context_detail'));
+  function _statusBarWorkspaceVisible() {
+    if (typeof document === 'undefined') return false;
+    if (document.hidden) return false;
+    const panel = _statusBarPanelEl();
+    if (!panel) return false;
+    if (panel.hidden) return false;
+    if (panel.dataset && panel.dataset.activeTab !== 'status') return false;
+    let root = null;
+    try { root = document.documentElement; } catch (_) { root = null; }
+    const panelState = (root && root.dataset) ? root.dataset.workspacePanel : '';
+    if (panelState === 'closed' && !(panel.classList && panel.classList.contains('mobile-open'))) return false;
+    if (!_statusBarPanelRendered(panel)) return false;
+    return true;
   }
 
   function _statusBarClear(el) {
@@ -364,71 +401,97 @@
     while (el.firstChild) el.removeChild(el.firstChild);
   }
 
-  function _statusBarRender() {
-    if (typeof document === 'undefined' || !document.getElementById) return;
-    const bar = document.getElementById('composerStatusBar');
-    const explicit = _statusBarSource !== 'default';
-    if (bar) {
-      if (bar.classList) bar.classList.toggle('status-bar-explicit', explicit);
-      _statusBarClear(bar);
-      let shown = 0;
-      STATUS_BAR_FIELD_ORDER.forEach((field) => {
-        if (_statusBarEffectiveFields.indexOf(field) === -1) return;
-        if (STATUS_BAR_METRIC_FIELDS.indexOf(field) === -1) {
-          // context_detail normally lives inside the ctx tooltip; if context_pct
-          // is hidden but detail is requested, surface detail as a metric so the
-          // explicit field is never silently dropped.
-          if (!(field === 'context_detail' && !_statusBarFieldOn('context_pct'))) return;
-        }
-        const value = _statusBarFieldValue(field);
-        if (!value) return;
-        const span = document.createElement('span');
-        span.className = 'status-metric ' + (explicit ? 'status-explicit-field' : 'status-default-field');
-        span.setAttribute('data-status-field', field);
-        span.textContent = value;
-        const label = _statusBarFieldLabel(field);
-        span.setAttribute('aria-label', label + ': ' + value);
-        span.title = label + ': ' + value;
-        bar.appendChild(span);
-        shown += 1;
-      });
-      if (shown > 0) {
-        bar.hidden = false;
-        bar.style.display = '';
-      } else {
-        bar.hidden = true;
-        bar.style.display = 'none';
-      }
-    }
+  function _statusBarEnsureMetricsRow(container, field, label) {
+    const row = document.createElement('div');
+    row.className = 'workspace-status-row';
+    row.setAttribute('data-status-field', field);
+    const labelEl = document.createElement('span');
+    labelEl.className = 'workspace-status-label';
+    labelEl.textContent = label;
+    const valueEl = document.createElement('span');
+    valueEl.className = 'workspace-status-value';
+    row.appendChild(labelEl);
+    row.appendChild(valueEl);
+    row._statusBarLabelEl = labelEl;
+    row._statusBarValueEl = valueEl;
+    container.appendChild(row);
+    return row;
+  }
 
+  function _statusBarRenderMetrics() {
+    if (typeof document === 'undefined' || !document.getElementById) return;
+    const rows = document.getElementById('workspaceStatusRows');
+    const empty = document.getElementById('workspaceStatusEmpty');
+    if (!rows) return;
+    const entries = [];
+    STATUS_BAR_FIELD_ORDER.forEach((field) => {
+      if (_statusBarEffectiveFields.indexOf(field) === -1) return;
+      const value = _statusBarFieldValue(field);
+      if (!value) return;
+      entries.push({ field, value, label: _statusBarFieldLabel(field) });
+    });
+    const sig = entries.map((e) => e.field).join('|');
+    if (rows !== _statusBarRowContainer || sig !== _statusBarRowsSig) {
+      _statusBarClear(rows);
+      _statusBarRowEls = {};
+      _statusBarRowContainer = rows;
+      _statusBarRowsSig = sig;
+      entries.forEach((e) => {
+        _statusBarRowEls[e.field] = _statusBarEnsureMetricsRow(rows, e.field, e.label);
+      });
+    }
+    entries.forEach((e) => {
+      const row = _statusBarRowEls[e.field];
+      if (!row) return;
+      const valueEl = row._statusBarValueEl;
+      if (valueEl && valueEl.textContent !== e.value) valueEl.textContent = e.value;
+      const labelEl = row._statusBarLabelEl;
+      if (labelEl && labelEl.textContent !== e.label) labelEl.textContent = e.label;
+      const aria = e.label + ': ' + e.value;
+      if (row.setAttribute && (!row.getAttribute || row.getAttribute('aria-label') !== aria)) {
+        row.setAttribute('aria-label', aria);
+      }
+      if (row.title !== aria) row.title = aria;
+    });
+    if (empty) empty.hidden = entries.length > 0;
+  }
+
+  function _statusBarRenderMobile() {
+    if (typeof document === 'undefined' || !document.getElementById) return;
     const mobileSection = document.getElementById('composerMobileStatusSection');
     const mobileRows = document.getElementById('composerMobileStatusRows');
-    if (mobileSection && mobileRows) {
-      _statusBarClear(mobileRows);
-      let count = 0;
-      STATUS_BAR_FIELD_ORDER.forEach((field) => {
-        if (_statusBarEffectiveFields.indexOf(field) === -1) return;
-        const value = _statusBarFieldValue(field);
-        if (!value) return;
-        const row = document.createElement('div');
-        row.className = 'composer-mobile-status-row';
-        row.setAttribute('data-status-field', field);
-        const label = document.createElement('span');
-        label.className = 'composer-mobile-status-label';
-        label.textContent = _statusBarFieldLabel(field);
-        const val = document.createElement('span');
-        val.className = 'composer-mobile-status-value';
-        val.textContent = value;
-        row.appendChild(label);
-        row.appendChild(val);
-        mobileRows.appendChild(row);
-        count += 1;
-      });
-      mobileSection.style.display = count > 0 ? '' : 'none';
-    }
+    if (!mobileSection || !mobileRows) return;
+    _statusBarClear(mobileRows);
+    let count = 0;
+    STATUS_BAR_FIELD_ORDER.forEach((field) => {
+      if (_statusBarEffectiveFields.indexOf(field) === -1) return;
+      const value = _statusBarFieldValue(field);
+      if (!value) return;
+      const row = document.createElement('div');
+      row.className = 'composer-mobile-status-row';
+      row.setAttribute('data-status-field', field);
+      const label = document.createElement('span');
+      label.className = 'composer-mobile-status-label';
+      label.textContent = _statusBarFieldLabel(field);
+      const val = document.createElement('span');
+      val.className = 'composer-mobile-status-value';
+      val.textContent = value;
+      row.appendChild(label);
+      row.appendChild(val);
+      mobileRows.appendChild(row);
+      count += 1;
+    });
+    mobileSection.style.display = count > 0 ? '' : 'none';
+  }
 
+  function _statusBarRender() {
+    if (typeof document === 'undefined' || !document.getElementById) return;
+    _statusBarRenderMetrics();
+    _statusBarRenderMobile();
     _statusBarSyncDurationTimer();
-    if (_statusBarFieldOn('git_branch')) _statusBarEnsureGitBranch();
+    if (_statusBarFieldOn('git_branch') && _statusBarWorkspaceVisible()) {
+      _statusBarEnsureGitBranch();
+    }
   }
 
   function _scheduleStatusBarRender() {
@@ -446,18 +509,188 @@
   }
 
   function _statusBarSyncDurationTimer() {
-    const need = _statusBarFieldOn('duration');
+    const need = _statusBarFieldOn('duration') && _statusBarWorkspaceVisible();
     if (need && !_statusBarDurationTimer && typeof setInterval === 'function') {
       _statusBarDurationTimer = setInterval(() => {
         try {
-          if (typeof document !== 'undefined' && document.hidden) return;
-          _statusBarRender();
+          if (!_statusBarWorkspaceVisible()) {
+            _statusBarSyncDurationTimer();
+            return;
+          }
+          _statusBarRenderMetrics();
         } catch (_) { /* ignore */ }
       }, 1000);
     } else if (!need && _statusBarDurationTimer) {
       try { clearInterval(_statusBarDurationTimer); } catch (_) { /* ignore */ }
       _statusBarDurationTimer = null;
     }
+  }
+
+  // ── Composer transient activity (setComposerStatus) ───────────────────────
+  function _composerActivityTimeLabel(ts) {
+    try {
+      const d = new Date(ts);
+      const hh = String(d.getHours()).padStart(2, '0');
+      const mm = String(d.getMinutes()).padStart(2, '0');
+      const ss = String(d.getSeconds()).padStart(2, '0');
+      return hh + ':' + mm + ':' + ss;
+    } catch (_) { return ''; }
+  }
+
+  function _syncActivityHintDot(el, show, level) {
+    if (!el) return;
+    el.hidden = !show;
+    if (el.classList && typeof el.classList.toggle === 'function') {
+      ['info', 'warning', 'error'].forEach((name) => {
+        el.classList.toggle('level-' + name, !!show && level === name);
+      });
+    }
+  }
+
+  function _pushComposerActivityEvent(text, level, ts) {
+    const last = _composerActivityEvents[_composerActivityEvents.length - 1];
+    if (last && last.text === text && last.level === level) {
+      last.ts = ts;
+      return;
+    }
+    _composerActivityEvents.push({ text, level, ts });
+    if (_composerActivityEvents.length > COMPOSER_ACTIVITY_MAX_EVENTS) {
+      _composerActivityEvents.shift();
+    }
+  }
+
+  function _renderWorkspaceActivity() {
+    if (typeof document === 'undefined' || !document.getElementById) return;
+    const activity = _composerActivity;
+    const active = !!activity.text;
+    const level = active ? (STATUS_ACTIVITY_LEVELS[activity.level] ? activity.level : 'info') : 'idle';
+
+    const live = document.getElementById('composerStatus');
+    if (live) {
+      const nextLive = active ? activity.text : '';
+      if (live.textContent !== nextLive) live.textContent = nextLive;
+    }
+
+    const dot = document.getElementById('composerActivityDot');
+    if (dot) {
+      dot.hidden = !active;
+      const nextDotClass = 'composer-activity-dot' + (active ? ' has-activity level-' + level : '');
+      if (dot.className !== nextDotClass) dot.className = nextDotClass;
+      const label = active ? activity.text : '';
+      if (dot.getAttribute && dot.getAttribute('aria-label') !== label) {
+        dot.setAttribute('aria-label', label);
+      }
+      if (dot.title !== label) dot.title = label;
+    }
+
+    const textEl = document.getElementById('workspaceStatusActivityText');
+    if (textEl) {
+      const idleLabel = _statusBarT('status_activity_idle', 'Idle');
+      const nextText = active ? activity.text : idleLabel;
+      if (textEl.textContent !== nextText) textEl.textContent = nextText;
+      const nextTitle = active ? activity.text : '';
+      if (textEl.title !== nextTitle) textEl.title = nextTitle;
+    }
+
+    const indicator = document.getElementById('workspaceStatusActivityIndicator');
+    if (indicator) {
+      indicator.hidden = !active;
+      const nextIndicatorClass = 'workspace-status-indicator' + (active ? ' level-' + level : '');
+      if (indicator.className !== nextIndicatorClass) indicator.className = nextIndicatorClass;
+    }
+
+    const metaEl = document.getElementById('workspaceStatusActivityMeta');
+    if (metaEl) {
+      let nextMeta = '';
+      if (active) {
+        const timeLabel = _composerActivityTimeLabel(activity.ts);
+        if (timeLabel) {
+          nextMeta = _statusBarT('status_activity_updated_at', 'Updated {0}', timeLabel);
+        }
+      }
+      if (metaEl.textContent !== nextMeta) metaEl.textContent = nextMeta;
+    }
+
+    const eventsEl = document.getElementById('workspaceStatusActivityEvents');
+    if (eventsEl) {
+      const events = _composerActivityEvents.slice().reverse();
+      eventsEl.hidden = events.length === 0;
+      _statusBarClear(eventsEl);
+      events.forEach((ev) => {
+        const row = document.createElement('div');
+        row.className = 'workspace-status-event level-' + (ev.level || 'info');
+        const time = document.createElement('span');
+        time.className = 'workspace-status-event-time';
+        time.textContent = _composerActivityTimeLabel(ev.ts);
+        const msg = document.createElement('span');
+        msg.className = 'workspace-status-event-text';
+        msg.textContent = ev.text;
+        row.appendChild(time);
+        row.appendChild(msg);
+        eventsEl.appendChild(row);
+      });
+    }
+
+    // Unread/running hints: Status tab dot when the tab isn't visible, plus
+    // entry hints on the edge toggle and composer workspace button so users
+    // still notice activity while the right panel is closed.
+    const showHint = active && !_statusBarWorkspaceVisible();
+    _syncActivityHintDot(document.getElementById('workspaceStatusDot'), showHint, level);
+    _syncActivityHintDot(document.getElementById('workspacePanelEdgeDot'), showHint, level);
+    _syncActivityHintDot(document.getElementById('composerWorkspaceDot'), showHint, level);
+  }
+
+  function _setComposerActivity(text, opts) {
+    opts = opts || {};
+    const next = String(text == null ? '' : text).trim();
+    const seq = (_composerActivity.seq || 0) + 1;
+    const level = next ? (STATUS_ACTIVITY_LEVELS[opts.level] ? String(opts.level) : 'info') : 'idle';
+    const ts = Date.now();
+    _composerActivity = { text: next, level, ts, seq };
+    try {
+      if (typeof window !== 'undefined') window._composerActivity = _composerActivity;
+    } catch (_) { /* ignore */ }
+    if (next) _pushComposerActivityEvent(next, level, ts);
+    _renderWorkspaceActivity();
+    if (next && opts.toast && typeof showToast === 'function') {
+      try {
+        showToast(next, Number(opts.toastMs) || 4000, level === 'info' ? undefined : level);
+      } catch (_) { /* ignore */ }
+    }
+    if (next && Number(opts.ttl) > 0 && typeof setTimeout === 'function') {
+      const ttl = Number(opts.ttl);
+      try {
+        setTimeout(() => {
+          if (_composerActivity.seq === seq) _setComposerActivity('', {});
+        }, ttl);
+      } catch (_) { /* ignore */ }
+    }
+    return seq;
+  }
+
+  function _clearComposerStatusIfSeq(seq) {
+    if (seq === undefined || seq === null) return;
+    if (_composerActivity.seq === seq) _setComposerActivity('', {});
+  }
+
+  function _onWorkspaceStatusTabShown() {
+    const dot = (typeof document !== 'undefined' && document.getElementById)
+      ? document.getElementById('workspaceStatusDot')
+      : null;
+    if (dot) dot.hidden = true;
+    _statusBarRender();
+    _renderWorkspaceActivity();
+  }
+
+  function _onWorkspaceStatusTabHidden() {
+    _statusBarSyncDurationTimer();
+    _renderWorkspaceActivity();
+  }
+
+  function _onWorkspacePanelVisibilityChange() {
+    _statusBarSyncDurationTimer();
+    _renderWorkspaceActivity();
+    if (_statusBarWorkspaceVisible()) _scheduleStatusBarRender();
   }
 
   function _resetStatusBarSessionState() {
@@ -467,7 +700,16 @@
     _statusBarFallbackStartSec = null;
     try { if (typeof window !== 'undefined') window._statusBarQueueDepth = 0; } catch (_) { /* ignore */ }
     _statusBarGitBranchCache = { key: '', branch: '', ts: 0, loadingKey: '' };
+    // Session-scoped activity: clear the current status and event history.
+    // Bump seq so TTL timers left over from the previous session cannot clear
+    // activity produced by the newly selected session.
+    _composerActivity = { text: '', level: 'idle', ts: 0, seq: (_composerActivity.seq || 0) + 1 };
+    try {
+      if (typeof window !== 'undefined') window._composerActivity = _composerActivity;
+    } catch (_) { /* ignore */ }
+    _composerActivityEvents.length = 0;
     _statusBarRender();
+    _renderWorkspaceActivity();
   }
 
   function _recordStatusBarMetering(d, activeSid) {
@@ -544,7 +786,6 @@
         source: _statusBarSource,
       };
     }
-    _statusBarApplySlotVisibility();
     _statusBarRender();
     _statusBarRenderSettingsChips();
   }
@@ -570,7 +811,6 @@
     _statusBarSavedFields = confirmed.saved.slice();
     _statusBarEffectiveFields = confirmed.effective.slice();
     _statusBarSource = confirmed.source;
-    _statusBarApplySlotVisibility();
     _statusBarRender();
     _statusBarRenderSettingsChips();
   }
@@ -714,7 +954,6 @@
     _statusBarSavedFields = next.slice();
     _statusBarEffectiveFields = _statusBarNormalizeFields(next);
     _statusBarSource = 'member';
-    _statusBarApplySlotVisibility();
     _statusBarRender();
     _statusBarRenderSettingsChips();
     saveStatusBarFields(next).catch(() => {});
@@ -744,6 +983,15 @@
     reset: resetStatusBarFields,
     init: _initStatusBarPrefs,
     clearCache: _clearStatusBarPrefsCache,
+    workspaceVisible: _statusBarWorkspaceVisible,
+    activity: () => ({
+      text: _composerActivity.text,
+      level: _composerActivity.level,
+      ts: _composerActivity.ts,
+      seq: _composerActivity.seq,
+      events: _composerActivityEvents.slice(),
+    }),
+    setActivity: _setComposerActivity,
   };
   const _statusBarGlobals = {
     _initStatusBarPrefs,
@@ -752,6 +1000,12 @@
     _resetStatusBarSessionState,
     resetStatusBarFields,
     _clearStatusBarPrefsCache,
+    _onWorkspaceStatusTabShown,
+    _onWorkspaceStatusTabHidden,
+    _onWorkspacePanelVisibilityChange,
+    _setComposerActivity,
+    _clearComposerStatusIfSeq,
+    _renderWorkspaceActivity,
   };
   const _statusBarTargets = [];
   if (typeof window !== 'undefined') _statusBarTargets.push(window);
@@ -781,5 +1035,21 @@
         _initStatusBarPrefs().catch(() => {});
       }
     });
+    if (typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', () => {
+        _onWorkspacePanelVisibilityChange();
+      });
+    }
+    if (typeof window.addEventListener === 'function') {
+      // Viewport breakpoints switch .rightpanel between inline panel, hidden
+      // tablet layout, and fixed mobile drawer; re-sync visibility after resize.
+      window.addEventListener('resize', () => {
+        if (_statusBarResizeTimer) clearTimeout(_statusBarResizeTimer);
+        _statusBarResizeTimer = setTimeout(() => {
+          _statusBarResizeTimer = null;
+          _onWorkspacePanelVisibilityChange();
+        }, 150);
+      });
+    }
   }
 })();

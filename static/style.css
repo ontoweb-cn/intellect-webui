@@ -1662,21 +1662,15 @@
   .composer-mobile-context-action.ctx-high .composer-mobile-config-value{color:var(--error);}
   .composer-mobile-context-action.ctx-high .composer-mobile-context-compress{border-color:var(--error);color:var(--error);}
   .composer-right{display:flex;gap:8px;align-items:center;flex-shrink:0;}
-  .composer-status{font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:170px;}
-  /* D-03 composer footer status metrics (display.status_bar.fields contract) */
-  .composer-status-slot-hidden{display:none!important;}
-  .composer-statusbar{display:flex;align-items:center;gap:6px;min-width:0;font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;font-variant-numeric:tabular-nums;line-height:1.2;}
-  .composer-statusbar[hidden]{display:none!important;}
-  .composer-statusbar.status-bar-explicit{overflow-x:auto;overflow-y:hidden;scrollbar-width:none;-ms-overflow-style:none;}
-  .composer-statusbar.status-bar-explicit::-webkit-scrollbar{display:none;}
-  .composer-statusbar .status-metric{flex:0 0 auto;}
-  .composer-statusbar .status-metric:not(:first-child)::before{content:'\00b7';margin-right:6px;opacity:.6;}
-  .ctx-indicator-wrap.ctx-detail-off #ctxTooltipTokens,
-  .ctx-indicator-wrap.ctx-detail-off #ctxTooltipThreshold,
-  .ctx-indicator-wrap.ctx-detail-off #ctxTooltipCost,
-  .composer-mobile-context-action.ctx-detail-off #composerMobileContextTokens,
-  .composer-mobile-context-action.ctx-detail-off #composerMobileContextThreshold,
-  .composer-mobile-context-action.ctx-detail-off #composerMobileContextCost{display:none!important;}
+  /* Fixed-size activity indicator: composer width never depends on status text.
+     Full status text lives in Workspace → Status → Activity (+ sr-only live region). */
+  .composer-activity-dot{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;width:16px;height:16px;padding:0;border:none;border-radius:50%;background:transparent;cursor:pointer;}
+  .composer-activity-dot[hidden]{display:none!important;}
+  .composer-activity-dot:focus-visible{outline:2px solid var(--accent);outline-offset:2px;}
+  .composer-activity-dot-core{width:8px;height:8px;border-radius:50%;background:var(--accent);opacity:.85;}
+  .composer-activity-dot.level-info .composer-activity-dot-core{background:var(--accent);animation:pulse 1.4s ease-in-out infinite;}
+  .composer-activity-dot.level-warning .composer-activity-dot-core{background:var(--warning);}
+  .composer-activity-dot.level-error .composer-activity-dot-core{background:var(--error);}
   .composer-mobile-status-section{box-sizing:border-box;flex:1 0 100%;width:100%;padding:8px 10px 6px;border-top:1px solid var(--border);margin-top:2px;}
   .composer-mobile-status-title{font-size:10px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--muted);margin-bottom:4px;}
   .composer-mobile-status-rows{display:flex;flex-direction:column;gap:3px;}
@@ -1974,7 +1968,6 @@
     .composer-workspace-group{min-height:44px;}
     .composer-workspace-files-btn{min-width:44px;padding:6px 8px;}
     .composer-divider{display:none;}
-    .composer-statusbar:not(.status-bar-explicit) .status-metric[data-status-field="latency"]{display:none;}
   }
 
   @container composer-footer (max-width: 520px){
@@ -2017,8 +2010,6 @@
     .composer-mobile-config-action{flex:1 1 0;min-height:44px;min-width:0;background:var(--input-bg);border-color:var(--border);}
     .composer-mobile-context-action{flex:1 0 100%;}
     .composer-divider{display:none;}
-    .composer-statusbar:not(.status-bar-explicit) .status-metric[data-status-field="tps"],
-    .composer-statusbar:not(.status-bar-explicit) .status-metric[data-status-field="cache_hit"]{display:none;}
   }
 
   /* Show session-toolsets chip ONLY when the composer-footer container is wide
@@ -2121,8 +2112,6 @@
     .composer-mobile-context-action{flex:1 0 100%;}
     /* icon-only composer chips continue below mobile widths */
     .composer-divider{display:none;}
-    .composer-status{flex:0 1 auto;min-width:0;max-width:96px;font-size:10px;text-align:right;}
-    .composer-statusbar{display:none!important;}
     .send-btn{width:44px;height:44px;}
     .ctx-indicator-wrap{display:none!important;}
     .ctx-indicator{width:44px;height:44px;}
@@ -4146,7 +4135,7 @@ main.main > .main-view:not([id="mainChat"]):not([id="mainSettings"]) .main-view-
 .detail-run-item.open .detail-run-body{display:block;}
 .detail-run-body.expanded{max-height:none;overflow-y:visible;}
 .workspace-panel-tabs{display:flex;gap:4px;padding:6px 8px;border-bottom:1px solid var(--border);}
-.workspace-panel-tab{flex:1;border:1px solid transparent;background:transparent;color:var(--muted);border-radius:7px;padding:5px 8px;font-size:12px;cursor:pointer;}
+.workspace-panel-tab{flex:1;min-width:0;border:1px solid transparent;background:transparent;color:var(--muted);border-radius:7px;padding:5px 8px;font-size:12px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
 .workspace-panel-tab.active{background:var(--surface-subtle);color:var(--text);border-color:var(--border2);}
 .workspace-artifacts{flex:1;overflow:auto;padding:8px;}
 .workspace-artifact-empty{padding:16px 8px;color:var(--muted);font-size:12px;line-height:1.5;text-align:center;}
@@ -4155,9 +4144,59 @@ main.main > .main-view:not([id="mainChat"]):not([id="mainSettings"]) .main-view-
 .workspace-artifact-path{font-family:'SF Mono',ui-monospace,monospace;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
 .workspace-artifact-meta{margin-top:3px;color:var(--muted);font-size:11px;}
 .workspace-artifacts-count{opacity:.65;font-size:11px;}
+
+/* Workspace → Status tab (D-03 metrics + composer activity) */
+.workspace-status{flex:1;min-height:0;overflow-y:auto;padding:10px 12px;display:flex;flex-direction:column;gap:12px;}
+.workspace-status[hidden]{display:none!important;}
+.workspace-status-section{display:flex;flex-direction:column;gap:6px;}
+.workspace-status-heading{font-size:10px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--muted);}
+.workspace-status-current{display:flex;align-items:flex-start;gap:6px;font-size:12px;line-height:1.45;color:var(--text);word-break:break-word;}
+.workspace-status-indicator{flex:0 0 auto;width:8px;height:8px;border-radius:50%;margin-top:4px;background:var(--muted);}
+.workspace-status-indicator.level-info{background:var(--accent);animation:pulse 1.4s ease-in-out infinite;}
+.workspace-status-indicator.level-warning{background:var(--warning);}
+.workspace-status-indicator.level-error{background:var(--error);}
+.workspace-status-activity-text{min-width:0;word-break:break-word;}
+.workspace-status-meta{font-size:11px;color:var(--muted);}
+.workspace-status-meta:empty{display:none;}
+.workspace-status-events{display:flex;flex-direction:column;gap:4px;margin-top:2px;}
+.workspace-status-events[hidden]{display:none!important;}
+.workspace-status-event{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px;font-size:11px;line-height:1.35;color:var(--muted);}
+.workspace-status-event.level-warning .workspace-status-event-text{color:var(--warning);}
+.workspace-status-event.level-error .workspace-status-event-text{color:var(--error);}
+.workspace-status-event-time{font-variant-numeric:tabular-nums;opacity:.75;}
+.workspace-status-event-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.workspace-status-rows{display:flex;flex-direction:column;}
+.workspace-status-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;padding:6px 0;border-bottom:1px solid var(--border);font-size:12px;}
+.workspace-status-row:last-child{border-bottom:0;}
+.workspace-status-label{color:var(--muted);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.workspace-status-value{color:var(--text);font-variant-numeric:tabular-nums;text-align:right;word-break:break-word;}
+.workspace-status-empty{font-size:12px;color:var(--muted);}
+.workspace-status-empty[hidden]{display:none!important;}
+.workspace-status-footer{display:flex;justify-content:flex-start;padding-top:2px;}
+.workspace-status-settings-link{border:none;background:transparent;padding:0;color:var(--accent);font-size:12px;cursor:pointer;text-decoration:underline;text-underline-offset:2px;}
+.workspace-status-settings-link:hover{color:var(--accent-hover);}
+.workspace-status-dot{display:inline-block;width:5px;height:5px;border-radius:50%;background:var(--accent);margin-left:3px;vertical-align:middle;}
+.workspace-status-dot[hidden]{display:none;}
+.workspace-status-dot.level-warning{background:var(--warning);}
+.workspace-status-dot.level-error{background:var(--error);}
+.workspace-activity-hint-dot{pointer-events:none;z-index:1;background:var(--accent);}
+.workspace-panel-edge-dot{position:absolute;top:7px;right:7px;width:6px;height:6px;border-radius:50%;}
+.composer-workspace-files-btn{position:relative;}
+.composer-workspace-dot{position:absolute;top:7px;right:7px;width:6px;height:6px;border-radius:50%;}
+.workspace-panel-edge-dot[hidden],.composer-workspace-dot[hidden]{display:none!important;}
+.workspace-panel-edge-dot.level-warning,.composer-workspace-dot.level-warning{background:var(--warning);}
+.workspace-panel-edge-dot.level-error,.composer-workspace-dot.level-error{background:var(--error);}
+
 .rightpanel[data-active-tab="artifacts"] .breadcrumb-bar,.rightpanel[data-active-tab="artifacts"] .file-tree,.rightpanel[data-active-tab="artifacts"] #wsEmptyState{display:none!important;}
 .rightpanel[data-active-tab="artifacts"] .workspace-artifacts{display:block;}
-.rightpanel[data-active-tab="files"] .workspace-artifacts{display:none!important;}
+.rightpanel[data-active-tab="files"] .workspace-artifacts,.rightpanel[data-active-tab="files"] .workspace-status{display:none!important;}
+.rightpanel[data-active-tab="artifacts"] .workspace-status{display:none!important;}
+.rightpanel[data-active-tab="status"] .breadcrumb-bar,
+.rightpanel[data-active-tab="status"] .file-tree,
+.rightpanel[data-active-tab="status"] #wsEmptyState,
+.rightpanel[data-active-tab="status"] .preview-area,
+.rightpanel[data-active-tab="status"] .workspace-artifacts{display:none!important;}
+.rightpanel[data-active-tab="status"] .workspace-status{display:flex;}
 .cron-run-usage-strip{display:inline-flex;align-items:center;gap:4px;margin-left:8px;color:var(--text-secondary);font-size:11px;opacity:.72;white-space:nowrap;}
 .cron-run-usage-footer{display:flex;margin:8px 0 0 0;padding-top:8px;border-top:1px solid var(--border-subtle);}
 .cron-item.active,.ws-row.active,.profile-card.active{background:var(--accent-bg);}

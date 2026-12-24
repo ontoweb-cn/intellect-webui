@@ -514,7 +514,7 @@ async function send(){
   setComposerStatus(S.pendingFiles&&S.pendingFiles.length?'Uploading…':'');
   let uploaded=[];
   try{uploaded=await uploadPendingFiles();}
-  catch(e){if(!text){setComposerStatus(`Upload error: ${e.message}`);return;}}
+  catch(e){if(!text){setComposerStatus(`Upload error: ${e.message}`, {level:'error', toast:true});return;}}
   // Clear the uploading status now that upload is done — if we don't clear here
   // it stays visible for the entire duration of the agent stream, since
   // setComposerStatus('') is only called in setBusy(false), not setBusy(true).
@@ -716,7 +716,7 @@ async function send(){
     if(!_approvalSessionId || _approvalSessionId===activeSid) hideApprovalCard(true);removeThinking();
     if(!_clarifySessionId || _clarifySessionId===activeSid) hideClarifyCard(true, 'terminal');
     S.messages.push({role:'assistant',content:`**Error:** ${errMsg}`});
-    _queueDrainSid=activeSid;renderMessages();setBusy(false);setComposerStatus(`Error: ${errMsg}`);
+    _queueDrainSid=activeSid;renderMessages();setBusy(false);setComposerStatus(`Error: ${errMsg}`, {level:'error'});
     if(typeof clearOptimisticSessionStreaming==='function') clearOptimisticSessionStreaming(activeSid);
     // Reconcile with server truth after immediately clearing the optimistic spinner.
     if(typeof renderSessionList==='function') void renderSessionList();
@@ -1956,22 +1956,19 @@ function attachLiveStream(activeSid, streamId, uploaded=[], options={}){
         }
         const doneLabel=(t('rag_retrieval_done', d.rag_chunks||0, d.mem_items||0)
           || `Retrieved ${d.rag_chunks||0} knowledge chunks and ${d.mem_items||0} memory items`)+kbSuffix+deniedSuffix;
-        setComposerStatus(doneLabel);
-        setTimeout(()=>setComposerStatus(''),3000);
+        setComposerStatus(doneLabel, {ttl: 3000});
       }else if(state==='cache_hit'){
         const doneLabel=t('rag_retrieval_done', d.rag_chunks||0, d.mem_items||0)
           || `Retrieved ${d.rag_chunks||0} knowledge chunks and ${d.mem_items||0} memory items`;
-        setComposerStatus(doneLabel);
-        setTimeout(()=>setComposerStatus(''),3000);
+        setComposerStatus(doneLabel, {ttl: 3000});
       }else if(state==='error'){
         const errLabel=t('rag_retrieval_error')||'Knowledge retrieval unavailable; continuing without it';
         // P2-1: 透传服务端 error 字段(streaming.py 已发送,此前被丢弃)——
         // 「无可访问知识库」「embedding 异构」「网关故障」需可区分。
         const errDetail=String(d.error||'').trim().slice(0,300);
         const errShown=errLabel+(errDetail?` — ${errDetail}`:'');
-        setComposerStatus(errShown);
+        setComposerStatus(errShown, {level:'error', ttl: 4000});
         if(typeof showToast==='function') showToast(errShown,5000,'warning');
-        setTimeout(()=>setComposerStatus(''),4000);
       }
     });
 
@@ -2416,10 +2413,14 @@ function attachLiveStream(activeSid, streamId, uploaded=[], options={}){
       if(!S.session||S.session.session_id!==activeSid) return;
       try{
         const d=JSON.parse(e.data);
-        // Show as a small inline notice, not a full error
-        setComposerStatus(`${d.message||'Warning'}`);
-        // If it's a fallback notice, show it briefly then clear
-        if(d.type==='fallback') setTimeout(()=>setComposerStatus(''),4000);
+        // Surface as a transient Status activity + toast (composer no longer
+        // shows variable-length status text).
+        setComposerStatus(String(d.message||'Warning'), {
+          level: 'warning',
+          ttl: d.type === 'fallback' ? 4000 : 0,
+          toast: true,
+          toastMs: 4000,
+        });
       }catch(_){}
     });
 
@@ -2435,7 +2436,7 @@ function attachLiveStream(activeSid, streamId, uploaded=[], options={}){
           // Cancel events are also emitted as a separate "cancel" named
           // event by the backend; the error event here provides the detail.
           if(!_terminalStateReached && !_streamFinalized){
-            setComposerStatus(`Error: ${msg.substring(0,80)}`);
+            setComposerStatus(`Error: ${msg.substring(0,80)}`, {level:'error'});
           }
         }catch(_){}
         return;
