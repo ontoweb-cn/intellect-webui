@@ -1,12 +1,45 @@
 """Plugin-manager runtime capability and toggle-state regressions."""
 
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from api import plugins_manage
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_host_unavailable_message_is_defined():
+    """回归：503 文案常量必须是已定义的字符串。
+
+    曾经误写成自赋值 ``_PLUGIN_HOST_UNAVAILABLE_MSG = _PLUGIN_HOST_UNAVAILABLE_MSG``，
+    模块导入即 NameError，整个插件管理路由（含 /manage/list）直接 500。
+    """
+    msg = plugins_manage._PLUGIN_HOST_UNAVAILABLE_MSG
+    assert isinstance(msg, str)
+    assert msg.strip()
+
+
+def test_get_degrades_to_503_when_host_missing(monkeypatch):
+    """宿主缺 intellect_cli.plugins 时，GET 路由返回 503 而不是 500。"""
+    calls = {}
+
+    def fake_j(handler, payload, status=200):
+        calls["payload"] = payload
+        calls["status"] = status
+
+    monkeypatch.setattr(plugins_manage, "j", fake_j)
+    monkeypatch.setattr(plugins_manage, "_host_plugins_available", lambda: False)
+
+    handled = plugins_manage.handle_get(
+        object(), SimpleNamespace(path="/api/plugins/manage/list")
+    )
+
+    assert handled is True
+    assert calls["status"] == 503
+    assert calls["payload"]["code"] == "PLUGIN_HOST_UNAVAILABLE"
+    assert calls["payload"]["error"]
 
 
 def test_local_standalone_plugin_is_toggleable():
