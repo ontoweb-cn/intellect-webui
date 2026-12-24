@@ -1,0 +1,286 @@
+{
+  "results": [
+    {
+      "name": "Dev page boot ready (9119)",
+      "ok": true
+    },
+    {
+      "name": "Baseline DOM contract on dev build",
+      "ok": true,
+      "detail": {
+        "hasStatusBar": false,
+        "hasActivityDot": true,
+        "liveRole": "status",
+        "liveLive": "polite",
+        "liveBox": {
+          "w": 1,
+          "h": 1
+        },
+        "tabs": [
+          "workspaceFilesTab:true",
+          "workspaceArtifactsTab:false",
+          "workspaceStatusTab:false"
+        ],
+        "edgeDot": true,
+        "composerDot": true,
+        "configAria": "Configure fields",
+        "agentBackend": "remote"
+      }
+    },
+    {
+      "name": "New e2e chat created",
+      "ok": true,
+      "detail": {
+        "sid1": "0e42eec771fa"
+      }
+    },
+    {
+      "name": "Workspace panel opens on desktop",
+      "ok": true
+    },
+    {
+      "name": "Status tab visible with metrics on dev",
+      "ok": true,
+      "detail": {
+        "tab": "status",
+        "visible": "flex",
+        "rows": [
+          "model",
+          "duration"
+        ],
+        "activity": "Idle",
+        "configAria": "Configure fields"
+      }
+    },
+    {
+      "name": "Keyboard Arrow/Home/End tab navigation + focus",
+      "ok": true,
+      "detail": {
+        "k1": {
+          "tab": "artifacts",
+          "focused": "workspaceArtifactsTab"
+        },
+        "k2": {
+          "tab": "files",
+          "focused": "workspaceFilesTab"
+        },
+        "k3": {
+          "tab": "status",
+          "focused": "workspaceStatusTab"
+        },
+        "k4": {
+          "tab": "files",
+          "focused": "workspaceFilesTab",
+          "aria": "true"
+        }
+      }
+    },
+    {
+      "name": "Duration ticks while Status tab visible",
+      "ok": true,
+      "detail": {
+        "dur0": "00:02",
+        "dur1": "00:05"
+      }
+    },
+    {
+      "name": "Duration stops while panel closed",
+      "ok": true,
+      "detail": {
+        "closed": true,
+        "hstate": {
+          "mode": "closed",
+          "data": "closed",
+          "visible": false
+        },
+        "dur2": "00:05",
+        "dur3": "00:05"
+      }
+    },
+    {
+      "name": "Reopen panel resumes duration on Status tab",
+      "ok": true,
+      "detail": {
+        "rstate": {
+          "mode": "browse",
+          "tab": "status",
+          "visible": true,
+          "display": "flex"
+        },
+        "dur3": "00:05",
+        "dur4": "00:10"
+      }
+    },
+    {
+      "name": "Tablet 768 CSS-hidden panel disables visibility gating/timer",
+      "ok": true,
+      "detail": {
+        "t768": {
+          "visible": false,
+          "panelDisplay": "none",
+          "mode": "browse"
+        },
+        "tDur0": "00:10",
+        "tDur1": "00:10"
+      }
+    },
+    {
+      "name": "Resize back to desktop re-syncs visible Status tab",
+      "ok": true,
+      "detail": {
+        "tResume": {
+          "visible": true,
+          "display": "flex"
+        },
+        "tDur1": "00:10",
+        "tDur2": "00:14"
+      }
+    },
+    {
+      "name": "Open model dropdown stays aligned after layout-only width change (ResizeObserver)",
+      "ok": true,
+      "detail": {
+        "ddBefore": {
+          "open": true,
+          "left": "426px",
+          "inFooter": true,
+          "rect": {
+            "x": 795,
+            "w": 324
+          },
+          "footerW": 750
+        },
+        "ddAfter": {
+          "open": true,
+          "left": "451.172px",
+          "inFooter": true,
+          "rect": {
+            "x": 615,
+            "w": 324
+          },
+          "footerW": 862,
+          "sidebarCollapsed": true
+        }
+      }
+    },
+    {
+      "name": "Real send shows 16x16 activity dot + three hint dots while panel closed",
+      "ok": true,
+      "detail": {
+        "running": {
+          "busy": true,
+          "dotHidden": false,
+          "dotClass": "composer-activity-dot has-activity level-error",
+          "dotRect": {
+            "x": 1264.5,
+            "y": 860,
+            "w": 16,
+            "h": 16
+          },
+          "tabDotHidden": false,
+          "edgeDotHidden": false,
+          "composerDotHidden": false,
+          "activity": "Knowledge retrieval unavailable; continuing without it — RAG: chat gateway request failed: [503] Gateway /v1/rag/retrieval failed (503): RAG service not configured; MEM: chat gateway request failed: [503] Gateway /v1/mem/search failed (503): MEM service not configured",
+          "level": "error"
+        },
+        "closedForSend": true,
+        "typed": "e2e status tab check: 请只回复 OK"
+      }
+    },
+    {
+      "name": "Click composer dot opens Status tab and hides hint dots",
+      "ok": true,
+      "detail": {
+        "tab": "status",
+        "mode": "browse",
+        "statusDisplay": "flex",
+        "activityText": "Knowledge retrieval unavailable; continuing without it — RAG: chat gateway request failed: [503] Gateway /v1/rag/retrieval failed (503): RAG service not configured; MEM: chat gateway request failed: [503] Gateway /v1/mem/search failed (503): MEM service not configured",
+        "tabDotHidden": true,
+        "edgeDotHidden": true,
+        "composerDotHidden": true,
+        "events": [
+          "Knowledge retrieval unavailable; continuing without it — RAG: chat gateway request failed: [503] Gateway /v1/rag/retrieval failed (503): RAG service not configured; MEM: chat gateway request failed: [503] Gateway /v1/mem/search failed (503): MEM service not configured",
+          "Searching knowledge bases and memory…"
+        ]
+      }
+    },
+    {
+      "name": "Ctrl+` panel toggle works during active stream",
+      "ok": true,
+      "detail": {
+        "panelBefore": "settings",
+        "panelAfter": "chat",
+        "busy": true
+      }
+    },
+    {
+      "name": "Real stream completes and Activity returns Idle",
+      "ok": true,
+      "detail": {
+        "settled": {
+          "busy": false,
+          "dotHidden": true,
+          "activityText": "Idle",
+          "events": [
+            "Knowledge retrieval unavailable; continuing without it — RAG: chat gateway request failed: [503] Gateway /v1/rag/retrieval failed (503): RAG service not configured; MEM: chat gateway request failed: [503] Gateway /v1/mem/search failed (503): MEM service not configured",
+            "Searching knowledge bases and memory…"
+          ],
+          "messages": 2
+        },
+        "seenActivities": [
+          "Knowledge retrieval unavailable; continuing without it — RAG: chat gateway request failed: [503] Gateway /v1/rag/retrieval failed (503): RAG service not configured; MEM: chat gateway request failed: [503] Gateway /v1/mem/search failed (503): MEM service not configured"
+        ],
+        "busyEver": true
+      }
+    },
+    {
+      "name": "New chat clears previous session activity events",
+      "ok": true,
+      "detail": {
+        "sid2": "45271a12ee0e",
+        "cleared": {
+          "activityText": "Idle",
+          "events": [],
+          "edgeDotHidden": true
+        }
+      }
+    },
+    {
+      "name": "Mobile 375 drawer opens Status tab without overflow",
+      "ok": true,
+      "detail": {
+        "iw": 375,
+        "panelOpen": true,
+        "panelRect": {
+          "x": 75,
+          "w": 300,
+          "right": 375
+        },
+        "activeTab": "status",
+        "statusDisplay": "flex",
+        "statusOverflow": false,
+        "docOverflow": false,
+        "composerStatusBar": false
+      }
+    },
+    {
+      "name": "No uncaught exceptions during dev E2E",
+      "ok": true,
+      "detail": []
+    },
+    {
+      "name": "No unexpected console.error during dev E2E",
+      "ok": true,
+      "detail": []
+    }
+  ],
+  "exceptions": [],
+  "consoleErrors": [],
+  "seenActivities": [
+    "Knowledge retrieval unavailable; continuing without it — RAG: chat gateway request failed: [503] Gateway /v1/rag/retrieval failed (503): RAG service not configured; MEM: chat gateway request failed: [503] Gateway /v1/mem/search failed (503): MEM service not configured"
+  ],
+  "sessionIds": [
+    "0e42eec771fa",
+    "45271a12ee0e"
+  ]
+}

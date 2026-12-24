@@ -81,4 +81,28 @@
 - P2 无障碍：Status 页签支持左右方向键/Home/End 切换并移动焦点；`Configure fields` 补 `aria-label` 与 `data-i18n-aria-label`。
 - 决策：workspace active tab 不持久化（仍默认 `Files`）；641–900px 平板维持既有隐藏 rightpanel 规则；真实 Agent 流式 E2E 仍受 R6-1 环境限制；PR 创建/合入 `main` 与 `simon` cherry-pick 待发布操作。
 - 验证：`tests/test_status_bar_d03.py` 20 passed；相关回归批次（前端布局/回归/多语言）180 passed, 2 skipped；`node --check` 与 `git diff --check` 通过。
-- 提交状态：`acb79e9` 已推送 `origin/feat/webui-workspace-status-tab`；本轮收尾改动已落地并验证，待提交。
+- 提交状态：`acb79e9` 已推送 `origin/feat/webui-workspace-status-tab`；后续 `27b263c` 已合入 `main`（PR `!4`，合并提交 `bb829c5`）。
+
+## 8. 本地开发环境端到端验证（2026-12-24）
+
+### 8.1 环境
+
+- 本地开发服务：`server.py` 运行于 `http://127.0.0.1:9119`（PID 41196，`agent_backend=remote`，auth 关闭），静态资源来自本仓库 `main` @ `bb829c5`；通过 `curl /static/status-bar.js` 反查确认已提供新代码（`_statusBarPanelRendered` / 提示点逻辑）。
+- 浏览器自动化：无头 Chrome CDP（实时页面），真实鼠标点击、键盘输入与按键事件；隔离 R3：仅新建带 `e2e` 前缀的会话，用例末尾通过会话操作菜单删除，会话总数恢复 14。
+- 证据归档：`results/status-tab/dev-e2e/`（6 张截图 + `summary.json`）。
+
+### 8.2 执行结果（20/20 PASS）
+
+- 基线 DOM 契约：无 `#composerStatusBar`、活动点与 sr-only live region 存在、三页签、边缘/工作区提示点存在、`Configure fields` aria-label。
+- 三态页签与键盘导航：真实 `ArrowLeft`/`ArrowRight`/`Home`/`End` 切换页签并移动焦点，`aria-selected` 同步。
+- Duration 门控：可见时走秒（00:02→00:05），关闭面板停止（00:05→00:05），重开恢复（00:05→00:10）。
+- 平板 768 CSS 隐藏：`_statusBar.workspaceVisible()=false`、duration 停止，resize 回桌面后自动恢复（00:10→00:14）。
+- 下拉重定位：打开模型下拉后用 `Ctrl/Cmd+B` 仅折叠侧栏（无点击关闭/无窗口 resize），footer 宽度 750→862，下拉保持打开且在 footer 内，left 由 426→451.172px（ResizeObserver 生效）。
+- 真实发送流：面板关闭发送 e2e 消息，活动点 16×16 + Status/边缘/工作区三处提示点同时显示；点击活动点打开 Status 并隐藏提示点；流式期间 `Ctrl/Cmd + 反引号` 在 `S.busy=true` 时仍可切回 Chat；流结束后 `S.busy=false`、活动点隐藏、Activity 回 Idle、事件历史保留（2 条）；新建会话后事件历史清零。
+- 移动端 375：抽屉打开 Status，面板 x=75..375，无横向溢出，无 `#composerStatusBar`。
+- 运行时无未捕获异常、无预期外 `console.error`。
+
+### 8.3 受限注记
+
+- **R6-6**：本地开发环境 RAG/MEM 服务未配置（Gateway 返回 503），本次真实发送观测到的活动状态为错误级 RAG 检索失败提示 + 流正常完成（`S.busy` 翻转、messages=2、Activity 回到 Idle）；真实模型长流中的 `tool_progress`/RAG done/goal 状态仍未在本轮观测到。
+- **R6-7**：新建但未发送消息的空会话不出现在 `/api/sessions` 与会话侧栏中；带消息的 2 个 e2e 会话已通过界面删除并确认会话数回到 14。

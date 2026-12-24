@@ -58,6 +58,24 @@
 
 决策记录：workspace active tab 不持久化（默认 `Files`）；641–900px 平板维持既有隐藏右侧面板规则。
 
+## TC-ST-6 本地开发环境端到端回归（9119，2026-12-24）
+
+组声明：本地开发服 `http://127.0.0.1:9119`（`main` @ `bb829c5`，`agent_backend=remote`，auth 关闭）；截图目录 `results/status-tab/dev-e2e/`；
+隔离：仅创建名称带 `e2e status tab check` 前缀的会话，执行后经会话操作菜单删除并确认会话数恢复 14；无原生弹窗（删除确认使用站内应用对话框）。
+
+| # | 操作（UI） | 预期 | 结果 / 截图 |
+|---|-----------|------|-------------|
+| 1 | 加载 9119 首页并检测 DOM 契约 | 无 `#composerStatusBar`；活动点/sr-only live region/三页签/两处新提示点存在 | PASS（d01-initial-1440.png） |
+| 2 | 新建 e2e 会话 → 打开面板 → 点 Status → 用方向键/Home/End 切页签 | Status 可见；键盘循环切页签并移动焦点；aria-selected 同步 | PASS（d02-status-tab-keyboard.png） |
+| 3 | 观察 Duration；关闭面板；重开；缩窄 768 再回 1440 | 可见走秒、关闭/768 隐藏停止、恢复后继续走秒 | PASS |
+| 4 | 打开模型下拉后按 `Ctrl/Cmd+B` 折叠侧栏 | 下拉保持打开且在 footer 内，footer 宽 750→862，left 重新计算 | PASS |
+| 5 | 面板关闭发送 `e2e status tab check: 请只回复 OK` | 16×16 活动点 + Status/边缘/工作区三提示点显示；点击活动点打开 Status 并隐藏提示点；`S.busy=true` 时 Ctrl+` 可切回 Chat | PASS（d04-activity-running.png、d05-status-activity-stream.png） |
+| 6 | 等待流结束 → 新建会话 | 活动点隐藏、Activity 回 Idle、事件历史保留 2 条；新建会话后事件历史清空 | PASS（d06-status-events-after.png） |
+| 7 | 375×812 重载 → 工作区按钮打开抽屉 → 点 Status | 抽屉 x=75..375，Status 可见，无横向溢出 | PASS（d07-mobile-status.png） |
+| 8 | 清理 e2e 会话 | 通过会话操作菜单 + 站内确认框删除；会话数恢复 14 | PASS（summary.json） |
+
+R6 注记：本地 RAG/MEM 服务返回 503，真实发送观测到错误级活动状态；真实 `tool_progress`/RAG done/goal 长流仍未观测。
+
 ## 自动化回归（非 UI 用例）
 
 - `tests/test_status_bar_d03.py`：20 passed（后端字段契约、偏好 API、HTML/CSS/hook/i18n wiring、Node VM harness：行渲染/opt-in/空态、context_detail、git_branch 与 CSS 真实可见性门控、增量节点复用、活动状态 seq 竞态/事件上限/三处提示点、会话重置清状态、workspace 三态 Tab 与键盘导航、i18n 12 locale parity）。
