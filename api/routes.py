@@ -8202,6 +8202,15 @@ def handle_post(handler, parsed) -> bool:
             if diag:
                 diag.finish()
 
+    # Plugin manager upload-rules-file — multipart; skip the JSON pre-read so
+    # plugins_manage.handle_post can forward the raw multipart body to Gateway.
+    if parsed.path.startswith("/api/plugins/manage/") and "multipart/form-data" in handler.headers.get("Content-Type", ""):
+        from api import plugins_manage
+        if plugins_manage.handle_post(handler, parsed):
+            if diag:
+                diag.finish()
+            return True
+
     if diag:
         diag.stage("read_body")
     try:

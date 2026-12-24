@@ -1,261 +1,284 @@
-"""Plugin-manager runtime capability and toggle-state regressions."""
+"""plugins_manage pure Gateway proxy contract tests (C1-Rust).
 
-from pathlib import Path
+Local Python ``PluginManager`` business logic was removed; WebUI only maps
+``/api/plugins/manage/*`` onto Gateway ``/v1/intellect/plugins*``.
+"""
+
+from __future__ import annotations
+
+import io
 from types import SimpleNamespace
-from unittest.mock import patch
+
+import pytest
 
 from api import plugins_manage
 
-from tests.agent_gate import requires_team
 
-
-ROOT = Path(__file__).resolve().parents[1]
-
-
-def test_host_unavailable_message_is_defined():
-    """回归：503 文案常量必须是已定义的字符串。
-
-    曾经误写成自赋值 ``_PLUGIN_HOST_UNAVAILABLE_MSG = _PLUGIN_HOST_UNAVAILABLE_MSG``，
-    模块导入即 NameError，整个插件管理路由（含 /manage/list）直接 500。
-    """
-    msg = plugins_manage._PLUGIN_HOST_UNAVAILABLE_MSG
-    assert isinstance(msg, str)
-    assert msg.strip()
-
-
-def test_get_degrades_to_503_when_host_missing(monkeypatch):
-    """宿主缺 intellect_cli.plugins 时，GET 路由返回 503 而不是 500。"""
-    calls = {}
+def _capture(monkeypatch):
+    calls = []
 
     def fake_j(handler, payload, status=200):
-        calls["payload"] = payload
-        calls["status"] = status
+        calls.append({"payload": payload, "status": status})
 
     monkeypatch.setattr(plugins_manage, "j", fake_j)
-    monkeypatch.setattr(plugins_manage, "_host_plugins_available", lambda: False)
+    return calls
 
+
+def test_module_has_no_local_plugin_manager_imports():
+    src = open(plugins_manage.__file__, encoding="utf-8").read()
+    assert "from intellect_cli" not in src
+    assert "import intellect_cli" not in src
+    assert "get_plugin_manager" not in src
+
+
+def test_get_list_proxies_to_gateway(monkeypatch):
+    calls = _capture(monkeypatch)
+    monkeypatch.setenv("INTELLECT_REMOTE_AGENT_URL", "http://127.0.0.1:8642")
+    monkeypatch.setattr(plugins_manage, "_resolve_gateway_token", lambda h, p: "tok")
+    seen = {}
+
+    def fake_proxy(method, path, **kw):
+        seen.update({"method": method, "path": path, **kw})
+        return 200, {"plugins": [{"key": "disk-cleanup"}], "total": 1}
+
+    monkeypatch.setattr(plugins_manage, "_proxy_request", fake_proxy)
     handled = plugins_manage.handle_get(
-        object(), SimpleNamespace(path="/api/plugins/manage/list")
+        object(), SimpleNamespace(path="/api/plugins/manage/list", query="")
+    )
+    assert handled is True
+    assert seen["method"] == "GET"
+    assert seen["path"] == "/v1/intellect/plugins"
+    assert seen["token"] == "tok"
+    assert calls[-1]["status"] == 200
+    assert calls[-1]["payload"]["total"] == 1
+
+
+def test_path_mapping_preserves_encoded_keys_and_query(monkeypatch):
+    monkeypatch.setenv("INTELLECT_REMOTE_AGENT_URL", "http://127.0.0.1:8642")
+    monkeypatch.setattr(plugins_manage, "_resolve_gateway_token", lambda h, p: "tok")
+    seen = []
+
+    def fake_proxy(method, path, **kw):
+        seen.append((method, path))
+        return 200, {}
+
+    monkeypatch.setattr(plugins_manage, "_proxy_request", fake_proxy)
+    _capture(monkeypatch)
+
+    parsed = SimpleNamespace(
+        path="/api/plugins/manage/memory%2Fintellect-mem/logs", query="limit=200"
+    )
+    plugins_manage.handle_get(object(), parsed)
+    assert seen[-1] == (
+        "GET",
+        "/v1/intellect/plugins/memory%2Fintellect-mem/logs?limit=200",
     )
 
+    plugins_manage.handle_get(
+        object(), SimpleNamespace(path="/api/plugins/manage/market", query="")
+    )
+    assert seen[-1] == ("GET", "/v1/intellect/plugins/market")
+
+
+def test_gateway_error_shape_is_normalised(monkeypatch):
+    calls = _capture(monkeypatch)
+    monkeypatch.setenv("INTELLECT_REMOTE_AGENT_URL", "http://127.0.0.1:8642")
+    monkeypatch.setattr(plugins_manage, "_resolve_gateway_token", lambda h, p: "tok")
+
+    def fake_proxy(method, path, **kw):
+        raise plugins_manage._GatewayHTTPError(
+            404,
+            {
+                "error": {
+                    "code": "PLUGIN_NOT_FOUND",
+                    "message": "Plugin 'x' not found",
+                    "details": {"key": "x"},
+                }
+            },
+        )
+
+    monkeypatch.setattr(plugins_manage, "_proxy_request", fake_proxy)
+    handled = plugins_manage.handle_get(
+        object(), SimpleNamespace(path="/api/plugins/manage/x", query="")
+    )
     assert handled is True
-    assert calls["status"] == 503
-    assert calls["payload"]["code"] == "PLUGIN_HOST_UNAVAILABLE"
-    assert calls["payload"]["error"]
+    assert calls[-1]["status"] == 404
+    assert calls[-1]["payload"]["code"] == "PLUGIN_NOT_FOUND"
+    assert calls[-1]["payload"]["error"] == "Plugin 'x' not found"
+    assert calls[-1]["payload"]["details"] == {"key": "x"}
 
 
-def test_local_standalone_plugin_is_toggleable():
-    with patch.dict("os.environ", {}, clear=True):
-        result = plugins_manage._plugin_management_fields({"kind": "standalone"})
+def test_gateway_unavailable_returns_503(monkeypatch):
+    calls = _capture(monkeypatch)
+    monkeypatch.setenv("INTELLECT_REMOTE_AGENT_URL", "http://127.0.0.1:8642")
+    monkeypatch.setattr(plugins_manage, "_resolve_gateway_token", lambda h, p: "tok")
 
-    assert result["toggleable"] is True
-    assert result["management_scope"] == "webui"
+    def fake_proxy(method, path, **kw):
+        raise plugins_manage._GatewayUnavailable("connection refused")
 
-
-def test_remote_plugin_toggle_is_disabled():
-    with patch.dict(
-        "os.environ",
-        {"INTELLECT_REMOTE_AGENT_URL": "http://intellect-gateway:9091"},
-        clear=True,
-    ):
-        result = plugins_manage._plugin_management_fields({"kind": "standalone"})
-
-    assert result["toggleable"] is False
-    assert result["management_scope"] == "remote"
-    assert "Gateway" in result["management_reason"]
+    monkeypatch.setattr(plugins_manage, "_proxy_request", fake_proxy)
+    plugins_manage.handle_get(
+        object(), SimpleNamespace(path="/api/plugins/manage/list", query="")
+    )
+    assert calls[-1]["status"] == 503
+    assert calls[-1]["payload"]["code"] == "PLUGIN_GATEWAY_UNAVAILABLE"
 
 
-def test_subsystem_plugin_toggle_is_disabled_even_locally():
-    with patch.dict("os.environ", {}, clear=True):
-        with patch.object(plugins_manage, "_get_active_memory_provider", return_value=""):
-            for kind in ("exclusive", "model-provider", "rag"):
-                result = plugins_manage._plugin_management_fields({"kind": kind})
-                assert result["toggleable"] is False
-                assert result["management_scope"] == "subsystem"
+def test_non_remote_mode_returns_503_without_local_fallback(monkeypatch):
+    calls = _capture(monkeypatch)
+    monkeypatch.delenv("INTELLECT_REMOTE_AGENT_URL", raising=False)
+    handled = plugins_manage.handle_get(
+        object(), SimpleNamespace(path="/api/plugins/manage/list", query="")
+    )
+    assert handled is True
+    assert calls[-1]["status"] == 503
+    assert calls[-1]["payload"]["code"] == "PLUGIN_HOST_UNAVAILABLE"
+    assert calls[-1]["payload"]["error"]
 
 
-def test_exclusive_plugin_fields_report_inactive_memory_provider():
-    with patch.object(plugins_manage, "_get_active_memory_provider", return_value=""):
-        result = plugins_manage._plugin_management_fields({"kind": "exclusive"})
-
-    assert result["toggleable"] is False
-    assert result["management_scope"] == "subsystem"
-    assert result["provider_active"] is False
-    assert result["provider_name"] == ""
-    assert "Settings → Memory Provider" in result["management_reason"]
-
-
-def test_exclusive_plugin_fields_report_active_memory_provider():
-    with patch.object(plugins_manage, "_get_active_memory_provider", return_value="intellect-mem"):
-        result = plugins_manage._plugin_management_fields({
-            "kind": "exclusive",
-            "key": "intellect-mem",
-            "name": "intellect-mem",
-        })
-
-    assert result["toggleable"] is False
-    assert result["provider_active"] is True
-    assert result["provider_name"] == "intellect-mem"
-    assert "intellect-mem" in result["management_reason"]
+def test_missing_token_returns_401(monkeypatch):
+    calls = _capture(monkeypatch)
+    monkeypatch.setenv("INTELLECT_REMOTE_AGENT_URL", "http://127.0.0.1:8642")
+    monkeypatch.setattr(plugins_manage, "_resolve_gateway_token", lambda h, p: None)
+    plugins_manage.handle_get(
+        object(), SimpleNamespace(path="/api/plugins/manage/list", query="")
+    )
+    assert calls[-1]["status"] == 401
+    assert calls[-1]["payload"]["code"] == "AUTH_REQUIRED"
 
 
-def test_exclusive_plugin_fields_only_mark_selected_provider_active():
-    with patch.object(plugins_manage, "_get_active_memory_provider", return_value="intellect-mem"):
-        selected = plugins_manage._plugin_management_fields({
-            "kind": "exclusive",
-            "key": "intellect-mem",
-            "name": "intellect-mem",
-        })
-        other = plugins_manage._plugin_management_fields({
-            "kind": "exclusive",
-            "key": "mem0",
-            "name": "mem0",
-        })
-
-    assert selected["provider_active"] is True
-    assert selected["provider_name"] == "intellect-mem"
-    assert other["provider_active"] is False
-    assert other["provider_name"] == "intellect-mem"
-
-
-def test_exclusive_display_state_clears_raw_error_and_marks_active():
-    inactive = plugins_manage._exclusive_display_state({
-        "kind": "exclusive",
-        "provider_active": False,
-        "error": "kind='exclusive' — plugin is handled by its own category discovery",
-        "status": "skipped_exclusive",
-    })
-    assert inactive["error"] == ""
-    assert inactive["status"] == "skipped_exclusive"
-    assert inactive["activation"] == "exclusive"
-    assert inactive["enabled"] is False
-
-    active = plugins_manage._exclusive_display_state({
-        "kind": "exclusive",
-        "provider_active": True,
-        "provider_name": "intellect-mem",
-        "error": "kind='exclusive' — plugin is handled by its own category discovery",
-        "status": "skipped_exclusive",
-    })
-    assert active["error"] == ""
-    assert active["status"] == "exclusive_active"
-    assert active["activation"] == "exclusive"
-    assert active["enabled"] is True
+def test_post_checks_admin_before_proxy(monkeypatch):
+    calls = _capture(monkeypatch)
+    monkeypatch.setenv("INTELLECT_REMOTE_AGENT_URL", "http://127.0.0.1:8642")
+    monkeypatch.setattr(
+        plugins_manage,
+        "_require_admin",
+        lambda handler: plugins_manage._error(
+            handler, "FORBIDDEN", "Admin privileges required", status=403
+        ),
+    )
+    called = []
+    monkeypatch.setattr(
+        plugins_manage,
+        "_proxy_request",
+        lambda *a, **kw: called.append(True) or (200, {}),
+    )
+    plugin_handler = SimpleNamespace(
+        headers={"Content-Type": "application/json", "Content-Length": "0"},
+        rfile=io.BytesIO(b""),
+        _body_cache={},
+    )
+    handled = plugins_manage.handle_post(
+        plugin_handler, SimpleNamespace(path="/api/plugins/manage/bulk", query="")
+    )
+    assert handled is True
+    assert called == []
+    assert calls[-1]["status"] == 403
 
 
-def test_frontend_disables_unavailable_toggles_and_checks_loaded_state():
-    source = (ROOT / "static" / "plugins-manage.js").read_text(encoding="utf-8")
+def test_post_json_forwards_body(monkeypatch):
+    calls = _capture(monkeypatch)
+    monkeypatch.setenv("INTELLECT_REMOTE_AGENT_URL", "http://127.0.0.1:8642")
+    monkeypatch.setattr(plugins_manage, "_require_admin", lambda handler: None)
+    monkeypatch.setattr(plugins_manage, "_resolve_gateway_token", lambda h, p: "tok")
+    seen = {}
 
-    assert "plugin.toggleable === false" in source
-    assert "management_reason" in source
-    # Only a hard load failure (status "failed") is surfaced as an error —
-    # register()-less plugins loaded by a subsystem stay a config success.
-    assert "result.status === 'failed'" in source
-    assert "p.status === 'failed' && p.error" in source
-    assert "disabled'}" in source
-    # Bulk collection excludes non-toggleable plugins and counts applied
-    # results explicitly instead of falling back to the requested key count.
-    assert "p.toggleable !== false" in source
-    assert "typeof res.count === 'number'" in source
+    def fake_proxy(method, path, **kw):
+        seen.update({"method": method, "path": path, **kw})
+        return 200, {"key": "disk-cleanup", "config_saved": True}
 
-
-def test_frontend_renders_exclusive_provider_state_and_config_entry():
-    source = (ROOT / "static" / "plugins-manage.js").read_text(encoding="utf-8")
-
-    assert "provider_active" in source
-    assert "exclusive_active" in source
-    assert "openMemoryProviderSettings" in source
-    assert "plugins_configure_provider" in source
-    # The raw exclusive-skip note must not be rendered as a red error block.
-    assert "data.error && data.status === 'failed'" in source
-    assert "p.error && p.status === 'failed'" in source
-
-    i18n = (ROOT / "static" / "i18n.js").read_text(encoding="utf-8")
-    assert "plugins_status_exclusive_active:" in i18n
-    assert "plugins_configure_provider:" in i18n
-
-
-@requires_team
-def test_bulk_skips_non_toggleable_plugins():
-    """The bulk endpoint must not bypass the single-key toggleable gate."""
-    from unittest.mock import MagicMock, patch
-
-    handler = MagicMock()
-    parsed = MagicMock()
-    mgr = MagicMock()
-
-    loaded_rag = MagicMock()
-    loaded_rag.manifest.kind = "rag"
-    loaded_rag.manifest.key = "rag/hybrid"
-    loaded_rag.manifest.name = "rag-hybrid"
-    loaded_std = MagicMock()
-    loaded_std.manifest.kind = "standalone"
-    loaded_std.manifest.key = "disk-cleanup"
-    loaded_std.manifest.name = "disk-cleanup"
-
-    def _find_loaded(key):
-        return {"rag/hybrid": loaded_rag, "disk-cleanup": loaded_std}.get(key)
-
-    mgr._find_loaded = _find_loaded
-    mgr._config_plugin_key = lambda m: m.key or m.name
-
-    captured = {}
-
-    def _fake_ok(handler, payload):
-        captured["payload"] = payload
-        return True
-
-    with patch.object(plugins_manage, "read_body", return_value={
-            "keys": ["rag/hybrid", "disk-cleanup"], "action": "enable"}), \
-         patch.object(plugins_manage, "_get_manager", return_value=mgr), \
-         patch.object(plugins_manage, "_invalidate_agent_cache"), \
-         patch.object(plugins_manage, "_ok", side_effect=_fake_ok), \
-         patch("intellect_cli.plugins_cmd._get_enabled_set", return_value=set()), \
-         patch("intellect_cli.plugins_cmd._get_disabled_set", return_value=set()), \
-         patch("intellect_cli.plugins_cmd._save_enabled_set"), \
-         patch("intellect_cli.plugins_cmd._save_disabled_set"):
-        plugins_manage._handle_bulk(handler, parsed)
-
-    payload = captured["payload"]
-    assert payload["applied"] == ["disk-cleanup"]
-    assert {"key": "rag/hybrid", "reason": "not_toggleable"} in payload["skipped"]
-    assert payload["count"] == 1
+    monkeypatch.setattr(plugins_manage, "_proxy_request", fake_proxy)
+    payload_bytes = b'{"config":{"greeting":"hi"},"reload":false}'
+    handler = SimpleNamespace(
+        headers={
+            "Content-Type": "application/json",
+            "Content-Length": str(len(payload_bytes)),
+        },
+        rfile=io.BytesIO(payload_bytes),
+    )
+    handled = plugins_manage.handle_post(
+        handler,
+        SimpleNamespace(
+            path="/api/plugins/manage/disk-cleanup/config", query=""
+        ),
+    )
+    assert handled is True
+    assert seen["method"] == "POST"
+    assert seen["path"] == "/v1/intellect/plugins/disk-cleanup/config"
+    assert seen["body"] == {"config": {"greeting": "hi"}, "reload": False}
 
 
-def test_enable_only_rejects_hard_load_failure():
-    """A config-level enable of a subsystem-activated plugin must not 409."""
-    from unittest.mock import MagicMock, patch
+def test_post_multipart_forwards_raw_body(monkeypatch):
+    calls = _capture(monkeypatch)
+    monkeypatch.setenv("INTELLECT_REMOTE_AGENT_URL", "http://127.0.0.1:8642")
+    monkeypatch.setattr(plugins_manage, "_require_admin", lambda handler: None)
+    monkeypatch.setattr(plugins_manage, "_resolve_gateway_token", lambda h, p: "tok")
+    seen = {}
 
-    handler = MagicMock()
-    mgr = MagicMock()
-    # register()-less plugin: config-enabled but activated by its own subsystem.
-    mgr.enable_plugin.return_value = {
-        "key": "skills-pack",
-        "loaded": False,
-        "status": "skipped_no_register",
-        "error": "Plugin has no register() function, so the general loader has nothing to activate",
-    }
-    mgr.get_plugin_detail.return_value = {"kind": "standalone"}
+    def fake_proxy(method, path, **kw):
+        seen.update({"method": method, "path": path, **kw})
+        return 200, {"ok": True, "path": "/tmp/rules.pie"}
 
-    with patch.object(plugins_manage, "_get_manager", return_value=mgr), \
-         patch.object(plugins_manage, "_invalidate_agent_cache") as inval:
-        result = plugins_manage._handle_enable(handler, "skills-pack")
+    monkeypatch.setattr(plugins_manage, "_proxy_request", fake_proxy)
+    raw = b"--bnd\r\nContent-Disposition: form-data; name=\"file\"; filename=\"r.pie\"\r\n\r\nRules:\r\n--bnd--\r\n"
+    ctype = "multipart/form-data; boundary=bnd"
+    handler = SimpleNamespace(
+        headers={"Content-Type": ctype, "Content-Length": str(len(raw))},
+        rfile=io.BytesIO(raw),
+    )
+    handled = plugins_manage.handle_post(
+        handler,
+        SimpleNamespace(
+            path="/api/plugins/manage/knowledge-graph/upload-rules-file",
+            query="",
+        ),
+    )
+    assert handled is True
+    assert seen["path"] == (
+        "/v1/intellect/plugins/knowledge-graph/upload-rules-file"
+    )
+    assert seen["raw_body"] == raw
+    assert seen["content_type"] == ctype
+    assert calls[-1]["payload"]["ok"] is True
 
-    assert result is True
-    mgr.enable_plugin.assert_called_once_with("skills-pack")
-    inval.assert_called_once()  # toolset did change (config enabled)
 
-    # Hard load failure → 409 error path, and the agent cache is NOT evicted.
-    mgr.enable_plugin.return_value = {
-        "key": "broken",
-        "loaded": False,
-        "status": "failed",
-        "error": "ImportError: no module named xyz",
-    }
-    with patch.object(plugins_manage, "_get_manager", return_value=mgr), \
-         patch.object(plugins_manage, "_invalidate_agent_cache") as inval, \
-         patch.object(plugins_manage, "_error", return_value=True) as err:
-        plugins_manage._handle_enable(handler, "broken")
+def test_proxy_timeout_covers_slow_install_requests():
+    assert (
+        plugins_manage._proxy_timeout(
+            "POST", "/v1/intellect/plugins/install"
+        )
+        == 360.0
+    )
+    assert (
+        plugins_manage._proxy_timeout(
+            "POST", "/v1/intellect/plugins/install?x=1"
+        )
+        == 360.0
+    )
+    assert (
+        plugins_manage._proxy_timeout(
+            "POST", "/v1/intellect/plugins/e2e-plugin/config"
+        )
+        == 60.0
+    )
+    assert (
+        plugins_manage._proxy_timeout(
+            "GET", "/v1/intellect/plugins"
+        )
+        == 30.0
+    )
 
-    err.assert_called_once()
-    inval.assert_not_called()
+
+def test_token_falls_back_to_profile_only_when_auth_disabled(monkeypatch):
+    monkeypatch.delenv("INTELLECT_REMOTE_AGENT_TOKEN", raising=False)
+    monkeypatch.setenv("API_SERVER_KEY", "profile-key")
+    monkeypatch.setattr(
+        "api.auth.is_auth_enabled", lambda: False, raising=False
+    )
+    monkeypatch.setattr(
+        "api.members._gateway_token_from_request", lambda h, p=None: None, raising=False
+    )
+    assert plugins_manage._resolve_gateway_token(object(), None) == "profile-key"
+
+    monkeypatch.setattr("api.auth.is_auth_enabled", lambda: True, raising=False)
+    assert plugins_manage._resolve_gateway_token(object(), None) is None
