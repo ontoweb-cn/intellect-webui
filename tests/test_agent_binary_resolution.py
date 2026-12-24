@@ -25,7 +25,6 @@ def bridge(tmp_path, monkeypatch):
     fake.write_text("")
     monkeypatch.setattr(agent_bridge, "__file__", str(fake))
     monkeypatch.delenv(agent_bridge._RUST_AGENT_BINARY_ENV, raising=False)
-    monkeypatch.delenv(agent_bridge._PYTHON_AGENT_BINARY_ENV, raising=False)
     monkeypatch.delenv("INTELLECT_WEBUI_AGENT_DIR", raising=False)
     yield agent_bridge
     agent_bridge.__file__ = real_file
@@ -56,29 +55,6 @@ def test_rust_binary_uses_path_lookup(bridge, tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(tmp_path / "bin"))
 
     assert bridge._resolve_binary_path() == str(tmp_path / "bin" / bridge._DEFAULT_BINARY)
-
-
-def test_python_agent_env_override_wins(bridge, monkeypatch):
-    monkeypatch.setenv(bridge._PYTHON_AGENT_BINARY_ENV, "/opt/agent/bin/intellect-agent")
-    assert bridge._resolve_python_agent_binary() == "/opt/agent/bin/intellect-agent"
-
-
-def test_python_agent_sibling_dist_is_ignored(bridge, tmp_path, monkeypatch):
-    """`../intellect-team/dist/release/intellect-agent` must not be picked up."""
-    _exe(tmp_path / "intellect-team" / "dist" / "release" / "intellect-agent")
-    monkeypatch.setenv("PATH", str(tmp_path / "empty-path"))
-
-    assert bridge._resolve_python_agent_binary() == bridge._DEFAULT_PYTHON_AGENT_BINARY
-
-
-def test_python_agent_dir_env_is_used(bridge, tmp_path, monkeypatch):
-    agent_dir = tmp_path / "agent-home"
-    _exe(agent_dir / "bin" / bridge._DEFAULT_PYTHON_AGENT_BINARY)
-    monkeypatch.setenv("INTELLECT_WEBUI_AGENT_DIR", str(agent_dir))
-
-    assert bridge._resolve_python_agent_binary() == str(
-        agent_dir / "bin" / bridge._DEFAULT_PYTHON_AGENT_BINARY
-    )
 
 
 def test_no_hardcoded_sibling_reference_remains():

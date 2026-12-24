@@ -857,6 +857,7 @@
             </div>
           </div>
           <div class="composer-right">
+            <div class="composer-statusbar" id="composerStatusBar" role="group" aria-label="Session status" data-i18n-aria-label="status_bar_label" hidden></div>
             <span class="composer-status" id="composerStatus" style="display:none"></span>
             <div class="ctx-indicator-wrap" id="ctxIndicatorWrap" style="display:none">
               <button class="ctx-indicator" id="ctxIndicator" type="button" aria-label="Context window usage" aria-describedby="ctxTooltip">
@@ -910,6 +911,10 @@
                 <span class="composer-mobile-context-detail" id="composerMobileContextCost" style="display:none"></span>
               </span>
               <button class="ctx-compress-btn composer-mobile-context-compress" id="composerMobileCtxCompressBtn" type="button" style="display:none"></button>
+            </div>
+            <div class="composer-mobile-status-section" id="composerMobileStatusSection" style="display:none">
+              <div class="composer-mobile-status-title" data-i18n="status_bar_label">Session status</div>
+              <div class="composer-mobile-status-rows" id="composerMobileStatusRows"></div>
             </div>
           </div>
           <div class="profile-dropdown" id="profileDropdown"></div>
@@ -1294,6 +1299,14 @@
               <label id="tabVisibilityLabel" data-i18n="settings_label_tab_visibility">Sidebar tabs</label>
               <div id="tabVisibilityChips" class="tab-visibility-chips" role="group" aria-labelledby="tabVisibilityLabel"></div>
               <div style="font-size:11px;color:var(--muted);margin-top:4px" data-i18n="settings_desc_tab_visibility">Choose which tabs appear in the sidebar and rail. Chat and Settings are always visible.</div>
+            </div>
+            <div class="settings-field">
+              <label id="statusBarFieldsLabel" data-i18n="settings_label_status_bar_fields">Chat status bar fields</label>
+              <div id="statusBarFieldChips" class="tab-visibility-chips" role="group" aria-labelledby="statusBarFieldsLabel"></div>
+              <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px;margin-top:4px">
+                <div style="font-size:11px;color:var(--muted)" data-i18n="settings_desc_status_bar_fields">Choose which status fields appear in the composer footer. Field order is fixed; unknown or unsupported fields are ignored.</div>
+                <button type="button" id="btnResetStatusBarFields" class="settings-btn" style="font-size:12px;padding:4px 12px;border-radius:6px;white-space:nowrap" onclick="resetStatusBarFields()" data-i18n="settings_status_bar_reset">Reset to default</button>
+              </div>
             </div>
             <div id="settingsAppearanceAutosaveStatus" class="settings-autosave-status" aria-live="polite"></div>
           </div>
@@ -1836,6 +1849,7 @@
 <script src="static/user-profile.js?v=__WEBUI_VERSION__" defer></script>
 <script src="static/members.js?v=__WEBUI_VERSION__" defer></script>
 <script src="static/code-cell.js?v=__WEBUI_VERSION__" defer></script>
+<script src="static/status-bar.js?v=__WEBUI_VERSION__" defer></script>
 <script src="static/boot.js?v=__WEBUI_VERSION__" defer></script>
 
 <!-- Kanban: create/rename board modal — used for both flows. -->

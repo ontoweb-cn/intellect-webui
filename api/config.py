@@ -26,9 +26,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 
-# agent_module_available 仍由 W-4 瘦身后的 agent_runtime.py 提供（backend_status 消费）
-from api.agent_runtime import agent_module_available
-
 if TYPE_CHECKING:  # annotation-only: importing agent.* at module load is not allowed
     from agent.credential_pool import CredentialPool
 
@@ -572,15 +569,10 @@ if _AGENT_DIR is not None:
         sys.path.append(str(_AGENT_DIR))
 
 # _INTELLECT_FOUND: True when the configured backend is viable.
-#   python — requires a local agent checkout AND an importable `run_agent`
-#            (a checkout with only a compiled binary is not enough: the
-#            in-process backend imports the Python module at runtime)
-#   rust   — Rust binary backs the agent; Python checkout is optional
-#   remote — agent is reachable over HTTP
-if _AGENT_BACKEND_MODE == "python":
-    _INTELLECT_FOUND = _AGENT_DIR is not None and agent_module_available(_AGENT_DIR)
-else:
-    _INTELLECT_FOUND = True  # remote / rust (does not verify binary — done at runtime)
+# W-4 retired the in-process Python AIAgent backend; rust and remote are both
+# self-contained (remote talks HTTP, rust spawns its binary at runtime), so
+# no local `run_agent` checkout is required at import time.
+_INTELLECT_FOUND = True
 
 # ── Config file (reloadable -- supports profile switching) ──────────────────
 _cfg_cache = {}
@@ -872,51 +864,22 @@ def print_startup_config() -> None:
             f"{err}  agent mode is 'remote' (the default) but INTELLECT_REMOTE_AGENT_URL is not set.\n"
             "      Chat turns will fail until it points at the Gateway, e.g.\n"
             "        export INTELLECT_REMOTE_AGENT_URL=http://localhost:8080\n"
-            "      Or run the agent in-process:\n"
-            "        export INTELLECT_WEBUI_AGENT_BACKEND=python\n"
-            "        export INTELLECT_WEBUI_AGENT_DIR=/path/to/intellect-team\n",
-            flush=True,
-        )
-
-    if not _INTELLECT_FOUND:
-        print(
-            f"{err}  Could not find the Intellect agent directory.\n"
-            "      The server will start but agent features will not work.\n"
-            "\n"
-            "      To fix, set one of:\n"
-            "        export INTELLECT_WEBUI_AGENT_DIR=/path/to/intellect-team\n"
-            "        export INTELLECT_HOME=/path/to/.intellect\n"
-            "\n"
-            "      Or clone intellect-team as a sibling of this repo:\n"
-            "        git clone https://gitee.com/wustbd/intellect-team.git ../intellect-team\n",
+            "      Or switch to the local Rust agent backend:\n"
+            "        export INTELLECT_WEBUI_AGENT_BACKEND=rust\n"
+            "        export RUST_AGENT_BINARY=/path/to/intellect-agent-rust\n",
             flush=True,
         )
 
 
 def verify_intellect_imports() -> tuple:
     """
-    Attempt to import the key Intellect modules.
+    Legacy startup readiness check.
 
-    Returns (ok: bool, missing: list[str], errors: dict[str, str]).
-
-    Only the Python agent backend requires importable agent modules.
-    Rust and remote backends are self-contained and skip this check.
+    W-4 retired the in-process Python AIAgent backend; ``rust`` and ``remote``
+    are self-contained and need no Python agent imports.  Kept as a no-op
+    returning ``(True, [], {})`` for existing callers (onboarding, server).
     """
-    if agent_backend() != "python":
-        return (True, [], {})
-
-    required = ["run_agent"]
-    missing = []
-    errors = {}
-    for mod in required:
-        try:
-            __import__(mod)
-        except Exception as e:
-            missing.append(mod)
-            # Capture the full error message so startup logs show WHY
-            # (e.g. pydantic_core .so mismatch) instead of just the name.
-            errors[mod] = f"{type(e).__name__}: {e}"
-    return (len(missing) == 0), missing, errors
+    return (True, [], {})
 
 
 # ── Limits ───────────────────────────────────────────────────────────────────

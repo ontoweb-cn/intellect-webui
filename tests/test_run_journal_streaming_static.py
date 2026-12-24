@@ -29,14 +29,16 @@ def test_streaming_initializes_one_run_journal_writer_per_stream():
     src = Path("api/streaming.py").read_text(encoding="utf-8")
     assert "from api.run_journal import RunJournalWriter" in src
     writer_sites = src.count("run_journal = RunJournalWriter(session_id, stream_id)")
-    assert writer_sites >= 4, (
+    # W-4 removed the in-process Python backend; active streaming backends are
+    # remote_worker / rust / remote.
+    assert writer_sites >= 3, (
         "each streaming backend must create one RunJournalWriter per stream; "
         f"found {writer_sites} creation sites"
     )
     # The writers are created once per stream at backend entry; the per-event
     # `_put` closures only append to the existing writer.
     puts = list(_put_blocks(src))
-    assert len(puts) >= 4
+    assert len(puts) >= 3
     for block in puts:
         assert "run_journal.append_sse_event(event_name, data)" in block
         assert "RunJournalWriter(" not in block, (

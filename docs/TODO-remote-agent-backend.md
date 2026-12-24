@@ -92,7 +92,7 @@
 
 ## P2 — 后续优化
 
-- [ ] 删除 WebUI 中 in-process Python AIAgent 路径（Gateway 成为唯一 Agent 运行时）
+- [x] 删除 WebUI 中 in-process Python AIAgent 路径（Gateway 成为唯一 Agent 运行时；W-4 `e1df6f5`，2026-12-20 完成；W-4b 2026-12-24 清理启动器/清单/诊断残留）
 - [ ] Gateway 和 WebUI 统一 agent 缓存（消除 SESSION_AGENT_CACHE 与 _agent_cache 的重复）
 - [ ] Python AIAgent 路径迁移到 `resolve_agent_config_params()`（当前仅 remote 路径已迁移）
 

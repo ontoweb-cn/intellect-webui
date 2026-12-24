@@ -61,7 +61,9 @@ def test_put_writes_event_id_to_side_channel_dict():
         assert "append_sse_event(event_name, data)" in body
         assert "STREAM_LAST_EVENT_ID[stream_id] = event_id" in body
         cursor = idx + 1
-    assert puts >= 4, f"expected a per-backend _put helper; found {puts}"
+    # W-4 removed the in-process Python backend; 3 active backends remain
+    # (remote_worker / rust / remote).
+    assert puts >= 3, f"expected a per-backend _put helper; found {puts}"
 
 
 def test_queue_tuple_shape_preserved_as_two_tuple():

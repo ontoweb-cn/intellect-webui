@@ -11,12 +11,19 @@ import json
 import logging
 import mimetypes
 import re
+import tempfile
+import threading
 from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import parse_qs
 
 from api.config import STATE_DIR
 from api.helpers import bad, j, read_body
+from api.status_bar import (
+    load_config_status_bar_fields,
+    resolve_status_bar_preferences,
+    sanitize_status_bar_fields,
+)
 from api.upload import parse_multipart
 
 logger = logging.getLogger(__name__)
@@ -30,6 +37,17 @@ _ALLOWED_CONTENT_TYPES = {
     "image/webp": ".webp",
 }
 _PROFILE_KEY_RE = re.compile(r"^[\w.\-@]{1,120}$")
+_PROFILE_LOCKS_GUARD = threading.Lock()
+_PROFILE_LOCKS: dict[str, threading.RLock] = {}
+
+
+def _profile_lock(key: str) -> threading.RLock:
+    with _PROFILE_LOCKS_GUARD:
+        lock = _PROFILE_LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _PROFILE_LOCKS[key] = lock
+        return lock
 
 
 def _profiles_dir() -> Path:
@@ -76,9 +94,25 @@ def _load_profile_data(key: str) -> dict[str, Any]:
 def _save_profile_data(key: str, data: dict[str, Any]) -> None:
     _profiles_dir().mkdir(parents=True, exist_ok=True)
     path = _profile_json_path(key)
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    tmp.replace(path)
+    tmp_name = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=str(path.parent),
+            prefix=f".{key}.",
+            suffix=".tmp",
+            delete=False,
+        ) as fh:
+            tmp_name = fh.name
+            json.dump(data, fh, ensure_ascii=False, indent=2)
+        Path(tmp_name).replace(path)
+    finally:
+        if tmp_name:
+            try:
+                Path(tmp_name).unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def _find_avatar_path(key: str) -> Optional[Path]:
@@ -201,10 +235,81 @@ def build_profile_payload(handler, parsed) -> dict[str, Any]:
     }
 
 
+def _stored_status_bar_fields(data: dict[str, Any]) -> list[str]:
+    prefs = data.get("preferences")
+    display = prefs.get("display") if isinstance(prefs, dict) else None
+    status_bar = display.get("status_bar") if isinstance(display, dict) else None
+    raw = status_bar.get("fields") if isinstance(status_bar, dict) else None
+    return sanitize_status_bar_fields(raw)
+
+
+def build_status_bar_preferences_payload(handler, parsed) -> dict[str, Any]:
+    key = resolve_profile_key(handler, parsed)
+    stored = _load_profile_data(key)
+    saved = _stored_status_bar_fields(stored)
+    resolved = resolve_status_bar_preferences(saved, load_config_status_bar_fields())
+    return {
+        "profile_key": key,
+        "display": {"status_bar": {"fields": saved}},
+        **resolved,
+    }
+
+
+def _post_status_bar_preferences(handler, parsed) -> bool:
+    from api.auth import build_login_context
+
+    ctx = build_login_context(handler, parsed)
+    mode = str(ctx.get("mode") or "legacy")
+    member_id = ctx.get("actor_member_id")
+    if mode == "multi_user" and not member_id:
+        bad(handler, "Not authenticated", status=401)
+        return True
+
+    key = resolve_profile_key(handler, parsed)
+    try:
+        body = read_body(handler)
+    except Exception:
+        body = None
+    if not isinstance(body, dict):
+        bad(handler, "JSON object body is required")
+        return True
+
+    raw_fields: Any = None
+    display = body.get("display")
+    if isinstance(display, dict):
+        status_bar = display.get("status_bar")
+        if isinstance(status_bar, dict):
+            raw_fields = status_bar.get("fields")
+    if raw_fields is None and "fields" in body:
+        raw_fields = body.get("fields")
+    if not isinstance(raw_fields, list):
+        bad(handler, "display.status_bar.fields must be an array")
+        return True
+
+    fields = sanitize_status_bar_fields(raw_fields)
+    with _profile_lock(key):
+        data = _load_profile_data(key)
+        prefs = data.get("preferences")
+        if not isinstance(prefs, dict):
+            prefs = {}
+        display_pref = prefs.get("display")
+        if not isinstance(display_pref, dict):
+            display_pref = {}
+        display_pref["status_bar"] = {"fields": fields}
+        prefs["display"] = display_pref
+        data["preferences"] = prefs
+        _save_profile_data(key, data)
+    j(handler, {"ok": True, **build_status_bar_preferences_payload(handler, parsed)})
+    return True
+
+
 def handle_get(handler, parsed) -> bool:
     path = parsed.path
     if path == "/api/user/profile":
         j(handler, build_profile_payload(handler, parsed))
+        return True
+    if path == "/api/user/profile/preferences":
+        j(handler, build_status_bar_preferences_payload(handler, parsed))
         return True
     if path == "/api/user/profile/avatar":
         return _serve_avatar(handler, parsed)
@@ -215,6 +320,8 @@ def handle_post(handler, parsed) -> bool:
     path = parsed.path
     if path == "/api/user/profile":
         return _post_profile(handler, parsed)
+    if path == "/api/user/profile/preferences":
+        return _post_status_bar_preferences(handler, parsed)
     if path == "/api/user/profile/avatar":
         return _post_avatar(handler, parsed)
     return False
@@ -251,9 +358,10 @@ def _post_profile(handler, parsed) -> bool:
         bad(handler, "display_name too long (max 80)")
         return True
 
-    data = _load_profile_data(key)
-    data["display_name"] = display_name
-    _save_profile_data(key, data)
+    with _profile_lock(key):
+        data = _load_profile_data(key)
+        data["display_name"] = display_name
+        _save_profile_data(key, data)
     j(handler, {"ok": True, **build_profile_payload(handler, parsed)})
     return True
 

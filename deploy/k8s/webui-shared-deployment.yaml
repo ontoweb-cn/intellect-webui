@@ -1,12 +1,12 @@
-# Intellect WebUI — Mode 1: Shared Directory Deployment
+# Intellect WebUI — Mode 1: Shared Directory Deployment（legacy，W-4 后 dialog 走 Gateway）
 #
 # Architecture:
-#   intellect-webui (python backend) + intellect-team share a PVC at /opt/data.
-#   The WebUI runs the in-process Python agent, reading agent source from
-#   the shared volume.
+#   intellect-webui (remote backend) + intellect-team share a PVC at /opt/data.
+#   W-4 已移除 WebUI 进程内 Python AIAgent；对话由 Gateway 提供，共享目录
+#   仍用于 Team 源码（W-5 期间的 agent.* 模块/技能同步）与数据。
 #
 # Prerequisites:
-#   - intellect-team deployed in the same namespace
+#   - intellect-team deployed in the same namespace（含 Gateway）
 #   - Shared PVC (intellect-shared-data) provisioned
 #   - Agent source available on the PVC or via a separate volume
 #
@@ -67,8 +67,11 @@ spec:
 
           env:
             # ── Backend mode ──────────────────────────────────────────────
+            # W-4：python 后端已退役，对话经 Gateway（remote）。
             - name: INTELLECT_WEBUI_AGENT_BACKEND
-              value: "python"
+              value: "remote"
+            - name: INTELLECT_REMOTE_AGENT_URL
+              value: "http://intellect-gateway.intellect.svc:9091"
 
             # ── Core paths (from ConfigMap) ───────────────────────────────
             - name: INTELLECT_HOME
@@ -84,9 +87,8 @@ spec:
                   name: intellect-webui-config
                   key: INTELLECT_WEBUI_DEFAULT_WORKSPACE
 
-            # ── Agent source discovery ────────────────────────────────────
-            # The in-process agent looks for intellect-team source at these paths.
-            # Mount the agent source volume at one of them.
+            # ── Agent source（可选，W-5 期间的 agent.* 模块/技能同步）─────
+            # W-4 后不再用于进程内 AIAgent；挂载源卷供可选功能使用。
             - name: INTELLECT_WEBUI_AGENT_DIR
               value: /opt/data/intellect-team
 

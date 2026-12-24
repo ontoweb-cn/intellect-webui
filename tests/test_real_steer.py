@@ -107,6 +107,58 @@ class TestHandleChatSteerHappyPath:
         body = _captured_response(handler)
         assert body == {"accepted": True, "fallback": None, "stream_id": stream_id}
 
+    def test_accepts_remote_live_agent_steer(self, _clear_caches):
+        """W-4b: remote sessions steer via AGENT_INSTANCES runtime client."""
+        from api.streaming import _handle_chat_steer
+        from api.config import STREAMS, STREAMS_LOCK, AGENT_INSTANCES
+        sid, stream_id = "sid_remote", "stream_remote"
+        client = MagicMock()
+        client.steer = MagicMock(return_value={"accepted": True})
+        try:
+            with STREAMS_LOCK:
+                import queue as _q
+                STREAMS[stream_id] = _q.Queue()
+                AGENT_INSTANCES[stream_id] = client
+            sess = MagicMock()
+            sess.member_id = None
+            sess.active_stream_id = stream_id
+            with patch("api.streaming.get_session", return_value=sess):
+                handler = _make_handler()
+                _handle_chat_steer(handler, {"session_id": sid, "text": "hint"})
+            client.steer.assert_called_once_with(sid, "hint")
+            body = _captured_response(handler)
+            assert body == {"accepted": True, "fallback": None, "stream_id": stream_id}
+        finally:
+            with STREAMS_LOCK:
+                AGENT_INSTANCES.pop(stream_id, None)
+                STREAMS.pop(stream_id, None)
+
+    def test_internal_type_error_from_steer_is_not_retried(self, _clear_caches):
+        from api.streaming import _handle_chat_steer
+        from api.config import STREAMS, STREAMS_LOCK, AGENT_INSTANCES
+        sid, stream_id = "sid_remote_err", "stream_remote_err"
+        client = MagicMock()
+        client.steer = MagicMock(side_effect=TypeError("internal bug"))
+        try:
+            with STREAMS_LOCK:
+                import queue as _q
+                STREAMS[stream_id] = _q.Queue()
+                AGENT_INSTANCES[stream_id] = client
+            sess = MagicMock()
+            sess.member_id = None
+            sess.active_stream_id = stream_id
+            with patch("api.streaming.get_session", return_value=sess):
+                handler = _make_handler()
+                _handle_chat_steer(handler, {"session_id": sid, "text": "hint"})
+            assert client.steer.call_count == 1, "internal TypeError must not trigger wrong-arity retry"
+            assert client.steer.call_args.args == (sid, "hint")
+            body = _captured_response(handler)
+            assert body == {"accepted": False, "fallback": "steer_error", "stream_id": stream_id}
+        finally:
+            with STREAMS_LOCK:
+                AGENT_INSTANCES.pop(stream_id, None)
+                STREAMS.pop(stream_id, None)
+
 
 class TestHandleChatSteerFallbacks:
     """Each gate that fails returns a structured fallback the frontend can branch on."""

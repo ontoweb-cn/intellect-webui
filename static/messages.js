@@ -2340,6 +2340,7 @@ function attachLiveStream(activeSid, streamId, uploaded=[], options={}){
       try{
         const d=JSON.parse(e.data||'{}');
         if((d.session_id||activeSid)!==activeSid) return;
+        if(typeof _recordStatusBarMetering==='function') _recordStatusBarMetering(d, activeSid);
         if(d.usage&&typeof _syncCtxIndicator==='function'){
           if(S.session&&S.session.session_id===activeSid){
             S.lastUsage={...(S.lastUsage||{}),...d.usage};
@@ -3663,6 +3664,7 @@ function showBackgroundBadge(taskId){
     badge.textContent=String(_bgActiveTasks.size);
     badge.style.display=_bgActiveTasks.size?'':'none';
   }
+  if(typeof _scheduleStatusBarRender==='function') _scheduleStatusBarRender();
 }
 function hideBackgroundBadge(taskId){
   _bgActiveTasks.delete(taskId);
@@ -3671,6 +3673,7 @@ function hideBackgroundBadge(taskId){
     badge.textContent=String(_bgActiveTasks.size);
     badge.style.display=_bgActiveTasks.size?'':'none';
   }
+  if(typeof _scheduleStatusBarRender==='function') _scheduleStatusBarRender();
 }
 function startBackgroundPolling(parentSid, taskId, prompt){
   if(_bgPollTimers[taskId]) return;

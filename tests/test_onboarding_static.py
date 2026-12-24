@@ -49,12 +49,12 @@ def test_onboarding_uses_i18n_helpers():
     assert "onboarding_title: 'Bienvenido a Intellect Web UI'" in i18n
 
 
-def test_bootstrap_script_contains_official_installer_and_windows_guard():
+def test_bootstrap_script_does_not_require_agent_installer_and_keeps_windows_guard():
+    """W-4b: remote/rust launch no longer bootstraps an in-process Python agent."""
     src = read("bootstrap.py")
-    assert (
-        "https://raw.githubusercontent.com/ontoweb-cn/intellect-team/main/scripts/install.sh"
-        in src
-    )
+    assert "install.sh" not in src
+    assert "install_intellect_agent" not in src
+    assert "from run_agent" not in src
     assert "Native Windows support is experimental" in src
 
 

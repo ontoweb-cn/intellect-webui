@@ -395,6 +395,10 @@ function expandSidebar(){
     }
   }catch(_){}
 })();
+// ── Boot-time status bar preferences ───────────────────────────────────────
+if(typeof _initStatusBarPrefs==='function'){
+  try{ _initStatusBarPrefs(); }catch(_){}
+}
 function toggleMobileFiles(){
   toggleWorkspacePanel();
 }

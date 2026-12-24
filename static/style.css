@@ -1663,6 +1663,26 @@
   .composer-mobile-context-action.ctx-high .composer-mobile-context-compress{border-color:var(--error);color:var(--error);}
   .composer-right{display:flex;gap:8px;align-items:center;flex-shrink:0;}
   .composer-status{font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:170px;}
+  /* D-03 composer footer status metrics (display.status_bar.fields contract) */
+  .composer-status-slot-hidden{display:none!important;}
+  .composer-statusbar{display:flex;align-items:center;gap:6px;min-width:0;font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;font-variant-numeric:tabular-nums;line-height:1.2;}
+  .composer-statusbar[hidden]{display:none!important;}
+  .composer-statusbar.status-bar-explicit{overflow-x:auto;overflow-y:hidden;scrollbar-width:none;-ms-overflow-style:none;}
+  .composer-statusbar.status-bar-explicit::-webkit-scrollbar{display:none;}
+  .composer-statusbar .status-metric{flex:0 0 auto;}
+  .composer-statusbar .status-metric:not(:first-child)::before{content:'\00b7';margin-right:6px;opacity:.6;}
+  .ctx-indicator-wrap.ctx-detail-off #ctxTooltipTokens,
+  .ctx-indicator-wrap.ctx-detail-off #ctxTooltipThreshold,
+  .ctx-indicator-wrap.ctx-detail-off #ctxTooltipCost,
+  .composer-mobile-context-action.ctx-detail-off #composerMobileContextTokens,
+  .composer-mobile-context-action.ctx-detail-off #composerMobileContextThreshold,
+  .composer-mobile-context-action.ctx-detail-off #composerMobileContextCost{display:none!important;}
+  .composer-mobile-status-section{box-sizing:border-box;flex:1 0 100%;width:100%;padding:8px 10px 6px;border-top:1px solid var(--border);margin-top:2px;}
+  .composer-mobile-status-title{font-size:10px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--muted);margin-bottom:4px;}
+  .composer-mobile-status-rows{display:flex;flex-direction:column;gap:3px;}
+  .composer-mobile-status-row{display:flex;align-items:baseline;justify-content:space-between;gap:12px;min-width:0;font-size:12px;line-height:1.35;}
+  .composer-mobile-status-label{flex:0 0 auto;color:var(--muted);}
+  .composer-mobile-status-value{flex:1 1 auto;min-width:0;color:var(--text);text-align:right;overflow-wrap:anywhere;font-variant-numeric:tabular-nums;}
   /* Context usage indicator */
   .ctx-indicator-wrap{position:relative;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;}
   .ctx-indicator{width:34px;height:34px;padding:0;border:none;background:none;color:var(--muted);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;transition:opacity .15s,transform .15s;}
@@ -1954,6 +1974,7 @@
     .composer-workspace-group{min-height:44px;}
     .composer-workspace-files-btn{min-width:44px;padding:6px 8px;}
     .composer-divider{display:none;}
+    .composer-statusbar:not(.status-bar-explicit) .status-metric[data-status-field="latency"]{display:none;}
   }
 
   @container composer-footer (max-width: 520px){
@@ -1996,6 +2017,8 @@
     .composer-mobile-config-action{flex:1 1 0;min-height:44px;min-width:0;background:var(--input-bg);border-color:var(--border);}
     .composer-mobile-context-action{flex:1 0 100%;}
     .composer-divider{display:none;}
+    .composer-statusbar:not(.status-bar-explicit) .status-metric[data-status-field="tps"],
+    .composer-statusbar:not(.status-bar-explicit) .status-metric[data-status-field="cache_hit"]{display:none;}
   }
 
   /* Show session-toolsets chip ONLY when the composer-footer container is wide
@@ -2099,6 +2122,7 @@
     /* icon-only composer chips continue below mobile widths */
     .composer-divider{display:none;}
     .composer-status{flex:0 1 auto;min-width:0;max-width:96px;font-size:10px;text-align:right;}
+    .composer-statusbar{display:none!important;}
     .send-btn{width:44px;height:44px;}
     .ctx-indicator-wrap{display:none!important;}
     .ctx-indicator{width:44px;height:44px;}

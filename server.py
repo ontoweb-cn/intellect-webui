@@ -162,7 +162,7 @@ from api.helpers import j, get_profile_cookie, _CLIENT_DISCONNECT_ERRORS
 from api.profiles import set_request_profile, clear_request_profile
 from api.routes import handle_delete, handle_get, handle_patch, handle_post, handle_put
 from api.session_visibility import SessionAccessDenied
-from api.startup import auto_install_agent_deps, fix_credential_permissions
+from api.startup import fix_credential_permissions
 from api.updates import WEBUI_VERSION
 
 
@@ -658,7 +658,7 @@ def _ensure_pg_schema_once() -> bool:
 
 
 def main() -> None:
-    from api.config import print_startup_config, verify_intellect_imports, _INTELLECT_FOUND, agent_backend
+    from api.config import print_startup_config
     from api.helpers import install_log_redaction
 
     # P1-1a: scrub credentials from every log record before it reaches any
@@ -735,22 +735,6 @@ def main() -> None:
         print(f'  [tip] No password set. Any process on this machine can read sessions', flush=True)
         print(f'        and memory via the local API. Set INTELLECT_WEBUI_PASSWORD to', flush=True)
         print(f'        enable authentication.', flush=True)
-
-    ok, missing, errors = verify_intellect_imports()
-    if not ok and _INTELLECT_FOUND and agent_backend() == "python":
-        print(f'[!!] Warning: Intellect agent found but missing modules: {missing}', flush=True)
-        for mod, err in errors.items():
-            print(f'     {mod}: {err}', flush=True)
-        print('     Attempting to install missing dependencies from agent requirements.txt...', flush=True)
-        auto_install_agent_deps()
-        ok, missing, errors = verify_intellect_imports()
-        if not ok:
-            print(f'[!!] Still missing after install attempt: {missing}', flush=True)
-            for mod, err in errors.items():
-                print(f'     {mod}: {err}', flush=True)
-            print('     Agent features may not work correctly.', flush=True)
-        else:
-            print('[ok] Agent dependencies installed successfully.', flush=True)
 
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     SESSION_DIR.mkdir(parents=True, exist_ok=True)

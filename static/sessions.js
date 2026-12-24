@@ -57,6 +57,9 @@ function rememberWebuiActorMemberId(memberId){
     }
     const switched=Boolean(prev&&next&&prev!==next);
     const signedOut=Boolean(prev&&!next);
+    if((switched||signedOut) && typeof window!=='undefined' && typeof window._clearStatusBarPrefsCache==='function'){
+      try{ window._clearStatusBarPrefsCache(); }catch(_){}
+    }
     if(switched||signedOut) _resetSessionsForMemberContextChange();
     if(switched&&typeof window!=='undefined'&&typeof window.invalidateMembersStatusCache==='function'){
       window.invalidateMembersStatusCache();
@@ -570,6 +573,9 @@ function _sessionIdVisibleInSidebar(sid){
 function clearChatUiForSignOut(){
   clearSavedWebuiSessionIds({allMembers:true});
   rememberWebuiActorMemberId(null);
+  if(typeof window!=='undefined' && typeof window._clearStatusBarPrefsCache==='function'){
+    try{ window._clearStatusBarPrefsCache(); }catch(_){}
+  }
   if(typeof S!=='undefined'){
     if(typeof cancelStream==='function'&&S.activeStreamId){void cancelStream();}
     S.session=null;
@@ -685,6 +691,7 @@ async function newSession(flash, options={}){
     const data=await api('/api/session/new',{method:'POST',body:JSON.stringify(reqBody)});
     S.session=data.session;S.messages=data.session.messages||[];
     S.lastUsage={...(data.session.last_usage||{})};
+    if(typeof _resetStatusBarSessionState==='function') _resetStatusBarSessionState();
     if(typeof renderMemoryStatusHint==='function') renderMemoryStatusHint(S.session.memory_status);
     if(typeof syncWorkerUI==='function') syncWorkerUI();
     if(flash)S.session._flash=true;
@@ -826,6 +833,7 @@ async function loadSession(sid, options={}){
   S.session=data.session;
   S.session._modelResolutionDeferred=true;
   S.lastUsage={...(data.session.last_usage||{})};
+  if(typeof _resetStatusBarSessionState==='function') _resetStatusBarSessionState();
   if(typeof renderMemoryStatusHint==='function') renderMemoryStatusHint(S.session.memory_status);
   if(typeof syncWorkerUI==='function') syncWorkerUI();
   // Reset scroll-direction tracker on session switch so the new chat's
@@ -1538,6 +1546,7 @@ async function _ensureMessagesLoaded(sid) {
   if(S.session&&S.session.session_id===sid){
     S.session.message_count=Number(data.session.message_count || msgs.length);
     S.lastUsage={...(data.session.last_usage||S.lastUsage||{})};
+    if(typeof _resetStatusBarSessionState==='function') _resetStatusBarSessionState();
     _setSessionViewedCount(sid, Number(S.session.message_count || msgs.length));
   }
 }

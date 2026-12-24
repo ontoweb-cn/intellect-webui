@@ -182,9 +182,9 @@ RUN chown -R intellect:intellect /opt/intellect/quartz \
 #   docker build --build-context intellect_team=.build-agent-src ...
 COPY --from=intellect_team --chown=root:root . /tmp/intellect-team-src
 
-# Python backend 的能力探测要求磁盘上存在包含 run_agent.py 的 Team 根目录；
-# pip 安装只提供模块，不会满足 WebUI 的 _INTELLECT_FOUND 判定。将同一份
-# 已审计源码以只读方式放入固定路径，避免再挂载第三方源码卷。
+# W-4 已移除进程内 Python AIAgent 后端；Team 源码仍放入固定路径，供
+# W-5 尚未 HTTP 化的 agent.* 模块（成员/存储/技能同步等）与可选的
+# Rust 后端/二进制资源使用，避免再挂载第三方源码卷。
 COPY --from=intellect_team --chown=root:root . /opt/intellect-team
 
 # ── Pre-install ALL Python dependencies at BUILD TIME ──────────────────────

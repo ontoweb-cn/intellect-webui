@@ -901,13 +901,12 @@ async function cmdInterrupt(args){
 /**
  * /steer <message> — Inject a steering hint mid-task without interrupting.
  *
- * Calls POST /api/chat/steer which looks up the cached AIAgent for this
- * session and calls agent.steer(text). The agent's run loop appends the
- * steer text to the next tool-result message so the model sees it on its
+ * Calls POST /api/chat/steer; the server routes steer to the active
+ * remote/rust runtime for this session. The agent's run loop appends the
+ * steer text to the next tool-result message so the model sees it on the
  * next iteration — same pathway as the CLI's /steer command.
  *
- * Falls back to interrupt mode when the agent isn't running, isn't cached,
- * or doesn't support steer (older intellect-team versions).
+ * Falls back to interrupt mode when no live runtime accepts steer.
  */
 async function cmdSteer(args){
   const msg=(args||'').trim();

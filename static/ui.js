@@ -1726,6 +1726,7 @@ function _getConfiguredModelBadge(modelId,badgeMap,providerId){
 }
 
 function syncModelChip(){
+  if(typeof _scheduleStatusBarRender==='function') _scheduleStatusBarRender();
   const sel=$('modelSelect');
   const chip=$('composerModelChip');
   const label=$('composerModelLabel');
@@ -2991,6 +2992,7 @@ function _syncMobileCtxDisplay(state){
 
 // Context usage indicator in composer footer
 function _syncCtxIndicator(usage){
+  if(typeof _scheduleStatusBarRender==='function') _scheduleStatusBarRender();
   const wrap=$('ctxIndicatorWrap');
   const el=$('ctxIndicator');
   if(!el)return;
@@ -4340,6 +4342,10 @@ function _renderQueueChips(sid){
 }
 
 function _updateQueuePill(sid,count){
+  try {
+    if (typeof window !== 'undefined') window._statusBarQueueDepth = Number(count) > 0 ? Number(count) : 0;
+    if (typeof _scheduleStatusBarRender === 'function') _scheduleStatusBarRender();
+  } catch (_) {}
   const pill=document.getElementById('queuePill');
   if(!pill) return;
   const pillOuter=pill.parentElement;  // .queue-pill-outer — same wrapper as .queue-card

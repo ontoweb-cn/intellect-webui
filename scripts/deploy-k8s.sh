@@ -59,12 +59,12 @@ Options:
 
 Deployment Modes:
   shared  — WebUI and intellect-team share a PVC (/opt/data).
-            WebUI runs the in-process Python agent.
+            W-4: dialogue uses Gateway remote backend (manual in-process Python retired).
             Both pods must be on the same node (ReadWriteOnce).
 
   sse     — WebUI connects to intellect-team Gateway via HTTP/SSE.
             No shared filesystem. Independent PVCs.
-            Gateway must be running and accessible.
+            Gateway must be running and accessible for both modes.
 EOF
       exit 0
       ;;
