@@ -152,8 +152,19 @@ def probe_members_surface(max_age: float = _PROBE_TTL) -> bool:
 
 
 def gateway_chain_usable(max_age: float = _PROBE_TTL) -> bool:
-    """Single predicate for "gateway auth chain is usable" (env + reachability)."""
-    return gateway_members_enabled() and probe_members_surface(max_age)
+    """Single predicate for "gateway auth chain is usable" (env + reachability).
+
+    A cached NEGATIVE (one slow probe during a busy window — dev pbkdf2 runs
+    ~3s per register/login hash) is re-verified with a fresh live probe once
+    before declaring the chain dead, otherwise a single 8s stall cascades
+    503s to every panel for the negative-TTL window.
+    """
+    if not gateway_members_enabled():
+        return False
+    if probe_members_surface(max_age):
+        return True
+    invalidate_probe_cache()
+    return probe_members_surface(0)
 
 
 def invalidate_probe_cache() -> None:
@@ -230,6 +241,21 @@ def logout_member(token: str) -> bool:
 # the gateway (admin/owner gates, self-delete guards, last-owner guard).
 
 
+def register_with_invite(token: str, display_name: str, password: str, invite_code: str) -> dict:
+    """POST /api/members/register — 邀请码注册（admin 发起）。"""
+    _, payload = _request(
+        "POST",
+        "/api/members/register",
+        token=token,
+        body={
+            "display_name": display_name,
+            "password": password,
+            "invite_code": invite_code,
+        },
+    )
+    return payload or {}
+
+
 def link_authorize(token: str, provider_id: str, return_to: str = "/") -> dict:
     """POST /api/members/me/identities/link/authorize — link-flow authorize URL.
 
@@ -240,6 +266,30 @@ def link_authorize(token: str, provider_id: str, return_to: str = "/") -> dict:
         "/api/members/me/identities/link/authorize",
         token=token,
         body={"provider_id": provider_id, "return_to": return_to},
+    )
+    return payload or {}
+
+
+def register_local(display_name: str, password: str) -> dict:
+    """POST /api/members/register/local — W-5 轮 2: 本地自注册（审批队列）。
+
+    Public endpoint (anonymous registration) — no Bearer token attached.
+    """
+    _, payload = _request(
+        "POST",
+        "/api/members/register/local",
+        body={"display_name": display_name, "password": password},
+    )
+    return payload or {}
+
+
+def check_display_name(display_name: str) -> dict:
+    """GET /api/members/register/check — 注册页可用性探测（公开）。"""
+    from urllib.parse import quote
+
+    _, payload = _request(
+        "GET",
+        f"/api/members/register/check?display_name={quote(display_name)}",
     )
     return payload or {}
 
@@ -289,5 +339,51 @@ def list_member_tokens(token: str, member_id: str) -> dict:
 def revoke_member_token(token: str, member_id: str, token_id: str) -> dict:
     _, payload = _request(
         "DELETE", f"/api/members/{member_id}/tokens/{token_id}", token=token
+    )
+    return payload or {}
+
+
+# ── W-5 C 方案轮 1: invite CRUD + local-registration approval + tokens ──
+
+
+def create_member_token(token: str, member_id: str, label: str | None = None) -> dict:
+    """POST /api/members/{member_id}/token — {token, token_id} (bearer shown once)."""
+    body = {"label": label} if label else None
+    _, payload = _request(
+        "POST", f"/api/members/{member_id}/token", token=token, body=body
+    )
+    return payload or {}
+
+
+def list_invites(token: str) -> dict:
+    _, payload = _request("GET", "/api/members/invites", token=token)
+    return payload or {}
+
+
+def create_invite(token: str, reserved_member_id: str | None = None, ttl_hours: float | None = None) -> dict:
+    """POST /api/members/invites — {code, expires_in_hours}."""
+    body: dict = {}
+    if reserved_member_id:
+        body["member_id"] = reserved_member_id
+    if ttl_hours is not None:
+        body["ttl_hours"] = ttl_hours
+    _, payload = _request(
+        "POST", "/api/members/invites", token=token, body=body or None
+    )
+    return payload or {}
+
+
+def approve_registration(token: str, member_id: str) -> dict:
+    """POST /api/members/{member_id}/registration/approve — pending → active."""
+    _, payload = _request(
+        "POST", f"/api/members/{member_id}/registration/approve", token=token
+    )
+    return payload or {}
+
+
+def reject_registration(token: str, member_id: str) -> dict:
+    """POST /api/members/{member_id}/registration/reject — pending → deleted."""
+    _, payload = _request(
+        "POST", f"/api/members/{member_id}/registration/reject", token=token
     )
     return payload or {}

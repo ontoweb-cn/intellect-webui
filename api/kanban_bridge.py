@@ -20,8 +20,385 @@ from urllib.parse import parse_qs, unquote
 
 from api.helpers import bad, j
 
+import threading
+
 BOARD_COLUMNS = ["triage", "todo", "ready", "running", "review", "blocked", "done"]
 _TASK_PREFIX = "/api/kanban/tasks/"
+
+
+# ── Gateway chain (W-5 轮 2: kanban proxy without the team package) ──────
+#
+# When agent.storage.kanban_repository is importable (production webui-pydeps
+# image), every builder below keeps its battle-tested python path — zero
+# behaviour change. When the package is absent (dev no-package deploy) the
+# builders route through the Rust gateway's /api/kanban/* surface with the
+# caller's member Bearer token instead of crashing with the raw toolkit
+# "该能力由 Intellect 主程序提供" HostCapabilityUnavailable error.
+#
+# Degradations in gateway mode (events domain is an architecture non-goal for
+# this slice): no SSE live events (empty payloads + keepalive stream), no
+# comment/run/log surfaces (empty), link_counts/comment_count = 0, dispatcher
+# trigger unavailable.
+
+_TL = threading.local()
+_GW_TASK_LIMIT = 1000
+
+
+def _agent_kanban_available() -> bool:
+    """True when the team package's kanban repository can be imported."""
+    try:
+        import importlib.util as _iu
+
+        spec = _iu.find_spec("agent.storage.kanban_repository")
+        return spec is not None
+    except Exception:
+        # toolkit host_api raises HostCapabilityUnavailable (ImportError
+        # subclass) from find_spec for agent.* in standalone mode.
+        return False
+
+
+class _KanbanGatewayUnavailable(Exception):
+    """Gateway chain dead and no team package → clean 503."""
+
+
+class _KanbanGatewayAuth(Exception):
+    """Gateway mode requires a member session → clean 401."""
+
+
+def _gw_request(method: str, path: str, *, body=None, query: dict | None = None):
+    """One gateway kanban call with the caller's member token.
+
+    Maps gateway error codes onto the exception types the dispatch tables
+    already translate (LookupError→404, ValueError→400, RuntimeError→409) so
+    the error contract of the python path is preserved.
+    """
+    from urllib.parse import urlencode
+
+    from api import gateway_members_client as _gmc
+    from api.gateway_members_client import GatewayMembersError
+
+    token = getattr(_TL, "token", None)
+    if not token:
+        raise _KanbanGatewayAuth("kanban (gateway mode) requires member sign-in")
+    q = ""
+    if query:
+        clean = {k: v for k, v in query.items() if v is not None and v != ""}
+        if clean:
+            q = "?" + urlencode(clean)
+    try:
+        _status, payload = _gmc._request(
+            method, path + q, token=token, body=body, timeout=25
+        )
+    except GatewayMembersError as exc:
+        msg = exc.message or exc.error or "gateway kanban error"
+        if exc.status == 404:
+            raise LookupError(msg) from None
+        if exc.status in (400, 422):
+            raise ValueError(msg) from None
+        if exc.status == 409:
+            raise RuntimeError(msg) from None
+        raise _KanbanGatewayUnavailable(msg) from None
+    except _KanbanGatewayAuth:
+        raise
+    except Exception as exc:  # GatewayMembersUnavailable / OSError / timeout
+        raise _KanbanGatewayUnavailable(str(exc)) from None
+    return payload if payload is not None else {}
+
+
+def _gw_task_row(task: dict) -> dict:
+    """Normalise a gateway Task JSON into the webui row contract."""
+    row = dict(task)
+    created = row.get("created_at")
+    try:
+        age = max(0, int(time.time() - float(created))) if created else None
+    except (TypeError, ValueError):
+        age = None
+    row["age_seconds"] = age
+    row["age"] = age
+    row["progress"] = row.get("progress")
+    row.setdefault("link_counts", {"parents": 0, "children": 0})
+    row.setdefault("comment_count", 0)
+    return row
+
+
+class _GatewayKanban:
+    """Adapter serving the webui board off the gateway's /api/kanban/* routes."""
+
+    def __init__(self, board=None):
+        self.board = board or "default"
+
+    def _tasks(self, *, assignee=None, include_archived=False):
+        return _gw_request(
+            "GET",
+            "/api/kanban/tasks",
+            query={
+                "board": self.board,
+                "assignee": assignee,
+                "include_archived": "true" if include_archived else None,
+                "limit": _GW_TASK_LIMIT,
+            },
+        )
+
+    def board_payload(self, parsed) -> dict:
+        tenant = _str_query(parsed, "tenant")
+        assignee = _str_query(parsed, "assignee")
+        include_archived = _bool_query(parsed, "include_archived", False)
+        only_mine = _bool_query(parsed, "only_mine", False)
+        if only_mine and not assignee:
+            assignee = self._my_display_name()
+        tasks = self._tasks(assignee=assignee, include_archived=include_archived)
+        if isinstance(tasks, dict):
+            tasks = tasks.get("tasks") or []
+        tasks = [_gw_task_row(t) for t in tasks if isinstance(t, dict)]
+        columns = [
+            {
+                "name": name,
+                "tasks": [t for t in tasks if t.get("status") == name],
+            }
+            for name in BOARD_COLUMNS
+        ]
+        if include_archived:
+            columns.append(
+                {
+                    "name": "archived",
+                    "tasks": [t for t in tasks if t.get("status") == "archived"],
+                }
+            )
+        return {
+            "columns": columns,
+            "tenants": sorted({t["tenant"] for t in tasks if t.get("tenant")}),
+            "assignees": sorted({t["assignee"] for t in tasks if t.get("assignee")}),
+            "latest_event_id": 0,
+            "changed": True,
+            "read_only": False,
+            "filters": {
+                "tenant": tenant,
+                "assignee": assignee,
+                "include_archived": include_archived,
+                "only_mine": only_mine,
+                "profile": None,
+            },
+        }
+
+    def _my_display_name(self) -> str | None:
+        try:
+            me = _gw_request("GET", "/api/members/me")
+            return str(me.get("display_name") or "") or None
+        except Exception:
+            return None
+
+    def list_boards_payload(self, parsed) -> dict:
+        boards = _gw_request("GET", "/api/kanban/boards")
+        if isinstance(boards, dict):
+            boards = boards.get("boards") or []
+        include_archived = _bool_query(parsed, "include_archived", False)
+        out = []
+        for b in boards if isinstance(boards, list) else []:
+            if not isinstance(b, dict):
+                continue
+            slug = str(b.get("slug") or "")
+            if not slug:
+                continue
+            try:
+                counts = _gw_request(
+                    "GET", "/api/kanban/stats", query={"board": slug}
+                )
+            except Exception:
+                counts = {}
+            out.append(
+                {
+                    "slug": slug,
+                    "name": b.get("name") or slug,
+                    "counts": counts if isinstance(counts, dict) else {},
+                    "is_current": False,
+                }
+            )
+        if not include_archived:
+            pass  # gateway Board rows carry no archived flag; keep all
+        return {"boards": out, "current": "default", "default": "default"}
+
+    def config_payload(self) -> dict:
+        assignees: list[str] = []
+        try:
+            tasks = self._tasks()
+            if isinstance(tasks, dict):
+                tasks = tasks.get("tasks") or []
+            assignees = sorted(
+                {str(t["assignee"]) for t in tasks if isinstance(t, dict) and t.get("assignee")}
+            )
+        except Exception:
+            pass
+        try:
+            from api.members import _load_config
+
+            cfg = _load_config() or {}
+        except Exception:
+            cfg = {}
+        k_cfg = ((cfg.get("dashboard") or {}).get("kanban") or {})
+        return {
+            "columns": BOARD_COLUMNS,
+            "assignees": assignees,
+            "default_tenant": k_cfg.get("default_tenant") or "",
+            "lane_by_profile": bool(k_cfg.get("lane_by_profile", True)),
+            "include_archived_by_default": bool(
+                k_cfg.get("include_archived_by_default", False)
+            ),
+            "render_markdown": bool(k_cfg.get("render_markdown", True)),
+            "read_only": False,
+        }
+
+    def assignees_payload(self) -> dict:
+        try:
+            tasks = self._tasks()
+            if isinstance(tasks, dict):
+                tasks = tasks.get("tasks") or []
+            assignees = sorted(
+                {str(t["assignee"]) for t in tasks if isinstance(t, dict) and t.get("assignee")}
+            )
+        except Exception:
+            assignees = []
+        return {"assignees": assignees}
+
+    def stats_payload(self) -> dict:
+        return _gw_request("GET", "/api/kanban/stats", query={"board": self.board})
+
+    def create_task_payload(self, body: dict) -> dict:
+        # python 路径默认建到 triage 列；gateway 的无 status 默认是 ready，
+        # 显式传 triage 保持看板 UX 一致。
+        status = str(body.get("status") or "triage").strip()
+        payload = {
+            "title": str(body.get("title") or "").strip(),
+            "body": body.get("body") or None,
+            "assignee": body.get("assignee") or None,
+            "created_by": body.get("created_by") or "webui",
+            "tenant": body.get("tenant") or None,
+            "priority": body.get("priority"),
+            "board": self.board,
+            "status": status,
+        }
+        created = _gw_request("POST", "/api/kanban/tasks", body=payload)
+        task_id = str(created.get("task_id") or "")
+        detail: dict = {"id": task_id, "title": payload["title"], "status": status}
+        return {"task": detail, "read_only": False}
+
+    def bulk_tasks_payload(self, body: dict) -> dict:
+        ids = [str(i).strip() for i in (body.get("ids") or []) if str(i).strip()]
+        if not ids:
+            raise ValueError("ids is required")
+        status = body.get("status")
+        gw_tasks = []
+        for tid in ids:
+            entry = {"action": "update", "task_id": tid}
+            if body.get("assignee") is not None:
+                entry["assignee"] = body.get("assignee") or None
+            if body.get("priority") is not None:
+                entry["priority"] = body.get("priority")
+            gw_tasks.append(entry)
+        results = []
+        if any(k in body for k in ("assignee", "priority")):
+            resp = _gw_request("POST", "/api/kanban/tasks/bulk", body={"tasks": gw_tasks})
+            by_id = {}
+            for r in resp.get("results") or []:
+                if isinstance(r, dict) and r.get("task_id"):
+                    by_id[r["task_id"]] = r
+            for tid in ids:
+                r = by_id.get(tid)
+                if r is None:
+                    results.append({"id": tid, "ok": False, "error": "not found"})
+                elif r.get("ok"):
+                    results.append({"id": tid, "ok": True})
+                else:
+                    results.append({"id": tid, "ok": False, "error": r.get("error") or "failed"})
+        # 状态迁移：gateway bulk 的 kb_update_one 不吃 status——逐卡走 PATCH
+        # （blocked→/block、done→/complete、其余 PATCH status）。
+        if status is not None:
+            for tid in ids:
+                try:
+                    if status == "blocked":
+                        self.task_action_payload(tid, {"reason": body.get("reason")}, "block")
+                    elif status == "done":
+                        _gw_request("POST", f"{_TASK_PREFIX}{tid}/complete", body={})
+                    else:
+                        _gw_request("PATCH", f"{_TASK_PREFIX}{tid}", body={"status": status})
+                    results.append({"id": tid, "ok": True})
+                except (LookupError, ValueError, RuntimeError, _KanbanGatewayUnavailable, _KanbanGatewayAuth) as exc:
+                    results.append({"id": tid, "ok": False, "error": str(exc)})
+        return {"results": results, "read_only": False}
+
+    def _mutate_then_task(self, path: str, body: dict | None = None) -> dict:
+        _gw_request("POST", path, body=body or {})
+        task = _gw_request("GET", path.rsplit("/", 1)[0])
+        return {"task": _gw_task_row(task), "read_only": False}
+
+    def task_action_payload(self, task_id: str, body: dict, action: str) -> dict:
+        task_id = str(task_id or "").strip()
+        if not task_id:
+            raise ValueError("task_id is required")
+        if action == "block":
+            reason = body.get("reason") or body.get("block_reason")
+            return self._mutate_then_task(
+                f"{_TASK_PREFIX}{task_id}/block",
+                {"reason": reason} if reason else {},
+            )
+        if action == "unblock":
+            return self._mutate_then_task(f"{_TASK_PREFIX}{task_id}/unblock")
+        raise ValueError(f"invalid action: {action}")
+
+    def patch_task_payload(self, task_id: str, patch: dict) -> dict:
+        task_id = str(task_id or "").strip()
+        if not task_id:
+            raise ValueError("task_id is required")
+        allowed = {
+            k: patch[k]
+            for k in ("title", "body", "status", "assignee", "priority", "tenant")
+            if k in patch
+        }
+        _gw_request("PATCH", f"{_TASK_PREFIX}{task_id}", body=allowed)
+        task = _gw_request("GET", f"{_TASK_PREFIX}{task_id}")
+        return {"task": _gw_task_row(task), "read_only": False}
+
+    def task_detail_payload(self, task_id: str):
+        task_id = str(task_id or "").strip()
+        if not task_id:
+            return None
+        try:
+            task = _gw_request("GET", f"{_TASK_PREFIX}{task_id}")
+        except LookupError:
+            return None
+        return {
+            "task": _gw_task_row(task),
+            "comments": [],
+            "events": [],
+            "runs": [],
+        }
+
+    def events_payload(self, parsed) -> dict:
+        return {
+            "events": [],
+            "cursor": 0,
+            "latest_event_id": 0,
+            "read_only": False,
+            "gateway_mode": True,
+        }
+
+
+def _gateway_kanban(parsed=None):
+    """Gateway adapter for the current request, or None → python path.
+
+    Raises _KanbanGatewayUnavailable / _KanbanGatewayAuth (translated to
+    clean 503 / 401 by the dispatch tables) when the python package is
+    absent and the gateway chain cannot serve the call either.
+    """
+    if _agent_kanban_available():
+        return None
+    board = _resolve_board(parsed) if parsed is not None else None
+    try:
+        return _GatewayKanban(board=board)
+    except _KanbanGatewayAuth:
+        raise
+    except _KanbanGatewayUnavailable:
+        raise
+
 
 
 def _repo(board=None):
@@ -156,6 +533,9 @@ def _int_query(parsed, name: str, default=None, *, minimum=None, maximum=None):
 
 
 def _board_payload(parsed):
+    gw = _gateway_kanban(parsed)
+    if gw is not None:
+        return gw.board_payload(parsed)
     board = _resolve_board(parsed)
     tenant = _str_query(parsed, "tenant")
     assignee = _str_query(parsed, "assignee")
@@ -254,6 +634,10 @@ def _set_status_direct(conn, task_id: str, new_status: str, repo=None) -> bool:
 
 
 def _create_task_payload(body: dict, *, board=None):
+    gw = _gateway_kanban()
+    if gw is not None:
+        gw.board = board or gw.board
+        return gw.create_task_payload(body)
     title = str(body.get("title") or "").strip()
     if not title:
         raise ValueError("title is required")
@@ -435,6 +819,9 @@ def _request_review_transition(conn, task_id: str, body: dict, repo, *, current=
 
 
 def _patch_task_payload(task_id: str, body: dict, *, board=None):
+    gw = _gateway_kanban()
+    if gw is not None:
+        return gw.patch_task_payload(task_id, body)
     task_id = str(task_id or "").strip()
     if not task_id:
         raise ValueError("task_id is required")
@@ -503,6 +890,9 @@ def _links_for(conn, task_id: str, repo=None) -> dict:
 
 
 def _task_detail_payload(task_id: str, *, board=None):
+    gw = _gateway_kanban()
+    if gw is not None:
+        return gw.task_detail_payload(task_id)
     repo = _repo(board)
     with repo.connection() as conn:
         task = repo.get_task(conn, task_id)
@@ -519,6 +909,9 @@ def _task_detail_payload(task_id: str, *, board=None):
 
 
 def _events_payload(parsed):
+    gw = _gateway_kanban(parsed)
+    if gw is not None:
+        return gw.events_payload(parsed)
     board = _resolve_board(parsed)
     since = _int_query(parsed, "since", 0, minimum=0)
     limit = _int_query(parsed, "limit", 200, minimum=1, maximum=200)
@@ -532,6 +925,10 @@ def _events_payload(parsed):
 
 
 def _config_payload(*, board=None):
+    gw = _gateway_kanban()
+    if gw is not None:
+        gw.board = board or gw.board
+        return gw.config_payload()
     repo = _repo(board)
     try:
         with repo.connection() as conn:
@@ -560,6 +957,10 @@ def _config_payload(*, board=None):
 
 
 def _stats_payload(*, board=None):
+    gw = _gateway_kanban()
+    if gw is not None:
+        gw.board = board or gw.board
+        return gw.stats_payload()
     repo = _repo(board)
     try:
         with repo.connection() as conn:
@@ -595,6 +996,9 @@ def _stats_payload(*, board=None):
 
 
 def _assignees_payload(*, board=None):
+    gw = _gateway_kanban()
+    if gw is not None:
+        return gw.assignees_payload()
     repo = _repo(board)
     assignees = []
     try:
@@ -618,6 +1022,9 @@ def _assignees_payload(*, board=None):
 
 
 def _task_log_payload(parsed, task_id: str):
+    gw = _gateway_kanban(parsed)
+    if gw is not None:
+        return {"task_id": task_id, "lines": [], "gateway_mode": True}
     board = _resolve_board(parsed)
     repo = _repo(board)
     tail = _int_query(parsed, "tail", None, minimum=1, maximum=2_000_000)
@@ -641,6 +1048,10 @@ def _task_log_payload(parsed, task_id: str):
 
 
 def _bulk_tasks_payload(body: dict, *, board=None):
+    gw = _gateway_kanban()
+    if gw is not None:
+        gw.board = board or gw.board
+        return gw.bulk_tasks_payload(body)
     ids = [str(i).strip() for i in (body.get("ids") or []) if str(i).strip()]
     if not ids:
         raise ValueError("ids is required")
@@ -678,6 +1089,9 @@ def _bulk_tasks_payload(body: dict, *, board=None):
 
 
 def _dispatch_payload(parsed):
+    gw = _gateway_kanban(parsed)
+    if gw is not None:
+        return {"ok": False, "error": "dispatcher unavailable in gateway mode", "read_only": False}
     board = _resolve_board(parsed)
     repo = _repo(board)
     dry_run = _bool_query(parsed, "dry_run", False)
@@ -702,6 +1116,10 @@ def _dispatch_payload(parsed):
 
 
 def _task_action_payload(task_id: str, body: dict, action: str, *, board=None):
+    gw = _gateway_kanban()
+    if gw is not None:
+        gw.board = board or gw.board
+        return gw.task_action_payload(task_id, body, action)
     repo = _repo(board)
     task_id = str(task_id or "").strip()
     if not task_id:
@@ -760,6 +1178,9 @@ def _board_counts_for_slug(slug):
 
 
 def _list_boards_payload(parsed):
+    gw = _gateway_kanban(parsed)
+    if gw is not None:
+        return gw.list_boards_payload(parsed)
     """GET /api/kanban/boards — return all boards on disk + active slug.
 
     Each entry includes per-status counts and an ``is_current`` flag so the
@@ -980,6 +1401,26 @@ def _handle_events_sse_stream(handler, parsed):
     except (ValueError, LookupError) as exc:
         return bad(handler, str(exc), status=400 if isinstance(exc, ValueError) else 404)
 
+    gw = _gateway_kanban(parsed)
+    if gw is not None:
+        # Gateway mode: no agent.events domain — hold the stream with
+        # heartbeats only so EventSource/proxies stay quiet; the board
+        # refetches on user actions instead of SSE pushes.
+        try:
+            handler.wfile.write(
+                f"event: hello\ndata: {json.dumps({'cursor': 0, 'board': gw.board, 'gateway_mode': True})}\n\n".encode("utf-8")
+            )
+            handler.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, ValueError, OSError):
+            return True
+        while True:
+            try:
+                handler.wfile.write(b": keepalive\n\n")
+                handler.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, ValueError, OSError):
+                return True
+            time.sleep(15)
+
     qs = parse_qs(parsed.query or "")
     # Resolution chain: ?since= query param → Last-Event-ID header → 0.
     # The Last-Event-ID header is what EventSource sends automatically on
@@ -1076,6 +1517,11 @@ def handle_kanban_get(handler, parsed) -> bool | None:
     """
     path = parsed.path
     try:
+        from api.members import _gateway_token_from_request
+        _TL.token = _gateway_token_from_request(handler, parsed)
+    except Exception:
+        _TL.token = None
+    try:
         # Multi-board management endpoints — these do NOT take a board arg
         # because they operate on the on-disk board collection itself, not
         # on a single board's tasks.
@@ -1110,6 +1556,10 @@ def handle_kanban_get(handler, parsed) -> bool | None:
                 return bad(handler, "task not found", status=404)
             return j(handler, payload) or True
         return False
+    except _KanbanGatewayAuth as exc:
+        return bad(handler, str(exc) or "Kanban requires member sign-in", status=401)
+    except _KanbanGatewayUnavailable as exc:
+        return bad(handler, f"Kanban unavailable: gateway chain unreachable ({exc})", status=503)
     except ImportError as exc:
         # intellect_cli not installed (webui-only deploy). Return a clean 503
         # "kanban unavailable" rather than a 500 so the frontend's existing
@@ -1125,12 +1575,19 @@ def handle_kanban_get(handler, parsed) -> bool | None:
         import traceback
         traceback.print_exc()
         return bad(handler, f"[{path}] {exc}", status=500)
+    finally:
+        _TL.token = None
 
 
 def handle_kanban_post(handler, parsed, body) -> bool | None:
     """Dispatch a Kanban POST. See ``handle_kanban_get`` for the
     three-valued ``True | None | False`` contract (#1843)."""
     path = parsed.path
+    try:
+        from api.members import _gateway_token_from_request
+        _TL.token = _gateway_token_from_request(handler, parsed)
+    except Exception:
+        _TL.token = None
     try:
         # Multi-board management endpoints — `_create_board_payload` and
         # `_switch_board_payload` operate on the on-disk board collection,
@@ -1169,6 +1626,10 @@ def handle_kanban_post(handler, parsed, body) -> bool | None:
         if path.startswith(_TASK_PREFIX) and path.endswith("/patch"):
             task_id = path[len(_TASK_PREFIX):-len("/patch")].strip("/")
             return j(handler, _patch_task_payload(task_id, body, board=board)) or True
+    except _KanbanGatewayAuth as exc:
+        return bad(handler, str(exc) or "Kanban requires member sign-in", status=401)
+    except _KanbanGatewayUnavailable as exc:
+        return bad(handler, f"Kanban unavailable: gateway chain unreachable ({exc})", status=503)
     except ImportError as exc:
         return bad(handler, f"[POST {path}] kanban unavailable: {exc}", status=503)
     except LookupError as exc:
@@ -1181,6 +1642,8 @@ def handle_kanban_post(handler, parsed, body) -> bool | None:
         import traceback
         traceback.print_exc()
         return bad(handler, f"[POST {path}] {exc}", status=500)
+    finally:
+        _TL.token = None
     return False
 
 
@@ -1188,6 +1651,11 @@ def handle_kanban_patch(handler, parsed, body) -> bool | None:
     """Dispatch a Kanban PATCH. See ``handle_kanban_get`` for the
     three-valued ``True | None | False`` contract (#1843)."""
     path = parsed.path
+    try:
+        from api.members import _gateway_token_from_request
+        _TL.token = _gateway_token_from_request(handler, parsed)
+    except Exception:
+        _TL.token = None
     try:
         # /boards/<slug> routes operate on the on-disk board collection
         # itself — the slug travels in the URL path, not via ?board=. Match
@@ -1211,6 +1679,10 @@ def handle_kanban_patch(handler, parsed, body) -> bool | None:
             if not task_id or "/" in task_id:
                 return False
             return j(handler, _patch_task_payload(task_id, body, board=board)) or True
+    except _KanbanGatewayAuth as exc:
+        return bad(handler, str(exc) or "Kanban requires member sign-in", status=401)
+    except _KanbanGatewayUnavailable as exc:
+        return bad(handler, f"Kanban unavailable: gateway chain unreachable ({exc})", status=503)
     except ImportError as exc:
         return bad(handler, f"[PATCH {path}] kanban unavailable: {exc}", status=503)
     except LookupError as exc:
@@ -1223,6 +1695,8 @@ def handle_kanban_patch(handler, parsed, body) -> bool | None:
         import traceback
         traceback.print_exc()
         return bad(handler, f"[PATCH {path}] {exc}", status=500)
+    finally:
+        _TL.token = None
     return False
 
 
@@ -1230,6 +1704,11 @@ def handle_kanban_delete(handler, parsed, body) -> bool | None:
     """Dispatch a Kanban DELETE. See ``handle_kanban_get`` for the
     three-valued ``True | None | False`` contract (#1843)."""
     path = parsed.path
+    try:
+        from api.members import _gateway_token_from_request
+        _TL.token = _gateway_token_from_request(handler, parsed)
+    except Exception:
+        _TL.token = None
     try:
         # Same routing reorder as PATCH: /boards/<slug> path-routed first,
         # so a stray ?board=ghost can't 404 a legitimate board archive.
@@ -1244,6 +1723,10 @@ def handle_kanban_delete(handler, parsed, body) -> bool | None:
         board = board_q if board_q is not None else board_b
         if path == "/api/kanban/links":
             return j(handler, _link_tasks_payload(body, unlink=True, board=board)) or True
+    except _KanbanGatewayAuth as exc:
+        return bad(handler, str(exc) or "Kanban requires member sign-in", status=401)
+    except _KanbanGatewayUnavailable as exc:
+        return bad(handler, f"Kanban unavailable: gateway chain unreachable ({exc})", status=503)
     except ImportError as exc:
         return bad(handler, f"[DELETE {path}] kanban unavailable: {exc}", status=503)
     except LookupError as exc:
@@ -1256,4 +1739,6 @@ def handle_kanban_delete(handler, parsed, body) -> bool | None:
         import traceback
         traceback.print_exc()
         return bad(handler, f"[DELETE {path}] {exc}", status=500)
+    finally:
+        _TL.token = None
     return False

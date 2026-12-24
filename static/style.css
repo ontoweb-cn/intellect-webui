@@ -3095,6 +3095,13 @@ main.main.showing-plugins > #mainPlugins{display:flex;}
 
 /* Sidebar tab visibility — hide nav-tab and matching rail-btn when toggled off by user */
 .nav-tab-hidden{display:none!important;}
+/* 知识库 / Ontology 暂不开放入口（2026-12-24）：按 data-panel 强制隐藏，
+   防止 boot.js 的功能门控清掉静态 nav-tab-hidden 类后按钮复现。
+   恢复展示 = 删除本规则（index.html 里的静态类一并清理）。 */
+nav.rail button[data-panel="wiki"],
+nav.rail button[data-panel="ontology"],
+.sidebar-nav button[data-panel="wiki"],
+.sidebar-nav button[data-panel="ontology"]{display:none!important;}
 .todos-tray-nav-hidden{display:none!important;}
 
 /* Tab visibility chips in Settings > Appearance */
