@@ -13,23 +13,20 @@ UI_JS = (REPO / "static" / "ui.js").read_text(encoding="utf-8")
 CSS = (REPO / "static" / "style.css").read_text(encoding="utf-8")
 
 
-def test_streaming_done_payload_includes_backend_turn_duration():
-    assert "duration_seconds" in STREAMING_PY, (
-        "api/streaming.py should include a backend-measured duration_seconds "
-        "field in the done usage payload."
+def test_streaming_done_payload_forwards_gateway_usage():
+    """W-4 removed the Python in-process timing writer; remote streaming forwards
+    the Gateway message.complete usage through to the browser unchanged, and the
+    rust/pybin paths include usage tokens in their done payload."""
+    assert '"usage": raw_event.get("usage", {}),' in STREAMING_PY, (
+        "remote streaming must preserve Gateway message.complete usage as-is"
     )
-    assert "pending_started_at" in STREAMING_PY and "time.time()" in STREAMING_PY, (
-        "Turn duration should be measured from the persisted pending_started_at "
-        "start time, not only from browser-local state."
+    assert "_put(event_type, raw_event)" in STREAMING_PY, (
+        "remote streaming must forward Gateway events to the browser"
     )
-    assert "recovered/legacy flows" in STREAMING_PY, (
-        "The missing-start fallback should be documented so it is not mistaken "
-        "for the primary timing path."
-    )
-    assert "_turnDuration" in STREAMING_PY, (
-        "The measured duration should be persisted on the assistant message so "
-        "it survives reload after the SSE stream settles."
-    )
+    assert '"session": s.compact() | {"messages": display},' in STREAMING_PY
+    assert '"usage": {' in STREAMING_PY
+    assert "raw_event.get(\"usage\", {}).get(\"input\", 0)" in STREAMING_PY
+    assert "raw_event.get(\"usage\", {}).get(\"output\", 0)" in STREAMING_PY
 
 
 def test_done_handler_persists_duration_on_last_assistant_message():

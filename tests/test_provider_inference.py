@@ -189,7 +189,7 @@ def test_settings_infers_provider_for_bare_string_model(tmp_path, monkeypatch):
 
 def test_infer_known_provider_slash_prefix_resolves(tmp_path, monkeypatch):
     """`provider/model` with a known provider head resolves to that provider."""
-    _configure_isolated_sources(tmp_path, monkeypatch, "model:\n  default: anthropic/claude-sonnet-4.6\n")
+    _configure_isolated_sources(tmp_path, monkeypatch, "model:\n  default: anthropic/claude-sonnet-4-6\n")
 
     result = config.get_available_models()
 

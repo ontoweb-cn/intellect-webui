@@ -15,6 +15,7 @@ import urllib.parse
 REPO_ROOT = pathlib.Path(__file__).parent.parent.resolve()
 
 from tests._pytest_port import BASE
+from tests.agent_gate import requires_team
 
 def get(path):
     with urllib.request.urlopen(BASE + path, timeout=10) as r:
@@ -901,6 +902,7 @@ def test_reload_recovery_persists_durable_inflight_state(cleanup_test_sessions):
 
 # ── R18: OAuth onboarding must recognize credential_pool-only auth ───────────
 
+@requires_team
 def test_provider_oauth_authenticated_accepts_credential_pool_entries(
     cleanup_test_sessions, tmp_path, monkeypatch
 ):

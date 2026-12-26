@@ -6,12 +6,14 @@ clarification string instead of an approval decision.
 
 from __future__ import annotations
 
+import logging
 import queue
 import threading
 import time
 import uuid
 from typing import Optional
 
+logger = logging.getLogger(__name__)
 
 DEFAULT_TIMEOUT_SECONDS = 120
 _lock = threading.Lock()

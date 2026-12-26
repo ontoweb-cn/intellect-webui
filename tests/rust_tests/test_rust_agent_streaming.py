@@ -28,13 +28,13 @@ from tests.conftest import requires_rust_agent
 class TestSseConversionUnit:
     """Validate the Rust → WebUI SSE event mapping for every event type.
 
-    Mapping table from the plan (§6):
+    Mapping table (current agent_bridge._RUST_TO_SSE_TYPE/_FIELDS):
       Rust type            → SSE type       Key mapping
-      message.delta        → delta          text
-      reasoning.delta      → reasoning      text → content
-      tool.start           → tool_start     tool_id, name→tool, args
-      tool.progress        → tool_progress  tool_id, preview
-      tool.complete        → tool_result    tool_id, name→tool, result, duration_s
+      message.delta        → token          text
+      reasoning.delta      → reasoning      text
+      tool.start           → tool           tool_id→tid, name, args, preview
+      tool.progress        → tool_progress  tool_id→tid, preview
+      tool.complete        → tool_complete  tool_id→tid, name, result, duration_s→duration
       message.complete     → done           text, usage → input_tokens/output_tokens
       error                → error          code, message
     """
@@ -44,17 +44,17 @@ class TestSseConversionUnit:
             "type": "message.delta",
             "text": "Hello",
         })
-        assert result["type"] == "delta"
+        assert result["type"] == "token"
         assert result["text"] == "Hello"
 
     def test_reasoning_delta(self):
-        """reasoning.delta maps ``text`` to ``content`` in SSE."""
+        """reasoning.delta keeps text under ``text`` in SSE."""
         result = _to_sse_event({
             "type": "reasoning.delta",
             "text": "Let me think...",
         })
         assert result["type"] == "reasoning"
-        assert result["content"] == "Let me think..."
+        assert result["text"] == "Let me think..."
 
     def test_tool_start(self):
         result = _to_sse_event({
@@ -63,9 +63,9 @@ class TestSseConversionUnit:
             "name": "web_search",
             "args": {"query": "latest news"},
         })
-        assert result["type"] == "tool_start"
-        assert result["tool_id"] == "tc1"
-        assert result["tool"] == "web_search"
+        assert result["type"] == "tool"
+        assert result["tid"] == "tc1"
+        assert result["name"] == "web_search"
         assert result["args"] == {"query": "latest news"}
 
     def test_tool_progress(self):
@@ -75,7 +75,7 @@ class TestSseConversionUnit:
             "preview": "Searching...",
         })
         assert result["type"] == "tool_progress"
-        assert result["tool_id"] == "tc1"
+        assert result["tid"] == "tc1"
         assert result["preview"] == "Searching..."
 
     def test_tool_complete(self):
@@ -86,11 +86,11 @@ class TestSseConversionUnit:
             "result": "Here are the results...",
             "duration_s": 1.23,
         })
-        assert result["type"] == "tool_result"
-        assert result["tool_id"] == "tc1"
-        assert result["tool"] == "web_search"
+        assert result["type"] == "tool_complete"
+        assert result["tid"] == "tc1"
+        assert result["name"] == "web_search"
         assert result["result"] == "Here are the results..."
-        assert result["duration_s"] == 1.23
+        assert result["duration"] == 1.23
 
     def test_message_complete(self):
         """message.complete flattens the usage sub-object."""
@@ -182,7 +182,7 @@ class TestSseConversionUnit:
             "text": "Hello",
             "extra_field": "preserve_me",
         })
-        assert result["type"] == "delta"
+        assert result["type"] == "token"
         assert result["text"] == "Hello"
         # Non-mapped fields are dropped — only the field_map keys survive
         assert "extra_field" not in result
@@ -193,7 +193,7 @@ class TestSseConversionUnit:
             "type": "message.delta",
             "text": "",
         })
-        assert result["type"] == "delta"
+        assert result["type"] == "token"
         assert result["text"] == ""
 
 

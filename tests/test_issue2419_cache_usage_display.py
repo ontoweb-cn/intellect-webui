@@ -34,13 +34,20 @@ def test_session_compact_exposes_prompt_cache_counters():
 
 
 def test_streaming_usage_payload_includes_prompt_cache_counters():
+    """Prompt-cache counters reach the browser through the gateway usage payload.
+
+    W-4 retired the in-process Python streaming loop that used to aggregate
+    ``session_cache_read_tokens`` / ``turn_cache_hit_percent`` locally. In the
+    current remote path streaming.py forwards gateway events verbatim and keeps
+    the gateway's ``usage`` object intact (messages.js reads
+    ``d.usage.turn_cache_hit_percent`` from it); persisted session counters are
+    surfaced via ``Session.compact()`` (covered above).
+    """
     src = (ROOT / "api" / "streaming.py").read_text()
 
-    assert "session_cache_read_tokens" in src
-    assert "session_cache_write_tokens" in src
-    assert "prompt_cache_hit_percent(" in src
-    assert "'cache_hit_percent':" in src
-    assert "'turn_cache_hit_percent':" in src
+    assert "_put(event_type, raw_event)" in src
+    assert '"usage": raw_event.get("usage", {})' in src
+    assert 'elif event_type == "done":' in src
 
 
 def test_context_indicator_surfaces_cache_hit_rate():

@@ -12,16 +12,16 @@ def _body_between(src: str, start: str, end: str) -> str:
     return src[start_idx:end_idx]
 
 
-def test_model_picker_opens_before_async_model_catalog_finishes():
-    """Opening the visible picker must not block on a slow /api/models request."""
+def test_model_picker_waits_for_async_model_catalog_before_opening():
+    """The picker must await the async model catalog before rendering/opening."""
     body = _body_between(UI_JS, "async function toggleModelDropdown", "function closeModelDropdown")
 
     assert "window._ensureModelDropdownReady" in body
-    render_idx = body.index("renderModelDropdown()")
-    open_idx = body.index("dd.classList.add('open')")
-    await_idx = body.find("await")
-    assert render_idx < open_idx
-    assert await_idx == -1 or open_idx < await_idx
+    await_idx = body.index("await window._ensureModelDropdownReady()")
+    guard_idx = body.index("if(dd.classList.contains('open')) return;", await_idx)
+    render_idx = body.index("renderModelDropdown()", guard_idx)
+    open_idx = body.index("dd.classList.add('open')", render_idx)
+    assert await_idx < guard_idx < render_idx < open_idx
 
 
 def test_populate_model_dropdown_rerenders_if_picker_is_already_open():

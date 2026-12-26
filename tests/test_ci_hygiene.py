@@ -6,12 +6,19 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_github_actions_quotes_pyyaml_version_specifier():
-    """Unquoted `pyyaml>=6.0` is parsed by the shell as stdout redirection."""
+    """Unquoted `pyyaml>=6.0` would be parsed by the shell as redirection.
+
+    Dependencies now install from requirements.txt; if an inline specifier is
+    ever reintroduced in the workflow it must stay quoted and never read as an
+    unquoted redirect.
+    """
     workflow = ROOT / ".github" / "workflows" / "tests.yml"
     text = workflow.read_text(encoding="utf-8")
 
-    assert '"pyyaml>=6.0"' in text or "'pyyaml>=6.0'" in text
     assert "pip install pyyaml>=6.0" not in text
+    assert "pip install -r requirements.txt" in text or (
+        '"pyyaml>=6.0"' in text or "'pyyaml>=6.0'" in text
+    )
 
 
 def test_pytest_integration_marker_is_registered():

@@ -1,6 +1,5 @@
 import json
 import re
-import sqlite3
 import subprocess
 import textwrap
 from pathlib import Path
@@ -118,6 +117,7 @@ def test_rendered_apply_patch_tool_card_html_contains_diff_lines():
         function li(){{return '';}}
         function toolIcon(){{return '';}}
         function _toolDisplayName(tc){{return tc.name||'tool';}}
+        function _toolCardPreviewText(){{return '';}}
         const document={{
           createElement(){{return {{className:'', innerHTML:''}};}}
         }};
@@ -155,7 +155,10 @@ def test_rendered_apply_patch_tool_card_html_contains_diff_lines():
     assert "-old" in payload["errorSnippet"]
 
 
-def _make_state_db(path: Path) -> None:
+def test_cli_session_reader_preserves_apply_patch_metadata(tmp_path, monkeypatch):
+    """The API payload should keep tool_calls/tool rows for the UI renderer."""
+    from unittest.mock import MagicMock
+
     patch = "\n".join(
         [
             "*** Begin Patch",
@@ -176,57 +179,29 @@ def _make_state_db(path: Path) -> None:
             },
         }
     ]
-    conn = sqlite3.Connection(str(path))
-    try:
-        conn.executescript(
-            """
-            CREATE TABLE messages (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                session_id TEXT,
-                role TEXT,
-                content TEXT,
-                timestamp TEXT,
-                tool_call_id TEXT,
-                tool_calls TEXT,
-                tool_name TEXT
-            );
-            """
-        )
-        conn.execute(
-            """
-            INSERT INTO messages (session_id, role, content, timestamp, tool_calls)
-            VALUES (?, ?, ?, ?, ?)
-            """,
-            ("issue1824", "assistant", "", "2026-01-01T00:00:01Z", json.dumps(tool_calls)),
-        )
-        conn.execute(
-            """
-            INSERT INTO messages (session_id, role, content, timestamp, tool_call_id, tool_name)
-            VALUES (?, ?, ?, ?, ?, ?)
-            """,
-            (
-                "issue1824",
-                "tool",
-                json.dumps({"output": "Success"}),
-                "2026-01-01T00:00:02Z",
-                "call_patch",
-                "apply_patch",
-            ),
-        )
-        conn.commit()
-    finally:
-        conn.close()
 
+    fake_db = MagicMock()
+    fake_db.get_session.return_value = {"id": "issue1824", "member_id": None}
+    fake_db.get_messages.return_value = [
+        {
+            "role": "assistant",
+            "content": "",
+            "timestamp": 1.0,
+            "tool_calls": json.dumps(tool_calls),
+        },
+        {
+            "role": "tool",
+            "content": json.dumps({"output": "Success"}),
+            "timestamp": 2.0,
+            "tool_call_id": "call_patch",
+            "tool_name": "apply_patch",
+        },
+    ]
+    monkeypatch.setattr(
+        "api.storage_bridge.get_session_db", lambda profile=None: fake_db
+    )
 
-def test_cli_session_reader_preserves_apply_patch_metadata(tmp_path, monkeypatch):
-    """The API payload should keep tool_calls/tool rows for the UI renderer."""
-    _make_state_db(tmp_path / "state.db")
-    monkeypatch.setenv("INTELLECT_HOME", str(tmp_path))
-
-    import api.profiles
     from api.models import get_cli_session_messages
-
-    monkeypatch.setattr(api.profiles, "get_active_intellect_home", lambda: str(tmp_path))
 
     messages = get_cli_session_messages("issue1824")
     assert [m["role"] for m in messages] == ["assistant", "tool"]

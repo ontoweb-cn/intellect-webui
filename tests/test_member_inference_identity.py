@@ -13,6 +13,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.agent_gate import requires_team
+
 AGENT_ROOT = Path(os.environ.get("INTELLECT_AGENT_ROOT", "/workspace/intellect-team"))
 if str(AGENT_ROOT) not in sys.path:
     sys.path.insert(0, str(AGENT_ROOT))
@@ -100,6 +102,7 @@ def test_mode_off_never_touches_storage(monkeypatch) -> None:
     assert result["use_token"] is False
 
 
+@requires_team
 def test_allowlist_excludes_member(patched) -> None:
     result = members.resolve_member_inference_credentials(
         "m1", config=_config("token", include_member_ids=["m2"]), store=object()
@@ -108,6 +111,7 @@ def test_allowlist_excludes_member(patched) -> None:
     assert result["use_token"] is False
 
 
+@requires_team
 def test_require_mode_ignores_stale_allowlist(patched) -> None:
     """Allowlist is a token-mode gray-release aid, not a require-mode gate."""
     patched["row"] = _row()
@@ -118,6 +122,7 @@ def test_require_mode_ignores_stale_allowlist(patched) -> None:
     assert result["use_token"] is True
 
 
+@requires_team
 def test_logout_race_aborts_refresh(patched, monkeypatch) -> None:
     """Row deleted between read and refresh (logout) must not be resurrected."""
     patched["row"] = _row(expires_in=-10)
@@ -148,6 +153,7 @@ def test_logout_race_aborts_refresh(patched, monkeypatch) -> None:
     assert not patched["stored"]
 
 
+@requires_team
 def test_missing_token(patched) -> None:
     patched["row"] = None
     result = members.resolve_member_inference_credentials(
@@ -156,6 +162,7 @@ def test_missing_token(patched) -> None:
     assert result["status"] == "missing_token"
 
 
+@requires_team
 def test_scope_missing_blocks_injection(patched) -> None:
     patched["row"] = _row(scope="openid profile")
     result = members.resolve_member_inference_credentials(
@@ -165,6 +172,7 @@ def test_scope_missing_blocks_injection(patched) -> None:
     assert "inference:invoke" in result["reason"]
 
 
+@requires_team
 def test_valid_token_is_used(patched) -> None:
     patched["row"] = _row()
     result = members.resolve_member_inference_credentials(
@@ -176,6 +184,7 @@ def test_valid_token_is_used(patched) -> None:
     assert result["base_url"] == "https://ai.wust.edu.cn/aistack/v1"
 
 
+@requires_team
 def test_expired_without_refresh(patched) -> None:
     patched["row"] = _row(expires_in=-10, refresh="")
     result = members.resolve_member_inference_credentials(
@@ -185,6 +194,7 @@ def test_expired_without_refresh(patched) -> None:
     assert result["use_token"] is False
 
 
+@requires_team
 def test_status_probe_does_not_refresh(patched, monkeypatch) -> None:
     patched["row"] = _row(expires_in=-10)
     monkeypatch.setattr(
@@ -196,6 +206,7 @@ def test_status_probe_does_not_refresh(patched, monkeypatch) -> None:
     assert result["status"] == "expired"
 
 
+@requires_team
 def test_refresh_success_persists_and_uses_new_token(patched, monkeypatch) -> None:
     patched["row"] = _row(expires_in=-10)
     monkeypatch.setattr(members, "_oauth_engine", lambda config, store: object())
@@ -219,6 +230,7 @@ def test_refresh_success_persists_and_uses_new_token(patched, monkeypatch) -> No
     assert patched["stored"][0][1]["refresh_token"] == "r2"
 
 
+@requires_team
 def test_refresh_omitting_scope_and_expiry_keeps_prior_values(patched, monkeypatch) -> None:
     """RFC 6749 §5.1: optional scope/expires_in must not wipe stored state."""
     patched["row"] = _row(expires_in=-10, scope="openid inference:invoke")
@@ -240,6 +252,7 @@ def test_refresh_omitting_scope_and_expiry_keeps_prior_values(patched, monkeypat
     assert kwargs["expires_in"] == 3600
 
 
+@requires_team
 def test_refresh_invalid_grant_requires_relogin(patched, monkeypatch) -> None:
     patched["row"] = _row(expires_in=-10)
     monkeypatch.setattr(members, "_oauth_engine", lambda config, store: object())
@@ -258,6 +271,7 @@ def test_refresh_invalid_grant_requires_relogin(patched, monkeypatch) -> None:
     assert patched["deleted"], "dead refresh token must be deleted"
 
 
+@requires_team
 def test_refresh_transport_error_is_retryable(patched, monkeypatch) -> None:
     patched["row"] = _row(expires_in=-10)
     monkeypatch.setattr(members, "_oauth_engine", lambda config, store: object())

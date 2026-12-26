@@ -1,54 +1,34 @@
 """Tests for cron session title fallback in get_cli_sessions().
 
-When a CLI session originates from cron and has no title in state.db, the
-WebUI sidebar should display the human-friendly job name from cron/jobs.json
-instead of a generic "Cron Session" label.
+When a CLI session originates from cron and has no title in the session store,
+the WebUI sidebar should display the human-friendly job name from
+cron/jobs.json instead of a generic "Cron Session" label.
 
 Session ID format produced by intellect-team: cron_<job_id>_<YYYYMMDD>_<HHMMSS>
 """
 import json
-import sqlite3
 
 import pytest
 
 import api.models as models
 
 
-def _make_state_db(path, sessions):
-    """Create a state.db with the schema get_cli_sessions() expects.
-
-    `sessions` is a list of (id, title, source) tuples.
-    """
-    conn = sqlite3.connect(str(path))
-    conn.execute("""
-        CREATE TABLE sessions (
-            id TEXT PRIMARY KEY,
-            title TEXT,
-            model TEXT,
-            message_count INTEGER,
-            started_at REAL,
-            source TEXT
-        )
-    """)
-    conn.execute("""
-        CREATE TABLE messages (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            session_id TEXT,
-            timestamp REAL
-        )
-    """)
-    for sid, title, source in sessions:
-        conn.execute(
-            "INSERT INTO sessions (id, title, model, message_count, started_at, source) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
-            (sid, title, "gpt-x", 1, 1700000000.0, source),
-        )
-        conn.execute(
-            "INSERT INTO messages (session_id, timestamp) VALUES (?, ?)",
-            (sid, 1700000001.0),
-        )
-    conn.commit()
-    conn.close()
+def _row(session_id, title, source):
+    """Build an importable-agent-session row as returned by the store bridge."""
+    return {
+        "id": session_id,
+        "title": title,
+        "model": "gpt-x",
+        "message_count": 1,
+        "actual_message_count": 1,
+        "actual_user_message_count": 1,
+        "started_at": 1700000000.0,
+        "last_activity": 1700000001.0,
+        "source": source,
+        "session_source": "cron" if source == "cron" else "cli",
+        "raw_source": source,
+        "source_label": "Cron" if source == "cron" else "CLI",
+    }
 
 
 def _write_jobs_json(intellect_home, jobs):
@@ -62,27 +42,41 @@ def _write_jobs_json(intellect_home, jobs):
 
 @pytest.fixture
 def fake_intellect_home(tmp_path, monkeypatch):
-    """Point get_cli_sessions() at a temporary INTELLECT_HOME and disable
-    profile lookups so the test runs hermetically."""
+    """Point get_cli_sessions() at a temporary INTELLECT_HOME with injectable
+    store rows so the test runs hermetically without PostgreSQL/team modules."""
     home = tmp_path / "intellect"
     home.mkdir()
+    sessions_dir = home / "sessions"
+    sessions_dir.mkdir()
+    rows = []
 
-    # Both profile helpers are imported lazily inside get_cli_sessions(),
-    # so patching the api.profiles module reaches them.
-    import api.profiles as profiles
-    monkeypatch.setattr(profiles, "get_active_intellect_home", lambda: home)
-    monkeypatch.setattr(profiles, "get_active_profile_name", lambda: None)
+    monkeypatch.setattr(models, "SESSION_DIR", sessions_dir)
+    monkeypatch.setattr(
+        models,
+        "_resolve_cli_sessions_context",
+        lambda: (home, home / "state.db", None, (str(home),), True),
+    )
+    monkeypatch.setattr(
+        models,
+        "read_importable_agent_session_rows_for_profile",
+        lambda *args, **kwargs: [dict(r) for r in rows],
+    )
+    monkeypatch.setattr(models, "get_claude_code_sessions", lambda: [])
+    monkeypatch.setattr(models, "ensure_cron_project", lambda: "cron-proj")
+    models.clear_cli_sessions_cache()
 
-    return home
+    yield home, rows
+    models.clear_cli_sessions_cache()
 
 
 def test_cron_session_uses_job_name_when_title_missing(fake_intellect_home):
     """A cron session with no title should display the friendly job name."""
-    _write_jobs_json(fake_intellect_home, [
+    home, rows = fake_intellect_home
+    _write_jobs_json(home, [
         {"id": "cd65df6fc1a8", "name": "wiki-auto-ingest"},
     ])
-    _make_state_db(fake_intellect_home / "state.db", [
-        ("cron_cd65df6fc1a8_20260417_191049", None, "cron"),
+    rows.extend([
+        _row("cron_cd65df6fc1a8_20260417_191049", None, "cron"),
     ])
 
     sessions = models.get_cli_sessions()
@@ -93,8 +87,9 @@ def test_cron_session_uses_job_name_when_title_missing(fake_intellect_home):
 
 def test_cron_session_falls_back_when_jobs_json_missing(fake_intellect_home):
     """No jobs.json should not crash; title falls back to 'Cron Session'."""
-    _make_state_db(fake_intellect_home / "state.db", [
-        ("cron_abc123_20260417_191049", None, "cron"),
+    _home, rows = fake_intellect_home
+    rows.extend([
+        _row("cron_abc123_20260417_191049", None, "cron"),
     ])
 
     sessions = models.get_cli_sessions()
@@ -104,11 +99,12 @@ def test_cron_session_falls_back_when_jobs_json_missing(fake_intellect_home):
 
 def test_cron_session_falls_back_when_job_id_not_in_jobs_json(fake_intellect_home):
     """Stale session whose job has been deleted falls back gracefully."""
-    _write_jobs_json(fake_intellect_home, [
+    home, rows = fake_intellect_home
+    _write_jobs_json(home, [
         {"id": "different_job", "name": "Some Other Job"},
     ])
-    _make_state_db(fake_intellect_home / "state.db", [
-        ("cron_orphan_20260417_191049", None, "cron"),
+    rows.extend([
+        _row("cron_orphan_20260417_191049", None, "cron"),
     ])
 
     sessions = models.get_cli_sessions()
@@ -117,13 +113,14 @@ def test_cron_session_falls_back_when_job_id_not_in_jobs_json(fake_intellect_hom
 
 
 def test_explicit_title_is_preserved(fake_intellect_home):
-    """If state.db already has a title, the cron job lookup should not
+    """If the store already has a title, the cron job lookup should not
     override it."""
-    _write_jobs_json(fake_intellect_home, [
+    home, rows = fake_intellect_home
+    _write_jobs_json(home, [
         {"id": "cd65df6fc1a8", "name": "wiki-auto-ingest"},
     ])
-    _make_state_db(fake_intellect_home / "state.db", [
-        ("cron_cd65df6fc1a8_20260417_191049", "User-edited title", "cron"),
+    rows.extend([
+        _row("cron_cd65df6fc1a8_20260417_191049", "User-edited title", "cron"),
     ])
 
     sessions = models.get_cli_sessions()
@@ -134,24 +131,15 @@ def test_explicit_title_is_preserved(fake_intellect_home):
 def test_non_cron_sessions_unaffected(fake_intellect_home):
     """The cron-name lookup must not run for cli-source sessions, so the
     generic 'Cli Session' fallback still applies when title is empty."""
-    _write_jobs_json(fake_intellect_home, [
+    home, rows = fake_intellect_home
+    _write_jobs_json(home, [
         {"id": "cd65df6fc1a8", "name": "wiki-auto-ingest"},
     ])
     # A 'cli' session whose ID coincidentally starts with 'cron_' must not
     # pick up the job name — the source check guards against this.
-    _make_state_db(fake_intellect_home / "state.db", [
-        ("cron_cd65df6fc1a8_xx", None, "cli"),
+    rows.extend([
+        _row("cron_cd65df6fc1a8_xx", None, "cli"),
     ])
-    # PR #1587 hides one-off default-titled CLI rows. Keep this fixture visible
-    # so the test remains focused on the cron-name guard rather than sidebar
-    # filtering.
-    conn = sqlite3.connect(str(fake_intellect_home / "state.db"))
-    conn.execute(
-        "INSERT INTO messages (session_id, timestamp) VALUES (?, ?)",
-        ("cron_cd65df6fc1a8_xx", 1700000002.0),
-    )
-    conn.commit()
-    conn.close()
 
     sessions = models.get_cli_sessions()
 

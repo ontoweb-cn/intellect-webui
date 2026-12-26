@@ -105,14 +105,6 @@ def test_early_backend_scope_prewarms_before_snapshot_and_emits_memory_status(
     assert "session_save" in events
 
 
-def test_python_path_prewarms_before_profile_snapshot_in_source():
-    src = Path("api/streaming.py").read_text(encoding="utf-8")
-    python_path_start = src.index("# ── Python AIAgent path (default)")
-    scope_idx = src.index("_prewarm_skill_tool_modules()", python_path_start)
-    begin_idx = src.index("begin_profile_run_scope(_profile_home_path)", python_path_start)
-    assert scope_idx < begin_idx
-
-
 # ---------------------------------------------------------------------------
 # C2: archive validation compatibility
 # ---------------------------------------------------------------------------

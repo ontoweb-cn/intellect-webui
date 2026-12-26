@@ -84,13 +84,18 @@ def test_module_load_order_correct(cleanup_test_sessions):
     assert ui_pos < ws_pos < sess_pos < msg_pos < panels_pos < boot_pos
 
 def test_no_duplicate_function_definitions(cleanup_test_sessions):
-    """No function name should appear in more than one module."""
+    """No top-level function name should appear in more than one module.
+
+    Only column-0 declarations are global; nested helper functions with the same
+    name inside different closures (e.g. panels.js renderList) are scoped and
+    not duplicates.
+    """
     import re
     modules = ["ui.js", "workspace.js", "sessions.js", "messages.js", "panels.js", "boot.js"]
     seen = {}
     for m in modules:
         src = get_text(f"/static/{m}")
-        fns = re.findall(r'(?:async )?function ([a-zA-Z_$][a-zA-Z0-9_$]*)\s*\(', src)
+        fns = re.findall(r'^(?:async )?function ([a-zA-Z_$][a-zA-Z0-9_$]*)\s*\(', src, re.MULTILINE)
         for fn in fns:
             if fn in seen:
                 assert False, f"Duplicate function {fn} in both {seen[fn]} and {m}"

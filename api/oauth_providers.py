@@ -1089,6 +1089,10 @@ def _dcr_register(handler, parsed, body: dict[str, Any]) -> None:
     if not registration_endpoint:
         bad(handler, "dcr_not_supported", status=400)
         return
+    parsed_registration = urllib.parse.urlsplit(registration_endpoint)
+    if parsed_registration.scheme not in ("http", "https") or not parsed_registration.hostname:
+        bad(handler, "invalid_registration_endpoint", status=400)
+        return
     redirect_uris = body.get("redirect_uris")
     if not redirect_uris or not isinstance(redirect_uris, list):
         bad(handler, "redirect_uris_required", status=400)
@@ -1135,7 +1139,8 @@ def _dcr_register(handler, parsed, body: dict[str, Any]) -> None:
         if verify_tls:
             context = ssl.create_default_context(cafile=ca_bundle or None)
         else:
-            context = ssl._create_unverified_context()  # noqa: SLF001
+            # Explicit admin opt-in for local self-signed IdPs.
+            context = ssl._create_unverified_context()  # noqa: SLF001  # nosec B323
         opener = urllib.request.build_opener(
             _NoRedirect(), urllib.request.HTTPSHandler(context=context)
         )
@@ -1279,10 +1284,11 @@ def _dcr_delete_remote(
                 "Accept": "application/json",
             },
         )
+        # verify_tls=False is an explicit admin opt-in for local self-signed IdPs.
         context = (
             ssl.create_default_context(cafile=ca_bundle or None)
             if verify_tls
-            else ssl._create_unverified_context()  # noqa: SLF001
+            else ssl._create_unverified_context()  # noqa: SLF001  # nosec B323
         )
         opener = urllib.request.build_opener(
             urllib.request.HTTPSHandler(context=context)

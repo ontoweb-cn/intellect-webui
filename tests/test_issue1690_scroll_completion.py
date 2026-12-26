@@ -8,7 +8,18 @@ SESSIONS_JS = (REPO / "static" / "sessions.js").read_text(encoding="utf-8")
 
 def _function_body(src: str, name: str) -> str:
     start = src.index(f"function {name}")
-    brace = src.index("{", start)
+    paren = src.index("(", start)
+    depth = 0
+    for i in range(paren, len(src)):
+        if src[i] == "(":
+            depth += 1
+        elif src[i] == ")":
+            depth -= 1
+            if depth == 0:
+                brace = src.index("{", i)
+                break
+    else:
+        raise AssertionError(f"function {name} body not found")
     depth = 0
     for i in range(brace, len(src)):
         if src[i] == "{":

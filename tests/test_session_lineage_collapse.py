@@ -85,6 +85,7 @@ function extractFunc(name) {{
 }}
 global.S = {{ session: null }};
 global.window = {{ location: {{ pathname: '/session/url-active', search: '', hash: '' }} }};
+let _loadingSessionId = null;
 eval(extractFunc('_sessionIdFromLocation'));
 eval(extractFunc('_activeSessionIdForSidebar'));
 console.log(_activeSessionIdForSidebar());

@@ -472,9 +472,10 @@ def test_unknown_providers_do_not_inherit_default_model(monkeypatch):
 
     fake_mod = types.ModuleType('intellect_cli.models')
     fake_mod.list_available_providers = lambda: [
-        {'id': 'openai-codex', 'authenticated': True},
-        {'id': 'alibaba',      'authenticated': True},
-        {'id': 'minimax-cn',   'authenticated': True},
+        {'id': 'openai-codex',    'authenticated': True},
+        {'id': 'alibaba',         'authenticated': True},
+        {'id': 'minimax-cn',      'authenticated': True},
+        {'id': 'mystery-provider', 'authenticated': True},
     ]
     fake_auth = types.ModuleType('intellect_cli.auth')
     fake_auth.get_auth_status = lambda pid: {'key_source': 'env'}
@@ -489,17 +490,26 @@ def test_unknown_providers_do_not_inherit_default_model(monkeypatch):
     groups = {g['provider']: [m['id'] for m in g['models']] for g in result['groups']}
     norm = lambda mid: mid.split('/', 1)[-1].split(':', 1)[-1]
 
-    assert 'Alibaba' not in groups, (
-        f"Alibaba should not inherit the default model placeholder: {groups}"
+    # Alibaba is now a known provider with its own static catalog.
+    assert 'Alibaba' in groups, (
+        f"Alibaba should render its own static catalog: {groups}"
+    )
+    assert groups['Alibaba'] and all(mid.startswith('@alibaba:') for mid in groups['Alibaba']), (
+        f"Alibaba catalog entries must be @alibaba:-prefixed: {groups['Alibaba']}"
     )
     assert 'MiniMax (China)' in groups, (
         f"Minimax-Cn should render its own static catalog: {groups}"
     )
-    assert not any(
-        norm(mid) == 'gpt-5.4-mini'
-        for mid in groups.get('Alibaba', []) + groups.get('MiniMax (China)', [])
-    ), (
-        f"Unknown provider groups still inherited the default model: {groups}"
+    # A genuinely unknown provider must not get a group filled with the default model.
+    assert not any('mystery' in name.lower() for name in groups), (
+        f"Unknown provider must not render a group: {groups}"
+    )
+    owners = [
+        name for name, ids in groups.items()
+        if any(norm(mid) == 'gpt-5.4-mini' for mid in ids)
+    ]
+    assert owners == ['OpenAI Codex'], (
+        f"Only the active provider should own gpt-5.4-mini, got: {owners} ({groups})"
     )
 
 

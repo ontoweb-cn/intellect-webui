@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -11,15 +12,32 @@ def _assert_storage_setitem_guarded(src, needle):
     matches = [line.strip() for line in src.splitlines() if needle in line]
     assert matches, f"expected at least one {needle} write"
     for line in matches:
-        assert line.startswith("try{localStorage.setItem("), (
-            f"localStorage quota errors must not escape from {needle} writes: {line}"
-        )
+        assert (
+            line.startswith("try{localStorage.setItem(")
+            or (line.startswith("try{") and "localStorage.setItem(" in line)
+        ), f"localStorage quota errors must not escape from {needle} writes: {line}"
         assert "catch(_)" in line or "catch(e)" in line or "catch{}" in line
 
 
 def test_active_session_localstorage_writes_ignore_quota_errors():
     """Session persistence writes are best-effort when the browser quota is full (#2386)."""
-    for path in ["static/sessions.js", "static/commands.js", "static/messages.js"]:
+    sessions = _script("static/sessions.js")
+    # Active session persistence now goes through the member-scoped helper
+    # setSavedWebuiSessionId(), which must guard localStorage writes.
+    m = re.search(
+        r"function setSavedWebuiSessionId\(sid\)\{(.*?)\n\}",
+        sessions,
+        re.DOTALL,
+    )
+    assert m, "setSavedWebuiSessionId must exist in static/sessions.js"
+    helper = m.group(1)
+    assert "try{" in helper and "catch" in helper, (
+        "setSavedWebuiSessionId must swallow localStorage quota errors (#2386)"
+    )
+    assert "localStorage.setItem(" in helper, (
+        "setSavedWebuiSessionId must still persist the session id"
+    )
+    for path in ["static/commands.js", "static/messages.js"]:
         _assert_storage_setitem_guarded(
             _script(path),
             "localStorage.setItem('intellect-webui-session'",

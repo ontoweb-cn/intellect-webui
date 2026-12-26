@@ -7,6 +7,10 @@ from pathlib import Path
 
 import pytest
 
+from tests.agent_gate import requires_team
+
+pytestmark = requires_team
+
 
 @pytest.fixture
 def wiki_contrib_env(tmp_path, monkeypatch):

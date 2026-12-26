@@ -5,6 +5,8 @@ from types import SimpleNamespace
 from urllib.parse import urlparse
 from unittest.mock import patch
 
+from tests.agent_gate import requires_team
+
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -15,6 +17,7 @@ def _write(path: Path, text: str = "# Synthetic\n") -> Path:
     return path
 
 
+@requires_team
 def test_llm_wiki_status_reads_synthetic_fixture_without_exposing_content(tmp_path, monkeypatch):
     """The wiki status API should summarize counts/mtime without leaking page text."""
     import api.routes as routes
@@ -50,6 +53,7 @@ def test_llm_wiki_status_reads_synthetic_fixture_without_exposing_content(tmp_pa
     assert str(wiki) not in serialized
 
 
+@requires_team
 def test_llm_wiki_status_reports_unavailable_when_path_missing(tmp_path, monkeypatch):
     import api.routes as routes
 
@@ -68,6 +72,7 @@ def test_llm_wiki_status_reports_unavailable_when_path_missing(tmp_path, monkeyp
     assert status["target_path_hint"] is not None
 
 
+@requires_team
 def test_llm_wiki_status_member_scope_when_missing(tmp_path, monkeypatch):
     import api.routes as routes
 
@@ -83,6 +88,7 @@ def test_llm_wiki_status_member_scope_when_missing(tmp_path, monkeypatch):
     assert status["init_available"] is True
 
 
+@requires_team
 def test_api_wiki_status_route_is_registered(monkeypatch, tmp_path):
     import api.routes as routes
 

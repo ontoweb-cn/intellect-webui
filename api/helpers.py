@@ -7,6 +7,7 @@ import os
 import re as _re
 import ssl
 from pathlib import Path
+from urllib.parse import urlsplit
 from api.config import IMAGE_EXTS, MD_EXTS, cookie_path
 
 # Treat stalled/closed HTTP clients as normal disconnects.  Long-lived SSE
@@ -27,6 +28,20 @@ def require(body: dict, *fields) -> None:
     missing = [f for f in fields if not body.get(f) and body.get(f) != 0]
     if missing:
         raise ValueError(f"Missing required field(s): {', '.join(missing)}")
+
+
+def is_http_url(url: str) -> bool:
+    """Return True when *url* is an absolute http(s) URL with a hostname.
+
+    Outbound ``urlopen`` targets (gateway URLs, OIDC endpoints) are config- or
+    discovery-provided; rejecting non-http(s) schemes keeps ``file:``/custom
+    handlers out of the request path.
+    """
+    try:
+        parsed = urlsplit(str(url or ""))
+    except ValueError:
+        return False
+    return parsed.scheme in ("http", "https") and bool(parsed.netloc)
 
 
 def bad(handler, msg, status: int=400, *, code: str | None = None):
@@ -252,8 +267,9 @@ def _build_redact_fn():
         r"|brv_[A-Za-z0-9]{10,}"          # ByteRover API key
         # Telegram bot token as it appears inside a request URL
         # (https://api.telegram.org/bot<id>:<secret>/...) — the P1-1b leak
-        # path. Without this, the fallback redactor missed it whenever the
-        # intellect-team package was absent and only our patterns ran.
+        # path.  The leading lookbehind excludes tokens attached to a word
+        # (e.g. `foo12345678:...`), so allow the `bot` URL prefix explicitly.
+        r"|bot\d{8,}:[A-Za-z0-9_-]{30,}"
         r"|\d{8,}:[A-Za-z0-9_-]{30,}"
         r")(?![A-Za-z0-9_-])"
     )

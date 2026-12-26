@@ -5,6 +5,10 @@ from unittest.mock import patch
 
 import pytest
 
+from tests.agent_gate import requires_team
+
+pytestmark = requires_team
+
 
 def test_vault_config_get_includes_scheduler(monkeypatch):
     import api.routes as routes

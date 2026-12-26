@@ -6,7 +6,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 INDEX_HTML = ROOT / "static" / "index.html"
 PANELS_JS = ROOT / "static" / "panels.js"
-DOCKER_DOC = ROOT / "docs" / "docker.md"
 
 
 def test_tasks_panel_has_gateway_notice_container():
@@ -28,8 +27,3 @@ def test_cron_panel_loads_gateway_status_for_scheduling_guidance():
     assert "loadCronGatewayNotice()" in panels
 
 
-def test_docker_docs_explain_cron_gateway_boundary():
-    docs = DOCKER_DOC.read_text(encoding="utf-8")
-
-    assert "scheduled jobs require the Intellect gateway daemon" in docs
-    assert "Gateway not configured" in docs

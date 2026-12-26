@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from tests.agent_gate import requires_team
 from tests.fixtures_members_scope import ensure_member_in_default, members_scope_home  # noqa: F401
 from tests.test_session_member_scope import _member_session, _request_json
 
@@ -117,6 +118,7 @@ def test_project_soul_roundtrip(members_scope_home, test_server, base_url):
     assert got.get("content") == body
 
 
+@requires_team
 def test_project_approve_action_exists():
     from agent.membership import Action
 

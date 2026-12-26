@@ -138,6 +138,62 @@ def undo_last(session_id: str) -> dict[str, Any]:
     }
 
 
+def user_target_index(messages, user_ordinal: int):
+    """Return the index of the target user turn, or ``None`` when unavailable.
+
+    ``user_ordinal`` counts user turns from 1; negative values count from the
+    tail (``-1`` = last). Shared by the rewind route and the sidecar truncation.
+    """
+    indices = [
+        i for i, m in enumerate(messages or [])
+        if isinstance(m, dict) and m.get('role') == 'user'
+    ]
+    if not indices:
+        return None
+    if user_ordinal > 0:
+        return indices[user_ordinal - 1] if user_ordinal <= len(indices) else None
+    pos = len(indices) + user_ordinal
+    return indices[pos] if pos >= 0 else None
+
+
+def truncate_to_user(session_id: str, user_ordinal: int) -> dict[str, Any]:
+    """Truncate the sidecar transcript to *before* the target user turn.
+
+    ``user_ordinal`` counts user turns from 1; negative values count from the
+    tail (``-1`` = last). Used by the legacy (sidecar-only) rewind path and by
+    the gateway fallback when the team store has no user rows.
+
+    Raises:
+        KeyError: session not found
+        ValueError: target unavailable (``rewind_target_unavailable``)
+    """
+    with _get_session_agent_lock(session_id):
+        s = get_session(session_id)  # acquires LOCK transiently
+        with LOCK:
+            # Stale-object guard — see retry_last for the rationale.
+            s = SESSIONS.get(session_id, s)
+            history = s.messages or []
+            target = user_target_index(history, user_ordinal)
+            if target is None:
+                raise ValueError('rewind_target_unavailable')
+            target_text = _extract_text(history[target].get('content', ''))
+            removed_count = len(history) - target
+            s.messages = history[:target]
+            s.truncation_watermark = _truncation_watermark_for(s.messages)
+            if isinstance(getattr(s, 'context_messages', None), list) and s.context_messages:
+                # The compressed context cannot be mapped back to the target
+                # turn reliably; keeping it would resend removed turns on the
+                # next request. Drop it and let the next turn rebuild.
+                s.context_messages = []
+        s.save()
+    return {
+        'removed_count': removed_count,
+        'last_user_text': target_text,
+        'target_index': target,
+        'message_count': len(s.messages or []),
+    }
+
+
 def session_status(session_id: str) -> dict[str, Any]:
     """Return a snapshot of session state for /status.
 

@@ -314,30 +314,23 @@ class TestLiveModelsCustomProviderFallback:
 
     def test_named_custom_live_fetch_uses_matching_entry_endpoint(self, monkeypatch):
         """custom:<slug> live fetch must use that entry, not the active model config."""
-        import json
-        import urllib.request
+        import api.live_models_guard as live_models_guard
 
         requests = []
 
-        class Response:
-            def __enter__(self):
-                return self
-
-            def __exit__(self, exc_type, exc, tb):
-                return False
-
-            def read(self):
-                return json.dumps({"data": [{"id": "right-live-model"}]}).encode("utf-8")
-
-        def fake_urlopen(req, timeout=None):
+        def fake_safe_models_fetch_json(url, *, headers=None, timeout=None, on_headers=None):
             requests.append(
                 {
-                    "url": req.full_url,
-                    "authorization": req.headers.get("Authorization"),
+                    "url": url,
+                    "authorization": (headers or {}).get("Authorization"),
                     "timeout": timeout,
                 }
             )
-            return Response()
+            return {"data": [{"id": "right-live-model"}]}
+
+        monkeypatch.setattr(
+            live_models_guard, "safe_models_fetch_json", fake_safe_models_fetch_json
+        )
 
         cfg = {
             "model": {
@@ -358,7 +351,6 @@ class TestLiveModelsCustomProviderFallback:
                 },
             ],
         }
-        monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
 
         resp = self._call_live_models(monkeypatch, cfg, "custom:rightcode-codex")
 

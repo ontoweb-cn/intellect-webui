@@ -12,14 +12,12 @@ import os
 import queue
 import re
 import shlex
-import sys
 import subprocess
 import threading
 import time
-import traceback
 import copy
 from pathlib import Path
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -27,16 +25,12 @@ from api.config import (
     get_config,
     STREAMS, STREAMS_LOCK, CANCEL_FLAGS, AGENT_INSTANCES, STREAM_PARTIAL_TEXT,
     STREAM_REASONING_TEXT, STREAM_LIVE_TOOL_CALLS,
-    STREAM_GOAL_RELATED, PENDING_GOAL_CONTINUATION,
     STREAM_LAST_EVENT_ID,
     LOCK, SESSIONS, SESSION_DIR,
     _get_session_agent_lock, _set_thread_env, _clear_thread_env,
     PROFILE_ENV_LOCK,
-    register_active_run, update_active_run, unregister_active_run,
-    SESSION_AGENT_LOCKS, SESSION_AGENT_LOCKS_LOCK,
-    resolve_model_provider,
+    register_active_run, unregister_active_run,
     resolve_custom_provider_connection,
-    model_with_provider_context,
     load_settings,
 )
 from api.helpers import redact_session_data, _redact_text
@@ -45,14 +39,40 @@ from api.profile_scope import (
     begin_stream_session_context,
     end_profile_run_scope,
     end_stream_session_context,
-    evaluate_memory_status,
 )
-from api.compression_anchor import is_context_compression_marker, visible_messages_for_anchor
+from api.compression_anchor import is_context_compression_marker
 from api.metering import meter
 from api.run_journal import RunJournalWriter
-from api.turn_journal import append_turn_journal_event_for_stream
-from api.usage import prompt_cache_hit_percent
-from api.models import get_state_db_session_messages, reconciled_state_db_messages_for_session
+from api.models import get_session, title_from
+
+# Fields that are safe to send to LLM provider APIs.
+# Everything else (attachments, timestamp, _ts, etc.) is display-only
+# metadata added by the webui and must be stripped before the API call.
+_API_SAFE_MSG_KEYS = {'role', 'content', 'tool_calls', 'tool_call_id', 'name', 'refusal', 'reasoning_content'}
+
+_NATIVE_IMAGE_MAX_BYTES = 20 * 1024 * 1024
+
+_GATEWAY_ROUTING_TOP_LEVEL_KEYS = {
+    'used_provider',
+    'used_model',
+    'requested_provider',
+    'requested_model',
+}
+_GATEWAY_ROUTING_CONTAINER_KEYS = (
+    'llm_gateway',
+    'gateway',
+    'metadata',
+    'response_metadata',
+    'routing_metadata',
+    'usage',
+)
+_GATEWAY_ROUTING_ATTEMPT_KEYS = {
+    'provider', 'model', 'status', 'reason', 'selection_reason', 'score',
+    'latency_ms', 'error', 'timestamp', 'selected', 'attempt', 'attempt_index',
+}
+
+if TYPE_CHECKING:
+    from api.agent_bridge import RustAgentBridge
 
 # Global lock for os.environ writes. Per-session locks (_agent_lock) prevent
 # concurrent runs of the SAME session, but two DIFFERENT sessions can still
@@ -3683,29 +3703,6 @@ def _resolve_rag_service_credentials() -> tuple[str, str, str]:
     return base_url, api_key, tenant_id
 
 
-# ── Persistent Python-agent bridge (方案 A) helpers ───────────────────
-# The compiled `intellect-agent` binary runs a stdio JSON-RPC service that
-# mirrors the Rust protocol.  We cache these bridges per (session, model,
-# provider) exactly like the Rust ones, in a separate cache so a python
-# backend never collides with a rust backend on the same session key.
-
-_PYTHON_BRIDGE_LOCK = threading.Lock()
-_PYTHON_BRIDGE_CACHE: "OrderedDict[str, object]" = OrderedDict()
-
-
-def _python_bridge_init_lock():
-    return _PYTHON_BRIDGE_LOCK
-
-
-def _python_bridge_init_cache():
-    return _PYTHON_BRIDGE_CACHE
-
-
-def cleanup_python_bridge(session_id: str) -> None:
-    """Stop and remove persistent Python-agent bridges for a session."""
-    _evict_session_bridges(_PYTHON_BRIDGE_CACHE, _PYTHON_BRIDGE_LOCK, session_id)
-
-
 # ── Timed-out turn recovery ────────────────────────────────────────────
 # A stalled stream used to end with a bare "backend did not respond" marker,
 # discarding everything the turn had already produced.  In observed runs the
@@ -4335,440 +4332,6 @@ def _run_agent_streaming_rust(
             STREAMS.pop(stream_id, None)
             CANCEL_FLAGS.pop(stream_id, None)
         unregister_active_run(stream_id)
-
-def _run_agent_streaming_python_binary(
-    session_id,
-    msg_text,
-    model,
-    model_provider,
-    stream_id,
-    q,
-    member_id=None,
-    member_team_id=None,
-    member_project_id=None,
-    member_tenant_id=None,
-    ephemeral=False,
-    workspace=None,
-    attachments=None,
-):
-    """Run agent via the compiled Python binary (方案 A), SSE events to *q*.
-
-    Spawns the Nuitka-compiled ``intellect-agent`` binary in stdio bridge
-    service mode (INTELLECT_AGENT_BRIDGE=stdio) and drives it over the same
-    JSON-RPC protocol as the Rust backend.  This keeps python-mode
-    self-contained: the WebUI never imports run_agent.py source — it talks
-    to the compiled binary, so customer images carry no proprietary source.
-
-    Multi-turn history is restored by the binary's ``session.create``
-    ``messages`` (the bridge keeps a persistent AIAgent per session) and
-    via the per-turn ``run_turn`` call.
-    """
-    from api.agent_bridge import PythonAgentBridge
-
-    import sys as _sys
-    _sys.stderr.write(f"[pybin-stream] _run_agent_streaming_python_binary START session={session_id} stream={stream_id}\n")
-    _sys.stderr.flush()
-
-    # ── Persistent bridge cache ──────────────────────────────────────
-    _PYB_LOCK = _python_bridge_init_lock()
-    _bridge_cache = _python_bridge_init_cache()
-
-    extra_env = {}
-    try:
-        extra_env = _resolve_runtime_credentials(model, model_provider)
-    except Exception:
-        logger.exception(
-            "_resolve_runtime_credentials failed for model=%s provider=%s",
-            model, model_provider,
-        )
-        extra_env = {}
-    identity_error = _apply_member_inference_identity(extra_env, member_id)
-    if identity_error:
-        _write_to_queue(q, {"type": "error", "message": identity_error})
-        _write_to_queue(q, {"type": "done", "text": ""})
-        return
-
-    # The compiled binary reads config from INTELLECT_HOME / config.yaml.
-    # Credentials resolved above are passed through AGENT_* env vars and
-    # session.create params (which the bridge forwards to the AIAgent).
-
-    _bridge_key = f"{session_id}:{model or ''}:{model_provider or ''}"
-    with _PYB_LOCK:
-        bridge = _bridge_cache.get(_bridge_key)
-        if bridge is not None and bridge.is_running:
-            _bridge_cache.move_to_end(_bridge_key)  # bump LRU position
-            _sys.stderr.write(f"[pybin-stream] reusing persistent bridge key={_bridge_key[:40]}\n")
-            _sys.stderr.flush()
-        else:
-            if bridge is not None:
-                try: bridge.stop()
-                except Exception: pass
-            bridge = PythonAgentBridge()
-            _evict_lru_bridge(_bridge_cache, _PYB_LOCK, max_size=_BRIDGE_CACHE_MAX)
-            _bridge_cache[_bridge_key] = bridge
-
-    if not bridge.is_running:
-        try:
-            bridge.start(extra_env=extra_env or None)
-        except RuntimeError as e:
-            _write_to_queue(q, {"type": "error", "message": f"Python agent start failed: {e}"})
-            _write_to_queue(q, {"type": "done", "text": ""})
-            with _PYB_LOCK:
-                _bridge_cache.pop(_bridge_key, None)
-            if not ephemeral and session_id:
-                try:
-                    from api.models import get_session as _get_session
-                    _s = _get_session(session_id)
-                    _s.active_stream_id = None
-                    _s.pending_user_message = None
-                    _s.pending_attachments = []
-                    _s.pending_started_at = None
-                    _s.save()
-                except Exception:
-                    pass
-            return
-
-    # ── Run journal ────────────────────────────────────────────────────
-    try:
-        run_journal = RunJournalWriter(session_id, stream_id)
-    except Exception:
-        logger.debug(
-            "Failed to initialize run journal for stream %s", stream_id,
-            exc_info=True,
-        )
-        run_journal = None
-
-    def _put(event_name: str, data: dict) -> None:
-        if run_journal is not None:
-            try:
-                journaled = run_journal.append_sse_event(event_name, data)
-                event_id = (
-                    (journaled or {}).get("event_id")
-                    if isinstance(journaled, dict)
-                    else None
-                )
-                if event_id:
-                    STREAM_LAST_EVENT_ID[stream_id] = event_id
-            except Exception:
-                logger.debug(
-                    "Failed to append run journal event %s for stream %s",
-                    event_name, stream_id, exc_info=True,
-                )
-        if "type" not in data:
-            data = dict(data, type=event_name)
-        _write_to_queue(q, data)
-
-    streaming_done = threading.Event()
-    _completed: dict = {}
-    # Last backend error text (from "error" events), so the persisted error
-    # marker can carry the real cause instead of a generic placeholder.
-    _backend_error: list = [""]
-
-    try:
-        mc = _build_member_context(member_id, member_team_id, member_project_id, member_tenant_id)
-
-        create_params: dict = {
-            "session_id": session_id,
-            "model": model,
-            "source": "webui",
-        }
-        if mc is not None:
-            create_params["member_context"] = mc
-
-        # Pass resolved credentials through session.create so the bridge
-        # AIAgent is configured with the runtime-selected model/creds.
-        if extra_env:
-            if "AGENT_API_KEY" in extra_env:
-                create_params["api_key"] = extra_env["AGENT_API_KEY"]
-            if "AGENT_BASE_URL" in extra_env:
-                create_params["base_url"] = extra_env["AGENT_BASE_URL"]
-            if "AGENT_MODEL" in extra_env:
-                create_params["model"] = extra_env["AGENT_MODEL"]
-
-        if not ephemeral:
-            from api.models import get_session as _get_session
-            s = _get_session(session_id)
-            pending = getattr(s, "pending_user_message", None)
-            if pending:
-                already = any(
-                    isinstance(m, dict) and m.get("role") == "user"
-                    and m.get("content") == pending
-                    for m in s.messages[-8:]
-                )
-                if not already:
-                    s.messages.append(
-                        {"role": "user", "content": pending}
-                    )
-                s.pending_user_message = None
-                s.pending_attachments = []
-                s.pending_started_at = None
-                s.save()
-        else:
-            s = None
-
-        _sys.stderr.write(f"[pybin-stream] calling session.create session={session_id}\n")
-        _sys.stderr.flush()
-        bridge.get_result("session.create", create_params)
-        _sys.stderr.write(f"[pybin-stream] session.create OK, starting run_turn session={session_id}\n")
-        _sys.stderr.flush()
-
-        run_turn_params: dict = {
-            "session_id": session_id,
-            "message": msg_text,
-        }
-        if mc is not None:
-            run_turn_params["member_context"] = mc
-
-        _last_event_time = [time.time()]
-        _last_event_kind = [""]
-        try:
-            from api.config import get_config
-            _IDLE_TIMEOUT = int(get_config().get("agent", {}).get(
-                "rust_streaming_idle_timeout", 300))
-        except Exception:
-            _IDLE_TIMEOUT = 300
-        _TOTAL_TIMEOUT = 1800
-        _start_time = time.time()
-
-        def on_event(raw_event: dict) -> None:
-            _sys.stderr.write(f"[pybin-stream] on_event type={raw_event.get('type')} sess={session_id[:12]}\n")
-            _sys.stderr.flush()
-            _last_event_time[0] = time.time()
-            _last_event_kind[0] = str(raw_event.get("type") or "")
-            if raw_event.get("type") == "message.complete":
-                _completed["raw"] = raw_event
-                if s is not None:
-                    try:
-                        display = list(s.messages) if s.messages else []
-                        assistant = raw_event.get("text", "")
-                        if assistant:
-                            display = display + [
-                                {"role": "assistant", "content": assistant}
-                            ]
-                        _saved = s.messages
-                        s.messages = display
-                        try:
-                            done_data = {
-                                "session": s.compact() | {"messages": display},
-                                "usage": {
-                                    "input": raw_event.get("usage", {}).get("input", 0),
-                                    "output": raw_event.get("usage", {}).get("output", 0),
-                                },
-                            }
-                        finally:
-                            s.messages = _saved
-                        _put("done", done_data)
-                        return
-                    except Exception:
-                        logger.exception(
-                            "PythonAgentBridge: failed to build done event "
-                            "for stream=%s", stream_id,
-                        )
-            if raw_event.get("type") == "error":
-                # 评审 P2-5:该文本会持久化进 session 文件,而
-                # redact_session_data 只作用于响应层 —— 落盘前先脱敏。
-                _backend_error[0] = _redact_text(str(raw_event.get("message") or ""))
-            sse = _to_sse_event(raw_event)
-            logger.debug(
-                "PythonAgentBridge: SSE event type=%s -> queue=%s",
-                sse.get("type", "?"), stream_id,
-            )
-            _put(sse.get("type", "message"), sse)
-
-        def on_done() -> None:
-            _sys.stderr.write(f"[pybin-stream] on_done called session={session_id[:12]}\n")
-            _sys.stderr.flush()
-            streaming_done.set()
-
-        # ── Wire up clarify handler ──────────────────────────────────
-        def _clarify_bridge_handler(clarify_id, question, choices):
-            from api.clarify import submit_pending, clear_pending
-            timeout = _clarify_timeout_seconds()
-            data = {
-                "question": str(question or ""),
-                "choices_offered": [str(c) for c in (choices or [])],
-                "session_id": session_id,
-                "kind": "clarify",
-                "requested_at": time.time(),
-                "timeout_seconds": timeout,
-            }
-            entry = submit_pending(session_id, data)
-            _put("clarify", data)
-            deadline = time.monotonic() + timeout
-            while True:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    clear_pending(session_id)
-                    return (
-                        "The user did not provide a response within the time limit. "
-                        "Use your best judgement to make the choice and proceed."
-                    )
-                if entry.event.wait(timeout=min(1.0, remaining)):
-                    return str(entry.result or "").strip()
-
-        bridge.set_clarify_handler(_clarify_bridge_handler)
-
-        _sys.stderr.write(f"[pybin-stream] calling start_streaming session={session_id[:12]}\n")
-        _sys.stderr.flush()
-        bridge.start_streaming(
-            "run_turn",
-            params=run_turn_params,
-            on_event=on_event,
-            on_done=on_done,
-        )
-        _sys.stderr.write(f"[pybin-stream] start_streaming returned, waiting for streaming_done session={session_id[:12]}\n")
-        _sys.stderr.flush()
-
-        _timed_out = False
-        _timeout_reason = ""
-        while not streaming_done.is_set():
-            elapsed_total = time.time() - _start_time
-            idle_since = time.time() - _last_event_time[0]
-
-            if elapsed_total > _TOTAL_TIMEOUT:
-                _timed_out = True
-                _timeout_reason = f"total wall-clock exceeded {_TOTAL_TIMEOUT}s"
-                break
-            if idle_since > _IDLE_TIMEOUT and _IDLE_TIMEOUT > 0:
-                _timed_out = True
-                _timeout_reason = f"no event for {_IDLE_TIMEOUT}s (idle timeout)"
-                break
-
-            _wait = 5
-            if _IDLE_TIMEOUT > 0:
-                _wait = min(_wait, _IDLE_TIMEOUT - idle_since)
-            _wait = min(_wait, _TOTAL_TIMEOUT - elapsed_total)
-            streaming_done.wait(timeout=max(_wait, 1))
-
-        if _timed_out:
-            _sys.stderr.write(f"[pybin-stream] TIMEOUT {_timeout_reason} session={session_id[:12]}\n")
-            _sys.stderr.flush()
-            logger.warning(
-                "PythonAgentBridge: run_turn timed out for stream=%s: %s",
-                stream_id, _timeout_reason,
-            )
-            # Capture liveness before teardown (see the Rust path above):
-            # "still running when we gave up" is what warns about side effects.
-            _backend_alive_at_timeout = bridge.is_running
-            try:
-                bridge.cancel_streaming(session_id)
-            except Exception:
-                logger.debug("PythonAgentBridge: cancel_streaming failed for %s", stream_id, exc_info=True)
-            # See the Rust path: a timed-out bridge must not be reused, or
-            # the stale reader races the next turn's reader on the shared
-            # stdout pipe and cross-writes events between run journals.
-            try:
-                _evict_session_bridges(_bridge_cache, _PYB_LOCK, session_id)
-            except Exception:
-                logger.debug(
-                    "PythonAgentBridge: bridge eviction failed for %s",
-                    session_id, exc_info=True,
-                )
-            # Salvage whatever this turn already streamed, so the partial
-            # output is shown before the timeout marker instead of being lost.
-            _salvaged = False
-            if not ephemeral and s is not None:
-                _salvaged = _salvage_partial_output_for_timeout(s, stream_id)
-            if not ephemeral and s is not None:
-                try:
-                    from api.helpers import redact_session_data
-                    s.active_stream_id = None
-                    s.messages.append({
-                        "role": "assistant",
-                        "content": _timeout_marker_content(
-                            agent_label="Python agent",
-                            reason=_timeout_reason,
-                            salvaged=_salvaged,
-                            last_event_type=_last_event_kind[0],
-                            last_event_age=time.time() - _last_event_time[0],
-                            elapsed_total=time.time() - _start_time,
-                            backend_alive=_backend_alive_at_timeout,
-                        ),
-                        "_error": True,
-                        "type": "timeout",
-                    })
-                    s.save()
-                    display = list(s.messages)
-                    raw_session = s.compact() | {"messages": display}
-                    done_data = {
-                        "session": redact_session_data(raw_session),
-                        "usage": {},
-                    }
-                    _put("done", done_data)
-                except Exception:
-                    logger.exception(
-                        "PythonAgentBridge: session persistence failed for %s",
-                        session_id,
-                    )
-                    _put("done", {"type": "done", "text": ""})
-            else:
-                _put("done", {"type": "done", "text": ""})
-            _put("error", {"type": "error", "message": f"Python agent timed out: {_timeout_reason}"})
-            _put("stream_end", {"type": "stream_end"})
-        else:
-            _sys.stderr.write(f"[pybin-stream] streaming_done OK session={session_id[:12]}\n")
-            _sys.stderr.flush()
-            if not ephemeral and s is not None:
-                try:
-                    s.active_stream_id = None
-                    if _completed.get("raw"):
-                        assistant_text = _completed["raw"].get("text", "")
-                        if assistant_text:
-                            s.messages.append(
-                                {"role": "assistant", "content": assistant_text}
-                            )
-                    else:
-                        _content = ("**Python agent error.**\n\n"
-                                    "The backend encountered an error after executing tools.")
-                        if _backend_error[0]:
-                            _content += f"\n\n> Backend error: {_backend_error[0]}"
-                        s.messages.append({
-                            "role": "assistant",
-                            "content": _content,
-                            "_error": True,
-                        })
-                    s.save()
-                except Exception:
-                    logger.exception(
-                        "PythonAgentBridge: session persistence failed for %s",
-                        session_id,
-                    )
-            _put("stream_end", {"type": "stream_end"})
-    except Exception as e:
-        logger.exception("PythonAgentBridge: run_turn failed for stream=%s", stream_id)
-        _evict_session_bridges(_bridge_cache, _PYB_LOCK, session_id)
-        if not ephemeral and 's' in locals() and s is not None:
-            try:
-                from api.helpers import redact_session_data
-                s.active_stream_id = None
-                s.messages.append({
-                    "role": "assistant",
-                    "content": f"**Python agent error.**\n\n{e}",
-                    "_error": True,
-                })
-                s.save()
-                display = list(s.messages)
-                raw_session = s.compact() | {"messages": display}
-                done_data = {
-                    "session": redact_session_data(raw_session),
-                    "usage": {},
-                }
-                _put("done", done_data)
-            except Exception:
-                _put("done", {"type": "done", "text": ""})
-        else:
-            _put("done", {"type": "done", "text": ""})
-        _put("error", {"type": "error", "message": f"Python agent error: {e}"})
-        _put("stream_end", {"type": "stream_end"})
-    finally:
-        STREAM_LAST_EVENT_ID.pop(stream_id, None)
-        with STREAMS_LOCK:
-            STREAMS.pop(stream_id, None)
-            CANCEL_FLAGS.pop(stream_id, None)
-        unregister_active_run(stream_id)
-
-
-
 
 _REMOTE_WORKER_POLL_INTERVAL = 2.0
 _REMOTE_WORKER_QUEUE_NOTICE_AFTER = 10.0
@@ -5998,7 +5561,6 @@ _BACKEND_MEMORY_REASONS = {
     "remote_worker": "backend_external",
     "rust": "backend_external",
     "remote": "backend_external",
-    "python_binary": "backend_external",
 }
 
 
@@ -6352,31 +5914,13 @@ def _run_agent_streaming(
         )
         return
 
-    # ── Python compiled-binary path (方案 A) ───────────────────────────
-    # When python mode AND a compiled `intellect-agent` binary is available
-    # (self-contained customer image), drive the compiled binary over stdio
-    # instead of importing run_agent.py source.  This keeps the image free
-    # of proprietary source while keeping python-mode agent fully functional.
 def _handle_chat_steer(handler, body: dict) -> bool:
     """Inject a /steer payload into the active agent for a session.
 
-    Mirrors the CLI's `/steer <text>` command (cli.py:6140-6155):
-      - Look up the cached AIAgent for the session (PR #1051's
-        SESSION_AGENT_CACHE).
-      - Verify a stream is currently active for this session.
-      - Call agent.steer(text) — thread-safe, stashes text in
-        _pending_steer for application at the next tool-result boundary.
-
-    The agent's loop calls _apply_pending_steer_to_tool_results() at the
-    end of every tool batch and appends the steer text to the last tool
-    result's content with a marker, so the model sees the steer as part
-    of the tool output on its next iteration. The user's stream is NOT
-    interrupted.
-
-    If no agent is cached, the agent is too old to support steer, or no
-    stream is active, return {"accepted": False, "fallback": "<reason>"}
-    so the frontend can fall back to interrupt or queue mode. The
-    fallback path is the existing behaviour from PR #1062.
+    W-4 retired the in-process AIAgent path.  Remote sessions register their
+    ``RemoteAgentClient`` in ``AGENT_INSTANCES[stream_id]``; its ``steer``
+    method posts to the Gateway.  The legacy ``SESSION_AGENT_CACHE`` lookup is
+    kept as a compatibility fallback for existing tests/deployments.
 
     Returns 200 with {"accepted": bool, "fallback": str|None,
     "stream_id": str|None}.
@@ -6396,6 +5940,8 @@ def _handle_chat_steer(handler, body: dict) -> bool:
     except KeyError:
         return j(handler, {"accepted": False, "fallback": "session_not_found",
                            "stream_id": None})
+
+    active_stream_id = getattr(s_meta, "active_stream_id", None) or None
     from api.config import session_agent_cache_key
 
     _steer_key = session_agent_cache_key(sid, getattr(s_meta, "member_id", None))
@@ -6403,41 +5949,72 @@ def _handle_chat_steer(handler, body: dict) -> bool:
         cached = _cfg.SESSION_AGENT_CACHE.get(_steer_key)
         if not cached:
             cached = _cfg.SESSION_AGENT_CACHE.get(sid)
-    if not cached:
-        # No active agent for this session — caller falls back to interrupt
-        return j(handler, {"accepted": False, "fallback": "no_cached_agent",
-                           "stream_id": None})
-    agent = cached[0]
-    if not hasattr(agent, "steer"):
-        # Older intellect-team that pre-dates the steer() method
-        return j(handler, {"accepted": False, "fallback": "agent_lacks_steer",
-                           "stream_id": None})
 
-    # Verify the agent is currently running. Use the session's
-    # active_stream_id rather than calling load_session_locked() which
-    # would block on the streaming thread's lock.
-    s = s_meta
-    active_stream_id = getattr(s, "active_stream_id", None) or None
-    if not active_stream_id:
-        return j(handler, {"accepted": False, "fallback": "not_running",
-                           "stream_id": None})
-    with _cfg.STREAMS_LOCK:
-        stream_alive = active_stream_id in _cfg.STREAMS
-    if not stream_alive:
-        # Active stream id is stale — stream has ended; caller falls back
-        return j(handler, {"accepted": False, "fallback": "stream_dead",
-                           "stream_id": None})
-
-    try:
-        accepted = bool(agent.steer(text))
-    except Exception as exc:
-        logger.debug("agent.steer() raised for session=%s: %s", sid, exc)
-        return j(handler, {"accepted": False, "fallback": "steer_error",
+    if cached:
+        agent = cached[0]
+        if not hasattr(agent, "steer"):
+            # Older intellect-team that pre-dates the steer() method
+            return j(handler, {"accepted": False, "fallback": "agent_lacks_steer",
+                               "stream_id": None})
+        if not active_stream_id:
+            return j(handler, {"accepted": False, "fallback": "not_running",
+                               "stream_id": None})
+        with _cfg.STREAMS_LOCK:
+            stream_alive = active_stream_id in _cfg.STREAMS
+        if not stream_alive:
+            return j(handler, {"accepted": False, "fallback": "stream_dead",
+                               "stream_id": None})
+        try:
+            accepted = bool(agent.steer(text))
+        except Exception as exc:
+            logger.debug("agent.steer() raised for session=%s: %s", sid, exc)
+            return j(handler, {"accepted": False, "fallback": "steer_error",
+                               "stream_id": active_stream_id})
+        return j(handler, {"accepted": accepted, "fallback": None,
                            "stream_id": active_stream_id})
 
+    # Remote/rust live runtime registered in AGENT_INSTANCES.
+    live_agent = None
+    if active_stream_id:
+        with _cfg.STREAMS_LOCK:
+            stream_alive = active_stream_id in _cfg.STREAMS
+            live_agent = _cfg.AGENT_INSTANCES.get(active_stream_id)
+        if live_agent is None:
+            return j(handler, {"accepted": False, "fallback": "no_cached_agent",
+                               "stream_id": None})
+        if not stream_alive:
+            return j(handler, {"accepted": False, "fallback": "stream_dead",
+                               "stream_id": None})
+    else:
+        return j(handler, {"accepted": False, "fallback": "no_cached_agent",
+                           "stream_id": None})
+
+    steer_fn = getattr(live_agent, "steer", None)
+    if not callable(steer_fn):
+        return j(handler, {"accepted": False, "fallback": "agent_lacks_steer",
+                           "stream_id": None})
+    try:
+        import inspect
+
+        try:
+            sig = inspect.signature(steer_fn)
+            positional = [
+                p for p in sig.parameters.values()
+                if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+            ]
+            has_varargs = any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in sig.parameters.values())
+            takes_two = has_varargs or len(positional) >= 2
+        except (TypeError, ValueError):
+            # Production live handle is RemoteAgentClient.steer(session_id, text).
+            takes_two = True
+        result = steer_fn(sid, text) if takes_two else steer_fn(text)
+        accepted = bool(result.get("accepted")) if isinstance(result, dict) else bool(result)
+    except Exception as exc:
+        logger.debug("live agent steer() raised for session=%s: %s", sid, exc)
+        return j(handler, {"accepted": False, "fallback": "steer_error",
+                           "stream_id": active_stream_id})
     return j(handler, {"accepted": accepted, "fallback": None,
                        "stream_id": active_stream_id})
-
 
 def cancel_stream(stream_id: str) -> bool:
     """Signal an in-flight stream to cancel. Returns True if the stream existed.

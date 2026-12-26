@@ -8,7 +8,10 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from tests.agent_gate import requires_team
 
+
+@requires_team
 def test_session_columns_uses_information_schema_on_postgresql_adapter():
     from agent.storage.pg_connection import PGConnectionAdapter
     from api.agent_sessions import _session_columns
@@ -27,6 +30,7 @@ def test_session_columns_uses_information_schema_on_postgresql_adapter():
     assert "information_schema.columns" in conn.execute.call_args[0][0]
 
 
+@requires_team
 def test_read_session_lineage_metadata_with_postgresql_conn(tmp_path):
     from agent.storage.pg_connection import PGConnectionAdapter
     from api.agent_sessions import read_session_lineage_metadata

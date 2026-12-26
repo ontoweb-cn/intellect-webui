@@ -18,6 +18,14 @@ window._resolveUrl = function(path) {
   } catch(_) {}
 })();
 
+// Resolves once the async boot below installs the model-catalog readiness hook.
+// Allows newSession() clicks during early boot to wait instead of skipping.
+if(!window._modelBootReadyPromise){
+  let _resolveModelBootReady;
+  window._modelBootReadyPromise=new Promise((resolve)=>{_resolveModelBootReady=resolve;});
+  window._resolveModelBootReady=()=>{try{_resolveModelBootReady();}catch(_e){}};
+}
+
 async function cancelStream(){
   const streamId = S.activeStreamId;
   if(!streamId) return;
@@ -136,6 +144,11 @@ function _setWorkspacePanelMode(mode){
     panel.classList.remove('mobile-open');
   }
   syncWorkspacePanelUI();
+  if(typeof window._onWorkspacePanelVisibilityChange==='function'){
+    try{ window._onWorkspacePanelVisibilityChange(); }catch(_){ }
+  }else if(typeof _scheduleStatusBarRender==='function'){
+    _scheduleStatusBarRender();
+  }
 }
 
 function syncWorkspacePanelState(){
@@ -395,6 +408,10 @@ function expandSidebar(){
     }
   }catch(_){}
 })();
+// ── Boot-time status bar preferences ───────────────────────────────────────
+if(typeof _initStatusBarPrefs==='function'){
+  try{ _initStatusBarPrefs(); }catch(_){}
+}
 function toggleMobileFiles(){
   toggleWorkspacePanel();
 }
@@ -1075,19 +1092,22 @@ $('modelSelect').onchange=async()=>{
   if(typeof closeModelDropdown==='function') closeModelDropdown();
   if(typeof _writePersistedModelState==='function') _writePersistedModelState(modelState.model,modelState.model_provider);
   else try{localStorage.setItem('intellect-webui-model',modelState.model)}catch{}
+  const _pendingSid=S.session?S.session.session_id:null;
+  if(typeof _rememberPendingSessionModel==='function') _rememberPendingSessionModel(_pendingSid,modelState.model,modelState.model_provider);
   // Clarify scope: composer model changes are session-local, not the global default.
   if(typeof showToast==='function'){
     showToast(t('model_scope_toast')||'Applies to this conversation from your next message.', 3000);
   }
+  S.session.model=modelState.model;
+  S.session.model_provider=modelState.model_provider||null;
+  if(typeof syncModelChip==='function') syncModelChip();
   const data=await api('/api/session/update',{method:'POST',body:JSON.stringify({
     session_id:S.session.session_id,
     workspace:S.session.workspace,
     model:modelState.model,
     model_provider:modelState.model_provider||null,
   })});
-  S.session.model=modelState.model;
-  S.session.model_provider=modelState.model_provider||null;
-  if(typeof syncModelChip==='function') syncModelChip();
+  if(typeof _clearPendingSessionModel==='function') _clearPendingSessionModel(_pendingSid);
   syncTopbar();
   _applySessionContextMetadataUpdate(data);
   // Warn if selected model belongs to a different provider than what Intellect is configured for
@@ -1229,8 +1249,9 @@ document.addEventListener('keydown',async e=>{
     // stream running on its own session; the user just gets a fresh blank one.
     await newSession();await renderSessionList();closeMobileSidebar();$('msg').focus();
   }
-  // P5-12: Ctrl+` (backtick) toggles between chat and last-used panel
-  if(e.key==='`'&&(e.metaKey||e.ctrlKey)&&!S.busy){
+  // P5-12: Ctrl+` (backtick) toggles between chat and last-used panel.
+  // Pure UI navigation, so allow it while a turn is streaming (like Cmd/Ctrl+K).
+  if(e.key==='`'&&(e.metaKey||e.ctrlKey)){
     e.preventDefault();
     if(_currentPanel!=='chat'){switchPanel('chat');}else if(_lastUsedPanel&&_lastUsedPanel!=='chat'){switchPanel(_lastUsedPanel);}
     return;
@@ -1720,6 +1741,7 @@ function applyBotName(){
     if(typeof applyDashboardTitle==='function') applyDashboardTitle(window._dashboardTitle);
     if(s.default_model) window._defaultModel=s.default_model;
     window._sessionJumpButtonsEnabled=!!s.session_jump_buttons;
+    window._pinnedSessionsLimit=parseInt(s.pinned_sessions_limit||3,10)||3;
     // Reconcile appearance: prefer localStorage (what the user last saw) over
     // the server.  If they diverge (e.g. a previous autosave POST failed),
     // push the localStorage values back to the server so settings.json stays
@@ -1821,9 +1843,6 @@ function applyBotName(){
   // error-handling + label-contract dance.
   const _hydrateBootModelDropdown=()=>populateModelDropdown({preferProfileDefaultOnFreshBoot:true}).then(()=>{
     if(typeof populateWorkerDropdown==='function') populateWorkerDropdown();
-    // Prefer the active session's model over localStorage so the composer
-    // chip always reflects the conversation you're actually viewing. Fall
-    // back to the persisted model state for a fresh page with no session.
     const sessionModelState = S.session && S.session.model
       ? {model: S.session.model, model_provider: S.session.model_provider || null}
       : null;
@@ -1832,36 +1851,44 @@ function applyBotName(){
         ? _readPersistedModelState()
         : (localStorage.getItem('intellect-webui-model')?{model:localStorage.getItem('intellect-webui-model'),model_provider:null}:null)
     );
-    const savedModel=savedState&&savedState.model;
-    if(savedModel && $('modelSelect')){
-      const applied=(typeof _applyModelToDropdown==='function')
-        ? _applyModelToDropdown(savedModel,$('modelSelect'),savedState.model_provider||null)
-        : null;
-      if(!applied && savedModel && typeof _ensureModelOptionInDropdown==='function'){
-        _ensureModelOptionInDropdown(savedModel, $('modelSelect'));
-        _applyModelToDropdown(savedModel, $('modelSelect'), savedState.model_provider||null);
+    const stateToApply=!window._defaultModel?savedState:null;
+    const savedModel=stateToApply&&stateToApply.model;
+    const sel=$('modelSelect');
+    // Fresh page boot must prefer the profile/server default over stale
+    // browser-persisted model state. An active session model still wins.
+    if(sel&&typeof _applyModelToDropdown==='function'){
+      if(savedModel) _applyModelToDropdown(savedModel,sel,stateToApply.model_provider||null);
+      if(savedModel&&sessionModelState&&typeof _findModelInDropdown==='function'&&!_findModelInDropdown(sel,savedModel)&&typeof _ensureModelOptionInDropdown==='function'){
+        _ensureModelOptionInDropdown(savedModel,sel,stateToApply.model_provider||null);
+        _applyModelToDropdown(savedModel,sel,stateToApply.model_provider||null);
       }
-      if(!applied) $('modelSelect').value=savedModel;
-      // If the value didn't take (model not in list), clear the bad pref
-      if(!applied&&$('modelSelect').value!==savedModel){
-        if(typeof _clearPersistedModelState==='function') _clearPersistedModelState();
-        else localStorage.removeItem('intellect-webui-model');
-      }
-      else if(typeof syncModelChip==='function') syncModelChip();
+      if(typeof syncModelChip==='function') syncModelChip();
     }
     if(S.session) syncTopbar();
   }).catch(()=>{});
   // _startBootModelDropdown is the canonical hydrated-boot ready signal.
-  // It is safe to call multiple times (profile switch, saved-session restore).
+  // It is safe to call multiple times (profile switch, saved-session restore);
+  // concurrent callers share the in-flight hydration instead of issuing
+  // duplicate /api/models requests.
   // The fire-and-forget prime below runs at boot to pre-warm the catalog
   // without blocking sidebar render (#2726).
+  let _modelDropdownInFlight=null;
   const _startBootModelDropdown=()=>{
     window._modelDropdownReady=null;
-    return _hydrateBootModelDropdown().then(()=>{
-      window._modelDropdownReady=Promise.resolve();
-    });
+    if(_modelDropdownInFlight) return _modelDropdownInFlight;
+    const _runHydration=()=>{
+      return _hydrateBootModelDropdown().then(()=>{
+        window._modelDropdownReady=Promise.resolve();
+      }).finally(()=>{ _modelDropdownInFlight=null; });
+    };
+    _modelDropdownInFlight=_runHydration();
+    return _modelDropdownInFlight;
   };
   window._ensureModelDropdownReady=_startBootModelDropdown;
+  if(typeof window._resolveModelBootReady==='function'){
+    window._resolveModelBootReady();
+    window._resolveModelBootReady=null;
+  }
   // Fire-and-forget prime — must be a bare Promise.resolve so the sidebar
   // can render before /api/models returns.
   Promise.resolve(_startBootModelDropdown()).catch(()=>{});
@@ -1923,7 +1950,22 @@ function applyBotName(){
     if(typeof _abandonInaccessibleSession==='function') _abandonInaccessibleSession(urlSession, {});
     urlSession=null;
   }
+  let pwaLaunchAction=null;
+  try{
+    if(window.IntellectPWA&&typeof IntellectPWA.launchAction==='function'){
+      pwaLaunchAction=IntellectPWA.launchAction();
+    }
+  }catch(_){}
   const saved=urlSession||savedLocal;
+  if(pwaLaunchAction==='new-chat'){
+    try{
+      await newSession(true);
+      await renderSessionList();
+      if(typeof startGatewaySSE==='function') startGatewaySSE();
+      S._bootReady=true;
+      return;
+    }catch(_){}
+  }
   if(saved){
     try{
       if(!urlSession&&savedLocal&&await _savedSessionShouldStaySidebarOnly(savedLocal)){

@@ -15,6 +15,8 @@ import urllib.error
 import urllib.request
 from typing import Any
 
+from api.helpers import is_http_url
+
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 MAX_ERROR_BYTES = 4096
 
@@ -52,6 +54,8 @@ def chat_completion(
         payload["max_tokens"] = max_tokens
 
     url = f"{_gateway_url()}/v1/chat/completions"
+    if not is_http_url(url):
+        raise ValueError("Gateway URL must use http or https")
     headers = {"Content-Type": "application/json"}
     token = _gateway_api_key()
     if token:
@@ -64,7 +68,7 @@ def chat_completion(
     )
     deadline = time.monotonic() + max(0.1, float(timeout))
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with urllib.request.urlopen(request, timeout=timeout) as response:  # nosec B310
             chunks: list[bytes] = []
             total = 0
             while True:

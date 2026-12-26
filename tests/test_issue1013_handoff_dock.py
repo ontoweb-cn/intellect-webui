@@ -43,6 +43,26 @@ def _new_state_db(path: Path) -> sqlite3.Connection:
     return conn
 
 
+class _SqliteStateDbAdapter:
+    """Minimal SessionDB-shaped adapter over a sqlite fixture connection.
+
+    Production ``api.storage_bridge.get_session_db()`` is PG-only and needs the
+    private intellect_state package; these tests seed a sqlite fixture instead.
+    """
+
+    def __init__(self, conn):
+        self._conn = conn
+        self.closed = False
+
+    def _execute_write(self, fn):
+        result = fn(self._conn)
+        self._conn.commit()
+        return result
+
+    def close(self):
+        self.closed = True
+
+
 def _extract_handoff_marker_payload(message):
     content = message.get("content") if isinstance(message, dict) else None
     if not isinstance(content, str):
@@ -62,7 +82,7 @@ def test_handoff_hint_is_docked_in_composer_flyout_not_transcript():
     """Handoff should use the Terminal-style composer dock, not transcript flow."""
     marker = '<div id="handoffHintContainer"'
     assert marker in INDEX
-    msg_inner_idx = INDEX.index('<div class="messages-inner" id="msgInner">')
+    msg_inner_idx = INDEX.index('<div class="messages-inner" id="msgInner"')
     composer_flyout_idx = INDEX.index('<div class="composer-flyout">')
     handoff_idx = INDEX.index(marker)
     assert handoff_idx > composer_flyout_idx
@@ -150,8 +170,9 @@ def test_handoff_summary_prompt_uses_you_and_你():
     prompt_end = handoff_body.index("summary_user_text =", prompt_start)
     prompt_body = handoff_body[prompt_start:prompt_end]
 
-    assert "speak using “you”" in prompt_body
-    assert "用“你”" in prompt_body
+    # ROUTES is raw source text, so the prompt's escaped quotes appear verbatim.
+    assert r'speak using \"you\"' in prompt_body
+    assert r'使用\"你\"' in prompt_body
     assert "the user" not in prompt_body.lower()
     assert "用户" not in prompt_body
 
@@ -378,51 +399,23 @@ def test_handoff_summary_retries_once_when_length_limit_reached(monkeypatch):
 
     completion_calls = []
 
-    def _choice(content, finish_reason="stop"):
-        return types.SimpleNamespace(
-            message=types.SimpleNamespace(content=content),
-            finish_reason=finish_reason,
-        )
+    class _FakeRemoteClient:
+        def run_turn_sync(self, *, session_id, message, system_message, max_tokens, ephemeral):
+            completion_calls.append(max_tokens)
+            if len(completion_calls) == 1:
+                return {
+                    "text": "- You can do step A, B, and C",
+                    "finish_reason": "length",
+                }
+            return {
+                "text": "- You should continue with step D.\n- You can then review results.",
+                "finish_reason": "stop",
+            }
 
-    class _Client:
-        class completions:
-            @staticmethod
-            def create(*args, **kwargs):
-                max_tokens = kwargs.get("max_tokens") or kwargs.get("max_completion_tokens")
-                completion_calls.append(max_tokens)
-                if len(completion_calls) == 1:
-                    return types.SimpleNamespace(choices=[
-                        _choice("- You can do step A, B, and C", finish_reason="length")
-                    ])
-                return types.SimpleNamespace(choices=[
-                    _choice("- You should continue with step D.\n- You can then review results.", finish_reason="stop")
-                ])
-
-    class _Chat:
-        completions = _Client.completions
-
-    class _OpenAIClient:
-        chat = _Chat
-
-    class _LengthAwareAgent:
-        api_mode = ""
-
-        def __init__(self, *args, **kwargs):
-            self.model = kwargs.get("model")
-            self.reasoning_config = None
-
-        def _build_api_kwargs(self, *args, **kwargs):
-            return {}
-
-        def _ensure_primary_openai_client(self, reason=None):
-            return _OpenAIClient()
-
-        def release_clients(self):
-            return None
-
-    fake_run_agent = types.ModuleType("run_agent")
-    fake_run_agent.AIAgent = _LengthAwareAgent
-    monkeypatch.setitem(sys.modules, "run_agent", fake_run_agent)
+    # W-4: handoff summary generation is remote-gateway only in production;
+    # the legacy in-process AIAgent path (run_agent) was retired.
+    monkeypatch.setattr(routes, "is_remote_mode", lambda: True)
+    monkeypatch.setattr(routes, "_get_remote_client", lambda: _FakeRemoteClient())
 
     fake_runtime_module = types.ModuleType("intellect_cli.runtime_provider")
     fake_runtime_module.resolve_runtime_provider = lambda requested=None: {
@@ -543,10 +536,11 @@ def test_handoff_summary_falls_back_when_retry_still_incomplete(monkeypatch):
 
 
 def test_handoff_summary_persistence_targets_both_backends_for_messaging_session(tmp_path, monkeypatch):
-    """Messaging sessions should persist handoff summary markers into both local JSON and state.db."""
+    """Messaging sessions should persist handoff summary markers into both local JSON and the session store."""
     import api.routes as routes
     import api.models as models
     import api.profiles as profiles
+    import api.storage_bridge as storage_bridge
 
     sid = "messaging_1013_both_backends_01"
     mock_home = tmp_path / "intellect_home"
@@ -558,6 +552,11 @@ def test_handoff_summary_persistence_targets_both_backends_for_messaging_session
     monkeypatch.setattr(models, "SESSION_DIR", mock_sessions)
 
     conn = _new_state_db(mock_home / "state.db")
+    monkeypatch.setattr(
+        storage_bridge,
+        "get_session_db",
+        lambda profile=None: _SqliteStateDbAdapter(conn),
+    )
     try:
         seed_ts = time.time() - 10
         conn.execute(
@@ -670,9 +669,10 @@ def test_persisted_handoff_summary_deduplicates_identical_tail_markers(tmp_path,
 
 
 def test_persist_handoff_summary_falls_back_when_local_session_file_missing(tmp_path, monkeypatch):
-    """Messaging session IDs should still persist to state.db when no local WebUI session exists."""
+    """Messaging session IDs should still persist to the session store when no local WebUI session exists."""
     import api.routes as routes
     import api.profiles as profiles
+    import api.storage_bridge as storage_bridge
 
     sid = "messaging_1013_no_local_file"
     mock_home = tmp_path / "intellect_home"
@@ -680,6 +680,11 @@ def test_persist_handoff_summary_falls_back_when_local_session_file_missing(tmp_
 
     monkeypatch.setattr(profiles, "get_active_intellect_home", lambda: mock_home)
     conn = _new_state_db(mock_home / "state.db")
+    monkeypatch.setattr(
+        storage_bridge,
+        "get_session_db",
+        lambda profile=None: _SqliteStateDbAdapter(conn),
+    )
 
     # Force messaging classification while keeping the local shell absent.
     monkeypatch.setattr(routes, "_is_messaging_session_id", lambda _sid: True)

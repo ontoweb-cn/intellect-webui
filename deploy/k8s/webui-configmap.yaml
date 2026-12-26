@@ -27,6 +27,7 @@ data:
   INTELLECT_WEBUI_DEFAULT_WORKSPACE: "/workspace"
 
   # Agent backend mode — overridden per Deployment:
-  #   "python" (default) for shared-directory mode
-  #   "remote" for SSE mode
-  # AGENT_BACKEND: "python"
+  #   "remote" (default) for shared/SSE modes via Gateway
+  #   "rust" for local intellect-agent-rust binary
+  # W-4 已退役 "python" 进程内后端（会被判非法并回退 remote）。
+  # AGENT_BACKEND: "remote"

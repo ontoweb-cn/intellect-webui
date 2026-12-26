@@ -108,7 +108,10 @@ def test_inner_handler_bad_response_does_not_emit_double_404(
     # objects would produce something like `}{` between them.
     assert body.count("}{") == 0, f"double response detected: {body!r}"
     payload = json.loads(body)
-    assert payload["error"] == payload_error
+    # kanban_bridge wraps LookupError payloads with route context so the
+    # client toast says which request failed.
+    prefix = f"[{path}]" if method == "GET" else f"[{method} {path}]"
+    assert payload["error"] == f"{prefix} {payload_error}"
 
 
 def test_kanban_load_resolves_board_before_board_scoped_requests():

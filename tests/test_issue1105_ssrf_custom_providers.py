@@ -12,33 +12,32 @@ import pytest
 # ---------- Source-code analysis tests ----------
 
 def test_ssrf_trusted_hosts_variable_exists():
-    """The _ssrf_trusted_hosts set must be built from custom_providers config."""
+    """Custom endpoint fetch accepts a trusted_base_urls allow-list."""
     with open("api/config.py") as f:
         src = f.read()
-    assert "_ssrf_trusted_hosts" in src
-    assert "_ssrf_trusted_hosts: set[str] = set()" in src
+    assert "def _read_custom_endpoint_models(" in src
+    assert "trusted_base_urls: tuple = ()" in src
 
 
 def test_ssrf_trusted_hosts_populated_from_custom_providers():
-    """Trusted hosts are extracted by iterating custom_providers[].base_url."""
+    """Trusted base URLs are extracted by iterating custom_providers[].base_url."""
     with open("api/config.py") as f:
         src = f.read()
     # Must read custom_providers from cfg
     assert 'cfg.get("custom_providers"' in src
     # Must extract base_url from each entry
     assert '_cp.get("base_url")' in src
-    # Must parse hostname with urlparse
-    assert "_cp_parsed.hostname" in src
-    # Must add to trusted set
-    assert "_ssrf_trusted_hosts.add" in src
+    # Must match the configured base URL hostname with urlparse
+    assert 'urlparse(b if "://" in b else f"http://{b}").hostname' in src
+    # Must pass trusted base URLs into the endpoint probe
+    assert "trusted_base_urls=" in src
 
 
 def test_ssrf_check_uses_trusted_hosts():
-    """The SSRF check must consult _ssrf_trusted_hosts before blocking."""
+    """The SSRF check must consult trusted_base_urls before blocking."""
     with open("api/config.py") as f:
         src = f.read()
-    # The is_known_local check must include _ssrf_trusted_hosts
-    assert "in _ssrf_trusted_hosts" in src
+    assert "for b in trusted_base_urls" in src
 
 
 def test_ssrf_known_local_still_present():
@@ -53,7 +52,7 @@ def test_ssrf_block_still_present():
     """SSRF ValueError must still be raised for unknown private IPs."""
     with open("api/config.py") as f:
         src = f.read()
-    assert 'SSRF: resolved hostname to private IP' in src
+    assert 'SSRF blocked: resolved to private IP' in src
 
 
 # ---------- Functional tests (mocked socket) ----------

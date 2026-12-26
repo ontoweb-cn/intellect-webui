@@ -57,6 +57,9 @@ function rememberWebuiActorMemberId(memberId){
     }
     const switched=Boolean(prev&&next&&prev!==next);
     const signedOut=Boolean(prev&&!next);
+    if((switched||signedOut) && typeof window!=='undefined' && typeof window._clearStatusBarPrefsCache==='function'){
+      try{ window._clearStatusBarPrefsCache(); }catch(_){}
+    }
     if(switched||signedOut) _resetSessionsForMemberContextChange();
     if(switched&&typeof window!=='undefined'&&typeof window.invalidateMembersStatusCache==='function'){
       window.invalidateMembersStatusCache();
@@ -570,6 +573,9 @@ function _sessionIdVisibleInSidebar(sid){
 function clearChatUiForSignOut(){
   clearSavedWebuiSessionIds({allMembers:true});
   rememberWebuiActorMemberId(null);
+  if(typeof window!=='undefined' && typeof window._clearStatusBarPrefsCache==='function'){
+    try{ window._clearStatusBarPrefsCache(); }catch(_){}
+  }
   if(typeof S!=='undefined'){
     if(typeof cancelStream==='function'&&S.activeStreamId){void cancelStream();}
     S.session=null;
@@ -617,13 +623,40 @@ async function refreshChatAfterMemberContextChange(opts={}){
 if(typeof window!=='undefined') window.refreshChatAfterMemberContextChange=refreshChatAfterMemberContextChange;
 
 let _newSessionInFlight=null;
-function _setNewSessionPending(v){
-  _newSessionInFlight=v?true:null;
+function _setNewSessionPending(pending){
+  const btn=$('btnNewChat')||document.getElementById('btnNewChat');
+  if(btn){
+    btn.disabled=!!pending;
+    btn.setAttribute('aria-busy',pending?'true':'false');
+  }
+  const pendingText=pending?t('new_session_creating'):'';
+  if(typeof setComposerStatus==='function') setComposerStatus(pendingText);
   // Update UI busy state so the send button shows a spinner / disables during creation.
   if(typeof updateSendBtn==='function') updateSendBtn();
 }
 async function newSession(flash, options={}){
+  if(_newSessionInFlight){
+    return _newSessionInFlight;
+  }
+  _newSessionInFlight=(async()=>{
   _setNewSessionPending(true);
+  // Wait for the model catalog before picking a model so a quick "New chat"
+  // during boot/profile-switch doesn't send the stale static HTML default
+  // instead of the server/profile default (R6-06). Reuse an already-resolved
+  // catalog instead of forcing a fresh /api/models request on every new chat.
+  if(typeof window._ensureModelDropdownReady==='function'){
+    const _modelReady=window._modelDropdownReady;
+    if(_modelReady && typeof _modelReady.then==='function'){
+      try{ await _modelReady; }catch(_e){}
+    }else{
+      try{ await window._ensureModelDropdownReady(); }catch(_e){}
+    }
+  } else if(window._modelBootReadyPromise && typeof window._modelBootReadyPromise.then==='function'){
+    try{ await window._modelBootReadyPromise; }catch(_e){}
+    if(typeof window._ensureModelDropdownReady==='function'){
+      try{ await window._ensureModelDropdownReady(); }catch(_e){}
+    }
+  }
   try{
     updateQueueBadge();
     S.toolCalls=[];
@@ -662,17 +695,20 @@ async function newSession(flash, options={}){
     if(_projectBinding&&_projectBinding.model){
       newModelState={model:_projectBinding.model,model_provider:_projectBinding.model_provider||null};
     }
+    const prevSessionId=(S.session&&S.session.session_id)||null;
     const reqBody={
       model:newModelState.model,
       model_provider:newModelState.model_provider||null,
       workspace:inheritWs,
       profile:S.activeProfile||'default',
+      prev_session_id:prevSessionId,
     };
     if(options&&options.worktree) reqBody.worktree=true;
     if(_activeProject&&_activeProject!==NO_PROJECT_FILTER) reqBody.project_id=_activeProject;
     const data=await api('/api/session/new',{method:'POST',body:JSON.stringify(reqBody)});
     S.session=data.session;S.messages=data.session.messages||[];
     S.lastUsage={...(data.session.last_usage||{})};
+    if(typeof _resetStatusBarSessionState==='function') _resetStatusBarSessionState();
     if(typeof renderMemoryStatusHint==='function') renderMemoryStatusHint(S.session.memory_status);
     if(typeof syncWorkerUI==='function') syncWorkerUI();
     if(flash)S.session._flash=true;
@@ -719,6 +755,8 @@ async function newSession(flash, options={}){
     _newSessionInFlight=null;
     _setNewSessionPending(false);
   }
+  })();
+  return _newSessionInFlight;
 }
 
 async function loadSession(sid, options={}){
@@ -812,6 +850,7 @@ async function loadSession(sid, options={}){
   S.session=data.session;
   S.session._modelResolutionDeferred=true;
   S.lastUsage={...(data.session.last_usage||{})};
+  if(typeof _resetStatusBarSessionState==='function') _resetStatusBarSessionState();
   if(typeof renderMemoryStatusHint==='function') renderMemoryStatusHint(S.session.memory_status);
   if(typeof syncWorkerUI==='function') syncWorkerUI();
   // Reset scroll-direction tracker on session switch so the new chat's
@@ -1524,6 +1563,7 @@ async function _ensureMessagesLoaded(sid) {
   if(S.session&&S.session.session_id===sid){
     S.session.message_count=Number(data.session.message_count || msgs.length);
     S.lastUsage={...(data.session.last_usage||S.lastUsage||{})};
+    if(typeof _resetStatusBarSessionState==='function') _resetStatusBarSessionState();
     _setSessionViewedCount(sid, Number(S.session.message_count || msgs.length));
   }
 }

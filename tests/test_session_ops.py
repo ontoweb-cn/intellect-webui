@@ -243,7 +243,9 @@ def test_status_returns_profile_specific_intellect_home(cleanup_test_sessions):
     r = _get(f'/api/session/status?session_id={sid}')
 
     assert r['profile'] == 'research'
-    assert r['intellect_home'] == str(TEST_STATE_DIR / 'profiles' / 'research')
+    # The server canonicalizes INTELLECT_HOME (macOS /tmp -> /private/tmp), so
+    # compare resolved paths instead of the raw conftest string.
+    assert r['intellect_home'] == str((TEST_STATE_DIR / 'profiles' / 'research').resolve())
 
 
 def test_status_unknown_returns_404():

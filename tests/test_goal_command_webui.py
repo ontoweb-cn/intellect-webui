@@ -12,6 +12,7 @@ COMMANDS_JS = (REPO_ROOT / "static" / "commands.js").read_text(encoding="utf-8")
 MESSAGES_JS = (REPO_ROOT / "static" / "messages.js").read_text(encoding="utf-8")
 ROUTES_PY = (REPO_ROOT / "api" / "routes.py").read_text(encoding="utf-8")
 STREAMING_PY = (REPO_ROOT / "api" / "streaming.py").read_text(encoding="utf-8")
+REMOTE_CLIENT_PY = (REPO_ROOT / "api" / "remote_agent_client.py").read_text(encoding="utf-8")
 
 
 def test_goal_command_payload_matches_gateway_controls(monkeypatch):
@@ -376,27 +377,43 @@ def test_routes_register_goal_endpoint_and_kickoff_stream():
     assert "_start_chat_stream_for_session" in ROUTES_PY
 
 
-def test_streaming_post_turn_goal_hook_surfaces_and_continues():
-    assert "evaluate_goal_after_turn" in STREAMING_PY
-    assert "put('goal'" in STREAMING_PY
-    assert "decision.get('should_continue')" in STREAMING_PY
-    assert "continuation_prompt" in STREAMING_PY
-    assert "put('goal_continue'" in STREAMING_PY
-    goal_idx = STREAMING_PY.find("evaluate_goal_after_turn")
-    done_idx = STREAMING_PY.find("put('done'", goal_idx)
-    assert goal_idx != -1 and done_idx != -1
-    assert goal_idx < done_idx, "goal status should be emitted before the terminal done payload"
+def test_streaming_passes_active_goal_state_to_gateway():
+    """W-4 moved post-turn goal evaluation to the Gateway GoalTracker: streaming
+    snapshots the local goal state and hands it to the Gateway per turn."""
+    snapshot_idx = STREAMING_PY.find("from api.goals import goal_state_snapshot")
+    assert snapshot_idx != -1, "streaming must snapshot active goal state before the turn"
+    assert "goal_state_snapshot(" in STREAMING_PY
+    for field in (
+        '"goal": getattr(_goal_snap, "goal", "")',
+        '"status": str(getattr(_goal_snap, "status", "") or "")',
+        '"turns_used": getattr(_goal_snap, "turns_used", 0)',
+        '"max_turns": getattr(_goal_snap, "max_turns", 20)',
+    ):
+        assert field in STREAMING_PY
+
+    call_idx = STREAMING_PY.find("client.run_turn_streaming(")
+    assert call_idx != -1
+    goal_arg_idx = STREAMING_PY.find("goal_state=_goal_state,", call_idx)
+    assert goal_arg_idx != -1, "streaming must pass goal_state into run_turn_streaming"
+    assert snapshot_idx < call_idx < goal_arg_idx
+    assert 'params["goal_state"] = goal_state' in REMOTE_CLIENT_PY
+    assert "evaluate_goal_after_turn" not in STREAMING_PY, (
+        "post-turn goal evaluation moved to the Gateway GoalTracker"
+    )
 
 
-def test_streaming_goal_hook_emits_evaluating_state_before_judge():
-    evaluating_idx = STREAMING_PY.find("'state': 'evaluating'")
-    judge_idx = STREAMING_PY.find("_goal_decision = evaluate_goal_after_turn")
-    done_idx = STREAMING_PY.find("put('done'", judge_idx)
-    assert evaluating_idx != -1, "goal hook should emit an evaluating state before judge round-trip"
-    assert judge_idx != -1 and done_idx != -1
-    assert evaluating_idx < judge_idx < done_idx
-    assert "Evaluating goal progress…" in STREAMING_PY
-    assert "'state': 'continuing' if decision.get('should_continue') else 'idle'" in STREAMING_PY
+def test_goal_lifecycle_events_flow_through_gateway_to_frontend():
+    """Gateway emits goal/goal_continue lifecycle events; streaming forwards
+    non-special events as-is and the frontend renders evaluating + continuation."""
+    assert "_put(event_type, raw_event)" in STREAMING_PY
+    assert "goal, goal_continue" in REMOTE_CLIENT_PY
+    assert "source.addEventListener('goal'" in MESSAGES_JS
+    assert "source.addEventListener('goal_continue'" in MESSAGES_JS
+    assert "if(goalState==='evaluating')" in MESSAGES_JS
+    assert "t('goal_evaluating_progress')" in MESSAGES_JS
+    assert "setComposerStatus(goalEvaluatingMessage);" in MESSAGES_JS
+    assert "_pendingGoalContinuation" in MESSAGES_JS
+    assert "d.continuation_prompt||d.text||''" in MESSAGES_JS
 
 
 def test_frontend_has_goal_slash_command_and_status_event_handler():

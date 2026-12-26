@@ -135,7 +135,12 @@ class TestCustomProvidersInGetProviders:
             self._restore_cfg(old_cfg, old_mtime)
 
     def test_custom_provider_no_key(self, monkeypatch, tmp_path):
-        """Custom provider without a configured key should show has_key=False."""
+        """Custom provider with a base_url counts as configured even without a key.
+
+        Local OpenAI-compatible servers (LMStudio/Ollama/etc.) often need no API
+        key, so get_providers() treats a custom provider with base_url as
+        configured (T099 F2). An unset ${ENV_VAR} reference must not report a key.
+        """
         _install_fake_intellect_cli(monkeypatch)
         monkeypatch.setattr(profiles, "get_active_intellect_home", lambda: tmp_path)
         # Ensure TIMICC_API_KEY is not set
@@ -153,11 +158,12 @@ class TestCustomProvidersInGetProviders:
         from api.providers import get_providers
         try:
             result = get_providers()
-            # TIMICC_API_KEY env var is not set → has_key should be False
+            # TIMICC_API_KEY env var is not set, but base_url makes the local
+            # custom endpoint usable/configured.
             cp = [p for p in result["providers"] if p["id"] == "custom:timicc-claude"]
             assert len(cp) == 1
-            assert cp[0]["has_key"] is False
-            assert cp[0]["key_source"] == "none"
+            assert cp[0]["has_key"] is True
+            assert cp[0]["key_source"] == "config_yaml"
         finally:
             self._restore_cfg(old_cfg, old_mtime)
 
@@ -293,7 +299,7 @@ class TestDeepSeekV4Models:
         zai = _SUPPORTED_PROVIDER_SETUPS["zai"]
         assert zai["label"] == "Z.AI / GLM (智谱)"
         assert zai["env_var"] == "GLM_API_KEY"
-        assert zai["default_model"] == "glm-5.1"
+        assert zai["default_model"] == "glm-5.2"
         assert zai["default_base_url"] == "https://open.bigmodel.cn/api/paas/v4"
 
     def test_deepseek_onboarding_default_is_v4(self):

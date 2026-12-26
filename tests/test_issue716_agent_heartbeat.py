@@ -7,12 +7,22 @@ import pathlib
 import sys
 import types
 
+import pytest
+
 REPO_ROOT = pathlib.Path(__file__).parent.parent
 
 UI_JS = (REPO_ROOT / "static" / "ui.js").read_text(encoding="utf-8")
 INDEX_HTML = (REPO_ROOT / "static" / "index.html").read_text(encoding="utf-8")
 STYLE_CSS = (REPO_ROOT / "static" / "style.css").read_text(encoding="utf-8")
 ROUTES_PY = (REPO_ROOT / "api" / "routes.py").read_text(encoding="utf-8")
+
+
+@pytest.fixture(autouse=True)
+def _force_local_agent_backend(monkeypatch):
+    """These tests pin the local gateway heartbeat path, not remote mode."""
+    from api import config as api_config
+
+    monkeypatch.setattr(api_config, "is_remote_mode", lambda: False)
 
 
 class _FakeGatewayStatus:

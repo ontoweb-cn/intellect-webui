@@ -34,11 +34,11 @@ class TestSyncWorkspaceDisplaysFallback:
         m = re.search(r'function syncWorkspaceDisplays\(\)\{.*?\n\}', src, re.DOTALL)
         assert m
         fn = m.group(0)
-        # composerChip.disabled must use hasWorkspace, not hasSession
-        assert 'composerChip.disabled=!hasWorkspace' in fn or \
-               'composerChip.disabled = !hasWorkspace' in fn, (
-            "composerChip.disabled must use !hasWorkspace (not !hasSession) so the chip "
-            "is enabled on the blank new-chat page when a default workspace is configured"
+        # composerChip stays enabled once the workspace list is loaded so the
+        # blank new-chat page can browse/select workspaces even without a session.
+        assert 'composerChip.disabled=!_workspaceList' in fn, (
+            "composerChip.disabled must be gated on !_workspaceList (not !hasSession) so "
+            "the chip is enabled on the blank new-chat page"
         )
         assert 'composerChip.disabled=!hasSession' not in fn, (
             "composerChip.disabled must not use !hasSession — this was the regression"

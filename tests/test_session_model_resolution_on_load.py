@@ -15,7 +15,22 @@ SESSIONS_JS = (REPO_ROOT / "static" / "sessions.js").read_text(encoding="utf-8")
 def _extract_function(src: str, signature: str) -> str:
     start = src.find(signature)
     assert start >= 0, f"missing function signature: {signature}"
-    brace = src.find("{", start)
+    # Skip the parameter list before looking for the body brace — default
+    # parameter object literals (e.g. ``options={}``) also contain braces.
+    paren = src.find("(", start)
+    assert paren >= 0, f"missing parameter list for: {signature}"
+    depth = 0
+    idx = paren
+    while idx < len(src):
+        if src[idx] == "(":
+            depth += 1
+        elif src[idx] == ")":
+            depth -= 1
+            if depth == 0:
+                idx += 1
+                break
+        idx += 1
+    brace = src.find("{", idx)
     assert brace >= 0, f"missing function body for: {signature}"
     depth = 0
     for idx in range(brace, len(src)):

@@ -142,6 +142,12 @@ def _check_agent_modules():
         return False
 
 AGENT_MODULES_AVAILABLE = _check_agent_modules()
+# Publish availability before any test module is collected so tests/_agent_gate
+# (and individual modules that cannot import the private team packages) can
+# decide whether to skip without re-running discovery.
+os.environ["INTELLECT_WEBUI_TEST_AGENT_MODULES"] = (
+    "1" if AGENT_MODULES_AVAILABLE else "0"
+)
 
 # pytest marker: skip tests that need intellect-team when it's not present
 requires_agent = pytest.mark.skipif(
@@ -964,6 +970,9 @@ def test_server(_pg_test_db):
         # ~/.intellect/profiles/webui/ and overwrite real API keys.
         "INTELLECT_BASE_HOME":               str(TEST_STATE_DIR),
         "INTELLECT_WEBUI_PASSWORD":          "",
+        # The isolated test workspace is disposable; enable destructive workspace
+        # git operations for the git route contract tests (discard/commit/checkout).
+        "INTELLECT_WEBUI_WORKSPACE_GIT_DESTRUCTIVE": "1",
     })
 
     # Pass agent dir if discovered so server.py doesn't have to re-discover

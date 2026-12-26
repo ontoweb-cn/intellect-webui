@@ -106,8 +106,12 @@ class TestOnboardingGate:
         )
 
     def test_onboarding_done_flag_always_respected(self):
-        """If user already completed onboarding in settings, never show wizard."""
-        result = _make_status(config_exists=False, chat_ready=False, onboarding_done=True)
+        """If user already completed onboarding in settings, never show wizard.
+
+        The stored flag is only honoured while config.yaml exists; stale flags
+        left behind after config deletion are cleared by get_onboarding_status.
+        """
+        result = _make_status(config_exists=True, chat_ready=False, onboarding_done=True)
         assert result["completed"] is True
 
     def test_config_exists_always_exposed_in_system(self):

@@ -18,13 +18,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Checkout intellect-team (sibling for agent-dependent tests)
-        uses: actions/checkout@v4
-        with:
-          repository: ONTOWEB/intellect-team
-          path: intellect-team
-          ref: ${{ github.head_ref || github.ref_name }}
-        continue-on-error: true
+      # NOTE: the private intellect-team checkout is intentionally NOT attempted
+      # here. GitHub-hosted runners have no token for that private repo, and a
+      # failed cross-repo checkout still leaves an empty `intellect-team/`
+      # directory behind, which made AGENT_ROOT.is_dir() guards pass and then
+      # fail on import. Agent-dependent tests skip explicitly when the team
+      # modules are unavailable (see tests/conftest.py + tests/agent_gate.py).
 
       - name: Set up Python ${{ matrix.python-version }}
         uses: actions/setup-python@v5
@@ -34,9 +33,12 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install "pyyaml>=6.0" pytest pytest-timeout pytest-asyncio
-          # Install the `mcp` package so tests/test_mcp_server.py runs in CI.
-          pip install mcp || echo "mcp install failed — test_mcp_server.py will importorskip"
+          pip install -r requirements.txt
+          pip install pytest pytest-timeout pytest-asyncio
+          # mcp_server.py targets the mcp 1.x Server API (`@server.list_tools()`);
+          # mcp 2.x renamed/removed it (FastMCP -> MCPServer), which broke all
+          # 50 test_mcp_server.py cases. Pin to 1.x.
+          pip install "mcp>=1,<2"
 
       - name: Select tests for shard ${{ matrix.shard }}
         id: shard
@@ -55,8 +57,6 @@ jobs:
           "
 
       - name: Run tests (shard ${{ matrix.shard }})
-        env:
-          INTELLECT_AGENT_ROOT: ${{ github.workspace }}/intellect-team
         run: |
           if [ -s shard_tests.txt ]; then
             pytest $(cat shard_tests.txt) -v --timeout=60
@@ -66,10 +66,11 @@ jobs:
 
       - name: Run member session DB sync tests (all shards)
         if: matrix.shard == 0
-        env:
-          INTELLECT_AGENT_ROOT: ${{ github.workspace }}/intellect-team
         run: |
-          if [ -d intellect-team ]; then
+          # These tests self-skip when the private intellect-team checkout is
+          # unavailable (the normal GitHub-hosted CI case); run them only when
+          # a local/self-hosted runner provides one via INTELLECT_AGENT_ROOT.
+          if [ -d "${INTELLECT_AGENT_ROOT:-$HOME/workspace/intellect-team}" ]; then
             pytest tests/test_member_db_session_sync.py -v --timeout=60
           else
             echo "intellect-team checkout unavailable — skipping member session sync tests"
@@ -115,14 +116,14 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install pytest pytest-timeout pytest-cov pyyaml cryptography
+          pip install -r requirements.txt
+          pip install pytest pytest-timeout pytest-cov
+          pip install "mcp>=1,<2"
 
       - name: Run coverage
         run: |
           python -m pytest tests/ -q --cov --cov-report=term --cov-report=json --timeout=60 \
             --cov-fail-under=0
-        env:
-          INTELLECT_AGENT_ROOT: ${{ github.workspace }}/intellect-team
 
       - name: Coverage summary
         run: |

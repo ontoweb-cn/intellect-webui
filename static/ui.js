@@ -1115,13 +1115,18 @@ const MODEL_STATE_KEY='intellect-webui-model-state';
 function _getOptionProviderId(opt){
   if(!opt) return '';
   if(opt.dataset && opt.dataset.provider) return opt.dataset.provider;
+  let pid='';
   const group=opt.parentElement;
   if(group && group.tagName==='OPTGROUP' && group.dataset && group.dataset.provider){
-    return group.dataset.provider;
+    pid=group.dataset.provider;
+  } else {
+    const value=String(opt.value||'');
+    if(value.startsWith('@') && value.includes(':')) return value.slice(1,value.lastIndexOf(':'));
   }
-  const value=String(opt.value||'');
-  if(value.startsWith('@') && value.includes(':')) return value.slice(1,value.lastIndexOf(':'));
-  return '';
+  // Overflow catalog groups carry a synthetic `<provider>_all` id; normalize
+  // back to the real provider id for selection/provider comparisons.
+  if(pid.endsWith('_all')) pid=pid.slice(0,-4);
+  return pid;
 }
 function _providerFromModelValue(modelId){
   const value=String(modelId||'').trim();
@@ -1176,6 +1181,62 @@ function _reconcileModelDropdownSelection(sel,data,previousState,opts){
   }
   return null;
 }
+const PENDING_SESSION_MODEL_PREFIX='intellect-webui-pending-session-model:';
+const _PENDING_SESSION_MODEL_TTL=10*60*1000;
+function _pendingSessionModelKey(sid){
+  return PENDING_SESSION_MODEL_PREFIX+String(sid||'');
+}
+function _rememberPendingSessionModel(sid, model, modelProvider){
+  if(!sid||!model) return;
+  try{
+    sessionStorage.setItem(_pendingSessionModelKey(sid),JSON.stringify({
+      model:String(model),
+      model_provider:modelProvider?String(modelProvider):null,
+      ts:Date.now(),
+    }));
+  }catch(_){}
+}
+function _clearPendingSessionModel(sid){
+  try{
+    if(sid) sessionStorage.removeItem(_pendingSessionModelKey(sid));
+  }catch(_){}
+}
+function _applyPendingSessionModelForSession(sid){
+  if(!sid) return false;
+  let entry=null;
+  try{
+    const raw=sessionStorage.getItem(_pendingSessionModelKey(sid));
+    if(!raw) return false;
+    entry=JSON.parse(raw);
+    if(!entry||!entry.model||(Date.now()-(entry.ts||0))>_PENDING_SESSION_MODEL_TTL){
+      sessionStorage.removeItem(_pendingSessionModelKey(sid));
+      return false;
+    }
+  }catch(_){ return false; }
+  let applied=false;
+  try{
+    if(typeof S!=='undefined'&&S.session&&S.session.session_id===sid){
+      S.session.model=entry.model;
+      S.session.model_provider=entry.model_provider||null;
+      const sel=$('modelSelect');
+      if(sel&&typeof _applyModelToDropdown==='function'){
+        _applyModelToDropdown(entry.model,sel,entry.model_provider||null);
+      }
+      if(typeof syncModelChip==='function') syncModelChip();
+      applied=true;
+    }
+  }catch(_){}
+  if(applied&&typeof api==='function'){
+    try{
+      const body={session_id:sid,model:entry.model,model_provider:entry.model_provider||null};
+      api('/api/session/update',{method:'POST',body:JSON.stringify(body),propagateErrors:true})
+        .then(()=>{_clearPendingSessionModel(sid);})
+        .catch(()=>{});
+    }catch(_){}
+  }
+  return applied;
+}
+
 function _providerQualifiedModelValueForSelect(sel, modelId){
   return _modelStateForSelect(sel,modelId).model;
 }
@@ -1441,7 +1502,8 @@ async function populateModelDropdown(opts={}){
     // Build new options in a fragment first — only replace the existing
     // content atomically after all options are constructed. This prevents
     // the select from being left empty when a mid-loop error occurs.
-    const _fragment=document.createDocumentFragment();
+    const _fragment=typeof document.createDocumentFragment==='function'?document.createDocumentFragment():null;
+    const _stagedGroups=[];
     _dynamicModelLabels={};
     for(const g of groups){
       const og=document.createElement('optgroup');
@@ -1468,12 +1530,19 @@ async function populateModelDropdown(opts={}){
           if(m && m.id) _dynamicModelLabels[m.id]=m.id;
         }
       }
-      _fragment.appendChild(og);
+      if(_fragment) _fragment.appendChild(og);
+      else _stagedGroups.push(og);
     }
     // Atomically replace the select content — old options stay visible
     // until the fragment is fully built, avoiding a blank intermediate state.
     sel.innerHTML='';
-    sel.appendChild(_fragment);
+    if(_fragment){
+      sel.appendChild(_fragment);
+    }else{
+      // Minimal DOM harness fallback (no DocumentFragment): append staged groups.
+      for(const _og of _stagedGroups) sel.appendChild(_og);
+    }
+    _reconcileModelDropdownSelection(sel,data,previousSelection,opts);
     // Set default model from server if no localStorage preference.
     // Use _ensureModelOptionInDropdown (not _applyModelToDropdown) so a
     // configured default absent from the static catalog still materializes a
@@ -1663,6 +1732,7 @@ function _getConfiguredModelBadge(modelId,badgeMap,providerId){
 }
 
 function syncModelChip(){
+  if(typeof _scheduleStatusBarRender==='function') _scheduleStatusBarRender();
   const sel=$('modelSelect');
   const chip=$('composerModelChip');
   const label=$('composerModelLabel');
@@ -2374,6 +2444,53 @@ function closeToolsetsDropdown() {
   if (chip) chip.classList.remove('active');
 }
 
+// Re-align every open composer-anchored dropdown after container-width changes
+// (right panel toggle, activity dot appearing, sidebar collapse, etc.).  Window
+// resize events alone miss layout changes that don't resize the viewport.
+function _repositionOpenComposerDropdowns(){
+  const modelDd=$('composerModelDropdown');
+  if(modelDd&&modelDd.classList.contains('open')&&typeof _positionModelDropdown==='function') _positionModelDropdown();
+  const reasonDd=$('composerReasoningDropdown');
+  if(reasonDd&&reasonDd.classList.contains('open')&&typeof _positionReasoningDropdown==='function') _positionReasoningDropdown();
+  const toolDd=$('composerToolsetsDropdown');
+  if(toolDd&&toolDd.classList.contains('open')&&typeof _positionToolsetsDropdown==='function') _positionToolsetsDropdown();
+  const profileDd=$('profileDropdown');
+  if(profileDd&&profileDd.classList.contains('open')&&typeof _positionProfileDropdown==='function') _positionProfileDropdown();
+  const wsDd=$('composerWsDropdown');
+  if(wsDd&&wsDd.classList.contains('open')&&typeof _positionComposerWsDropdown==='function') _positionComposerWsDropdown();
+  const ragDd=$('composerRagDropdown');
+  if(ragDd&&ragDd.classList.contains('open')&&typeof _positionComposerRagDropdown==='function') _positionComposerRagDropdown();
+}
+
+function _initComposerDropdownResizeObserver(){
+  if(typeof ResizeObserver!=='function'||typeof document==='undefined'||typeof document.querySelector!=='function') return null;
+  const targets=['.composer-footer','.composer-left','.rightpanel']
+    .map((sel)=>document.querySelector(sel))
+    .filter((el,idx,arr)=>el&&arr.indexOf(el)===idx);
+  if(!targets.length) return null;
+  let raf=0;
+  const schedule=()=>{
+    if(raf) return;
+    const run=()=>{
+      raf=0;
+      try{ _repositionOpenComposerDropdowns(); }catch(_){}
+    };
+    if(typeof requestAnimationFrame==='function') raf=requestAnimationFrame(run);
+    else raf=setTimeout(run,0);
+  };
+  const ro=new ResizeObserver(schedule);
+  targets.forEach((el)=>{ try{ ro.observe(el); }catch(_){} });
+  return ro;
+}
+
+if(typeof document!=='undefined'){
+  if(document.readyState==='loading'&&typeof document.addEventListener==='function'){
+    document.addEventListener('DOMContentLoaded',()=>{ _initComposerDropdownResizeObserver(); },{once:true});
+  }else{
+    _initComposerDropdownResizeObserver();
+  }
+}
+
 function _applySessionToolsets(toolsets) {
   if (typeof S === 'undefined' || !S || !S.session) return;
   const sid = S.session.session_id;
@@ -2943,6 +3060,7 @@ function _syncMobileCtxDisplay(state){
 
 // Context usage indicator in composer footer
 function _syncCtxIndicator(usage){
+  if(typeof _scheduleStatusBarRender==='function') _scheduleStatusBarRender();
   const wrap=$('ctxIndicatorWrap');
   const el=$('ctxIndicator');
   if(!el)return;
@@ -3836,16 +3954,21 @@ function setStatus(t){
   showToast(t, 4000);
 }
 
-function setComposerStatus(t){
-  const el=$('composerStatus');
-  if(!el)return;
-  if(!t){
-    el.style.display='none';
-    el.textContent='';
-    return;
+function setComposerStatus(t, opts){
+  if(typeof window._setComposerActivity==='function'){
+    try{ return window._setComposerActivity(t, opts||{}); }catch(_){}
   }
-  el.textContent=t;
-  el.style.display='';
+  const el=$('composerStatus');
+  if(!el)return 0;
+  const text=t?String(t):'';
+  if(el.textContent!==text) el.textContent=text;
+  return 0;
+}
+
+function clearComposerStatusIfSeq(seq){
+  if(typeof window._clearComposerStatusIfSeq==='function'){
+    try{ window._clearComposerStatusIfSeq(seq); }catch(_){}
+  }
 }
 
 function renderMemoryStatusHint(status){
@@ -4292,6 +4415,10 @@ function _renderQueueChips(sid){
 }
 
 function _updateQueuePill(sid,count){
+  try {
+    if (typeof window !== 'undefined') window._statusBarQueueDepth = Number(count) > 0 ? Number(count) : 0;
+    if (typeof _scheduleStatusBarRender === 'function') _scheduleStatusBarRender();
+  } catch (_) {}
   const pill=document.getElementById('queuePill');
   if(!pill) return;
   const pillOuter=pill.parentElement;  // .queue-pill-outer — same wrapper as .queue-card

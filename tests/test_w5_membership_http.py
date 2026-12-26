@@ -494,3 +494,10 @@ class CPlanRound1PathGateTest(unittest.TestCase):
         self.assertTrue(gate("/api/members/tokens/tok_1", "DELETE"))
         self.assertTrue(gate("/api/members/mem_x", "DELETE"))
         self.assertFalse(gate("/api/members/session", "DELETE"))
+
+    def test_delete_identity_unlink_gate(self):
+        gate = self._gate()
+        self.assertTrue(
+            gate("/api/members/me/identities/oauth:wust-sso/1234567890", "DELETE")
+        )
+        self.assertFalse(gate("/api/members/me/identities/wust-sso", "DELETE"))

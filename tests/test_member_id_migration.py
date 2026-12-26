@@ -18,6 +18,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from tests.agent_gate import requires_team
+
 
 # ── Unit tests: _validate_display_name ──────────────────────────────────────
 
@@ -62,22 +64,12 @@ class TestValidateDisplayName:
         assert self.fn("田中太郎") == "田中太郎"
 
 
-# ── Unit tests: resolve_member_id login_name fallback ────────────────────────
+# ── Unit tests: resolve_member_id ───────────────────────────────────────────
 
 class TestResolveMemberIdFallback:
-    """resolve_member_id() should fall back to get_member_by_login()."""
+    """resolve_member_id() session-handle fallback was removed in W-5."""
 
-    def test_code_has_login_fallback(self):
-        """Static check: resolve_member_id source code includes get_member_by_login fallback."""
-        import inspect
-        from api.members import resolve_member_id
-
-        src = inspect.getsource(resolve_member_id)
-        assert "get_member_by_login" in src, (
-            "resolve_member_id must fall back to get_member_by_login() "
-            "for backward compatibility with old slug-based cookies"
-        )
-
+    @requires_team
     def test_create_member_returns_hex_id(self):
         """create_member() returns the agent-generated hex id, not the slug."""
         from agent.membership import MembershipDB
@@ -96,17 +88,6 @@ class TestResolveMemberIdFallback:
             db._config = {"members": {"enabled": True}}
             # Can't easily test without full DB setup — skip for now
             pass
-
-    def test__post_session_uses_resolve_or_create_member(self):
-        """_post_session should delegate to _resolve_or_create_member."""
-        import inspect
-        from api.members import _post_session
-
-        src = inspect.getsource(_post_session)
-        assert "_resolve_or_create_member" in src
-        assert "display_name" in src
-        # The old pattern "create_member(mid" should not exist
-        assert "create_member(mid" not in src
 
     def test__resolve_or_create_member_has_create_member_call(self):
         """_resolve_or_create_member should contain the create_member call."""
@@ -191,6 +172,7 @@ class TestValidateMemberIdInAgent:
 class TestCreateMemberWithMemberId:
     """After agent Phase 1.2, create_member accepts optional member_id=."""
 
+    @requires_team
     def test_create_member_signature_has_member_id_param(self):
         import inspect
         from agent.membership import MembershipDB
@@ -200,6 +182,7 @@ class TestCreateMemberWithMemberId:
             "create_member must accept member_id= parameter (Phase 1.2)"
         )
 
+    @requires_team
     def test_create_member_default_generates_hex(self):
         """Without member_id=, agent still generates hex."""
         from agent.membership import MembershipDB

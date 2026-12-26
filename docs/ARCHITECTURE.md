@@ -50,7 +50,7 @@ for a maintained feature matrix (WebUI-only / shared / dashboard-only).
     <repo>/
     server.py              Thin routing shell + HTTP Handler + auth middleware. ~446 lines.
                            Delegates all route handling to api/routes.py.
-    bootstrap.py           One-shot launcher: optional agent install, deps, health wait, browser open.
+    bootstrap.py           One-shot launcher: WebUI deps (remote/rust), health wait, browser open.
     start.sh               Thin wrapper around bootstrap.py for shell-based startup.
     Dockerfile             python:3.12-slim container image (~89 lines)
     docker-compose.team.yml Team Edition compose config (PG + Redis + members)

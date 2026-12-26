@@ -158,7 +158,7 @@ def test_polling_transition_does_not_mark_historical_first_render():
     )
 
 
-def test_polling_transition_skips_visible_focused_active_session():
+def test_polling_transition_skips_visible_active_session():
     helper_block = _sessions_function_block(
         "_isSessionActivelyViewedForList",
         "_markPollingCompletionUnreadTransitions",
@@ -171,10 +171,13 @@ def test_polling_transition_skips_visible_focused_active_session():
     assert "S.session.session_id !== sid" in helper_block
     assert "_loadingSessionId !== sid" in helper_block
     assert "document.visibilityState !== 'visible'" in helper_block
-    assert "!document.hasFocus()" in helper_block
+    assert "document.hasFocus" not in helper_block, (
+        "list completion check is intentionally visibility-only so background "
+        "tabs/panes keep polling and staying in sync"
+    )
     assert "!_isSessionActivelyViewedForList(sid)" in transition_block, (
         "polling fallback must not create an unread marker for a session the "
-        "user is visibly and focusedly reading"
+        "user is visibly reading"
     )
 
 
@@ -310,7 +313,7 @@ def test_hidden_active_done_still_updates_current_pane_but_not_read_state():
     active_guard_idx = done_block.find("if(isActiveSession){", viewed_const_idx)
     session_update_idx = done_block.find("S.session=d.session", active_guard_idx)
     render_idx = done_block.find("renderMessages(", active_guard_idx)
-    load_dir_idx = done_block.find("loadDir('.')", active_guard_idx)
+    load_dir_idx = done_block.find("loadDir('.', { preservePreview: true })", active_guard_idx)
     mark_viewed_idx = done_block.find("if(isSessionViewed) _markSessionViewed(completedSid", active_guard_idx)
 
     assert active_const_idx != -1, "done handler must compute active/current pane separately"

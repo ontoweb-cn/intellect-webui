@@ -359,11 +359,13 @@ class TestStreamingReasoningWiring:
         src = read('api/streaming.py')
         assert 'parse_reasoning_effort' in src, (
             "api/streaming.py must import parse_reasoning_effort to translate "
-            "config.yaml agent.reasoning_effort into AIAgent reasoning_config"
+            "config.yaml agent.reasoning_effort into a reasoning_config"
         )
-        assert "reasoning_config" in src and "'reasoning_config' in _agent_params" in src, (
-            "api/streaming.py must guard the reasoning_config kwarg with "
-            "inspect.signature so older intellect-team builds don't TypeError"
+        assert 'resolve_agent_config_params' in src, (
+            "api/streaming.py must resolve config-level agent params for the backend"
+        )
+        assert '"reasoning_config": _params["reasoning_config"]' in src, (
+            "api/streaming.py must forward the resolved reasoning_config to session.create"
         )
 
 

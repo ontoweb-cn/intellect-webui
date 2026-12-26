@@ -10,9 +10,12 @@ def read(rel: str) -> str:
 
 
 def _locale_blocks(src: str) -> dict[str, str]:
+    # Only parse the main LOCALES map; REWIND_I18N defines a separate map that
+    # reuses locale keys for rewind-only strings.
+    src = src.split("const REWIND_I18N", 1)[0]
     matches = list(
         re.finditer(
-            r"\n  (?:(['\"])([A-Za-z][A-Za-z0-9-]*)\1|([A-Za-z][A-Za-z0-9-]*)): \{",
+            r"\n (?:(['\"])([A-Za-z][A-Za-z0-9-]*)\1|([A-Za-z][A-Za-z0-9-]*)): \{",
             src,
         )
     )
@@ -85,7 +88,7 @@ def test_selected_text_reply_styles_and_i18n_exist_for_all_locales():
         "selected_text_reply_title",
         "selected_text_reply_appended",
     }
-    key_pattern = re.compile(r"^\s{4}([a-zA-Z0-9_]+):", re.MULTILINE)
+    key_pattern = re.compile(r"^\s{2}([a-zA-Z0-9_]+):", re.MULTILINE)
     for locale, block in blocks.items():
         keys = set(key_pattern.findall(block))
         missing = sorted(required - keys)

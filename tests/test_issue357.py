@@ -24,9 +24,10 @@ INIT_SCRIPT = (REPO / "docker_init.bash").read_text(encoding="utf-8")
 class TestDockerfileUvPreinstall:
 
     def test_dockerfile_installs_uv_at_build_time(self):
-        """Dockerfile must install uv via RUN curl at build time (not only at runtime)."""
-        assert "RUN curl" in DOCKERFILE and "uv/install.sh" in DOCKERFILE, (
-            "Dockerfile must install uv at build time via RUN curl .../uv/install.sh"
+        """Dockerfile must install uv via the official installer at build time."""
+        assert "astral.sh/uv/install.sh" in DOCKERFILE and "UV_INSTALL_DIR=/usr/local/bin" in DOCKERFILE, (
+            "Dockerfile must install uv at build time via astral.sh/uv/install.sh "
+            "into /usr/local/bin"
         )
 
     def test_dockerfile_uv_installed_system_wide(self):
@@ -78,54 +79,27 @@ class TestDockerfileUvPreinstall:
         )
 
 
-# ── docker_init.bash: skip uv download when already present ─────────────────
+# ── docker_init.bash: no runtime network/uv download ────────────────────────
 
-class TestInitScriptUvSkip:
+class TestInitScriptNoRuntimeDownload:
+    """Runtime init must stay offline: uv + venv deps are baked at build time."""
 
-    def test_init_script_checks_uv_before_download(self):
-        """docker_init.bash must check 'command -v uv' before attempting download."""
-        assert "command -v uv" in INIT_SCRIPT, (
-            "docker_init.bash must check 'command -v uv' to skip download "
-            "when uv is already pre-installed in the image (#357)"
+    def test_init_script_does_not_download_uv_at_runtime(self):
+        assert "uv/install.sh" not in INIT_SCRIPT, (
+            "docker_init.bash must not download uv at runtime; uv is pre-installed "
+            "system-wide by the Dockerfile (#357)"
         )
 
-    def test_init_script_skips_download_if_present(self):
-        """Init script must use conditional logic (if/else) around the uv download."""
-        # Pattern: if command -v uv ... else ... fi
-        assert re.search(r'if\s+command\s+-v\s+uv', INIT_SCRIPT), (
-            "docker_init.bash must use 'if command -v uv' guard around the download"
+    def test_init_script_does_not_install_packages_at_runtime(self):
+        assert "uv pip install" not in INIT_SCRIPT, (
+            "docker_init.bash must not run runtime dependency installation; "
+            "dependencies are pre-installed into /apptoo/venv at build time"
         )
 
-    def test_init_script_curl_download_in_else_branch(self):
-        """The curl download must be in the else branch (only runs if uv not found)."""
-        # Find the conditional block
-        m = re.search(
-            r'if\s+command\s+-v\s+uv.*?fi',
-            INIT_SCRIPT, re.DOTALL
-        )
-        assert m, "Could not find uv conditional block in docker_init.bash"
-        block = m.group(0)
-        # curl must appear after 'else' not in the 'then' branch
-        else_pos = block.find("else")
-        curl_pos = block.find("curl")
-        assert else_pos != -1, "No 'else' branch in uv conditional"
-        assert curl_pos != -1, "No 'curl' in uv conditional block"
-        assert curl_pos > else_pos, (
-            "curl download must be in the 'else' branch, not the 'if/then' branch"
-        )
-
-    def test_init_script_error_exit_on_download_failure(self):
-        """Curl download must call error_exit on failure (not silently continue)."""
-        assert "error_exit" in INIT_SCRIPT and "Failed to install uv" in INIT_SCRIPT, (
-            "docker_init.bash must call error_exit if uv download fails, "
-            "so the container exits with a clear message instead of failing silently"
-        )
-
-    def test_init_script_path_includes_intellect_local_bin(self):
-        """PATH must include /home/intellect/.local/bin for fallback runtime install."""
-        assert "/home/intellect/.local/bin" in INIT_SCRIPT, (
-            "docker_init.bash must include /home/intellect/.local/bin in PATH "
-            "for the case where uv is installed at runtime via curl"
+    def test_init_script_requires_prebuilt_venv_marker(self):
+        assert "/app/venv/.deps_installed" in INIT_SCRIPT and "error_exit" in INIT_SCRIPT, (
+            "docker_init.bash must require the pre-built /app/venv (.deps_installed) "
+            "and fail loudly if it is missing"
         )
 
 

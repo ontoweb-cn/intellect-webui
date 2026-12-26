@@ -7,7 +7,9 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 
-pytestmark = pytest.mark.requires_agent_modules
+from tests.agent_gate import requires_team
+
+pytestmark = requires_team
 
 
 class _GetHandler:

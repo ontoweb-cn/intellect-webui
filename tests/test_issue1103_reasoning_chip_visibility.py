@@ -18,7 +18,7 @@ def test_boot_call_before_session_load():
         src = f.read()
     # Find the boot session load; URL-anchored tabs may prefer a URL session id
     # before falling back to the stored session id.
-    boot_marker = "localStorage.getItem('intellect-webui-session')"
+    boot_marker = "let savedLocal=(typeof getSavedWebuiSessionId"
     boot_pos = src.index(boot_marker)
     fetch_pos = src.index("fetchReasoningChip()")
     # fetchReasoningChip must be called just before the saved session load
@@ -78,21 +78,24 @@ def test_syncReasoningChip_called_on_session_load():
 
 
 def test_syncReasoningChip_called_on_model_change():
-    """Model picker changes must refresh reasoning chip with or without a session."""
+    """Model picker changes must refresh reasoning chip after updating session state."""
     with open("static/boot.js") as f:
         boot_src = f.read()
+    with open("static/ui.js") as f:
+        ui_src = f.read()
     marker = "$('modelSelect').onchange=async()=>{"
     start = boot_src.index(marker)
     tail = boot_src[start:]
-    assert "syncReasoningChip()" in tail, \
-        "syncReasoningChip() must be called when modelSelect changes"
-    no_session = tail[tail.index("if(!S.session){"):tail.index("if(typeof _rememberPendingSessionModel")]
-    assert "syncReasoningChip()" in no_session, \
-        "syncReasoningChip() must also run for pre-session picker changes"
     model_assign = tail.index("S.session.model=modelState.model")
-    sync_call = tail.index("syncReasoningChip()", model_assign)
-    assert model_assign < sync_call, \
-        "syncReasoningChip() must run after S.session.model is updated"
+    topbar_call = tail.index("syncTopbar();", model_assign)
+    assert model_assign < topbar_call, \
+        "syncTopbar() must run after S.session.model is updated"
+
+    topbar_start = ui_src.index("function syncTopbar(){")
+    next_fn = ui_src.find("\nfunction ", topbar_start + len("function syncTopbar(){"))
+    topbar_body = ui_src[topbar_start:next_fn if next_fn != -1 else len(ui_src)]
+    assert "syncReasoningChip()" in topbar_body, \
+        "syncTopbar() must refresh the reasoning chip with syncReasoningChip()"
 
 
 def test_selectModelFromDropdown_defers_reasoning_sync_to_onchange():

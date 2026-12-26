@@ -17,9 +17,6 @@ import webbrowser
 from pathlib import Path
 
 
-INSTALLER_URL = "https://gitee.com/wustbd/intellect-team/raw/main/scripts/install.sh"
-# Fallback for users outside China where Gitee may be slow
-INSTALLER_URL_FALLBACK = "https://raw.githubusercontent.com/ontoweb-cn/intellect-team/main/scripts/install.sh"
 REPO_ROOT = Path(__file__).resolve().parent
 
 
@@ -229,39 +226,30 @@ def discover_launcher_python(agent_dir: Path | None) -> str:
     return shutil.which("python3") or shutil.which("python") or sys.executable
 
 
-def _python_can_run_webui_and_agent(python_exe: str, agent_dir: Path | None = None) -> bool:
-    script = "import yaml\nfrom run_agent import AIAgent\n"
-    env = os.environ.copy()
-    if agent_dir:
-        # PREPEND agent_dir to PYTHONPATH so an `agent_dir/run_agent.py` wins
-        # over any stale `run_agent` package in system site-packages (sys.path
-        # order: script-dir → PYTHONPATH entries → site-packages). The
-        # "if PYTHONPATH unset" branch avoids a leading os.pathsep, which
-        # CPython would interpret as "current directory" — a footgun.
-        env["PYTHONPATH"] = (
-            str(agent_dir)
-            if not env.get("PYTHONPATH")
-            else f"{agent_dir}{os.pathsep}{env['PYTHONPATH']}"
-        )
+def _python_can_run_webui(python_exe: str) -> bool:
+    """Return True when *python_exe* can import the WebUI's Python deps.
+
+    W-4 (Phase 5) removed the in-process Python agent path; remote and rust
+    backends never import ``run_agent``, so the launcher only validates the
+    WebUI requirements (PyYAML + cryptography).
+    """
+    script = "import yaml, cryptography\n"
     check = subprocess.run(
         [python_exe, "-c", script],
         capture_output=True,
         text=True,
-        env=env,
     )
     return check.returncode == 0
 
 
 def ensure_python_has_webui_deps(python_exe: str, agent_dir: Path | None = None) -> str:
-    """Return a Python executable that can run both WebUI and Intellect Agent.
+    """Return a Python executable that can run the WebUI (requirements.txt).
 
-    The WebUI can be launched directly with its local .venv. That venv has the
-    WebUI dependencies (for example PyYAML), but may not have Intellect Agent on its
-    import path. In that case the server starts healthy, then chat fails later
-    with "AIAgent not available". Prefer the agent venv when it is usable, and
-    validate the final interpreter before starting the server.
+    Remote/rust backends do not require an Intellect Agent Python checkout.
+    If *agent_dir* happens to have a venv with the WebUI deps we may reuse it;
+    otherwise fall back to this repo's .venv (created with requirements.txt).
     """
-    if _python_can_run_webui_and_agent(python_exe, agent_dir):
+    if _python_can_run_webui(python_exe):
         return python_exe
 
     agent_candidates: list[Path] = []
@@ -275,7 +263,7 @@ def ensure_python_has_webui_deps(python_exe: str, agent_dir: Path | None = None)
             agent_candidates.append(agent_dir / rel)
         for candidate in agent_candidates:
             if str(candidate) != python_exe and candidate.exists():
-                if _python_can_run_webui_and_agent(str(candidate), agent_dir):
+                if _python_can_run_webui(str(candidate)):
                     return str(candidate)
 
     venv_dir = REPO_ROOT / ".venv"
@@ -312,34 +300,12 @@ def ensure_python_has_webui_deps(python_exe: str, agent_dir: Path | None = None)
         ],
         check=True,
     )
-    if _python_can_run_webui_and_agent(str(venv_python), agent_dir):
+    if _python_can_run_webui(str(venv_python)):
         return str(venv_python)
     raise RuntimeError(
-        "Python environment cannot import both WebUI dependencies and Intellect Agent. "
-        "Set INTELLECT_WEBUI_PYTHON to the Intellect Agent venv Python or install the "
-        "WebUI requirements into that environment."
-    )
-
-
-def intellect_command_exists() -> bool:
-    return shutil.which("intellect") is not None
-
-
-def install_intellect_agent() -> None:
-    if sys.platform == "win32":
-        info("Intellect Agent not found.")
-        info(
-            "On Windows, use the PowerShell installer instead: "
-            "https://raw.githubusercontent.com/ontoweb-cn/intellect-team/main/scripts/install.ps1"
-        )
-        info("Or run: powershell -c \"irm https://... | iex\"")
-        raise RuntimeError(
-            "Intellect Agent is required but not installed. "
-            "Use install.ps1 on Windows."
-        )
-    info(f"Intellect Agent not found. Attempting install via {INSTALLER_URL}")
-    subprocess.run(
-        ["/bin/bash", "-lc", f"curl -fsSL {INSTALLER_URL} | bash"], check=True
+        "Python environment cannot import WebUI dependencies (pyyaml, cryptography). "
+        "Set INTELLECT_WEBUI_PYTHON to a working Python interpreter or install "
+        "requirements.txt into it."
     )
 
 
@@ -373,11 +339,6 @@ def parse_args() -> argparse.Namespace:
         "--no-browser",
         action="store_true",
         help="Do not open a browser tab automatically.",
-    )
-    parser.add_argument(
-        "--skip-agent-install",
-        action="store_true",
-        help="Fail instead of attempting the official Intellect installer.",
     )
     parser.add_argument(
         "--foreground",
@@ -461,15 +422,11 @@ def main() -> int:
     ensure_supported_platform()
 
     agent_dir = discover_agent_dir()
-    if not agent_dir and not intellect_command_exists():
-        if args.skip_agent_install:
-            raise RuntimeError(
-                "Intellect Agent was not found and auto-install was disabled. "
-                "Set INTELLECT_WEBUI_AGENT_DIR to a checkout containing run_agent.py, "
-                "or run without --skip-agent-install."
-            )
-        install_intellect_agent()
-        agent_dir = discover_agent_dir()
+    if agent_dir is None:
+        info(
+            "Optional Intellect Agent checkout not found; continuing "
+            "(remote/rust backends do not require an in-process Python agent)."
+        )
 
     python_exe = ensure_python_has_webui_deps(discover_launcher_python(agent_dir), agent_dir)
     from api.config import _platform_default_intellect_home
@@ -512,8 +469,7 @@ def main() -> int:
         if not os.access(python_exe, os.X_OK):
             raise RuntimeError(
                 f"Python interpreter at {python_exe!r} is not executable. "
-                f"Set INTELLECT_WEBUI_PYTHON to a working interpreter or fix "
-                f"the agent venv at {agent_dir}."
+                "Set INTELLECT_WEBUI_PYTHON to a working interpreter."
             )
         # os.execv replaces the current process image. Anything after this line
         # only runs if execv itself fails (it raises OSError on failure).

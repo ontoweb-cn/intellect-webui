@@ -22,9 +22,12 @@ class TestSilentErrorDetection:
     """streaming.py must emit apperror when agent returns no assistant reply."""
 
     def test_streaming_detects_no_assistant_reply(self):
-        """streaming.py must check if any assistant message was produced."""
-        assert "_assistant_added" in STREAMING_PY, (
-            "streaming.py must check whether an assistant message was produced (#373)"
+        """Silent failures with no assistant output must classify as no_response."""
+        from api.streaming import _classify_provider_error
+
+        result = _classify_provider_error("", None, silent_failure=True)
+        assert result.get("type") == "no_response", (
+            "silent failure without assistant output must classify as no_response (#373)"
         )
 
     def test_streaming_emits_apperror_on_no_response(self):
@@ -32,18 +35,6 @@ class TestSilentErrorDetection:
         assert "no_response" in STREAMING_PY, (
             "streaming.py must emit apperror with type='no_response' for silent failures (#373)"
         )
-
-    def test_streaming_returns_early_after_apperror(self):
-        """streaming.py must return after emitting apperror (not also emit done)."""
-        # The return statement must come after the put('apperror') for no_response
-        no_resp_pos = STREAMING_PY.find("'no_response'")
-        # Comment updated: "apperror already closes the stream on the client side"
-        return_pos = STREAMING_PY.find("return  # apperror already closes the stream", no_resp_pos)
-        assert no_resp_pos != -1, "no_response type not found in streaming.py"
-        assert return_pos != -1, (
-            "streaming.py must return after emitting apperror to prevent also emitting done (#373)"
-        )
-        assert return_pos > no_resp_pos
 
     def test_streaming_detects_auth_error_in_result(self):
         """streaming.py must detect auth errors from the result object."""

@@ -26,8 +26,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 
-# agent_module_available 仍由 W-4 瘦身后的 agent_runtime.py 提供（backend_status 消费）
-
 if TYPE_CHECKING:  # annotation-only: importing agent.* at module load is not allowed
     from agent.credential_pool import CredentialPool
 
@@ -208,6 +206,10 @@ def get_remote_client():
 
     For one-shot use (e.g. ``session_commit`` outside a streaming turn)
     call :func:`build_remote_client` instead.
+
+    Returns ``None`` when ``INTELLECT_REMOTE_AGENT_URL`` is not configured,
+    matching :func:`build_remote_client` and the ``if client is None`` guards
+    at call sites (previous behaviour raised a bare ValueError -> HTTP 500).
     """
     global _remote_client
     if _remote_client is not None:
@@ -215,9 +217,12 @@ def get_remote_client():
     with _remote_client_lock:
         if _remote_client is not None:
             return _remote_client
+        _url = remote_agent_url()
+        if not _url:
+            return None
         from api.remote_agent_client import RemoteAgentClient
         _remote_client = RemoteAgentClient(
-            remote_agent_url(),
+            _url,
             api_token=_resolve_remote_token(),
         )
         return _remote_client
@@ -564,15 +569,10 @@ if _AGENT_DIR is not None:
         sys.path.append(str(_AGENT_DIR))
 
 # _INTELLECT_FOUND: True when the configured backend is viable.
-#   python — requires a local agent checkout AND an importable `run_agent`
-#            (a checkout with only a compiled binary is not enough: the
-#            in-process backend imports the Python module at runtime)
-#   rust   — Rust binary backs the agent; Python checkout is optional
-#   remote — agent is reachable over HTTP
-if _AGENT_BACKEND_MODE == "python":
-    _INTELLECT_FOUND = _AGENT_DIR is not None and agent_module_available(_AGENT_DIR)
-else:
-    _INTELLECT_FOUND = True  # remote / rust (does not verify binary — done at runtime)
+# W-4 retired the in-process Python AIAgent backend; rust and remote are both
+# self-contained (remote talks HTTP, rust spawns its binary at runtime), so
+# no local `run_agent` checkout is required at import time.
+_INTELLECT_FOUND = True
 
 # ── Config file (reloadable -- supports profile switching) ──────────────────
 _cfg_cache = {}
@@ -864,51 +864,22 @@ def print_startup_config() -> None:
             f"{err}  agent mode is 'remote' (the default) but INTELLECT_REMOTE_AGENT_URL is not set.\n"
             "      Chat turns will fail until it points at the Gateway, e.g.\n"
             "        export INTELLECT_REMOTE_AGENT_URL=http://localhost:8080\n"
-            "      Or run the agent in-process:\n"
-            "        export INTELLECT_WEBUI_AGENT_BACKEND=python\n"
-            "        export INTELLECT_WEBUI_AGENT_DIR=/path/to/intellect-team\n",
-            flush=True,
-        )
-
-    if not _INTELLECT_FOUND:
-        print(
-            f"{err}  Could not find the Intellect agent directory.\n"
-            "      The server will start but agent features will not work.\n"
-            "\n"
-            "      To fix, set one of:\n"
-            "        export INTELLECT_WEBUI_AGENT_DIR=/path/to/intellect-team\n"
-            "        export INTELLECT_HOME=/path/to/.intellect\n"
-            "\n"
-            "      Or clone intellect-team as a sibling of this repo:\n"
-            "        git clone https://gitee.com/wustbd/intellect-team.git ../intellect-team\n",
+            "      Or switch to the local Rust agent backend:\n"
+            "        export INTELLECT_WEBUI_AGENT_BACKEND=rust\n"
+            "        export RUST_AGENT_BINARY=/path/to/intellect-agent-rust\n",
             flush=True,
         )
 
 
 def verify_intellect_imports() -> tuple:
     """
-    Attempt to import the key Intellect modules.
+    Legacy startup readiness check.
 
-    Returns (ok: bool, missing: list[str], errors: dict[str, str]).
-
-    Only the Python agent backend requires importable agent modules.
-    Rust and remote backends are self-contained and skip this check.
+    W-4 retired the in-process Python AIAgent backend; ``rust`` and ``remote``
+    are self-contained and need no Python agent imports.  Kept as a no-op
+    returning ``(True, [], {})`` for existing callers (onboarding, server).
     """
-    if agent_backend() != "python":
-        return (True, [], {})
-
-    required = ["run_agent"]
-    missing = []
-    errors = {}
-    for mod in required:
-        try:
-            __import__(mod)
-        except Exception as e:
-            missing.append(mod)
-            # Capture the full error message so startup logs show WHY
-            # (e.g. pydantic_core .so mismatch) instead of just the name.
-            errors[mod] = f"{type(e).__name__}: {e}"
-    return (len(missing) == 0), missing, errors
+    return (True, [], {})
 
 
 # ── Limits ───────────────────────────────────────────────────────────────────
@@ -3945,9 +3916,15 @@ def _read_custom_endpoint_models(
     import urllib.error
     import urllib.request
 
+    def _endpoint_error(kind: str, code: int | None, message: str, detail: str = "") -> dict:
+        err = {"error": message, "kind": kind, "code": code, "message": message}
+        if detail:
+            err["detail"] = detail
+        return err
+
     base = base_url.strip()
     if not base:
-        return [], {"error": "Empty base URL"}
+        return [], _endpoint_error("config", None, f"{provider} base_url is empty — configure it in Settings")
 
     # Short-TTL cache: same (base_url, api_key) within a few minutes reuses the
     # prior result, so the active-provider probe and every matching
@@ -3971,7 +3948,9 @@ def _read_custom_endpoint_models(
     # SSRF protection
     parsed = urlparse(endpoint_url if "://" in endpoint_url else f"http://{endpoint_url}")
     if parsed.scheme not in ("", "http", "https"):
-        return [], {"error": f"Invalid URL scheme: {parsed.scheme}"}
+        return [], _endpoint_error(
+            "config", None, f"{provider} base_url has an invalid URL scheme — use http or https"
+        )
     if parsed.hostname:
         try:
             # DNS resolution can block indefinitely (no socket timeout applies to
@@ -4006,7 +3985,11 @@ def _read_custom_endpoint_models(
                         or host_l in {urlparse(b if "://" in b else f"http://{b}").hostname for b in trusted_base_urls if b}
                     )
                     if not is_known:
-                        return [], {"error": f"SSRF blocked: resolved to private IP {addr[0]}"}
+                        return [], _endpoint_error(
+                            "config",
+                            None,
+                            f"SSRF blocked: resolved to private IP {addr[0]} — verify base_url",
+                        )
         except socket.gaierror:
             pass
 
@@ -4022,11 +4005,30 @@ def _read_custom_endpoint_models(
             err_body = exc.read().decode("utf-8", errors="replace")[:500]
         except Exception:
             pass
-        _store_custom_endpoint_cache(_cache_key, [], {"error": f"HTTP {exc.code} from {provider} models endpoint", "detail": err_body})
-        return [], {"error": f"HTTP {exc.code} from {provider} models endpoint", "detail": err_body}
+        if exc.code in (401, 403):
+            _err = _endpoint_error(
+                "auth",
+                int(exc.code),
+                f"{provider} models endpoint returned {exc.code} — check the API key for {provider}",
+                err_body,
+            )
+        else:
+            _err = _endpoint_error(
+                "http",
+                int(exc.code),
+                f"{provider} models endpoint returned {exc.code} — verify base_url and provider settings",
+                err_body,
+            )
+        # Do not cache transient endpoint errors — a retry / next refresh
+        # should probe again (and tests swap the fake transport per case).
+        return [], _err
     except Exception as exc:
-        _store_custom_endpoint_cache(_cache_key, [], {"error": f"Failed to reach {provider} models endpoint: {exc}"})
-        return [], {"error": f"Failed to reach {provider} models endpoint: {exc}"}
+        _err = _endpoint_error(
+            "network",
+            None,
+            f"Failed to reach {provider} models endpoint — verify base_url and network connectivity: {exc}",
+        )
+        return [], _err
 
     raw_models: list[dict] = []
     if isinstance(data, dict):
@@ -4418,6 +4420,9 @@ def get_available_models() -> dict:
             if all_env.get(env_var):
                 for pid in providers:
                     detected_providers.add(pid)
+        # AWS Bedrock uses an access-key pair rather than a single API key.
+        if all_env.get("AWS_ACCESS_KEY_ID") and all_env.get("AWS_SECRET_ACCESS_KEY"):
+            detected_providers.add("bedrock")
         # LM Studio: requires both LM_API_KEY + LM_BASE_URL
         if all_env.get("LM_API_KEY") and all_env.get("LM_BASE_URL"):
             detected_providers.add("lmstudio")
@@ -5646,6 +5651,11 @@ _SETTINGS_DEFAULTS = {
     "inflight_state_max_json_chars": 1500000,  # max serialized recovery snapshot payload before pruning
     "members_local_requires_approval": True,  # show local self-registration tab; pending admin approval
     "password_hash": None,  # PBKDF2-HMAC-SHA256 hash; None = auth disabled
+    "pinned_sessions_limit": 3,  # max pinned sessions in sidebar (1-99)
+    "hidden_tabs": [],  # sidebar nav tabs hidden by the user (chat/settings always visible)
+    "hide_empty_state_suggestions": False,  # hide the empty-chat suggestion grid
+    "show_previous_messaging_sessions": False,  # show previous messaging-platform sessions in sidebar
+    "ignore_agent_updates": False,  # ignore agent update banner
 }
 _SETTINGS_LEGACY_DROP_KEYS = {"assistant_language", "bubble_layout", "default_model"}
 _SETTINGS_THEME_VALUES = {"light", "dark", "system"}

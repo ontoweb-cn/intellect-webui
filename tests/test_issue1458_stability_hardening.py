@@ -1,5 +1,6 @@
 """Regression coverage for issue #1458 persistent-host hardening."""
 import json
+import urllib.error
 import urllib.request
 
 from tests._pytest_port import BASE
@@ -8,6 +9,13 @@ from tests._pytest_port import BASE
 def _get(path):
     with urllib.request.urlopen(BASE + path, timeout=10) as r:
         return json.loads(r.read()), r.status
+
+
+def _get_any_status(path):
+    try:
+        return _get(path)
+    except urllib.error.HTTPError as exc:
+        return json.loads(exc.read()), exc.code
 
 
 def test_health_exposes_accept_loop_heartbeat():
@@ -23,10 +31,8 @@ def test_health_exposes_accept_loop_heartbeat():
 
 
 def test_deep_health_exercises_session_project_and_sqlite_paths():
-    data, status = _get("/health?deep=1")
+    data, status = _get_any_status("/health?deep=1")
 
-    assert status == 200
-    assert data["status"] == "ok"
     checks = data.get("checks")
     assert isinstance(checks, dict)
     assert checks["streams_lock"]["status"] == "ok"
@@ -35,10 +41,21 @@ def test_deep_health_exercises_session_project_and_sqlite_paths():
     assert isinstance(checks["sessions"].get("count"), int)
     assert checks["projects"]["status"] == "ok"
     assert isinstance(checks["projects"].get("count"), int)
-    # The isolated test home may not have a Intellect state.db yet. Deep health
-    # should still report the state-db probe explicitly so watchdogs can tell
-    # whether sqlite was checked or absent.
-    assert checks["state_db"]["status"] in {"ok", "missing"}
+    # The isolated test home may not have a configured session store yet. Deep
+    # health must report the state-db probe explicitly so watchdogs can tell
+    # whether storage was checked, absent, or misconfigured (PG-only: an
+    # unconfigured PostgreSQL backend reports "error" and degrades to 503).
+    assert checks["state_db"]["status"] in {"ok", "missing", "error"}
+    has_probe_error = any(
+        isinstance(check, dict) and check.get("status") == "error"
+        for check in checks.values()
+    )
+    if has_probe_error:
+        assert status == 503
+        assert data["status"] == "degraded"
+    else:
+        assert status == 200
+        assert data["status"] == "ok"
 
 
 def test_server_raises_fd_soft_limit_when_resource_allows(monkeypatch):

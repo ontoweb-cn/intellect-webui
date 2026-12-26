@@ -138,35 +138,42 @@ def test_cron_history_clamps_offset_and_limit():
 
 
 def test_run_agent_streaming_uses_session_enabled_toolsets():
-    """The per-session toolset override (#493) was non-functional in PR #1402:
-    `Session.load_metadata_only()` returns a Session INSTANCE, but the code
-    called `.get('enabled_toolsets')` on it. AttributeError was swallowed by
-    the surrounding `except Exception`, so the user's toolset chip silently
-    no-op'd every time. Pin the source-level invariant so this exact regression
-    can't return."""
-    src = (REPO / "api" / "streaming.py").read_text(encoding="utf-8")
+    """The per-session toolset override (#493) must survive the W-4 path move.
+
+    `Session.load_metadata_only()` returns a Session INSTANCE, so the override
+    must be read with getattr() (dict-style access silently failed in PR #1402).
+    After W-4 the override is resolved in
+    ``api.config.resolve_agent_config_params`` and streamed to the remote
+    gateway as ``session.create``'s ``enabled_toolsets`` param.
+    """
+    cfg_src = (REPO / "api" / "config.py").read_text(encoding="utf-8")
 
     # The bug shape that must NOT come back: dict-style access on the result.
-    # Negative-pattern guard (prevents revert).
-    bad_pattern = "_session_meta.get('enabled_toolsets')"
-    assert bad_pattern not in src, (
-        f"streaming.py contains {bad_pattern!r} — Session.load_metadata_only() "
+    bad_pattern = '_sm.get("enabled_toolsets")'
+    assert bad_pattern not in cfg_src, (
+        f"config.py contains {bad_pattern!r} — Session.load_metadata_only() "
         f"returns a Session INSTANCE, not a dict, so .get() raises AttributeError. "
         f"The bare `except Exception:` swallows the failure silently and the "
-        f"per-session toolset override is non-functional. Use getattr() instead. "
-        f"(Opus pre-release advisor caught this in v0.50.257.)"
+        f"per-session toolset override is non-functional. Use getattr() instead."
     )
-
-    bad_pattern2 = "_session_meta['enabled_toolsets']"
-    assert bad_pattern2 not in src, (
-        f"streaming.py contains {bad_pattern2!r} — same bug shape. "
+    bad_pattern2 = "_sm['enabled_toolsets']"
+    assert bad_pattern2 not in cfg_src, (
+        f"config.py contains {bad_pattern2!r} — same bug shape. "
         f"Session.load_metadata_only() returns an instance, not a dict."
     )
 
-    # Positive pattern: getattr() must be used.
-    assert "getattr(_session_meta, 'enabled_toolsets'" in src, (
-        "streaming.py must use getattr(_session_meta, 'enabled_toolsets', None) "
+    # Positive pattern: getattr() must be used on the Session instance.
+    assert 'getattr(_sm, "enabled_toolsets", None)' in cfg_src, (
+        "resolve_agent_config_params must read enabled_toolsets with getattr() "
         "since load_metadata_only returns a Session instance."
+    )
+
+    streaming_src = (REPO / "api" / "streaming.py").read_text(encoding="utf-8")
+    assert "resolve_agent_config_params(_cfg, session_id=session_id)" in streaming_src, (
+        "remote streaming must resolve per-session agent params (incl. toolsets)"
+    )
+    assert '"enabled_toolsets": _params["toolsets"]' in streaming_src, (
+        "remote session.create params must forward the resolved toolsets"
     )
 
 

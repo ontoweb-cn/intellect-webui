@@ -322,7 +322,7 @@ stop_cmd() {
   ensure_home
 
   # ── Collect PIDs to stop ──────────────────────────────────────────────
-  local target_pids="" pid
+  local target_pids="" pid stale_pid_file=0
 
   # Primary: PID file (if the PID is alive and looks like our webui process)
   if pid="$(_pid_from_file 2>/dev/null)"; then
@@ -330,14 +330,19 @@ stop_cmd() {
       if _is_webui_process "${pid}"; then
         target_pids="${pid}"
       else
-        echo "[ctl] PID ${pid} from PID file is alive but does not look like a webui process — will still attempt to stop it" >&2
-        target_pids="${pid}"
+        # Stale PID file pointing at an unrelated live process: never signal
+        # it — remove the PID file and report it as stale.
+        echo "[ctl] Removed stale PID file (PID ${pid} is alive but is not this WebUI): ${PID_FILE}" >&2
+        rm -f "${PID_FILE}" "${STATE_FILE}"
+        stale_pid_file=1
       fi
     fi
   fi
 
-  # Fallback: scan for webui processes (only if PID file gave us nothing)
-  if [[ -z "${target_pids}" ]]; then
+  # Fallback: scan for webui processes (only when the PID file was missing or
+  # dead — not when it pointed at an unrelated process, which would otherwise
+  # risk stopping some other repo checkout's server).
+  if [[ -z "${target_pids}" && "${stale_pid_file}" -eq 0 ]]; then
     target_pids="$(_find_webui_pids)"
   fi
 

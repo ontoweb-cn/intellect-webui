@@ -120,7 +120,7 @@ def test_composer_rag_selector_html_and_js_wired():
     assert '"retrieval"' in streaming
     assert '_resolve_rag_service_credentials' in streaming
     assert '"service_url"' in streaming
-    assert '"rag" not in _toolsets' in streaming
+    assert '"rag" not in _params["toolsets"]' in streaming
     assert "Use the search_knowledge tool with kb_ids:" in streaming
     # PR-5(D1):恒发 rag 对象(webui RAG 恒开),scope 随会话显式传递。
     assert '"knowledge_base_ids": list(knowledge_base_ids or [])' in streaming
@@ -529,7 +529,10 @@ def test_m1_gate_excludes_ephemeral_sessions():
     streaming = (REPO / "api" / "streaming.py").read_text(encoding="utf-8")
 
     marker = "from api.config import remote_agent_url\n"
-    idx = streaming.index(marker)
+    # The M1 gate lives in _run_agent_streaming (the remote worker function
+    # earlier in the module also imports remote_agent_url); use the last
+    # occurrence so we scope the check to the actual gate.
+    idx = streaming.rindex(marker)
     gate = streaming[idx:idx + 400]
     assert "knowledge_base_ids is not None" in gate
     assert "and not ephemeral" in gate

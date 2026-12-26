@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.agent_gate import requires_team
+
 
 @pytest.fixture
 def webui_sessions_dir(tmp_path, monkeypatch):
@@ -69,6 +71,7 @@ def test_hydrate_overwrites_stale_index_member_id(webui_sessions_dir):
     assert index[0]["member_id"] == "samgu"
 
 
+@requires_team
 def test_apply_member_scope_uses_disk_member_id(webui_sessions_dir, monkeypatch):
     sid = "def456deadbeef"
     (webui_sessions_dir / f"{sid}.json").write_text(

@@ -86,10 +86,25 @@ def test_session_persists_latest_gateway_routing_and_history_across_reload():
 
 
 def test_streaming_captures_gateway_metadata_into_usage_payload_and_assistant_turn():
-    assert "_extract_gateway_routing_metadata" in STREAMING_PY
-    assert "usage['gateway_routing']" in STREAMING_PY
-    assert "_dm['_gatewayRouting']" in STREAMING_PY
-    assert "s.gateway_routing_history" in STREAMING_PY
+    from api.streaming import _extract_gateway_routing_metadata
+
+    routing = _extract_gateway_routing_metadata(
+        None,
+        {
+            "usage": {
+                "used_provider": "provider-b",
+                "used_model": "model-b",
+                "requested_provider": "provider-a",
+                "requested_model": "model-a",
+            }
+        },
+        requested_model="model-a",
+        requested_provider="provider-a",
+    )
+    assert routing["used_provider"] == "provider-b"
+    assert routing["provider_changed"] is True
+    # W-4: the WebUI forwards the Gateway's done usage payload verbatim.
+    assert '"usage": raw_event.get("usage", {})' in STREAMING_PY
 
 
 def test_frontend_copies_and_formats_gateway_metadata_without_absent_noise():

@@ -2,8 +2,8 @@
 
 streaming.py 把 ``"> Backend error: ..."`` 追加进持久化的 session 消息,
 而 ``api/helpers.redact_session_data`` 只作用于响应层(不改磁盘文件)——
-因此 Rust/Python 两处 ``_backend_error`` 捕获都必须经过 ``_redact_text``,
-否则供应商错误消息里的凭证片段会原文落库。
+因此 ``_backend_error`` 捕获必须经过 ``_redact_text``,
+否则供应商错误消息里的凭证片段会原文落库（W-4b 后仅剩 Rust/runtime bridge 路径）。
 """
 
 from pathlib import Path
@@ -13,8 +13,8 @@ def test_backend_error_captured_through_redact():
     src = (Path(__file__).resolve().parents[1] / "api" / "streaming.py").read_text(
         encoding="utf-8"
     )
-    assert src.count("_backend_error[0] = _redact_text(") == 2, (
-        "RustAgentBridge 与 PythonAgentBridge 两处 error 捕获都必须过 _redact_text"
+    assert src.count("_backend_error[0] = _redact_text(") == 1, (
+        "runtime bridge error 捕获必须过 _redact_text"
     )
     assert (
         '_backend_error[0] = str(raw_event.get("message")' not in src

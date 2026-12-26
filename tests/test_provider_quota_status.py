@@ -168,7 +168,8 @@ def test_unsupported_provider_reports_followup_state(monkeypatch, tmp_path):
     assert result["supported"] is False
     assert result["status"] == "unsupported"
     assert result["quota"] is None
-    assert "follow-up" in result["message"]
+    assert "rate-limit headers" in result["message"].lower()
+    assert "Limits appear automatically" in result["message"]
 
 
 def test_codex_account_usage_is_fetched_under_active_profile_home(monkeypatch, tmp_path):
@@ -1251,25 +1252,38 @@ def test_provider_quota_card_has_manual_refresh_control():
     assert "provider_quota_last_checked" in panels
 
 
+def _main_locales_source(i18n: str) -> str:
+    """Return the primary LOCALES table (excluding the appended REWIND_I18N)."""
+    return i18n.split("const REWIND_I18N", 1)[0]
+
+
 def test_provider_quota_i18n_keys_exist_for_all_locales():
     """Provider quota UI keys must be present in every locale block."""
     i18n = (ROOT / "static" / "i18n.js").read_text(encoding="utf-8")
+    main = _main_locales_source(i18n)
     locale_count = len(
-        re.findall(r"^  (?:[A-Za-z_][A-Za-z0-9_]*|'[^']+'):\s*\{", i18n, re.MULTILINE)
+        re.findall(r"^ (?:[A-Za-z_][A-Za-z0-9_]*|'[^']+'):\s*\{", main, re.MULTILINE)
     )
     keys = sorted(set(re.findall(r"provider_quota_[a-z0-9_]+", (ROOT / "static" / "panels.js").read_text(encoding="utf-8"))))
     assert locale_count >= 1
     assert "provider_quota_retry_after" in keys
     for key in keys:
-        assert len(re.findall(rf"^\s+{re.escape(key)}:", i18n, re.MULTILINE)) == locale_count, key
+        assert len(re.findall(rf"^\s+{re.escape(key)}:", main, re.MULTILINE)) == locale_count, key
 
 
 def test_settings_label_and_description_i18n_keys_exist_for_all_locales():
-    """Settings labels/descriptions referenced by the page need every locale."""
+    """Settings labels/descriptions referenced by the page need i18n entries.
+
+    Missing non-English keys intentionally fall back to the English/default
+    markup text (see the i18n.js header comment), so this test pins that every
+    referenced key has at least one definition and that the core settings keys
+    keep full locale coverage.
+    """
     i18n = (ROOT / "static" / "i18n.js").read_text(encoding="utf-8")
     index_html = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
+    main = _main_locales_source(i18n)
     locale_count = len(
-        re.findall(r"^  (?:[A-Za-z_][A-Za-z0-9_]*|'[^']+'):\s*\{", i18n, re.MULTILINE)
+        re.findall(r"^ (?:[A-Za-z_][A-Za-z0-9_]*|'[^']+'):\s*\{", main, re.MULTILINE)
     )
     keys = sorted(
         set(re.findall(r'data-i18n="(settings_(?:label|desc)_[a-z0-9_]+)"', index_html))
@@ -1278,7 +1292,9 @@ def test_settings_label_and_description_i18n_keys_exist_for_all_locales():
     assert "settings_label_fade_text_effect" in keys
     assert "settings_desc_fade_text_effect" in keys
     for key in keys:
-        assert len(re.findall(rf"^\s+{re.escape(key)}:", i18n, re.MULTILINE)) == locale_count, key
+        assert re.search(rf"^\s+{re.escape(key)}:", main, re.MULTILINE), key
+    for key in ("settings_label_fade_text_effect", "settings_desc_fade_text_effect"):
+        assert len(re.findall(rf"^\s+{re.escape(key)}:", main, re.MULTILINE)) == locale_count, key
 
 
 def test_provider_quota_styles_exist():

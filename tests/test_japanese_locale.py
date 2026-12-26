@@ -81,7 +81,8 @@ def extract_locale_block(src: str, locale_key: str) -> str:
 
 def test_japanese_locale_block_exists():
     src = read(REPO / "static" / "i18n.js")
-    assert "\n  ja: {" in src
+    # Locale blocks live at column 1 in the current LOCALES formatting.
+    assert re.search(r"\n\s*ja\s*:\s*\{", src)
     assert "_lang: 'ja'" in src
     assert "_label: '日本語'" in src
     assert "_speech: 'ja-JP'" in src
@@ -128,7 +129,9 @@ def test_japanese_locale_has_no_keys_outside_english():
     fire on the ja branch and silently regress every other locale.
     """
     src = read(REPO / "static" / "i18n.js")
-    key_pattern = re.compile(r"^\s{4}([a-zA-Z0-9_]+):", re.MULTILINE)
+    # Keys in LOCALES are not uniformly indented (tabs / 2 spaces / 4 spaces
+    # depending on when the section was added), so match any leading whitespace.
+    key_pattern = re.compile(r"^\s*([a-zA-Z0-9_]+):", re.MULTILINE)
     en_keys = set(key_pattern.findall(extract_locale_block(src, "en")))
     ja_keys = set(key_pattern.findall(extract_locale_block(src, "ja")))
 

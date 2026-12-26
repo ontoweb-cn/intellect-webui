@@ -14,6 +14,16 @@ def _write_session(session_dir, sid, messages=1):
 
 def test_repair_safe_session_recovery_restores_backup_and_rebuilds_index(tmp_path, monkeypatch):
     import api.models as _m
+    import api.storage_bridge as _sb
+
+    # Isolate from the shared test state.db: other tests in the same shard may
+    # have created rows there, which would surface as unrelated sidecar
+    # reconciliation findings during this pure sidecar-recovery test.
+    monkeypatch.setattr(_sb, "state_storage_available", lambda profile=None: False)
+    # Also isolate the in-memory session cache: _write_session_index() adds
+    # cached sessions to the rebuilt index, which would produce phantom
+    # index_missing_file audit findings for sessions from earlier tests.
+    monkeypatch.setattr(_m, "SESSIONS", {})
 
     sid = "abc123"
     live = _write_session(tmp_path, sid, messages=4)
@@ -27,7 +37,7 @@ def test_repair_safe_session_recovery_restores_backup_and_rebuilds_index(tmp_pat
 
     result = repair_safe_session_recovery(tmp_path)
 
-    assert result["clean"] is True
+    assert result["clean"] is True, result
     assert result["ok"] is True
     assert result["repaired"] == 1
     assert live.exists()
@@ -36,20 +46,36 @@ def test_repair_safe_session_recovery_restores_backup_and_rebuilds_index(tmp_pat
     assert [entry["session_id"] for entry in idx] == [sid]
 
 
-def test_repair_safe_session_recovery_leaves_unsafe_orphan_for_manual_review(tmp_path):
-    import sqlite3
+def test_repair_safe_session_recovery_leaves_unsafe_orphan_for_manual_review(tmp_path, monkeypatch):
+    import contextlib
+
+    from api import storage_bridge
 
     sid = "abc123"
     live = _write_session(tmp_path, sid, messages=1)
     bak = tmp_path / f"{sid}.json.bak"
     bak.write_text(live.read_text(encoding="utf-8"), encoding="utf-8")
     live.unlink()
-    db = tmp_path / "state.db"
-    with sqlite3.connect(db) as conn:
-        conn.execute("create table sessions (id text primary key)")
-        conn.execute("insert into sessions (id) values (?)", ("other",))
 
-    result = repair_safe_session_recovery(tmp_path, state_db_path=db)
+    class _FakeCursor:
+        def fetchone(self):
+            return None  # readable session store has no row for the orphan
+
+    class _FakeConn:
+        def execute(self, sql, params=()):
+            return _FakeCursor()
+
+    class _FakeDB:
+        _conn = _FakeConn()
+
+    @contextlib.contextmanager
+    def _fake_open_session_db(profile=None):
+        yield _FakeDB()
+
+    monkeypatch.setattr(storage_bridge, "state_storage_available", lambda profile=None: True)
+    monkeypatch.setattr(storage_bridge, "open_session_db", _fake_open_session_db)
+
+    result = repair_safe_session_recovery(tmp_path)
 
     assert result["clean"] is False
     assert result["ok"] is False

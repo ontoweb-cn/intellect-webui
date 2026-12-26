@@ -44,6 +44,8 @@ class MockAgentHandler(BaseHTTPRequestHandler):
     simulate_500: bool = False
     simulate_timeout: bool = False
     request_log: list[dict] = []
+    # /api/sessions/{id}/rewind 的返回码（200 = 正常 canned 响应）。
+    rewind_status: int = 200
 
     def _send_json(self, data, status=200):
         body = json.dumps(data).encode("utf-8")
@@ -122,7 +124,41 @@ class MockAgentHandler(BaseHTTPRequestHandler):
         # Check for canned route response first
         route_key = parsed.path
         if route_key in self.__class__.routes:
-            self._send_json(self.__class__.routes[route_key])
+            canned = self.__class__.routes[route_key]
+            if isinstance(canned, bytes):
+                # Raw body (e.g. invalid JSON) for parser-error tests.
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(canned)))
+                self.end_headers()
+                self.wfile.write(canned)
+            else:
+                self._send_json(canned)
+            return
+
+        if parsed.path.startswith("/api/sessions/") and parsed.path.endswith("/rewind"):
+            if self.__class__.rewind_status != 200:
+                self._send_json(
+                    {
+                        "error": {
+                            "code": "rewind_target_unavailable",
+                            "message": "no user turn",
+                        }
+                    },
+                    self.__class__.rewind_status,
+                )
+                return
+            self._send_json({
+                "object": "intellect.session.rewind",
+                "session_id": parsed.path.split("/")[3],
+                "mode": body.get("mode", "truncate"),
+                "rewound_count": 2,
+                "turns_undone": 1,
+                "target": {"message_uid": None, "text": "redo me", "attachments": []},
+                "fork_session_id": None,
+                "revision": {"message_count": 3, "last_message_uid": None},
+                "dry_run": bool(body.get("dry_run")),
+            })
             return
 
         params = body.get("params", {})
@@ -209,6 +245,7 @@ def mock_server():
     MockAgentHandler.simulate_500 = False
     MockAgentHandler.simulate_timeout = False
     MockAgentHandler.request_log = []
+    MockAgentHandler.rewind_status = 200
 
     server = HTTPServer(("127.0.0.1", 0), MockAgentHandler)
     server_thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -253,8 +290,9 @@ def test_health_check_connection_error():
 
 def test_health_check_500(client):
     MockAgentHandler.simulate_500 = True
-    with pytest.raises(RemoteAgentConnectionError):
+    with pytest.raises(RemoteAgentError) as exc_info:
         client.health_check()
+    assert exc_info.value.code == 500
 
 
 # ── Session Management ────────────────────────────────────────────────────────
@@ -302,6 +340,50 @@ def test_session_close(client):
 def test_session_commit(client):
     result = client.session_commit("test-session-1")
     assert result.get("committed") is True
+
+
+# ── Durable rewind (Phase 3) ─────────────────────────────────────────────────
+
+
+def test_session_rewind_posts_rest_endpoint(client):
+    result = client.session_rewind("s1", user_ordinal=-1)
+    assert result["object"] == "intellect.session.rewind"
+    assert result["rewound_count"] == 2
+    assert result["target"]["text"] == "redo me"
+    req = MockAgentHandler.request_log[-1]
+    assert req["path"] == "/api/sessions/s1/rewind"
+    assert req["body"] == {
+        "target": {"user_ordinal": -1},
+        "mode": "truncate",
+        "dry_run": False,
+    }
+
+
+def test_session_rewind_fork_payload_and_target_validation(client):
+    client.session_rewind(
+        "s1", user_ordinal=2, mode="fork_before", fork_id="f1", fork_title="T"
+    )
+    req = MockAgentHandler.request_log[-1]
+    assert req["body"]["mode"] == "fork_before"
+    assert req["body"]["fork"] == {"id": "f1", "title": "T"}
+
+    # 两个 target 都缺失 / 都提供都是调用方错误。
+    with pytest.raises(ValueError):
+        client.session_rewind("s1")
+    with pytest.raises(ValueError):
+        client.session_rewind(
+            "s1",
+            user_ordinal=1,
+            message_uid="00000000-0000-0000-0000-000000000000",
+        )
+
+
+def test_session_rewind_surfaces_gateway_error_code(client):
+    MockAgentHandler.rewind_status = 409
+    with pytest.raises(RemoteAgentError) as ei:
+        client.session_rewind("missing", user_ordinal=-1)
+    assert ei.value.code == 409
+    assert "no user turn" in ei.value.message
 
 
 # ── Streaming ─────────────────────────────────────────────────────────────────
@@ -450,9 +532,9 @@ def test_compress(client):
 
 def test_get_model_catalog(client):
     result = client.get_model_catalog()
-    assert "providers" in result
-    assert "anthropic" in result["providers"]
-    assert result["providers"]["anthropic"]["models"][0]["id"] == "claude-sonnet-4-6"
+    assert isinstance(result["providers"], list)
+    anthropic = next(p for p in result["providers"] if p["id"] == "anthropic")
+    assert anthropic["models"][0]["id"] == "claude-sonnet-4-6"
 
 
 def test_get_model_catalog_with_filter(client):
@@ -510,8 +592,8 @@ def test_404_unknown_endpoint(client):
     """A 404 on a non-existent path should raise RemoteAgentError."""
     with pytest.raises(RemoteAgentError) as exc_info:
         client._get("/nonexistent")
-    # Either a connection error (500+) or application error (404)
-    assert exc_info.value.code in (-32603, -32601, -32001)
+    assert exc_info.value.code == 404
+    assert "not found" in exc_info.value.message.lower()
 
 
 # ── Error Hierarchy ───────────────────────────────────────────────────────────
@@ -709,7 +791,7 @@ class TestResolveApproval:
     def test_invalid_json_response_raises_error(self, client):
         """Gateway returns non-JSON → RemoteAgentError with code -32700."""
         MockAgentHandler.routes = {
-            "/v1/runs/test-session/approval": "not json",
+            "/v1/runs/test-session/approval": b"not json",
         }
         with pytest.raises(RemoteAgentError) as exc_info:
             client.resolve_approval("test-session", "once")

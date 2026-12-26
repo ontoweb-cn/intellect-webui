@@ -69,6 +69,21 @@ class TestBootClearsSessionSearch:
         )
 
 
+def _pageshow_listener_body(src: str) -> str:
+    m = re.search(r"addEventListener\(\s*['\"]pageshow['\"]", src)
+    assert m, "pageshow listener not found"
+    brace = src.index("{", m.end())
+    depth = 0
+    for i in range(brace, len(src)):
+        if src[i] == "{":
+            depth += 1
+        elif src[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return src[brace:i + 1]
+    raise AssertionError("pageshow listener body never closed")
+
+
 class TestPageShowBfcacheHandler:
     """bfcache restore path: the async boot IIFE does NOT re-run when the
     browser restores the page from back-forward cache, but the DOM — including
@@ -90,28 +105,14 @@ class TestPageShowBfcacheHandler:
         it false and are already handled by the boot IIFE. Guarding prevents
         clearing the search on every page show (which would wipe an in-progress
         user filter if any other pageshow triggers happen)."""
-        src = read('static/boot.js')
-        m = re.search(
-            r"addEventListener\(\s*['\"]pageshow['\"].*?\}\s*\)",
-            src,
-            re.DOTALL,
-        )
-        assert m, "pageshow listener body not found"
-        body = m.group(0)
+        body = _pageshow_listener_body(read('static/boot.js'))
         assert 'persisted' in body, (
             "pageshow handler must guard on event.persisted so fresh loads "
             "don't double-clear the field"
         )
 
     def test_pageshow_handler_clears_session_search(self):
-        src = read('static/boot.js')
-        m = re.search(
-            r"addEventListener\(\s*['\"]pageshow['\"].*?\}\s*\)",
-            src,
-            re.DOTALL,
-        )
-        assert m
-        body = m.group(0)
+        body = _pageshow_listener_body(read('static/boot.js'))
         assert 'sessionSearch' in body, (
             "pageshow handler must target #sessionSearch specifically"
         )
@@ -121,16 +122,9 @@ class TestPageShowBfcacheHandler:
 
     def test_pageshow_handler_triggers_rerender(self):
         """After clearing on bfcache restore, the cached DOM still shows the
-        filtered view. Re-rendering from cache with the now-empty filter
-        repopulates the list."""
-        src = read('static/boot.js')
-        m = re.search(
-            r"addEventListener\(\s*['\"]pageshow['\"].*?\}\s*\)",
-            src,
-            re.DOTALL,
-        )
-        assert m
-        body = m.group(0)
+        filtered view. Re-rendering with the now-empty filter repopulates the
+        list."""
+        body = _pageshow_listener_body(read('static/boot.js'))
         assert 'renderSessionListFromCache' in body or 'renderSessionList' in body, (
             "pageshow handler must re-render the list after clearing the filter "
             "so the stale filtered DOM is replaced with the full list"

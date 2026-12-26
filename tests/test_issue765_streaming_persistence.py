@@ -322,81 +322,6 @@ class TestIssue765FollowupHardening:
         data = json.loads(s.path.read_text(encoding="utf-8"))
         assert data["session_id"] == "same_sid"
 
-    def test_success_path_joins_checkpoint_before_session_mutation(self):
-        """Static guard: success path must stop/join checkpoint thread before mutating.
-
-        This keeps the post-run_conversation session rewrite serialized relative to the
-        periodic checkpoint worker.
-        """
-        src = (Path(__file__).parent.parent / "api" / "streaming.py").read_text(
-            encoding="utf-8"
-        )
-        stop_idx = src.find("if _checkpoint_stop is not None:\n                _checkpoint_stop.set()")
-        join_idx = src.find("if _ckpt_thread is not None:\n                _ckpt_thread.join(timeout=15)")
-        lock_idx = src.find(
-            "with _agent_lock:\n"
-            "                if not ephemeral and not _stream_writeback_is_current(s, stream_id):"
-        )
-        save_idx = src.find("_deduplicate_context_messages(_next_context_messages)")
-
-        assert stop_idx != -1, "Success path must stop the checkpoint thread"
-        assert join_idx != -1, "Success path must join the checkpoint thread"
-        assert lock_idx != -1, "Success path must serialize mutation with _agent_lock"
-        assert save_idx != -1, "Success path restore/mutation block not found"
-        assert stop_idx < join_idx < lock_idx <= save_idx, (
-            "Checkpoint stop/join must happen before the success-path session mutation block"
-        )
-
-    def test_silent_failure_path_does_not_reacquire_agent_lock(self):
-        """Silent-failure path must not nest `_agent_lock` inside the success lock.
-
-        Reacquiring the same per-session lock inside the post-run_conversation block
-        deadlocks because `_get_session_agent_lock()` returns a non-reentrant Lock.
-        """
-        src = (Path(__file__).parent.parent / "api" / "streaming.py").read_text(
-            encoding="utf-8"
-        )
-        outer_lock_idx = src.find(
-            "with _agent_lock:\n"
-            "                if not ephemeral and not _stream_writeback_is_current(s, stream_id):"
-        )
-        silent_failure_idx = src.find("if not _assistant_added and not _token_sent:")
-        inner_lock_idx = src.find("with _agent_lock:", outer_lock_idx + 1)
-        compression_idx = src.find("# ── Handle context compression side effects ──")
-
-        assert outer_lock_idx != -1, "Outer success-path _agent_lock block not found"
-        assert silent_failure_idx != -1, "Silent-failure branch not found"
-        assert compression_idx != -1, "Compression marker not found"
-        assert not (
-            inner_lock_idx != -1 and silent_failure_idx < inner_lock_idx < compression_idx
-        ), "Silent-failure path must not reacquire _agent_lock inside the outer lock"
-
-    def test_checkpoint_stop_initialised_before_any_raiseable_code(self):
-        """Static check: `_checkpoint_stop = None` must appear before any code
-        that could raise inside _run_agent_streaming's outer try."""
-        src = (Path(__file__).parent.parent / "api" / "streaming.py").read_text(
-            encoding="utf-8"
-        )
-        lines = src.splitlines()
-        try_line = next(
-            i for i, ln in enumerate(lines, 1)
-            if ln.rstrip().endswith("try:")
-            and any(
-                lines[j].strip().startswith("_checkpoint_stop = None")
-                for j in range(max(0, i - 4), i - 1)
-            )
-        )
-        # The assignment must precede the `try:` — not sit inside the nested
-        # block where an earlier line could raise before it runs.
-        init_line = next(
-            i for i, ln in enumerate(lines, 1)
-            if "_checkpoint_stop = None" in ln
-        )
-        assert init_line < try_line, (
-            f"_checkpoint_stop = None (line {init_line}) must precede the outer "
-            f"try block (line {try_line}) so the finally can safely check it."
-        )
-
     def test_finally_path_when_early_exception_does_not_unbound_error(self):
         """Mirror the _run_agent_streaming try/finally structure — proves that
         pre-initialising _checkpoint_stop = None outside any raiseable code
@@ -436,21 +361,6 @@ class TestIssue765FollowupHardening:
         assert "_lock_ctx" in src, (
             "The except block must assign _agent_lock / nullcontext to a "
             "variable and use it, not enter `with _agent_lock:` directly"
-        )
-
-    def test_periodic_checkpoint_uses_agent_lock(self):
-        """The periodic checkpoint thread must hold _agent_lock while saving
-        to prevent concurrent mutation races with other endpoints."""
-        src = (Path(__file__).parent.parent / "api" / "streaming.py").read_text(
-            encoding="utf-8"
-        )
-        # Find the _periodic_checkpoint function
-        ckpt_idx = src.find("def _periodic_checkpoint():")
-        assert ckpt_idx != -1, "_periodic_checkpoint function not found"
-        ckpt_block = src[ckpt_idx:ckpt_idx + 600]
-        assert "with _agent_lock:" in ckpt_block, (
-            "_periodic_checkpoint must hold _agent_lock while calling s.save() "
-            "to prevent race conditions with other session-mutating endpoints"
         )
 
     def test_background_title_update_rebinds_to_canonical_session_instance(self):

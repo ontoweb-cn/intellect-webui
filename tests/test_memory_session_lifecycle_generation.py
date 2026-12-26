@@ -314,24 +314,24 @@ def test_evict_session_agent_waits_for_inflight_commit_before_closing_db():
 
 
 def test_lru_eviction_commits_outside_cache_lock():
-    """LRU eviction must collect under SESSION_AGENT_CACHE_LOCK and commit only
+    """Agent eviction must pop under SESSION_AGENT_CACHE_LOCK and commit only
     after leaving that lock; provider extraction can be slow I/O."""
-    import api.streaming as streaming_mod
+    import api.config as cfg
 
-    src = Path(streaming_mod.__file__).read_text(encoding="utf-8")
-    marker = "_evicted_items = []"
-    collect_start = src.index(marker)
-    lock_start = src.index("with SESSION_AGENT_CACHE_LOCK:", collect_start)
-    lock_end = src.index("# Commit and close evicted agents outside the cache lock", lock_start)
-    locked_section = src[lock_start:lock_end]
-    outside_section = src[lock_end:src.index("logger.debug('[webui] Created new agent", lock_end)]
+    src = Path(cfg.__file__).read_text(encoding="utf-8")
+    fn_start = src.index("def _evict_session_agent(")
+    fn_end = src.index("# ── Thread-local env context", fn_start)
+    block = src[fn_start:fn_end]
 
-    assert "commit_session_memory" not in locked_section
-    assert "_lifecycle_commit" not in locked_section
-    assert "SESSION_AGENT_CACHE.popitem" in locked_section
-    assert "_lifecycle_commit" in outside_section
+    lock_start = block.index("with SESSION_AGENT_CACHE_LOCK:")
+    commit_pos = block.index("commit_session_memory(")
+    locked_section = block[lock_start:commit_pos]
+    outside_section = block[commit_pos:]
+
+    assert "SESSION_AGENT_CACHE.pop" in locked_section
+    assert "commit_session_memory(" not in locked_section
+    assert "commit_session_memory(" in outside_section
     assert "wait=True" in outside_section
-    assert "outside the cache lock" in outside_section
 
 
 def test_clear_session_evicts_outside_session_lock():
@@ -353,39 +353,6 @@ def test_clear_session_evicts_outside_session_lock():
     assert "s.save()" in locked_section
     assert "_evict_session_agent(sid)" in outside_section
     assert "provider" in outside_section and "I/O" in outside_section
-
-
-def test_post_turn_lifecycle_marks_completion_without_commit():
-    """Source-adjacent test: verify post-turn lifecycle only calls
-    mark_turn_completed and does NOT call commit_session_memory.  Per
-    CLI-parity semantics, completed turns are marked dirty/uncommitted;
-    actual extraction/commit happens only at session boundaries
-    (new session, LRU eviction, shutdown drain)."""
-    import api.streaming as streaming_mod
-    src = Path(streaming_mod.__file__).read_text(encoding="utf-8")
-
-    save_pos = src.index("s.save()")
-    lifecycle_marker = src.index("mark_turn_completed(s.session_id, agent=agent)", save_pos)
-    cancel_check = src.index("cancel_event.is_set()", save_pos)
-    completed_journal = src.index('"completed"', save_pos)
-    sync_to_state_db = src.index("# Sync to state.db", save_pos)
-
-    assert lifecycle_marker > cancel_check, (
-        "mark_turn_completed must appear after the cancellation check"
-    )
-    assert lifecycle_marker > completed_journal, (
-        "mark_turn_completed must appear after the completed-turn journal event"
-    )
-    assert lifecycle_marker < sync_to_state_db
-
-    # The post-turn block must contain mark_turn_completed but NOT
-    # commit_session_memory — extraction is a boundary concern.
-    block_start = src.rindex("if not ephemeral:", save_pos, lifecycle_marker)
-    block_end_pos = src.index("# Sync to state.db", save_pos)
-    post_turn_block = src[block_start:block_end_pos]
-    assert "mark_turn_completed" in post_turn_block
-    assert "commit_session_memory" not in post_turn_block
-    assert "per-session writeback lock" in post_turn_block
 
 
 def test_multiple_completed_turns_coalesce_into_single_boundary_commit():

@@ -64,26 +64,35 @@ def test_live_metering_usage_is_provisional_until_done():
 
 
 def test_live_prompt_estimate_reanchors_to_fresh_exact_prompt_tokens():
-    assert "_live_prompt_exact_tokens = [0]" in STREAMING_PY, (
-        "live prompt estimates need a separate exact-token anchor"
+    from api.streaming import live_usage_prompt_estimate_after_tool_delta
+
+    fresh = live_usage_prompt_estimate_after_tool_delta(
+        base_prompt_tokens=100, exact_prompt_tokens=250,
     )
-    assert "_real_prompt_tokens = int(_usage.get('last_prompt_tokens') or 0)" in STREAMING_PY
-    assert "_real_prompt_tokens != _live_prompt_exact_tokens[0]" in STREAMING_PY
-    assert "_live_prompt_estimate_tokens[0] = _real_prompt_tokens" in STREAMING_PY
+    assert fresh["last_prompt_tokens"] == 250
+    assert fresh["estimated"] is False
+
+    estimated = live_usage_prompt_estimate_after_tool_delta(
+        base_prompt_tokens=250, exact_prompt_tokens=250,
+    )
+    assert estimated["last_prompt_tokens"] == 250
+    assert estimated["estimated"] is True
 
 
 def test_done_payload_persists_final_tps_when_exact_usage_available():
-    assert "usage['tps']" in STREAMING_PY, "done usage payload should include final exact TPS when available"
-    assert "output_tokens" in STREAMING_PY and "duration_seconds" in STREAMING_PY, (
-        "final TPS should be based on exact completion tokens over measured turn duration"
+    # W-4: the Gateway owns final TPS/duration in the done usage payload and
+    # the WebUI forwards that payload verbatim to the browser.
+    assert '"usage": raw_event.get("usage", {})' in STREAMING_PY, (
+        "streaming must capture the exact gateway usage payload for the done event"
     )
     assert "d.usage.tps" in MESSAGES_JS, "done handler should read final TPS from the usage payload"
     assert "lastAsst._turnTps" in MESSAGES_JS, "done handler should persist final TPS on the last assistant message"
 
 
 def test_backend_marks_streaming_metering_availability_explicitly():
-    assert "tps_available" in STREAMING_PY, "metering SSE payloads must explicitly say whether TPS is displayable"
-    assert "estimated" in STREAMING_PY, "metering SSE payloads must explicitly distinguish estimated readings"
+    metering_py = (REPO / "api" / "metering.py").read_text(encoding="utf-8")
+    assert "tps_available" in metering_py, "metering SSE payloads must explicitly say whether TPS is displayable"
+    assert "estimated" in metering_py, "metering SSE payloads must explicitly distinguish estimated readings"
     assert "record_token(stream_id, len(STREAM_PARTIAL_TEXT[stream_id]))" not in STREAMING_PY, (
         "live TPS must not be derived from streamed character count / byte-size estimates"
     )

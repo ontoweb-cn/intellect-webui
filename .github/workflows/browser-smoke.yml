@@ -14,14 +14,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Checkout intellect-team (sibling for agent-dependent tests)
-        uses: actions/checkout@v4
-        with:
-          repository: ONTOWEB/intellect-team
-          path: intellect-team
-          ref: ${{ github.head_ref || github.ref_name }}
-        continue-on-error: true
-
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
@@ -39,7 +31,6 @@ jobs:
 
       - name: Start WebUI server
         env:
-          INTELLECT_AGENT_ROOT: ${{ github.workspace }}/intellect-team
           INTELLECT_WEBUI_PORT: 8911
           INTELLECT_HOME: /tmp/intellect-smoke-home
           INTELLECT_WEBUI_STATE_DIR: /tmp/intellect-smoke-state

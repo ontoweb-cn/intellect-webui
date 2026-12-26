@@ -1,4 +1,4 @@
-# Intellect WebUI Python backend 独立部署。
+# Intellect WebUI Python 独立部署（历史清单：W-4 后对话后端改为 remote 网关）。
 #
 # 该清单和现有 intellect-webui Remote Deployment 完全隔离：不同的 Deployment、
 # Service、PVC 和公共前缀。init 容器与主容器固定到同一个多架构 manifest
@@ -162,9 +162,12 @@ spec:
               containerPort: 9119
               protocol: TCP
           env:
-            # Python backend 进程内加载 run_agent.py；源码和依赖均已进入镜像。
+            # W-4：python 进程内后端已退役；对话走 Gateway（remote）。
+            # Team 源码/解释器仅保留给 W-5 期间的 agent.* 模块与 init 技能同步。
             - name: INTELLECT_WEBUI_AGENT_BACKEND
-              value: "python"
+              value: "remote"
+            - name: INTELLECT_REMOTE_AGENT_URL
+              value: "http://intellect-gateway.intellect.svc:9091"
             - name: INTELLECT_WEBUI_AGENT_DIR
               value: /opt/intellect-team
             - name: INTELLECT_WEBUI_PYTHON

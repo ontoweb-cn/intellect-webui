@@ -87,12 +87,15 @@ def test_claude_code_scan_skips_symlinks_and_oversized_files(tmp_path):
 
 
 def test_get_cli_sessions_reuses_short_ttl_cache(monkeypatch, tmp_path):
+    import api.intellect_home as intellect_home_mod
     import api.models as models
     import api.profiles as profiles
 
     intellect_home = tmp_path / "intellect"
     intellect_home.mkdir()
-    monkeypatch.setattr(profiles, "get_active_intellect_home", lambda: str(intellect_home))
+    monkeypatch.setattr(
+        intellect_home_mod, "resolve_active_intellect_home", lambda: intellect_home
+    )
     monkeypatch.setattr(profiles, "get_active_profile_name", lambda: "default")
     monkeypatch.setattr(models, "_CLI_SESSIONS_CACHE_TTL_SECONDS", 60.0, raising=False)
     models.clear_cli_sessions_cache()
@@ -125,6 +128,7 @@ def test_get_cli_sessions_reuses_short_ttl_cache(monkeypatch, tmp_path):
 
 
 def test_get_cli_sessions_cache_invalidates_when_sqlite_wal_changes(monkeypatch, tmp_path):
+    import api.intellect_home as intellect_home_mod
     import api.models as models
     import api.profiles as profiles
 
@@ -132,7 +136,9 @@ def test_get_cli_sessions_cache_invalidates_when_sqlite_wal_changes(monkeypatch,
     intellect_home.mkdir()
     db_path = intellect_home / "state.db"
     db_path.write_text("initial", encoding="utf-8")
-    monkeypatch.setattr(profiles, "get_active_intellect_home", lambda: str(intellect_home))
+    monkeypatch.setattr(
+        intellect_home_mod, "resolve_active_intellect_home", lambda: intellect_home
+    )
     monkeypatch.setattr(profiles, "get_active_profile_name", lambda: "default")
     monkeypatch.setattr(models, "_CLI_SESSIONS_CACHE_TTL_SECONDS", 60.0, raising=False)
     monkeypatch.setattr(models, "get_claude_code_sessions", lambda: [])

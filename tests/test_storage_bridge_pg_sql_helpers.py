@@ -6,6 +6,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from tests.agent_gate import requires_team
+
 
 def test_sessions_order_by_started_desc_postgresql():
     from api.storage_bridge import sessions_order_by_started_desc_sql
@@ -36,6 +38,7 @@ def test_optional_column_started_at_postgresql_fallback():
     assert "timestamptz" in expr
 
 
+@requires_team
 def test_table_column_names_from_conn_postgresql():
     from agent.storage.pg_connection import PGConnectionAdapter
     from api.storage_bridge import table_column_names_from_conn
@@ -53,6 +56,7 @@ def test_table_column_names_from_conn_postgresql():
     assert "information_schema.columns" in executed
 
 
+@requires_team
 def test_scoped_intellect_home_uses_context_override(monkeypatch):
     from api.storage_bridge import _scoped_intellect_home
 

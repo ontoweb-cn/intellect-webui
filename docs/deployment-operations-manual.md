@@ -70,7 +70,7 @@ intellect-webui/
 **前置条件：**
 - Python 3 环境
 - Nuitka 已安装：`pip3 install nuitka`
-- 依赖包已安装：`pip3 install -r requirements.txt`（需要 `yaml`、`cryptography`）
+- 依赖包已安装：`pip3 install -r requirements.txt`（需要 `yaml`、`cryptography>=50`）
 
 **编译命令：**
 
@@ -497,19 +497,21 @@ docker compose -f docker-compose.team.yml logs -f intellect-webui
 
 **默认仓库：** `crpi-okdl7kgk1p2exqcm.cn-hangzhou.personal.cr.aliyuncs.com/ontoweb/intellect-webui`
 
-### 4.2 共享目录模式（Shared）
+### 4.2 共享目录模式（Shared，legacy；W-4 后对话走 Gateway）
 
-WebUI 与 intellect-team 共享 PVC，Agent 在 WebUI 容器内以 in-process 方式运行。
+WebUI 与 intellect-team 共享 PVC；**W-4 已移除 WebUI 进程内 Python AIAgent 后端**，
+对话经 Gateway（`INTELLECT_WEBUI_AGENT_BACKEND=remote`）处理。共享目录用于 Team
+源码（W-5 期间的 `agent.*` 模块/技能同步/存储）与数据，不再用于同进程 Agent 构造。
 
-**架构：**
+**架构（兼容旧部署拓扑）：**
 ```
 ┌─────────────────────────────────────────┐
 │              K8S Node                    │
 │  ┌──────────────┐  ┌──────────────┐     │
 │  │ intellect-   │  │ intellect-   │     │
-│  │ team         │  │ webui        │     │
-│  │              │  │ (agent in    │     │
-│  │              │  │  process)    │     │
+│  │ gateway/team │  │ webui        │     │
+│  │              │  │ (remote      │     │
+│  │              │  │  backend)    │     │
 │  └──────┬───────┘  └──────┬───────┘     │
 │         │                 │              │
 │         └────────┬────────┘              │
@@ -528,7 +530,8 @@ WebUI 与 intellect-team 共享 PVC，Agent 在 WebUI 容器内以 in-process �
 **关键特性：**
 - Pod 亲和性：确保 WebUI 和 intellect-team 调度到同一节点（ReadWriteOnce PVC）
 - 共享 `/opt/data` 数据目录
-- Agent 源码通过 `intellect-team-src` PVC 挂载（只读）
+- Team 源码通过 `intellect-team-src` PVC 挂载（只读；服务 W-5 兼容模块/技能同步）
+- 对话经 `INTELLECT_REMOTE_AGENT_URL` 指向 Gateway（清单已默认该配置）
 - 资源配置：256Mi/250m 请求，1Gi/1000m 限制
 
 **部署命令：**
@@ -640,15 +643,15 @@ kubectl create secret generic webui-secrets \
 
 **两种模式对比：**
 
-| 特性 | 共享目录 (Shared) | SSE 远程代理 |
-|------|-------------------|-------------|
-| Agent 运行位置 | WebUI 容器内（in-process Python） | intellect-team Gateway |
-| 数据共享 | 共享 PVC `/opt/data` | 独立 PVC |
-| 网络通信 | 无（同进程） | HTTP/SSE（Gateway 9091 端口） |
+| 特性 | 共享目录 (Shared，legacy) | SSE 远程代理 |
+|------|---------------------------|-------------|
+| Agent 运行位置 | intellect-team Gateway（remote；W-4 已移除 in-process Python） | intellect-team Gateway |
+| 数据共享 | 共享 PVC `/opt/data`（Team 源码/兼容模块） | 独立 PVC |
+| 网络通信 | HTTP/SSE（Gateway 9091 端口） | HTTP/SSE（Gateway 9091 端口） |
 | 调度限制 | 需与 team 同节点（Pod 亲和性） | 无限制 |
 | 扩缩容 | 受限（共享存储，单副本） | 独立扩缩容 |
-| 适用场景 | 本地开发/小规模部署 | 生产/大规模多租户 |
-| 前置条件 | intellect-team 已部署 | Gateway 已部署且可访问 |
+| 适用场景 | 兼容旧共享目录部署 | 生产/大规模多租户（推荐） |
+| 前置条件 | Gateway 已部署且可访问 | Gateway 已部署且可访问 |
 
 ### 4.5 Ingress 与 TLS
 
@@ -731,7 +734,7 @@ kubectl logs -n intellect <pod-name> -f
 
 | 变量 | 说明 | 默认值 |
 |------|------|--------|
-| `INTELLECT_WEBUI_AGENT_BACKEND` | Agent 后端模式 | `python`（shared）/ `remote`（sse） |
+| `INTELLECT_WEBUI_AGENT_BACKEND` | Agent 后端模式 | `remote`（默认，shared/sse）/ `rust`；`python` 已退役并回退 `remote` |
 | `INTELLECT_REMOTE_AGENT_URL` | Gateway SSE 地址（纯源站） | `http://intellect-gateway.intellect.svc:9091` |
 | `INTELLECT_REMOTE_AGENT_BASE_PATH` | Gateway 挂载前缀；Gateway 与 WebUI 前缀不同时必须显式设置（如 `/intellect-gateway`）。未设置时回退 `INTELLECT_BASE_PATH`，显式空值表示 Gateway 在源站根路径 | 空（回退 WebUI 前缀） |
 | `INTELLECT_REMOTE_AGENT_TOKEN` | Gateway 鉴权 Token | 从 Secret 注入 |
@@ -753,6 +756,8 @@ kubectl logs -n intellect <pod-name> -f
 | `native-windows-startup.yml` | PR 推送 | Windows 启动脚本验证（PowerShell guard 覆盖） |
 | `tests.yml` | PR 推送 | Python 3.11/3.12/3.13 分片测试 + ruff lint + 覆盖率 |
 | `security-scan.yml` | PR / 推送到 main / 每周一 | bandit (SAST) + pip-audit (依赖漏洞) + gitleaks (密钥扫描) |
+
+> **依赖安全基线（2026-12-24）**：`requirements.txt` 要求 `cryptography>=50,<51`（上游 intellect-team `uv.lock` 钉 `50.0.0`，清除 46.0.7 的 7 条 advisory）；`pip-audit` 与 `bandit -ll` 为阻断门禁。本轮新增/整理的网关与 OIDC 出站调用点在 `urlopen` 前经 `api.helpers.is_http_url` 校验 http/https（历史 `# nosec B310/B323` 点位维持既有管理员配置口径；`verify_tls=false` 仅限管理员显式配置、自签 IdP 场景）。
 
 ---
 

@@ -15,7 +15,9 @@ def test_legacy_duplicate_anchor_helpers_are_removed():
     assert "def _visible_messages_for_anchor" not in routes_src
     assert "def _visible_messages_for_compression_anchor" not in streaming_src
     assert "visible_messages_for_anchor(compressed, auto_compression=False)" in routes_src
-    assert "visible_messages_for_anchor(s.messages, auto_compression=True)" in streaming_src
+    # W-4b: streaming no longer calls visible_messages_for_anchor after the
+    # dead Python backend path was removed; it still uses the shared marker.
+    assert "from api.compression_anchor import is_context_compression_marker" in streaming_src
 
 
 def test_visible_messages_for_anchor_preserves_manual_text_part_filter():

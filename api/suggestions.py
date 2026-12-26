@@ -122,7 +122,7 @@ def _collect_material() -> list[str]:
 
 def _fingerprint(titles: list[str]) -> str:
     payload = json.dumps({"zh": _wants_chinese(), "titles": titles}, ensure_ascii=False)
-    return hashlib.sha1(payload.encode("utf-8")).hexdigest()
+    return hashlib.sha1(payload.encode("utf-8"), usedforsecurity=False).hexdigest()
 
 
 def _build_prompt(titles: list[str]) -> list[dict[str, str]]:

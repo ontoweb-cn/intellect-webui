@@ -177,18 +177,26 @@ def test_onboarding_setup_rejects_missing_custom_base_url():
 
 
 def test_onboarding_complete_persists_flag():
-    data, status = post("/api/onboarding/complete", {})
-    assert status == 200
-    assert data["completed"] is True
-
-    settings = json.loads(
-        (_server_intellect_home() / "settings.json").read_text(encoding="utf-8")
+    # Completed onboarding persists only alongside an existing config.yaml;
+    # get_onboarding_status clears stale flags when config.yaml is absent.
+    (_server_intellect_home() / "config.yaml").write_text(
+        "model:\n  provider: custom\n  default: test-model\n", encoding="utf-8"
     )
-    assert settings["onboarding_completed"] is True
+    try:
+        data, status = post("/api/onboarding/complete", {})
+        assert status == 200
+        assert data["completed"] is True
 
-    data2, status2 = get("/api/onboarding/status")
-    assert status2 == 200
-    assert data2["completed"] is True
+        settings = json.loads(
+            (_server_intellect_home() / "settings.json").read_text(encoding="utf-8")
+        )
+        assert settings["onboarding_completed"] is True
+
+        data2, status2 = get("/api/onboarding/status")
+        assert status2 == 200
+        assert data2["completed"] is True
+    finally:
+        post("/api/settings", {"onboarding_completed": False})
 
 
 def test_onboarding_complete_preserves_other_settings():
@@ -216,16 +224,20 @@ def test_onboarding_complete_preserves_other_settings():
 def test_onboarding_already_completed_status():
     """After marking onboarding complete, status must reflect completed=True
     so the wizard does not re-appear for returning users."""
-    done, status = post("/api/onboarding/complete", {})
-    assert status == 200
-    assert done["completed"] is True
+    (_server_intellect_home() / "config.yaml").write_text(
+        "model:\n  provider: custom\n  default: test-model\n", encoding="utf-8"
+    )
+    try:
+        done, status = post("/api/onboarding/complete", {})
+        assert status == 200
+        assert done["completed"] is True
 
-    data, status2 = get("/api/onboarding/status")
-    assert status2 == 200
-    assert data["completed"] is True
-
-    # Reset so test doesn't contaminate others
-    post("/api/settings", {"onboarding_completed": False})
+        data, status2 = get("/api/onboarding/status")
+        assert status2 == 200
+        assert data["completed"] is True
+    finally:
+        # Reset so test doesn't contaminate others
+        post("/api/settings", {"onboarding_completed": False})
 
 
 @_needs_yaml

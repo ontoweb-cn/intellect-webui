@@ -19,6 +19,7 @@ the simple detect-on-OPENAI_API_KEY shortcut is documented here as a
 known limitation.
 """
 import pathlib
+import re
 
 import api.config as config
 
@@ -61,8 +62,12 @@ def test_openai_api_key_env_var_path_detects_openai_codex(monkeypatch):
 
     # Also verify the detection logic is present in the source
     src = (_cfg.Path(__file__).parent.parent / "api" / "config.py").read_text(encoding="utf-8")
-    assert 'detected_providers.add("openai-codex")' in src, (
-        "The openai-codex detection line must be present in api/config.py"
+    assert re.search(
+        r'\("OPENAI_API_KEY",\s*\("openai",\s*"openai-codex"\)\)',
+        src,
+    ), (
+        "api/config.py _ENV_VAR_TO_PROVIDERS must map OPENAI_API_KEY to both "
+        "'openai' and 'openai-codex'"
     )
 
 

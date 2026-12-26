@@ -6,7 +6,10 @@ from unittest.mock import MagicMock, patch
 
 import api.session_events as session_events
 
+from tests.agent_gate import requires_team
 
+
+@requires_team
 def test_publish_session_list_changed_publishes_to_redis_when_enabled(monkeypatch):
     session_events._REDIS_CONFIG = {"events": {"backend": "redis"}}
     published: list[tuple] = []
@@ -44,6 +47,7 @@ def test_redis_message_bumps_local_version(monkeypatch):
     assert received[0]["origin"] == "redis"
 
 
+@requires_team
 def test_start_session_events_bridge_idempotent(monkeypatch):
     fake_thread = MagicMock()
     monkeypatch.setattr(session_events, "_events_backend_is_redis", lambda: True)

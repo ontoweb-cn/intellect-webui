@@ -128,7 +128,12 @@ class TestSidebarDensityI18N(unittest.TestCase):
         # pt, ko, fr, tr …) — don't hardcode block boundaries. Detect every
         # block and assert the sidebar-density keys exist in each.
         locale_key_re = re.compile(r"(?m)^\s*([A-Za-z\x27-]+): \{")
-        matches = list(locale_key_re.finditer(I18N_JS))
+        locales_start = I18N_JS.find("const LOCALES = {")
+        assert locales_start != -1, "LOCALES map not found"
+        locales_end = I18N_JS.find("\n};", locales_start)
+        assert locales_end != -1, "LOCALES map end not found"
+        locales_src = I18N_JS[locales_start:locales_end]
+        matches = list(locale_key_re.finditer(locales_src))
         assert len(matches) >= 8, (
             f"expected the shipped locales in LOCALES, found {len(matches)}"
         )
@@ -140,8 +145,8 @@ class TestSidebarDensityI18N(unittest.TestCase):
             "session_meta_messages",
         )
         for i, m in enumerate(matches):
-            end = matches[i + 1].start() if i + 1 < len(matches) else len(I18N_JS)
-            block = I18N_JS[m.start():end]
+            end = matches[i + 1].start() if i + 1 < len(matches) else len(locales_src)
+            block = locales_src[m.start():end]
             key = m.group(1)
             for rkey in required:
                 self.assertIn(rkey, block, f"{rkey} missing from locale block {key}")

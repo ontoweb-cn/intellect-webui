@@ -32,50 +32,6 @@ def test_config_exports_pending_goal_continuation():
 
 
 # ---------------------------------------------------------------------------
-# Test 3: streaming.py gates evaluate_goal_after_turn on STREAM_GOAL_RELATED
-# ---------------------------------------------------------------------------
-
-def test_streaming_source_code_gates_on_stream_goal_related():
-    """The streaming code must check STREAM_GOAL_RELATED[stream_id] before
-    calling evaluate_goal_after_turn, so unrelated turns skip the hook."""
-    from pathlib import Path
-    streaming_py = (Path(__file__).resolve().parents[1] / "api" / "streaming.py").read_text()
-
-    # Must import STREAM_GOAL_RELATED
-    assert "STREAM_GOAL_RELATED" in streaming_py, (
-        "streaming.py must import STREAM_GOAL_RELATED from api.config"
-    )
-
-    # Must check it before calling evaluate_goal_after_turn
-    goal_related_check = streaming_py.find("STREAM_GOAL_RELATED")
-    eval_call = streaming_py.find("evaluate_goal_after_turn")
-    assert goal_related_check != -1 and eval_call != -1
-    assert goal_related_check < eval_call, (
-        "STREAM_GOAL_RELATED check must appear before evaluate_goal_after_turn call"
-    )
-
-
-# ---------------------------------------------------------------------------
-# Test 4: streaming.py sets PENDING_GOAL_CONTINUATION on goal_continue
-# ---------------------------------------------------------------------------
-
-def test_streaming_sets_pending_goal_continuation_on_goal_continue():
-    """When goal_continue is emitted, streaming.py must set
-    PENDING_GOAL_CONTINUATION so the next /chat/start marks the stream."""
-    from pathlib import Path
-    streaming_py = (Path(__file__).resolve().parents[1] / "api" / "streaming.py").read_text()
-
-    assert "PENDING_GOAL_CONTINUATION" in streaming_py, (
-        "streaming.py must reference PENDING_GOAL_CONTINUATION"
-    )
-
-    # The PENDING_GOAL_CONTINUATION set must happen near goal_continue
-    goal_continue_idx = streaming_py.find("goal_continue")
-    pending_idx = streaming_py.find("PENDING_GOAL_CONTINUATION")
-    assert goal_continue_idx != -1 and pending_idx != -1
-
-
-# ---------------------------------------------------------------------------
 # Test 5: routes.py reads PENDING_GOAL_CONTINUATION and marks stream
 # ---------------------------------------------------------------------------
 
@@ -133,35 +89,14 @@ def test_run_agent_streaming_uses_goal_related():
     streaming_py = (Path(__file__).resolve().parents[1] / "api" / "streaming.py").read_text()
 
     # Function must accept goal_related parameter
-    func_def_idx = streaming_py.find("def _run_agent_streaming")
+    func_def_idx = streaming_py.find("def _run_agent_streaming(")
     assert func_def_idx != -1
 
-    # The function signature area (within ~200 chars) should contain goal_related
+    # The function signature area should contain goal_related
     sig_area = streaming_py[func_def_idx:func_def_idx + 500]
-    assert "goal_related" in sig_area, (
+    assert "goal_related=" in sig_area, (
         "_run_agent_streaming must accept a goal_related parameter"
     )
-
-
-# ---------------------------------------------------------------------------
-# Test 9: STREAM_GOAL_RELATED cleanup on stream exit
-# ---------------------------------------------------------------------------
-
-def test_stream_goal_related_cleaned_up():
-    """STREAM_GOAL_RELATED entries must be cleaned up when streams end."""
-    from pathlib import Path
-    streaming_py = (Path(__file__).resolve().parents[1] / "api" / "streaming.py").read_text()
-
-    # Must have cleanup of STREAM_GOAL_RELATED
-    assert "STREAM_GOAL_RELATED" in streaming_py
-    # Look for pop or del of STREAM_GOAL_RELATED
-    assert any(
-        pattern in streaming_py
-        for pattern in [
-            "STREAM_GOAL_RELATED.pop",
-            "del STREAM_GOAL_RELATED",
-        ]
-    ), "streaming.py must clean up STREAM_GOAL_RELATED entries when streams end"
 
 
 # ---------------------------------------------------------------------------

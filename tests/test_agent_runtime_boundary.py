@@ -2,11 +2,11 @@
 
 W-1 收敛了导入，但构造点仍散落在 ``api/routes.py``（5 处）与
 ``api/streaming.py``（4 处），没有任何门禁保证「remote 路径永不实例化进程内
-agent」。W-2 把构造收敛到 ``api.agent_runtime.build_agent()``，本文件固化三条：
+agent」。W-2 把构造收敛到 ``api.agent_runtime.build_agent()``；W-4 已永久移除
+进程内 ``python`` agent 构造路径，本文件固化两条：
 
-1. 源码边界：两个路由模块不得出现 ``AIAgent(``，构造只经 ``build_agent``；
-2. remote 拒绝：``build_agent`` 抛 ``AgentRuntimeUnavailable`` 且不导入 ``run_agent``；
-3. python 可用：合法的 ``python`` 后端仍能实例化（不是一刀切禁用）。
+1. 源码边界：两个路由模块不得出现 ``AIAgent(``，也不得导入 ``build_agent``；
+2. ``build_agent`` 已从 ``api.agent_runtime`` 移除，导入必然失败。
 """
 
 import json
@@ -75,28 +75,3 @@ def test_remote_backend_refuses_to_build(tmp_path):
     )
     assert result["import_ok"] is False, "W-4：build_agent 导入必须失败（已永久移除）"
     assert "cannot import name" in result["msg"] or "build_agent" in result["msg"]
-
-
-def test_python_backend_still_builds(tmp_path):
-    result = _run(
-        "import json, sys, types\n"
-        "class FakeAgent:\n"
-        "    def __init__(self, **kwargs):\n"
-        "        self.kwargs = kwargs\n"
-        "fake = types.ModuleType('run_agent')\n"
-        "fake.AIAgent = FakeAgent\n"
-        "sys.modules['run_agent'] = fake\n"
-        "from api.agent_runtime import build_agent\n"
-        "agent = build_agent(model='m', session_id='s')\n"
-        "print(json.dumps({\n"
-        "    'is_fake': isinstance(agent, FakeAgent),\n"
-        "    'kwargs': agent.kwargs,\n"
-        "}))\n",
-        {
-            "INTELLECT_WEBUI_AGENT_BACKEND": "python",
-            "INTELLECT_WEBUI_AGENT_DIR": str(tmp_path),
-            "INTELLECT_HOME": str(tmp_path / "home"),
-        },
-    )
-    assert result["is_fake"] is True
-    assert result["kwargs"] == {"model": "m", "session_id": "s"}

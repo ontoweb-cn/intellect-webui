@@ -32,8 +32,8 @@
   }
 
   syncMode();
-  window.addEventListener('online',function(){syncMode();dispatch(.intellect:pwa-connection-change',{online:true});});
-  window.addEventListener('offline',function(){syncMode();dispatch(.intellect:pwa-connection-change',{online:false});});
+  window.addEventListener('online',function(){syncMode();dispatch('intellect:pwa-connection-change',{online:true});});
+  window.addEventListener('offline',function(){syncMode();dispatch('intellect:pwa-connection-change',{online:false});});
   if(window.matchMedia){
     ['(display-mode: standalone)','(display-mode: fullscreen)','(display-mode: window-controls-overlay)'].forEach(function(query){
       try{
@@ -49,13 +49,13 @@
     event.preventDefault();
     window.intellectDeferredInstallPrompt=event;
     root.classList.add('pwa-installable');
-    dispatch(.intellect:pwa-installable');
+    dispatch('intellect:pwa-installable');
   });
   window.addEventListener('appinstalled',function(){
     window.intellectDeferredInstallPrompt=null;
     root.classList.remove('pwa-installable');
     root.classList.add('pwa-installed');
-    dispatch(.intellect:pwa-installed');
+    dispatch('intellect:pwa-installed');
   });
   document.addEventListener('visibilitychange',function(){
     if(document.visibilityState==='visible'){

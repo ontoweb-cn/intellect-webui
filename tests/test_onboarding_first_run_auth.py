@@ -18,6 +18,8 @@ from unittest import mock
 
 import pytest
 
+from tests.agent_gate import requires_team
+
 
 # ── _first_run_onboarding_open() tests ─────────────────────────────────────
 
@@ -205,6 +207,7 @@ class TestOnboardingStatusCompleted:
 # ── _store() caching tests ─────────────────────────────────────────────────
 
 
+@requires_team
 class TestStoreCaching:
     """Verify that _store() reuses the cached MembershipStore."""
 
@@ -429,6 +432,7 @@ class TestCheckAuthFirstRunWindow:
 # ── _is_owner_provisioned() tests ─────────────────────────────────────────
 
 
+@requires_team
 class TestIsOwnerProvisioned:
     """Verify the onboarding-level owner-provisioned check."""
 

@@ -21,6 +21,9 @@ from typing import Any, Optional
 _MIN_PASSWORD_LENGTH = 8
 _WEBUI_PLATFORM = "webui"
 _ACTIVITY_TOUCH_INTERVAL = 300.0  # seconds between DB presence refreshes
+_ACTIVITY_TOUCH_MAX_ENTRIES = 4096  # prune expired entries above this bound
+_activity_touch_at: dict[tuple[str, str], float] = {}  # (member_id, external_id) → last touch time
+_activity_touch_lock = threading.Lock()
 
 
 def _webui_worker_count() -> int:
@@ -70,7 +73,7 @@ def _validate_display_name(raw: str) -> str:
     return v
 from urllib.parse import parse_qs, urlparse
 
-from api.helpers import MAX_BODY_BYTES, bad, j_with_cookies, login_redirect_location, redirect, read_body
+from api.helpers import MAX_BODY_BYTES, bad, is_http_url, j_with_cookies, login_redirect_location, redirect, read_body
 from api.helpers import j as json_response
 from api.config import cookie_path, public_path
 
@@ -718,6 +721,8 @@ def _gateway_provider_readiness(config: dict[str, Any]) -> Optional[dict[str, bo
     gateway = _oauth_gateway_settings(config)
     if gateway["mode"] != "gateway" or not gateway["gateway_url"]:
         return None
+    if not is_http_url(gateway["gateway_url"]):
+        return None
     url = f"{gateway['gateway_url']}/api/members/oauth/providers"
     now = time.time()
     with _GATEWAY_PROVIDERS_CACHE_LOCK:
@@ -731,7 +736,7 @@ def _gateway_provider_readiness(config: dict[str, Any]) -> Optional[dict[str, bo
         from urllib.request import Request, urlopen
 
         req = Request(url, headers={"Accept": "application/json"}, method="GET")
-        with urlopen(req, timeout=2) as resp:
+        with urlopen(req, timeout=2) as resp:  # nosec B310
             payload = json.loads(resp.read().decode("utf-8"))
         items = payload.get("data") if isinstance(payload, dict) else payload
         if not isinstance(items, list):
@@ -765,12 +770,14 @@ def _gateway_login_providers(config: dict[str, Any], locale: str | None) -> list
     gateway = _oauth_gateway_settings(config)
     if gateway["mode"] != "gateway" or not gateway["gateway_url"]:
         return None
+    if not is_http_url(gateway["gateway_url"]):
+        return None
     url = f"{gateway['gateway_url']}/api/members/oauth/providers"
     try:
         from urllib.request import Request, urlopen
 
         req = Request(url, headers={"Accept": "application/json"}, method="GET")
-        with urlopen(req, timeout=3) as resp:
+        with urlopen(req, timeout=3) as resp:  # nosec B310
             payload = json.loads(resp.read().decode("utf-8"))
         items = payload.get("data") if isinstance(payload, dict) else payload
         if not isinstance(items, list):
@@ -907,6 +914,8 @@ def _oauth_gateway_exchange(
     # 防御异常长参数：避免构造超大 URL（日志/代理层注入面）。
     if not code or not state or len(code) > 4096 or len(state) > 4096:
         return None, None, "token_exchange_failed"
+    if not is_http_url(gateway_url):
+        return None, None, "token_exchange_failed"
     url = (
         f"{gateway_url}/api/oauth/callback?"
         f"{urlencode({'code': code, 'state': state, 'include_idp_tokens': '1'})}"
@@ -915,7 +924,7 @@ def _oauth_gateway_exchange(
     if service_token:
         headers["Authorization"] = f"Bearer {service_token}"
     try:
-        with urlopen(Request(url, headers=headers, method="GET"), timeout=10) as resp:
+        with urlopen(Request(url, headers=headers, method="GET"), timeout=10) as resp:  # nosec B310
             data = json.loads(resp.read().decode("utf-8"))
     except HTTPError as exc:
         error_code = _oauth_gateway_error_code(exc)
@@ -1043,6 +1052,8 @@ def _oauth_gateway_refresh(
     token = str(refresh_token or "").strip()
     if not provider_id or not token or len(token) > 4096:
         return None, "invalid_grant"
+    if not is_http_url(gateway_url):
+        return None, "invalid_grant"
     body = json.dumps(
         {"provider_id": provider_id, "refresh_token": token}
     ).encode("utf-8")
@@ -1056,7 +1067,7 @@ def _oauth_gateway_refresh(
         headers=headers,
     )
     try:
-        with urlopen(request, timeout=20) as resp:
+        with urlopen(request, timeout=20) as resp:  # nosec B310
             data = json.loads(resp.read().decode("utf-8"))
     except HTTPError as exc:
         status = int(getattr(exc, "code", 0) or 0)
@@ -1601,19 +1612,32 @@ def _end_db_member_session(store, member_id: str, external_id: str = "") -> None
 
 
 def _touch_db_member_activity(store, member_id: str, external_id: str = "") -> None:
-    """Refresh DB online status while the browser session cookie is valid."""
+    """Refresh DB online status while the browser session cookie is valid.
+
+    Throttled per ``(member_id, session cookie)`` for ``_ACTIVITY_TOUCH_INTERVAL``.
+    The map is lock-guarded and pruned once it exceeds ``_ACTIVITY_TOUCH_MAX_ENTRIES``
+    so session churn cannot grow it without bound.
+    """
     if not member_id:
         return
     key = (member_id, external_id or "")
     now = time.time()
-    last = _activity_touch_at.get(key, 0.0)
+    with _activity_touch_lock:
+        last = _activity_touch_at.get(key, 0.0)
     if now - last < _ACTIVITY_TOUCH_INTERVAL:
         return
     try:
         touch = getattr(store, "update_activity", None)
         if callable(touch):
             touch(member_id, _WEBUI_PLATFORM, external_id=external_id or "")
-            _activity_touch_at[key] = now
+            with _activity_touch_lock:
+                if len(_activity_touch_at) >= _ACTIVITY_TOUCH_MAX_ENTRIES:
+                    cutoff = now - _ACTIVITY_TOUCH_INTERVAL
+                    for stale_key in [
+                        k for k, ts in _activity_touch_at.items() if ts < cutoff
+                    ]:
+                        _activity_touch_at.pop(stale_key, None)
+                _activity_touch_at[key] = now
     except Exception:
         logger.debug("update_activity failed for member %s", member_id, exc_info=True)
 
@@ -1709,8 +1733,8 @@ def _gateway_managed_member_path(path: str, method: str) -> bool:
     if method == "DELETE":
         if len(rest) == 1 and rest[0] not in ("session",):
             return True
-        if len(rest) == 3 and rest[0] == "me" and rest[1] == "identities":
-            return True  # W-5 轮 2: identity 解绑（末身份守卫 gateway 侧 409）
+        if len(rest) == 4 and rest[0] == "me" and rest[1] == "identities":
+            return True  # W-5 轮 2: identity 解绑 /me/identities/{provider}/{external_id}
         if len(rest) == 2 and (rest[0] == "tokens" or rest[1] == "delete"):
             return True
         if len(rest) == 3 and rest[1] == "tokens":
@@ -1760,6 +1784,62 @@ def _gateway_manage_member_call(handler, client_call, *, error_title: str = "Ope
     return True
 
 
+def _session_cookie_lines(
+    member_id: str,
+    *,
+    provider_id: str = "",
+    external_id: str = "",
+    ttl_hours: float = 168,
+) -> list[str]:
+    """Issue a local member browser session and return its Set-Cookie lines."""
+    from intellect_cli.members_http import member_cookie_name
+    from agent.member_session import create_member_session, member_session_cookie_name
+
+    session_id = create_member_session(
+        member_id,
+        provider_id=provider_id,
+        external_id=external_id,
+        ttl_hours=ttl_hours,
+    )
+    try:
+        store = _store()
+        try:
+            _record_db_member_session(store, member_id, session_id)
+        finally:
+            store.close()
+    except Exception:
+        logger.debug("DB member session record skipped", exc_info=True)
+    max_age = int(max(float(ttl_hours), 0.01) * 3600)
+    lines = _legacy_root_cookie_clear_lines(
+        member_cookie_name(),
+        member_session_cookie_name(),
+    )
+    lines.extend([
+        _morsel(member_cookie_name(), member_id, max_age=60 * 60 * 24 * 365),
+        _morsel(member_session_cookie_name(), session_id, max_age=max_age),
+    ])
+    return lines
+
+
+def member_session_cookie_lines(member_id: str) -> list[str]:
+    """Compat wrapper used by the WebUI login/passkey routes.
+
+    W-5 batch 3 removed this symbol together with the local Python session
+    issuer, but api/routes.py still imports it (login + passkey login).
+    Re-issued here via the local session helper; the gateway-token path uses
+    :func:`_gateway_session_cookie_lines` instead.
+    """
+    ttl = 168.0
+    try:
+        from agent.members_oauth import get_oauth_config
+
+        oauth_cfg = get_oauth_config(_load_config())
+        ttl = float(oauth_cfg.get("session_ttl_hours") or 168)
+    except Exception:
+        logger.debug("member_session_cookie_lines: oauth ttl lookup failed", exc_info=True)
+    return _session_cookie_lines(member_id, ttl_hours=ttl)
+
+
 def _gateway_session_cookie_lines(
     token: str,
     member_id: str,
@@ -1787,6 +1867,16 @@ def _gateway_session_cookie_lines(
     if secure:
         lines = [line + "; Secure" for line in lines]
     return lines
+
+
+def session_ttl_hours() -> float:
+    try:
+        from agent.members_oauth import get_oauth_config
+
+        oauth_cfg = get_oauth_config(_load_config())
+        return float(oauth_cfg.get("session_ttl_hours") or 168)
+    except Exception:
+        return 168.0
 
 
 def _clear_session_cookie_lines(handler) -> list[str]:

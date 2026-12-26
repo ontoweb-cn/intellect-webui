@@ -453,41 +453,38 @@ def test_stale_stream_cleanup_recovers_journaled_visible_output():
 def test_materialize_helper_called_immediately_before_error_path_clears():
     """Pin call sites of _materialize_pending_user_turn_before_error.
 
-    Catches a future refactor that drops the call from the apperror-no-response
-    or outer-Exception paths in api/streaming.py while leaving the
-    `pending_user_message = None` clearing in place — which is exactly the
-    user-turn-data-loss regression #1361 was filed for.
-
-    Strategy: count how many `pending_user_message = None` clearings have the
-    helper call within the preceding 4 lines. Currently 2 (apperror at 2610,
-    outer-Exception at 3072). The success path (2716) and cancel path (3375)
-    legitimately don't need the helper. If a future refactor drops the helper
-    call from one of the error sites, this assertion fires.
+    Catches a future refactor that drops the call from the remaining error/
+    cancel paths while leaving the `pending_user_message = None` clearing in
+    place — which is exactly the user-turn-data-loss regression #1361 was
+    filed for. W-4 removed the in-process Python streaming error branches, so
+    the two surviving sites are:
+      * api/streaming.py — _persist_cancelled_turn (cancel/error persist path)
+      * api/routes.py    — _clear_stale_stream_state (zombie stream repair)
     """
     from pathlib import Path
-    src = Path(__file__).parent.parent.joinpath('api', 'streaming.py').read_text(encoding='utf-8')
-    lines = src.splitlines()
 
+    repo = Path(__file__).parent.parent
     helper_name = '_materialize_pending_user_turn_before_error('
-    clear_sites = [(i + 1, line) for i, line in enumerate(lines)
-                   if 'pending_user_message = None' in line]
-    assert len(clear_sites) >= 4, (
-        f"Expected ≥4 sites that clear pending_user_message; found {len(clear_sites)}. "
-        f"If api/streaming.py was refactored, re-audit this test."
+    sites_with_helper = {}
+    for rel in ('api/streaming.py', 'api/routes.py'):
+        lines = repo.joinpath(rel).read_text(encoding='utf-8').splitlines()
+        clear_sites = [(i + 1, line) for i, line in enumerate(lines)
+                       if 'pending_user_message = None' in line]
+        assert clear_sites, f"Expected pending_user_message clear sites in {rel}"
+        found = [
+            lineno
+            for lineno, _ in clear_sites
+            if helper_name in '\n'.join(lines[max(0, lineno - 5):lineno - 1])
+        ]
+        sites_with_helper[rel] = found
+
+    assert sites_with_helper['api/streaming.py'], (
+        "cancel/error persist path must materialize the pending user turn before "
+        f"clearing runtime state; found {sites_with_helper}"
     )
-
-    sites_with_helper = []
-    for lineno, _ in clear_sites:
-        prev_block = '\n'.join(lines[max(0, lineno - 5):lineno - 1])
-        if helper_name in prev_block:
-            sites_with_helper.append(lineno)
-
-    # Concretely, PR #1760 wired up the helper at the apperror-no-response
-    # path and the outer-Exception path. Both must remain wired.
-    assert len(sites_with_helper) >= 2, (
-        f"Expected ≥2 clear sites preceded by {helper_name} within 4 lines; "
-        f"found {sites_with_helper}. PR #1760 / #1361 regression — re-wire the "
-        f"helper at the error-branch clear sites in api/streaming.py."
+    assert sites_with_helper['api/routes.py'], (
+        "stale stream cleanup must materialize the pending user turn before "
+        f"clearing runtime state; found {sites_with_helper}"
     )
 
 

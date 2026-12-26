@@ -358,10 +358,12 @@ class TestVoiceAvailabilityAndI18nStatus:
         src = _src("i18n.js")
         for key in ("mic_need_secure_context", "mic_transcribing", "mic_transcribe_failed"):
             count = len(re.findall(rf'\b{re.escape(key)}\s*:', src))
-            assert count == 3, (
-                f"i18n key {key!r} appears {count} times — expected exactly 3 "
-                f"(en + zh + zh-Hant blocks); other locales fall back to "
-                f"English via t()."
+            # Convention: en + zh + zh-Hant always define the key; the locale
+            # parity backfill also materialises explicit English fallbacks in
+            # other locales so key-count parity tests stay honest.
+            assert count >= 3, (
+                f"i18n key {key!r} appears {count} times — expected at least 3 "
+                f"(en + zh + zh-Hant, plus parity fallbacks)"
             )
 
     def test_insecure_sr_failure_names_https_cause(self):

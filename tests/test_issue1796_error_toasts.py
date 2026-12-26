@@ -5,6 +5,12 @@ UI_JS = (ROOT / "static" / "ui.js").read_text()
 STYLE_CSS = (ROOT / "static" / "style.css").read_text()
 
 
+def _css_rule(selector: str) -> str:
+    start = STYLE_CSS.index(selector + "{")
+    end = STYLE_CSS.index("}", start)
+    return STYLE_CSS[start:end + 1]
+
+
 def test_error_toast_default_duration_is_substantially_longer_than_info_toasts():
     assert "const TOAST_DEFAULT_MS=2800" in UI_JS
     assert "const TOAST_ERROR_DEFAULT_MS=20000" in UI_JS
@@ -34,5 +40,25 @@ def test_toast_dismissal_pauses_on_hover_and_keyboard_focus():
     assert "onmouseleave=()=>setToastDismissTimer(el,duration)" in UI_JS
     assert "onfocusin=()=>clearToastDismissTimer(el)" in UI_JS
     assert "onfocusout=()=>setToastDismissTimer(el,duration)" in UI_JS
-    assert ".toast{pointer-events:auto" in STYLE_CSS
+    assert "pointer-events:auto" in _css_rule(".toast.show")
     assert ".toast-copy" in STYLE_CSS
+
+
+def test_hidden_toast_does_not_intercept_clicks():
+    """Regression: faded-out toast stayed pointer-events:auto and covered the
+    workspace panel header/tabs, swallowing every click at the top-right."""
+    toast_rule = _css_rule(".toast")
+    show_rule = _css_rule(".toast.show")
+
+    assert "pointer-events:none" in toast_rule
+    assert "visibility:hidden" in toast_rule
+    assert "pointer-events:auto" in show_rule
+    assert "visibility:visible" in show_rule
+
+
+def test_hidden_toast_keeps_fade_out_before_visibility_switch():
+    toast_rule = _css_rule(".toast")
+    show_rule = _css_rule(".toast.show")
+
+    assert "transition:opacity .2s,transform .2s,visibility 0s linear .2s" in toast_rule
+    assert "transition:opacity .2s,transform .2s,visibility 0s" in show_rule

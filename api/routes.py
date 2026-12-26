@@ -1013,8 +1013,9 @@ def _run_cron_tracked(job, profile_home=None, execution_profile_home=None):
         _with_cron_home(profile_home, _persist_success)
     except Exception as e:
         logger.exception("Manual cron run failed for job %s", job_id)
+        error_text = str(e)
         try:
-            _with_cron_home(profile_home, lambda: mark_job_run(job_id, False, str(e)))
+            _with_cron_home(profile_home, lambda: mark_job_run(job_id, False, error_text))
         except Exception:
             logger.debug("Failed to mark manual cron run failure for %s", job_id)
     finally:
@@ -1217,6 +1218,209 @@ def _kanban_unknown_endpoint(handler, parsed, method: str) -> bool:
 # in this module don't need to change their import path.
 from api.config import get_remote_client as _get_remote_client
 from api.remote_agent_client import RemoteAgentError
+
+
+def _remote_session_visible(session_id: str) -> bool:
+    """Fail-closed ownership check for sessions that only exist in the team store.
+
+    The sidecar is the implicit ownership gate for local sessions; without it we
+    must verify the row against the request's member/team scope before touching
+    the gateway with the process-level service credential (see review major #1).
+    """
+    try:
+        from api.session_visibility import session_row_visible_for_request
+
+        meta = _lookup_cli_session_metadata(session_id)
+        if not meta:
+            return False
+        return bool(session_row_visible_for_request(meta))
+    except Exception:
+        logger.warning("remote session visibility check failed for %s", session_id, exc_info=True)
+        return False
+
+
+def _rewind_last_user_via_gateway(session_id: str) -> tuple[dict | None, bool]:
+    """Phase 3：`/undo` `/retry` 的权威路径——调用 gateway durable rewind。
+
+    仅在 remote 模式（gateway/团队库是权威存储）下生效。返回
+    ``(outcome, degraded)``：gateway 未持久化该会话（HTTP 404）或团队库没有
+    可回溯的用户轮次（409 ``rewind_target_unavailable``，历史回合未持久化）
+    时 ``outcome`` 为 ``None`` 且 ``degraded=True``，由调用方回退本地语义并
+    在响应里标记 ``legacy_sidecar``；其余错误继续抛出。
+    """
+    if not is_remote_mode():
+        return None, False
+    client = _get_remote_client()
+    if client is None:
+        return None, False
+    try:
+        get_session(session_id)
+    except KeyError:
+        if not _remote_session_visible(session_id):
+            return None, False
+    try:
+        return client.session_rewind(session_id, user_ordinal=-1, mode="truncate"), False
+    except RemoteAgentError as e:
+        if e.code == 404:
+            return None, True
+        if e.code == 409 and _rewind_error_code(e) in _REWIND_DEGRADE_CODES:
+            return None, True
+        raise
+
+
+def _truncate_local_mirror(session_id: str) -> bool:
+    """gateway 已完成权威截断：同步本地 sidecar 镜像，返回是否已一致。
+
+    本地镜像可能不存在（会话只存在团队库）或没有用户轮次——这两种情况视为
+    已一致；磁盘/锁等真实失败会 warn 并在响应里回写 ``mirror_synced=false``，
+    避免旧实现把失败静默吞掉、前端继续展示已截断的旧对话。
+    """
+    try:
+        from api.session_ops import undo_last
+
+        undo_last(session_id)
+        return True
+    except KeyError:
+        # 本地没有该会话的镜像，无需同步。
+        return True
+    except ValueError as e:
+        # 本地没有用户轮次：空会话视为一致，非空则说明镜像落后。
+        try:
+            from api.models import get_session
+
+            session = get_session(session_id)
+            if not (getattr(session, "messages", None) or []):
+                return True
+        except Exception:
+            return False
+        logger.warning("rewind mirror not truncatable for %s: %s", session_id, e)
+        return False
+    except Exception:
+        logger.warning(
+            "local sidecar rewind mirror sync failed for %s", session_id, exc_info=True
+        )
+        return False
+
+
+def _truncate_local_mirror_to(session_id: str, user_ordinal: int) -> bool:
+    """Phase 3：按目标轮次同步本地镜像（gateway 已完成权威截断）。
+
+    与 :func:`_truncate_local_mirror` 语义一致：镜像不存在/已无用户轮次视为
+    一致；真实失败回写 ``false`` 让前端提示“视图可能过期”。
+    """
+    try:
+        from api.session_ops import truncate_to_user
+
+        truncate_to_user(session_id, user_ordinal)
+        return True
+    except KeyError:
+        return True
+    except ValueError:
+        try:
+            from api.models import get_session
+
+            session = get_session(session_id)
+            if not (getattr(session, "messages", None) or []):
+                return True
+        except Exception:
+            return False
+        logger.warning(
+            "rewind mirror target mismatch for %s (ordinal=%s)", session_id, user_ordinal
+        )
+        return False
+    except Exception:
+        logger.warning(
+            "local sidecar mirror truncate failed for %s", session_id, exc_info=True
+        )
+        return False
+
+
+def _create_fork_session(source, forked_messages, branch_title):
+    """Create a forked session inheriting ownership/routing from *source*.
+
+    Shared by ``POST /api/session/branch`` and the legacy rewind fork path so
+    both produce identical lineage/ownership fields.
+    """
+    branch = Session(
+        workspace=source.workspace,
+        model=source.model,
+        model_provider=getattr(source, "model_provider", None),
+        profile=getattr(source, "profile", None),
+        reasoning_effort=getattr(source, "reasoning_effort", None),
+        title=branch_title,
+        messages=forked_messages,
+        project_id=getattr(source, "project_id", None),
+        personality=getattr(source, "personality", None),
+        enabled_toolsets=getattr(source, "enabled_toolsets", None),
+        context_length=getattr(source, "context_length", None),
+        threshold_tokens=getattr(source, "threshold_tokens", None),
+        # context_messages — deep copy so the branch has independent context
+        context_messages=copy.deepcopy(getattr(source, "context_messages", None) or []),
+        # Gateway routing — inherit from source
+        gateway_routing=copy.deepcopy(getattr(source, "gateway_routing", None)),
+        # Context engine — inherit state so branch's context engine starts correctly
+        context_engine=getattr(source, "context_engine", None),
+        context_engine_state=copy.deepcopy(getattr(source, "context_engine_state", None) or {}),
+        parent_session_id=source.session_id,
+        continuation_of=source.session_id,
+        session_source="fork",
+        member_id=getattr(source, "member_id", None),
+        team_id=getattr(source, "team_id", None),
+        knowledge_base_ids=copy.deepcopy(
+            getattr(source, "knowledge_base_ids", None) or []
+        ),
+    )
+    with LOCK:
+        SESSIONS[branch.session_id] = branch
+        SESSIONS.move_to_end(branch.session_id)
+        while len(SESSIONS) > SESSIONS_MAX:
+            SESSIONS.popitem(last=False)
+
+    # Persist only if there are messages (matches new_session pattern)
+    if forked_messages:
+        branch.save()
+        publish_session_list_changed("session_branch")
+    return branch, branch_title
+
+
+_REWIND_DEGRADE_CODES = {"rewind_target_unavailable"}
+
+
+def _rewind_error_code(exc: RemoteAgentError) -> str:
+    """Extract the gateway error code from a RemoteAgentError payload."""
+    data = getattr(exc, "data", None)
+    if isinstance(data, dict):
+        err = data.get("error")
+        if isinstance(err, dict):
+            return str(err.get("code") or "")
+    return ""
+
+
+def _mirror_forked_session(fork_id: str, source_id: str, title: str | None, model: str | None) -> bool:
+    """把 gateway 侧新分支镜像为 WebUI sidecar，便于界面直接打开。
+
+    权威数据仍在团队库；镜像只用于展示（与截断镜像同性质）。导入失败返回
+    ``False``，由调用方提示用户刷新列表，不在 BFF 伪造消息。
+    """
+    try:
+        from api.models import import_cli_session
+
+        messages = get_cli_session_messages(fork_id)
+        if not messages:
+            return False
+        import_cli_session(
+            fork_id,
+            title or "Fork",
+            messages,
+            model=model or "unknown",
+            parent_session_id=source_id,
+            continuation_of=source_id,
+        )
+        return True
+    except Exception:
+        logger.warning("fork mirror import failed for %s", fork_id, exc_info=True)
+        return False
+
 
 # W-1/W-2：进程内 agent 只允许经由适配层构造，remote 路径不导入 run_agent。
 # W-4：build_agent 导入已移除（python 构造路径退役）
@@ -7040,6 +7244,31 @@ def handle_get(handler, parsed) -> bool:
                     )
             return j(handler, usage)
         except KeyError:
+            # Phase 3 (F-CTW-P3-02): sessions that only exist in the team store
+            # have no sidecar transcript.  Check visibility first (fail-closed)
+            # and read that single row instead of scanning the whole profile.
+            if is_remote_mode():
+                try:
+                    from api.session_visibility import session_row_visible_for_request
+
+                    meta = _lookup_cli_session_metadata(sid)
+                    if not meta or not session_row_visible_for_request(meta):
+                        return bad(handler, "Session not found", 404, code="session_not_found")
+                    messages = get_cli_session_messages(sid) or []
+                except Exception:
+                    logger.debug("team-store usage fallback failed for %s", sid, exc_info=True)
+                    messages = []
+                if messages:
+                    return j(handler, {
+                        "input_tokens": 0,
+                        "output_tokens": 0,
+                        "total_tokens": 0,
+                        "estimated_cost": None,
+                        "model": meta.get("model"),
+                        "message_count": len(messages),
+                        "api_calls": 0,
+                        "source": "team_store",
+                    })
             return bad(handler, "Session not found", 404, code="session_not_found")
 
     if parsed.path == "/api/background/status":
@@ -7276,6 +7505,13 @@ def handle_get(handler, parsed) -> bool:
                     desc = value[:80] + ("..." if len(value) > 80 else "")
                 personalities.append({"name": name, "description": desc})
         return j(handler, {"personalities": personalities})
+
+    if parsed.path == "/api/git/status":
+        return _handle_git_status(handler, parsed)
+    if parsed.path == "/api/git/branches":
+        return _handle_git_branches(handler, parsed)
+    if parsed.path == "/api/git/diff":
+        return _handle_git_diff(handler, parsed)
 
     if parsed.path == "/api/git-info":
         qs = parse_qs(parsed.query)
@@ -7965,6 +8201,15 @@ def handle_post(handler, parsed) -> bool:
         finally:
             if diag:
                 diag.finish()
+
+    # Plugin manager upload-rules-file — multipart; skip the JSON pre-read so
+    # plugins_manage.handle_post can forward the raw multipart body to Gateway.
+    if parsed.path.startswith("/api/plugins/manage/") and "multipart/form-data" in handler.headers.get("Content-Type", ""):
+        from api import plugins_manage
+        if plugins_manage.handle_post(handler, parsed):
+            if diag:
+                diag.finish()
+            return True
 
     if diag:
         diag.stage("read_body")
@@ -8890,47 +9135,7 @@ def handle_post(handler, parsed) -> bool:
             source_title = source.title or "Untitled"
             branch_title = f"{source_title} (fork)"
 
-        # Create new session inheriting workspace/model/profile
-        branch = Session(
-            workspace=source.workspace,
-            model=source.model,
-            model_provider=getattr(source, "model_provider", None),
-            profile=getattr(source, "profile", None),
-            reasoning_effort=getattr(source, "reasoning_effort", None),
-            title=branch_title,
-            messages=forked_messages,
-            project_id=getattr(source, "project_id", None),
-            personality=getattr(source, "personality", None),
-            enabled_toolsets=getattr(source, "enabled_toolsets", None),
-            context_length=getattr(source, "context_length", None),
-            threshold_tokens=getattr(source, "threshold_tokens", None),
-            # context_messages — deep copy so the branch has independent context
-            context_messages=copy.deepcopy(getattr(source, "context_messages", None) or []),
-            # Gateway routing — inherit from source
-            gateway_routing=copy.deepcopy(getattr(source, "gateway_routing", None)),
-            # Context engine — inherit state so branch's context engine starts correctly
-            context_engine=getattr(source, "context_engine", None),
-            context_engine_state=copy.deepcopy(getattr(source, "context_engine_state", None) or {}),
-            parent_session_id=source.session_id,
-            continuation_of=source.session_id,
-            session_source="fork",
-            member_id=getattr(source, "member_id", None),
-            team_id=getattr(source, "team_id", None),
-            knowledge_base_ids=copy.deepcopy(
-                getattr(source, "knowledge_base_ids", None) or []
-            ),
-        )
-        with LOCK:
-            SESSIONS[branch.session_id] = branch
-            SESSIONS.move_to_end(branch.session_id)
-            while len(SESSIONS) > SESSIONS_MAX:
-                SESSIONS.popitem(last=False)
-
-        # Persist only if there are messages (matches new_session pattern)
-        if forked_messages:
-            branch.save()
-            publish_session_list_changed("session_branch")
-
+        branch, branch_title = _create_fork_session(source, forked_messages, branch_title)
         return j(handler, {
             "session_id": branch.session_id,
             "title": branch_title,
@@ -8950,15 +9155,221 @@ def handle_post(handler, parsed) -> bool:
     if parsed.path == "/api/session/handoff-summary":
         return _handle_handoff_summary(handler, body)
 
+    if parsed.path == "/api/session/rewind":
+        # Phase 3 (D-CTW-P3-01/02/03/04/05/06): durable rewind for arbitrary
+        # user turns.  Gateway/team-PG is authoritative when the session is
+        # persisted there; the sidecar transcript mirrors the result.  Legacy
+        # (sidecar-only) sessions mutate the sidecar and are marked
+        # ``legacy_sidecar``.
+        try:
+            require(body, "session_id")
+        except ValueError as e:
+            return bad(handler, str(e))
+        sid = body["session_id"]
+        if not isinstance(sid, str):
+            return bad(handler, "session_id must be a string")
+        if body.get("user_ordinal") is None:
+            return bad(handler, "Missing required field(s): user_ordinal")
+        try:
+            user_ordinal = int(body["user_ordinal"])
+        except (TypeError, ValueError):
+            return bad(handler, "user_ordinal must be an integer")
+        if user_ordinal == 0:
+            return bad(handler, "user_ordinal must be non-zero")
+        mode = str(body.get("mode") or "truncate").strip() or "truncate"
+        if mode not in ("truncate", "fork_before"):
+            return bad(handler, "mode must be truncate or fork_before")
+        dry_run = bool(body.get("dry_run"))
+        fork_title = body.get("fork_title")
+        if fork_title is not None:
+            fork_title = str(fork_title).strip()[:80] or None
+
+        # BFF-side ownership/scope check before any write (D-CTW-P3-03).
+        from api.session_visibility import SessionAccessDenied, enforce_session_access
+
+        try:
+            local_session = get_session(sid)
+        except KeyError:
+            local_session = None
+        if local_session is not None:
+            try:
+                enforce_session_access(local_session, sid)
+            except SessionAccessDenied:
+                return bad(handler, "Session not found", 404, code="session_not_found")
+            if getattr(local_session, "is_cli_session", False):
+                # 与 /undo /retry 的既有口径一致：CLI 导入会话不支持网页端回溯。
+                return bad(handler, "cli_session_unsupported")
+        elif not is_remote_mode() or not _remote_session_visible(sid):
+            # Fail-closed: without a sidecar we cannot prove ownership locally,
+            # so never forward an unknown id to the gateway with the shared key.
+            return bad(handler, "Session not found", 404, code="session_not_found")
+
+        degraded = False
+        outcome = None
+        if is_remote_mode():
+            client = _get_remote_client()
+            if client is not None:
+                try:
+                    outcome = client.session_rewind(
+                        sid,
+                        user_ordinal=user_ordinal,
+                        mode=mode,
+                        dry_run=dry_run,
+                        fork_title=fork_title,
+                    )
+                except RemoteAgentError as e:
+                    code = _rewind_error_code(e)
+                    if e.code == 404 or (
+                        e.code == 409 and code in _REWIND_DEGRADE_CODES
+                    ):
+                        degraded = True
+                    else:
+                        status = e.code if e.code and e.code >= 400 else 502
+                        return bad(
+                            handler,
+                            f"Gateway rewind failed: {e.message}",
+                            status=status,
+                        )
+            else:
+                degraded = True
+
+        if outcome is not None:
+            target = outcome.get("target") or {}
+            payload = {
+                "ok": True,
+                "mode": mode,
+                "durable": True,
+                "legacy_sidecar": False,
+                "rewound_count": int(outcome.get("rewound_count") or 0),
+                "turns_undone": int(outcome.get("turns_undone") or 0),
+                "last_user_text": str(target.get("text") or ""),
+                "fork_session_id": outcome.get("fork_session_id"),
+                "dry_run": bool(outcome.get("dry_run") or dry_run),
+            }
+            if dry_run:
+                payload["mirror_synced"] = True
+                return j(handler, payload)
+            if mode == "fork_before":
+                fork_id = str(outcome.get("fork_session_id") or "")
+                payload["mirror_synced"] = (
+                    _mirror_forked_session(
+                        fork_id,
+                        sid,
+                        fork_title,
+                        getattr(local_session, "model", None),
+                    )
+                    if fork_id
+                    else False
+                )
+                return j(handler, payload)
+            payload["mirror_synced"] = _truncate_local_mirror_to(sid, user_ordinal)
+            return j(handler, payload)
+
+        # ── legacy sidecar path (gateway has no record / no user rows) ──
+        if local_session is None:
+            return bad(handler, "Session not found", 404, code="session_not_found")
+        from api.session_ops import truncate_to_user, user_target_index
+
+        prefix = list(getattr(local_session, "messages", None) or [])
+        target_index = user_target_index(prefix, user_ordinal)
+        if mode == "fork_before":
+            if target_index is None:
+                return j(handler, {
+                    "error": "rewind_target_unavailable",
+                    "legacy_sidecar": True,
+                })
+            branch, branch_title = _create_fork_session(
+                local_session,
+                prefix[:target_index],
+                fork_title or f"{local_session.title or 'Untitled'} (fork)",
+            )
+            return j(handler, {
+                "ok": True,
+                "mode": mode,
+                "durable": False,
+                "legacy_sidecar": True,
+                "mirror_synced": True,
+                "fork_session_id": branch.session_id,
+                "last_user_text": "",
+                "rewound_count": 0,
+                "turns_undone": 0,
+            })
+        if dry_run:
+            if target_index is None:
+                return j(handler, {
+                    "error": "rewind_target_unavailable",
+                    "legacy_sidecar": True,
+                })
+            return j(handler, {
+                "ok": True,
+                "mode": mode,
+                "durable": False,
+                "legacy_sidecar": True,
+                "mirror_synced": True,
+                "dry_run": True,
+                "last_user_text": str(prefix[target_index].get("content") or "")[:200],
+                "rewound_count": len(prefix) - target_index,
+                "turns_undone": 1,
+            })
+        try:
+            result = truncate_to_user(sid, user_ordinal)
+        except KeyError:
+            return bad(handler, "Session not found", 404, code="session_not_found")
+        except ValueError:
+            return j(handler, {
+                "error": "rewind_target_unavailable",
+                "legacy_sidecar": True,
+            })
+        return j(handler, {
+            "ok": True,
+            "mode": "truncate",
+            "durable": False,
+            "legacy_sidecar": True,
+            "mirror_synced": True,
+            "rewound_count": int(result.get("removed_count") or 0),
+            "turns_undone": 0,
+            "last_user_text": str(result.get("last_user_text") or ""),
+        })
+
     if parsed.path == "/api/session/retry":
         try:
             require(body, "session_id")
         except ValueError as e:
             return bad(handler, str(e))
+        sid = body["session_id"]
+        # Phase 3：gateway 已持久化的会话走 durable rewind（团队库为权威），
+        # 本地 sidecar 只做镜像同步；404 回落旧本地语义（纯 WebUI 会话）。
+        try:
+            outcome, degraded = _rewind_last_user_via_gateway(sid)
+        except RemoteAgentError as e:
+            if e.code == 409:
+                # 与本地语义一致：没有可回退的用户轮次（200 + error 字段）。
+                return j(handler, {"error": e.message})
+            return bad(
+                handler,
+                f"Gateway rewind failed: {e.message}",
+                status=e.code if e.code and e.code >= 400 else 502,
+            )
+        if outcome is not None:
+            mirror_synced = _truncate_local_mirror(sid)
+            target = outcome.get("target") or {}
+            return j(handler, {
+                "ok": True,
+                "last_user_text": str(target.get("text") or ""),
+                "removed_count": int(outcome.get("rewound_count") or 0),
+                "mirror_synced": mirror_synced,
+                "durable": True,
+                "legacy_sidecar": False,
+            })
         try:
             from api.session_ops import retry_last
-            result = retry_last(body["session_id"])
-            return j(handler, {"ok": True, **result})
+            result = retry_last(sid)
+            return j(handler, {
+                "ok": True,
+                **result,
+                "durable": False,
+                "legacy_sidecar": degraded,
+            })
         except KeyError:
             return bad(handler, "Session not found", 404)
         except ValueError as e:
@@ -8969,10 +9380,40 @@ def handle_post(handler, parsed) -> bool:
             require(body, "session_id")
         except ValueError as e:
             return bad(handler, str(e))
+        sid = body["session_id"]
+        try:
+            outcome, degraded = _rewind_last_user_via_gateway(sid)
+        except RemoteAgentError as e:
+            if e.code == 409:
+                # 与本地语义一致：没有可回退的用户轮次（200 + error 字段）。
+                return j(handler, {"error": e.message})
+            return bad(
+                handler,
+                f"Gateway rewind failed: {e.message}",
+                status=e.code if e.code and e.code >= 400 else 502,
+            )
+        if outcome is not None:
+            mirror_synced = _truncate_local_mirror(sid)
+            target = outcome.get("target") or {}
+            text = str(target.get("text") or "")
+            preview = (text[:40] + "...") if len(text) > 40 else text
+            return j(handler, {
+                "ok": True,
+                "removed_count": int(outcome.get("rewound_count") or 0),
+                "removed_preview": preview,
+                "mirror_synced": mirror_synced,
+                "durable": True,
+                "legacy_sidecar": False,
+            })
         try:
             from api.session_ops import undo_last
-            result = undo_last(body["session_id"])
-            return j(handler, {"ok": True, **result})
+            result = undo_last(sid)
+            return j(handler, {
+                "ok": True,
+                **result,
+                "durable": False,
+                "legacy_sidecar": degraded,
+            })
         except KeyError:
             return bad(handler, "Session not found", 404)
         except ValueError as e:
@@ -10005,23 +10446,6 @@ def handle_post(handler, parsed) -> bool:
                 # W-1/W-2: 先分支后构造——remote 路径不再导入 run_agent。
                 # W-4：python 后端退役（Phase 5，2026-12-20），非 remote 回退永久移除
                 return bad(handler, "Python agent backend has been retired. Use remote mode.", status=501)
-                agent = build_agent(
-                    model=_main_model,
-                    provider=_main_provider,
-                    base_url=_main_base_url,
-                    api_key=_main_api_key,
-                    platform="webui",
-                    quiet_mode=True,
-                    enabled_toolsets=[],
-                    session_id=f"updates-summary-{uuid.uuid4().hex[:8]}",
-                )
-                result = agent.run_conversation(
-                    user_message=user_prompt,
-                    system_message=system_prompt,
-                    conversation_history=[],
-                    task_id=f"updates-summary-{uuid.uuid4().hex[:8]}",
-                )
-                return str(result.get("final_response") or "").strip()
 
         return j(handler, summarize_update_payload(updates, llm_callback=_llm_update_summary, target=target))
 
@@ -15849,177 +16273,11 @@ def _handle_chat_sync(handler, body):
     if not msg:
         return j(handler, {"error": "empty message"}, status=400)
     try:
-        workspace = str(resolve_trusted_workspace(body.get("workspace") or s.workspace))
+        resolve_trusted_workspace(body.get("workspace") or s.workspace)
     except ValueError as e:
         return bad(handler, str(e))
-    with _get_session_agent_lock(s.session_id):
-        s.workspace = workspace
-        model, model_provider = _resolve_compatible_session_model_state(
-            body.get("model") or s.model,
-            body.get("model_provider") if "model_provider" in body else getattr(s, "model_provider", None),
-        )[:2]
-        s.model = model
-        s.model_provider = model_provider
-    from api.streaming import _ENV_LOCK
-
-    with _ENV_LOCK:
-        old_cwd = os.environ.get("TERMINAL_CWD")
-        os.environ["TERMINAL_CWD"] = str(workspace)
-        old_exec_ask = os.environ.get("INTELLECT_EXEC_ASK")
-        old_session_key = os.environ.get("INTELLECT_SESSION_KEY")
-        os.environ["INTELLECT_EXEC_ASK"] = "1"
-        os.environ["INTELLECT_SESSION_KEY"] = s.session_id
-    try:
-        with CHAT_LOCK:
-            from api.config import (
-                resolve_model_provider,
-                resolve_custom_provider_connection,
-            )
-
-            _model, _provider, _base_url = resolve_model_provider(
-                model_with_provider_context(s.model, getattr(s, "model_provider", None))
-            )
-            # Resolve API key via Intellect runtime provider (matches gateway behaviour)
-            _api_key = None
-            try:
-                from api.oauth import resolve_runtime_provider_with_anthropic_env_lock
-                from intellect_cli.runtime_provider import resolve_runtime_provider
-
-                _rt = resolve_runtime_provider_with_anthropic_env_lock(
-                    resolve_runtime_provider,
-                    requested=_provider,
-                )
-                _api_key = _rt.get("api_key")
-                # Also use runtime provider/base_url if the webui config didn't resolve them
-                if not _provider:
-                    _provider = _rt.get("provider")
-                if not _base_url:
-                    _base_url = _rt.get("base_url")
-            except Exception as _e:
-                print(
-                    f"[webui] WARNING: resolve_runtime_provider failed: {_e}",
-                    flush=True,
-                )
-            if isinstance(_provider, str) and _provider.startswith("custom:"):
-                _cp_key, _cp_base = resolve_custom_provider_connection(_provider)
-                if not _api_key and _cp_key:
-                    _api_key = _cp_key
-                if not _base_url and _cp_base:
-                    _base_url = _cp_base
-            # W-4：python 后端退役（Phase 5，2026-12-20），非 remote 回退永久移除
-            return bad(handler, "Python agent backend has been retired. Use remote mode.", status=501)
-            agent = build_agent(
-                model=_model,
-                provider=_provider,
-                base_url=_base_url,
-                api_key=_api_key,
-                # Identify browser-originated sessions as WebUI so Intellect Agent
-                # does not inject CLI-specific terminal/output guidance.
-                platform="webui",
-                quiet_mode=True,
-                enabled_toolsets=_resolve_cli_toolsets(),
-                session_id=s.session_id,
-            )
-            from api.streaming import (
-                _dedupe_replayed_context_messages,
-                _merge_display_messages_after_agent_result,
-                _restore_display_reasoning_metadata,
-                _restore_reasoning_metadata,
-                _sanitize_messages_for_api,
-                _context_messages_for_new_turn,
-                _workspace_context_prefix,
-            )
-            workspace_ctx = _workspace_context_prefix(str(s.workspace))
-            workspace_system_msg = (
-                f"Active workspace at session start: {s.workspace}\n"
-                "Every user message is prefixed with [Workspace::v1: /absolute/path] indicating the "
-                "workspace the user has selected in the web UI at the time they sent that message. "
-                "This tag is the single authoritative source of the active workspace and updates "
-                "with every message. It overrides any prior workspace mentioned in this system "
-                "prompt, memory, or conversation history. Always use the value from the most recent "
-                "[Workspace::v1: ...] tag as your default working directory for ALL file operations: "
-                "write_file, read_file, search_files, terminal workdir, and patch. "
-                "Never fall back to a hardcoded path when this tag is present."
-            )
-
-            _previous_messages = list(s.messages or [])
-            _previous_context_messages = list(_context_messages_for_new_turn(s, msg))
-
-            result = agent.run_conversation(
-                user_message=workspace_ctx + msg,
-                system_message=workspace_system_msg,
-                conversation_history=_sanitize_messages_for_api(_previous_context_messages, cfg=get_config()),
-                task_id=s.session_id,
-                persist_user_message=msg,
-            )
-    finally:
-        with _ENV_LOCK:
-            if old_cwd is None:
-                os.environ.pop("TERMINAL_CWD", None)
-            else:
-                os.environ["TERMINAL_CWD"] = old_cwd
-            if old_exec_ask is None:
-                os.environ.pop("INTELLECT_EXEC_ASK", None)
-            else:
-                os.environ["INTELLECT_EXEC_ASK"] = old_exec_ask
-            if old_session_key is None:
-                os.environ.pop("INTELLECT_SESSION_KEY", None)
-            else:
-                os.environ["INTELLECT_SESSION_KEY"] = old_session_key
-    with _get_session_agent_lock(s.session_id):
-        _result_messages = result.get("messages") or _previous_context_messages
-        _next_context_messages = _restore_reasoning_metadata(
-            _previous_context_messages,
-            _result_messages,
-        )
-        _next_context_messages = _dedupe_replayed_context_messages(
-            _previous_context_messages,
-            _next_context_messages,
-        )
-        s.context_messages = _next_context_messages
-        s.messages = _merge_display_messages_after_agent_result(
-            _previous_messages,
-            _previous_context_messages,
-            _restore_display_reasoning_metadata(_previous_messages, _result_messages),
-            msg,
-        )
-        # Only auto-generate title when still default; preserves user renames
-        if s.title == "Untitled":
-            s.title = title_from(s.messages, s.title)
-        s.save()
-    # Sync to the session store for /insights (opt-in setting)
-    try:
-        if load_settings().get("sync_to_insights"):
-            from api.state_sync import sync_session_usage
-
-            sync_session_usage(
-                session_id=s.session_id,
-                input_tokens=s.input_tokens or 0,
-                output_tokens=s.output_tokens or 0,
-                estimated_cost=s.estimated_cost,
-                model=s.model,
-                title=s.title,
-                message_count=len(s.messages),
-                # #2762 / #2827 parity with api/streaming.py:5078: pass the
-                # session's profile explicitly so a future refactor that
-                # backgrounds this handler doesn't silently leak writes to
-                # the wrong profile's state.db. HTTP thread today, but
-                # defense-in-depth. Opus pre-release advisor MUST-FIX.
-                profile=getattr(s, 'profile', None),
-                member_id=getattr(s, 'member_id', None),
-                team_id=getattr(s, 'team_id', None),
-            )
-    except Exception:
-        logger.debug("Failed to update session cost tracking")
-    return j(
-        handler,
-        {
-            "answer": result.get("final_response") or "",
-            "status": "done" if result.get("completed", True) else "partial",
-            "session": s.compact() | {"messages": s.messages},
-            "result": {k: v for k, v in result.items() if k != "messages"},
-        },
-    )
+    # W-4：python 后端退役（Phase 5，2026-12-20），非 remote 回退永久移除
+    return bad(handler, "Python agent backend has been retired. Use remote mode.", status=501)
 
 
 def _handle_cron_create(handler, body):
@@ -16480,6 +16738,10 @@ def _handle_git_discard(handler, body):
         return _git_bad(handler, e)
 
 
+class _RetiredAgentBackendError(RuntimeError):
+    """Raised when a retired in-process (Python) agent path is reached."""
+
+
 def _llm_git_commit_message(system_prompt: str, user_prompt: str, session=None) -> str:
     from api import profiles as profiles_api
 
@@ -16564,24 +16826,9 @@ def _llm_git_commit_message(system_prompt: str, user_prompt: str, session=None) 
 
         # W-1/W-2: 先分支后构造——remote 路径不再导入 run_agent。
         # W-4：python 后端退役（Phase 5，2026-12-20），非 remote 回退永久移除
-        return bad(handler, "Python agent backend has been retired. Use remote mode.", status=501)
-        agent = build_agent(
-            model=_main_model,
-            provider=_main_provider,
-            base_url=_main_base_url,
-            api_key=_main_api_key,
-            platform="webui",
-            quiet_mode=True,
-            enabled_toolsets=[],
-            session_id=f"git-commit-message-{uuid.uuid4().hex[:8]}",
+        raise _RetiredAgentBackendError(
+            "Python agent backend has been retired. Use remote mode."
         )
-        result = agent.run_conversation(
-            user_message=user_prompt,
-            system_message=system_prompt,
-            conversation_history=[],
-            task_id=f"git-commit-message-{uuid.uuid4().hex[:8]}",
-        )
-        return str(result.get("final_response") or "").strip()
 
 
 def _handle_git_commit_message(handler, body):
@@ -16609,6 +16856,8 @@ def _handle_git_commit_message(handler, body):
         return bad(handler, str(e))
     except GitWorkspaceError as e:
         return _git_bad(handler, e)
+    except _RetiredAgentBackendError as e:
+        return bad(handler, str(e), status=501)
     except Exception as e:
         logger.exception("git commit message generation failed")
         return bad(handler, _sanitize_error(e), 500)
@@ -16640,6 +16889,8 @@ def _handle_git_commit_message_selected(handler, body):
         return bad(handler, str(e))
     except GitWorkspaceError as e:
         return _git_bad(handler, e)
+    except _RetiredAgentBackendError as e:
+        return bad(handler, str(e), status=501)
     except Exception as e:
         logger.exception("selected git commit message generation failed")
         return bad(handler, _sanitize_error(e), 500)
@@ -17810,23 +18061,6 @@ def _handle_session_compress(handler, body):
         else:
             # W-4：python 后端退役（Phase 5，2026-12-20），非 remote 回退永久移除
             return bad(handler, "Python agent backend has been retired. Use remote mode.", status=501)
-            agent = build_agent(
-                model=resolved_model,
-                provider=resolved_provider,
-                base_url=resolved_base_url,
-                api_key=resolved_api_key,
-                # Identify browser-originated sessions as WebUI so Intellect Agent
-                # does not inject CLI-specific terminal/output guidance.
-                platform="webui",
-                quiet_mode=True,
-                enabled_toolsets=_resolve_cli_toolsets(),
-                session_id=sid,
-            )
-            compressed = agent.context_compressor.compress(
-                original_messages,
-                current_tokens=approx_tokens,
-                focus_topic=focus_topic,
-            )
         new_tokens = _estimate_messages_tokens_rough(compressed)
         summary = _summarize_manual_compression(
             original_messages,
@@ -18466,6 +18700,7 @@ def _handle_handoff_summary(handler, body):
         )
         summary_user_text = f"Conversation transcript:\n{transcript}"
 
+        _fallback_warning = None
         if is_remote_mode():
             # In remote mode, use run_turn_sync instead of constructing
             # AIAgent and calling internal methods (_build_api_kwargs, etc.)
@@ -18499,48 +18734,10 @@ def _handle_handoff_summary(handler, body):
                 logger.warning("Remote handoff summary failed: %s", _remote_exc)
                 summary_text = _fallback_handoff_summary(msgs)
                 fallback = True
+                _fallback_warning = f"Summary generation used local fallback: {_sanitize_error(_remote_exc)}"
         else:
             # W-4：python 后端退役（Phase 5，2026-12-20），非 remote 回退永久移除
             return bad(handler, "Python agent backend has been retired. Use remote mode.", status=501)
-            agent = build_agent(
-                model=resolved_model,
-                provider=resolved_provider,
-                base_url=resolved_base_url,
-                api_key=resolved_api_key,
-                platform="webui",
-                quiet_mode=True,
-                enabled_toolsets=[],
-                session_id=sid,
-            )
-
-            try:
-                first_pass = _agent_text_completion(
-                    agent,
-                    summary_system_prompt,
-                    summary_user_text,
-                    max_tokens=700,
-                )
-                summary_text = first_pass.get("text") if isinstance(first_pass, dict) else ""
-                if _agent_summary_incomplete(first_pass):
-                    second_pass = _agent_text_completion(
-                        agent,
-                        summary_system_prompt,
-                        summary_user_text,
-                        max_tokens=1400,
-                    )
-                    summary_text = second_pass.get("text") if isinstance(second_pass, dict) else ""
-                    if _agent_summary_incomplete(second_pass):
-                        summary_text = _fallback_handoff_summary(msgs)
-                        fallback = True
-                    else:
-                        fallback = False
-                else:
-                    fallback = False
-            finally:
-                try:
-                    agent.release_clients()
-                except Exception:
-                    pass
         if not summary_text:
             summary_text = _fallback_handoff_summary(msgs)
             fallback = True
@@ -18557,13 +18754,16 @@ def _handle_handoff_summary(handler, body):
             fallback=fallback,
         )
 
-        return j(handler, {
+        _payload = {
             "ok": True,
             "summary": summary_text,
             "message_count": len(msgs),
             "rounds": rounds,
             "fallback": fallback,
-        })
+        }
+        if _fallback_warning:
+            _payload["warning"] = _fallback_warning
+        return j(handler, _payload)
     except Exception as e:
         logger.warning("Handoff summary generation failed: %s", e)
         summary_text = _fallback_handoff_summary(msgs)
@@ -18723,8 +18923,10 @@ def _handle_memory_write(handler, body):
         target = mem_dir / "MEMORY.md"
     elif section == "user":
         target = mem_dir / "USER.md"
+    elif section == "soul":
+        target = resolve_active_intellect_home() / "SOUL.md"
     else:
-        return bad(handler, 'section must be "memory" or "user"')
+        return bad(handler, 'section must be "memory", "user" or "soul"')
     target.write_text(body["content"], encoding="utf-8")
     return j(handler, {"ok": True, "section": section, "path": str(target)})
 

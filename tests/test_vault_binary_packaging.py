@@ -17,13 +17,14 @@ def test_nuitka_build_includes_quartz_assets():
 
 
 def test_binary_image_provides_quartz_runtime_dependencies():
-    # Node 基础镜像通过可覆盖 ARG 固定到多架构 manifest；实际 FROM 必须引用
-    # 该 ARG，不能退回平台专属 amd64 image digest。
-    assert "ARG NODE_BASE_IMAGE=node:22-bookworm-slim@sha256:" in DOCKERFILE
+    # 运行基础镜像统一到 Ubuntu 24.04 (GLIBC 2.39) + 官方 node 22 二进制，
+    # 实际 FROM 必须引用可覆盖 ARG。
+    assert "ARG NODE_BASE_IMAGE=docker.1ms.run/library/ubuntu:24.04" in DOCKERFILE
     assert "FROM ${NODE_BASE_IMAGE}" in DOCKERFILE
+    assert "ARG NODE_VERSION=22.23.2" in DOCKERFILE
     assert "        git \\\n" in DOCKERFILE
-    assert "groupmod --new-name intellect node" in DOCKERFILE
-    assert "usermod --login intellect --home /home/intellect --move-home node" in DOCKERFILE
+    assert "groupadd -g 1000 intellect" in DOCKERFILE
+    assert "useradd -m -u 1000 -g 1000 -d /home/intellect -s /bin/bash intellect" in DOCKERFILE
     assert "ENV LANG=en_US.utf8" in DOCKERFILE
     assert "ENV LC_ALL=en_US.utf8" in DOCKERFILE
     assert "ENV PYTHONUTF8=1" in DOCKERFILE

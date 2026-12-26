@@ -51,17 +51,20 @@ def test_streaming_applies_profile_runtime_env_to_agent_run():
     src = Path("api/streaming.py").read_text(encoding="utf-8")
 
     assert "get_profile_runtime_env" in src
-    assert "_profile_runtime_env" in src
-    assert "old_profile_env" in src
-    assert "os.environ.update(_profile_runtime_env)" in src
+    assert "_resolve_stream_scope_profile" in src
+    assert "_begin_stream_backend_scope" in src
+    assert "_end_stream_backend_scope" in src
+    assert "**_build_agent_thread_env(" in src
+    assert "_set_thread_env(" in src
 
 
 def test_streaming_thread_env_allows_profile_terminal_cwd_override():
     src = Path("api/streaming.py").read_text(encoding="utf-8")
 
     assert "def _build_agent_thread_env" in src
-    assert "_thread_env = _build_agent_thread_env(" in src
-    assert "_set_thread_env(**_thread_env)" in src
+    assert "**_build_agent_thread_env(" in src
+    assert "_set_thread_env(" in src
+    assert "_clear_thread_env()" in src
     assert "_set_thread_env(\n            **_profile_runtime_env,\n            TERMINAL_CWD" not in src
 
     match = re.search(

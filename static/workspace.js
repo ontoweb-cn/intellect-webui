@@ -170,8 +170,13 @@ function _restoreExpandedDirs(){
   }catch(e){S._expandedDirs=new Set();}
 }
 
+const WORKSPACE_PANEL_TABS = ['files', 'artifacts', 'status'];
 let _workspacePanelActiveTab = 'files';
 let _renderSessionArtifactsTimer = null;
+
+function _normalizeWorkspacePanelTab(tab){
+  return WORKSPACE_PANEL_TABS.includes(tab) ? tab : 'files';
+}
 
 function _setWorkspacePanelTabDataset(){
   const panel = document.querySelector('.rightpanel');
@@ -186,27 +191,86 @@ function scheduleRenderSessionArtifacts(){
   }, 100);
 }
 
+function _workspacePanelTabButtons(){
+  return {
+    files: $('workspaceFilesTab'),
+    artifacts: $('workspaceArtifactsTab'),
+    status: $('workspaceStatusTab'),
+  };
+}
+
+function _initWorkspacePanelTabKeyboard(){
+  if(typeof document === 'undefined' || typeof document.querySelector !== 'function') return;
+  const tablist = document.querySelector('.workspace-panel-tabs');
+  if(!tablist || typeof tablist.addEventListener !== 'function') return;
+  if(tablist.dataset){
+    if(tablist.dataset.keyboardBound === '1') return;
+    tablist.dataset.keyboardBound = '1';
+  }
+  tablist.addEventListener('keydown', (e)=>{
+    const key = e && e.key;
+    if(key !== 'ArrowLeft' && key !== 'ArrowRight' && key !== 'Home' && key !== 'End') return;
+    const tabs = WORKSPACE_PANEL_TABS;
+    let idx = tabs.indexOf(_workspacePanelActiveTab);
+    if(idx < 0) idx = 0;
+    if(key === 'ArrowRight') idx = (idx + 1) % tabs.length;
+    else if(key === 'ArrowLeft') idx = (idx - 1 + tabs.length) % tabs.length;
+    else if(key === 'Home') idx = 0;
+    else if(key === 'End') idx = tabs.length - 1;
+    if(typeof e.preventDefault === 'function') e.preventDefault();
+    const next = tabs[idx];
+    switchWorkspacePanelTab(next);
+    const btn = _workspacePanelTabButtons()[next];
+    if(btn && typeof btn.focus === 'function') btn.focus();
+  });
+}
+
 if(typeof document !== 'undefined'){
-  if(document.readyState === 'loading') document.addEventListener('DOMContentLoaded', _setWorkspacePanelTabDataset, {once:true});
-  else _setWorkspacePanelTabDataset();
+  if(document.readyState === 'loading' && typeof document.addEventListener === 'function'){
+    document.addEventListener('DOMContentLoaded', ()=>{
+      _setWorkspacePanelTabDataset();
+      _initWorkspacePanelTabKeyboard();
+    }, {once:true});
+  }else{
+    _setWorkspacePanelTabDataset();
+    _initWorkspacePanelTabKeyboard();
+  }
 }
 
 function switchWorkspacePanelTab(tab){
-  _workspacePanelActiveTab = tab === 'artifacts' ? 'artifacts' : 'files';
+  const next = _normalizeWorkspacePanelTab(tab);
+  const prev = _workspacePanelActiveTab;
+  _workspacePanelActiveTab = next;
   _setWorkspacePanelTabDataset();
-  const filesTab = $('workspaceFilesTab');
-  const artifactsTab = $('workspaceArtifactsTab');
-  if(filesTab){
-    filesTab.classList.toggle('active', _workspacePanelActiveTab === 'files');
-    filesTab.setAttribute('aria-selected', _workspacePanelActiveTab === 'files' ? 'true' : 'false');
-  }
-  if(artifactsTab){
-    artifactsTab.classList.toggle('active', _workspacePanelActiveTab === 'artifacts');
-    artifactsTab.setAttribute('aria-selected', _workspacePanelActiveTab === 'artifacts' ? 'true' : 'false');
-  }
+  const tabButtons = _workspacePanelTabButtons();
+  WORKSPACE_PANEL_TABS.forEach((key)=>{
+    const btn = tabButtons[key];
+    if(!btn) return;
+    const active = next === key;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-selected', active ? 'true' : 'false');
+  });
   const artifacts = $('workspaceArtifacts');
-  if(artifacts) artifacts.hidden = _workspacePanelActiveTab !== 'artifacts';
-  if(_workspacePanelActiveTab === 'artifacts') renderSessionArtifacts();
+  if(artifacts) artifacts.hidden = next !== 'artifacts';
+  const statusPanel = $('workspaceStatusPanel');
+  if(statusPanel) statusPanel.hidden = next !== 'status';
+  if(next === 'artifacts') renderSessionArtifacts();
+  if(next === 'status' && prev !== 'status'){
+    if(typeof window._onWorkspaceStatusTabShown === 'function') window._onWorkspaceStatusTabShown();
+  }else if(prev === 'status' && next !== 'status'){
+    if(typeof window._onWorkspaceStatusTabHidden === 'function') window._onWorkspaceStatusTabHidden();
+  }
+}
+
+function openWorkspaceStatusTab(){
+  if(typeof openWorkspacePanel === 'function') openWorkspacePanel('browse');
+  // openWorkspacePanel('browse') declines to open when there is no session yet;
+  // the Status tab is still viewable (Idle + empty metrics), so force it open.
+  if(typeof _workspacePanelIsVisible === 'function' && !_workspacePanelIsVisible()
+      && typeof _setWorkspacePanelMode === 'function'){
+    _setWorkspacePanelMode('browse');
+  }
+  switchWorkspacePanelTab('status');
 }
 
 const ARTIFACT_IGNORE_RE = /(^|\/)(?:\.git|\.hg|\.svn|node_modules|\.venv|venv|__pycache__|dist|build|\.next|\.cache)(?:\/|$)/;

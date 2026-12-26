@@ -248,8 +248,11 @@ class TestFastPathSourceShape:
     def test_issue_1855_referenced_in_fast_path_docstring(self):
         """The fast-path docstring must reference #1855 for future readers."""
         src = _read("api/routes.py")
-        idx = src.find("def _resolve_compatible_session_model_state(")
-        body = src[idx:idx + 6000]
+        # The fast path lives in the uncached implementation; the public name is
+        # a TTL-cache wrapper around it.
+        idx = src.find("def _resolve_compatible_session_model_state_uncached(")
+        assert idx != -1, "_resolve_compatible_session_model_state_uncached missing"
+        body = src[idx:idx + 8000]
         # Stop at the next def to bound the search to this function's body.
         next_def = body.find("\ndef ", 100)
         if next_def != -1:
