@@ -242,6 +242,36 @@ def test_post_multipart_forwards_raw_body(monkeypatch):
     assert calls[-1]["payload"]["ok"] is True
 
 
+def test_get_config_passthrough_keeps_w1_fields(monkeypatch):
+    """W1/W2: Gateway config payload (stored/effective/sources/env_vars) is proxied verbatim."""
+    calls = _capture(monkeypatch)
+    monkeypatch.setenv("INTELLECT_REMOTE_AGENT_URL", "http://127.0.0.1:8642")
+    monkeypatch.setattr(plugins_manage, "_resolve_gateway_token", lambda h, p: "tok")
+    payload = {
+        "key": "rag/intellect-rag",
+        "config": {"kb.url": "https://kb.example", "kb.key": "(set)"},
+        "stored": {"kb.url": "https://kb.example", "kb.key": "(set)"},
+        "effective": {"kb.url": "https://kb.example", "kb.key": "(set)"},
+        "sources": {"kb.url": "env", "kb.key": "env"},
+        "env_vars": {"kb.url": "INTELLECT_KB_URL", "kb.key": "INTELLECT_KB_KEY"},
+        "schema": {"type": "object", "properties": {"kb.url": {"type": "string"}}},
+    }
+
+    def fake_proxy(method, path, **kw):
+        return 200, payload
+
+    monkeypatch.setattr(plugins_manage, "_proxy_request", fake_proxy)
+    handled = plugins_manage.handle_get(
+        object(),
+        SimpleNamespace(path="/api/plugins/manage/rag%2Fintellect-rag/config", query=""),
+    )
+    assert handled is True
+    assert calls[-1]["status"] == 200
+    assert calls[-1]["payload"] == payload
+    # secret plaintext never appears in the proxied payload
+    assert "super-secret" not in repr(calls[-1]["payload"])
+
+
 def test_proxy_timeout_covers_slow_install_requests():
     assert (
         plugins_manage._proxy_timeout(

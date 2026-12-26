@@ -317,6 +317,25 @@ def test_rag_save_env_var_maps_intellect_rag_secret():
     assert routes._rag_save_env_var("intellect-rag", "OTHER_SECRET") == "OTHER_SECRET"
 
 
+def test_rag_kb_key_env_mapping_and_readonly_wiring():
+    """W3: kb.key maps to INTELLECT_KB_KEY and KB-derived fields stay readonly."""
+    import api.routes as routes
+
+    assert routes._rag_secret_env_vars("intellect-rag", "kb.key") == [
+        "INTELLECT_KB_KEY",
+    ]
+    assert routes._rag_save_env_var("intellect-rag", "KB_KEY") == "INTELLECT_KB_KEY"
+
+    js = read("static/rag-settings.js")
+    assert "_ragKbBanner" in js
+    assert "readonlyKeys" in js
+    assert "el.dataset.ragReadonly = '1'" in js
+    assert "'kb': 'Unified KB Entry'" in js
+    # Autosave must skip readonly / KB-derived fields.
+    assert "el.dataset.ragReadonly === '1'" in js
+    assert "_ragCollectPluginFields" in js
+
+
 def test_save_kag_provider_config(tmp_path, monkeypatch):
     import api.routes as routes
 

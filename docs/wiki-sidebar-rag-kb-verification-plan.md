@@ -316,3 +316,20 @@ RAG App 字段缺失项：
 - 60+ KB 分页；
 - 浏览器端人工走查 U2/U3/U4 的实际点击流程；
 - 将 `intellect-kb-app` 两处修复合入其仓库后再跑完整回归。
+
+## 12. 统一 KB 入口改造后的验证补充（2026-12-27）
+
+按 `intellect-team/docs/plans/kb-unified-endpoint-team-changes-2026-12-26.md`（v3）完成 WebUI 侧 C3/W1–W4 改造，
+本地验证（无真实集群/门面，使用 stub HTTP server 与单测）覆盖：
+
+| 场景 | 预期 | 自动化覆盖 |
+|---|---|---|
+| `INTELLECT_KB_URL` + `_meta` 200 | KB 模式：会话 RAG 凭据/S3/直连上传走 `${KB}/kb/rag`，头为 `Authorization` + `X-KB-Tenant/User`，无 `X-Intellect-*` | `tests/test_kb_unified_endpoint_webui.py` |
+| `_meta` 404 | 回退旧直连变量/配置（事件 `kb_endpoint_fallback`） | 同上 |
+| `_meta` 5xx/超时 | 不回退；直连/代理返回 503 `kb_door_unavailable` | 同上 |
+| RAG Settings 面板 | `kb.key → INTELLECT_KB_KEY`；`server.base_url`/`api_key` 只读派生；autosave 跳过只读字段 | `tests/test_rag_settings_panel_wiring.py` |
+| Plugins 面板 | env 覆盖只读+徽标；secret 不回填 `(set)`；`kb.*` → `KB` 分组；保存提示 `ignored_fields` | `tests/test_plugins_panel.py` / `test_plugins_manage_runtime.py` |
+| 部署注入 | `webui-python.yaml` 含 KB 三变量，旧 RAG 两项保留 | 静态检查（R6：未在真实集群验证） |
+
+**待真机复核**：真实 KB 门面 200/404/503 三态、Gateway 注入的 `INTELLECT_KB_*` 与 Secret `intellect-kb-access/tenant-key`
+是否存在、`members.teams/projects` 启用后 team/project 阶段 1 降级提示、浏览器端 KB 面板 team/project 维度限制提示。

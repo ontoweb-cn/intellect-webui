@@ -195,7 +195,18 @@ spec:
             - name: WANTED_GID
               value: "1000"
 
-            # RAG 是独立 HTTP 服务；其现有公网/应用前缀仍是 /intellect。
+            # 统一 KB 入口（v3 F1）：只配 KB 三变量时走门面；旧 RAG 两项保留作回退。
+            - name: INTELLECT_KB_URL
+              value: https://ai.wust.edu.cn/intellect-kb
+            - name: INTELLECT_KB_TENANT
+              value: "00000000000000000000000000000000"
+            - name: INTELLECT_KB_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: intellect-kb-access
+                  key: tenant-key
+                  optional: true
+            # RAG 是独立 HTTP 服务；其现有公网/应用前缀仍是 /intellect（回退期旧直连）。
             - name: INTELLECT_RAG_SERVICE_URL
               value: http://intellect-rag:9380/intellect
             - name: INTELLECT_RAG_API_KEY

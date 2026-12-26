@@ -13615,6 +13615,22 @@ def _handle_rag_provider_get(handler, provider_name):
         "values": values,
         "env_values": env_values,
     }
+    if provider_name == "intellect-rag":
+        kb = _rag_kb_resolution("rag")
+        kb_info = {
+            "mode": kb.get("mode"),
+            "door_url": kb.get("kb_url", ""),
+            "tenant": kb.get("tenant", ""),
+            "reason": kb.get("reason", ""),
+            "key_set": bool(_rag_env_is_set("intellect-rag", "kb.key")),
+        }
+        resp["kb"] = kb_info
+        if kb.get("mode") == "kb":
+            # W3: legacy server.base_url/api_key are derived in KB mode —
+            # render them read-only and never autosave them back.
+            resp["readonly_keys"] = ["server.base_url", "server.api_key"]
+            values["server.base_url"] = str(kb.get("base_url") or "")
+            env_values["server.api_key"] = "(set)" if kb_info["key_set"] else None
     if storage_overlay is not None:
         resp["storage_overlay"] = storage_overlay
         resp["storage_impl"] = storage_impl
@@ -13672,6 +13688,8 @@ def _rag_secret_env_vars(provider_name: str, key: str) -> list[str]:
         # SERVER_API_KEY, and a random env var of that name would show a
         # false "(set)".  .env state is consulted by _rag_env_is_set.
         return ["INTELLECT_RAG_API_KEY"]
+    if provider_name == "intellect-rag" and key == "kb.key":
+        return ["INTELLECT_KB_KEY"]
     if provider_name == "intellect-rag" and key == "storage.s3.secret_key":
         # Namespaced name only: a bare S3_SECRET_KEY exported by AWS/MinIO
         # tooling would show a false "(set)" for a secret the RAG service
@@ -13704,6 +13722,8 @@ def _rag_save_env_var(provider_name: str, env_var: str) -> str:
     to the env var the provider actually reads.  Falls back to the key as-is."""
     if provider_name == "intellect-rag" and env_var == "SERVER_API_KEY":
         return "INTELLECT_RAG_API_KEY"
+    if provider_name == "intellect-rag" and env_var == "KB_KEY":
+        return "INTELLECT_KB_KEY"
     if provider_name == "intellect-rag" and env_var in (
         "INTELLECT_RAG_S3_SECRET_KEY", "STORAGE_S3_SECRET_KEY", "S3_SECRET_KEY",
     ):
@@ -13746,8 +13766,25 @@ def _push_error_message(exc: Exception) -> str:
     return f"{type(exc).__name__}: {exc}"
 
 
+def _rag_kb_resolution(service: str = "rag") -> dict:
+    """Resolve the unified KB mode for WebUI direct RAG calls (v3 A3/C3)."""
+    try:
+        from api.kb_endpoint import resolve as _resolve_kb
+        legacy_base = os.environ.get("INTELLECT_RAG_SERVICE_URL", "").strip()
+        legacy_key = os.environ.get("INTELLECT_RAG_API_KEY", "").strip()
+        return _resolve_kb(service, legacy_base, legacy_key)
+    except Exception:
+        logger.debug("KB endpoint resolve failed", exc_info=True)
+        return {"mode": "disabled", "base_url": "", "api_key": "", "tenant": ""}
+
+
 def _intellect_rag_service_base(intellect_home: str) -> tuple[str, str]:
     """Resolve (base_url, api_key) for the intellect-rag service."""
+    kb = _rag_kb_resolution("rag")
+    if kb.get("mode") == "kb":
+        return str(kb.get("base_url") or "").rstrip("/"), str(kb.get("api_key") or "")
+    if kb.get("mode") == "unavailable":
+        return "", ""
     from importlib import import_module
     cfg_mod = import_module("plugins.rag.intellect-rag.config")
     cfg = cfg_mod.load_config(intellect_home)
@@ -13764,6 +13801,20 @@ def _intellect_rag_service_base(intellect_home: str) -> tuple[str, str]:
         or os.environ.get("INTELLECT_RAG_API_KEY", "").strip()
     )
     return base, api_key
+
+
+def _rag_kb_auth_headers(user: str = "") -> dict:
+    """Extra headers for KB-mode direct RAG calls (empty in legacy mode)."""
+    kb = _rag_kb_resolution("rag")
+    if kb.get("mode") != "kb":
+        return {}
+    headers = {}
+    tenant = str(kb.get("tenant") or "").strip()
+    if tenant:
+        headers["X-KB-Tenant"] = tenant
+    if user:
+        headers["X-KB-User"] = str(user)
+    return headers
 
 
 def _push_intellect_rag_storage(s3_update: dict, intellect_home: str) -> dict:
@@ -13786,6 +13837,7 @@ def _push_intellect_rag_storage(s3_update: dict, intellect_home: str) -> dict:
         headers = {"Content-Type": "application/json"}
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
+        headers.update(_rag_kb_auth_headers())
         req = urllib.request.Request(
             f"{base}/api/v1/system/storage/config",
             data=json.dumps({"s3": s3_update}).encode("utf-8"),
@@ -13833,6 +13885,7 @@ def _fetch_intellect_rag_storage(intellect_home: str) -> dict | None:
         headers = {}
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
+        headers.update(_rag_kb_auth_headers())
         req = urllib.request.Request(
             f"{base}/api/v1/system/storage/config",
             headers=headers,
@@ -13931,6 +13984,21 @@ def _handle_rag_provider_save(handler, body, provider_name):
         return j(handler, {
             "error": f"Provider '{provider_name}' has no WebUI config support",
         }, status=400)
+
+    if provider_name == "intellect-rag":
+        kb = _rag_kb_resolution("rag")
+        if kb.get("mode") == "unavailable":
+            return j(handler, {
+                "error": "KB door unavailable (kb_door_unavailable)",
+                "code": "kb_door_unavailable",
+            }, status=503)
+        if kb.get("mode") == "kb":
+            # W3: derived values must never be persisted back (rollback path).
+            server_fields = fields.get("server")
+            if isinstance(server_fields, dict):
+                server_fields.pop("base_url", None)
+                server_fields.pop("api_key", None)
+            secrets.pop("SERVER_API_KEY", None)
 
     # ── Compute the S3 change set BEFORE the local mirror is updated ──────
     # The frontend submits every rendered field on each autosave; pushing the
@@ -14784,16 +14852,28 @@ def _rag_direct_base_url() -> str:
     Large multipart upload bodies would otherwise be capped by the gateway's
     axum DefaultBodyLimit (2MB). Going straight to the RAG App keeps the
     gateway on its default limit while RAG enforces its own 50MB upload cap.
+    KB mode (v3 C3): ``${KB_URL}/kb/rag``; unavailable door → "" (503).
     """
+    kb = _rag_kb_resolution("rag")
+    if kb.get("mode") == "kb":
+        return str(kb.get("base_url") or "").rstrip("/")
+    if kb.get("mode") == "unavailable":
+        return ""
     return os.environ.get("INTELLECT_RAG_DIRECT_URL", "").rstrip("/") or "http://127.0.0.1:9380"
 
 
 def _rag_direct_service_token() -> str:
     """Service token used to authenticate direct RAG calls.
 
-    Order: INTELLECT_RAG_API_KEY env, then the shared ``~/.intellect/.env``
-    (the gateway loads the same value via dotenv, so both sides always agree).
+    Order: KB key in KB mode; otherwise INTELLECT_RAG_API_KEY env, then the
+    shared ``~/.intellect/.env`` (the gateway loads the same value via dotenv,
+    so both sides always agree).
     """
+    kb = _rag_kb_resolution("rag")
+    if kb.get("mode") == "kb":
+        return str(kb.get("api_key") or "").strip()
+    if kb.get("mode") == "unavailable":
+        return ""
     key = os.environ.get("INTELLECT_RAG_API_KEY", "").strip()
     if key:
         return key
@@ -14824,13 +14904,34 @@ def _rag_direct_call(
     Returns ``(payload, status)`` with ``status=None`` on HTTP 2xx, mirroring
     :func:`_rag_kb_gateway_call_payload` so callers can chain follow-ups.
     """
-    url = f"{_rag_direct_base_url()}{path}"
+    kb = _rag_kb_resolution("rag")
+    if kb.get("mode") == "unavailable":
+        return {"error": "KB door unavailable (kb_door_unavailable)"}, 503
+    kb_active = kb.get("mode") == "kb"
+    base_url = _rag_direct_base_url()
+    if not base_url:
+        return {"error": "RAG service not configured"}, 503
+    url = f"{base_url}{path}"
     req_headers: dict[str, str] = {"Accept": "application/json"}
     service_token = _rag_direct_service_token()
     if service_token:
         req_headers["Authorization"] = f"Bearer {service_token}"
     if headers:
-        req_headers.update(headers)
+        if kb_active:
+            # KB mode: never send X-Intellect-* (the facade injects them);
+            # map the member identity to X-KB-User instead.
+            kb_user = ""
+            for k, v in headers.items():
+                if k.lower() == "x-intellect-user":
+                    kb_user = str(v)
+                if k.lower().startswith(("x-intellect-", "x-mem-")):
+                    continue
+                req_headers[k] = v
+            req_headers.update(_rag_kb_auth_headers(user=kb_user))
+        else:
+            req_headers.update(headers)
+    elif kb_active:
+        req_headers.update(_rag_kb_auth_headers())
     if data is not None:
         req_headers["Content-Type"] = content_type
     req = _urlreq.Request(url, data=data, headers=req_headers, method=method)

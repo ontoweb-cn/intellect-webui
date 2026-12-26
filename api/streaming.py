@@ -3700,6 +3700,18 @@ def _resolve_rag_service_credentials() -> tuple[str, str, str]:
         )
     except Exception:
         logger.debug("Failed to resolve RAG service credentials", exc_info=True)
+    # Unified KB endpoint (v3 C3): KB mode returns the facade base/key;
+    # an unavailable door must not fall back to the legacy direct URL.
+    try:
+        from api.kb_endpoint import resolve as _resolve_kb
+
+        kb = _resolve_kb("rag", base_url, api_key)
+        if kb.get("mode") == "kb":
+            return str(kb.get("base_url") or ""), str(kb.get("api_key") or ""), tenant_id or str(kb.get("tenant") or "")
+        if kb.get("mode") == "unavailable":
+            return "", "", tenant_id
+    except Exception:
+        logger.debug("KB endpoint resolve failed in streaming", exc_info=True)
     return base_url, api_key, tenant_id
 
 

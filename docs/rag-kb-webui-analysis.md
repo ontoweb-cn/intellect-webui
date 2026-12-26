@@ -6,6 +6,7 @@
 > 分析范围：WEBUI 前端面板、`api/routes.py` 后端 API、`intellect-team` 包（源码在 **`intellect-team` 仓库** `plugins/rag/`，本仓库通过 pip 依赖该包）中的 RAG provider 插件、Agent 运行期集成。
 
 > **修订记录**
+> - rev8（2026-12-27）：统一 KB 入口改造（intellect-team v3 方案 W1–W4/C3/F1）：① `api/kb_endpoint.py` 本地 resolver（优先委托 `plugins.shared.kb_endpoint`），`_meta` 200=KB 模式 / 404=回退 / 5xx=503 不回退；② WebUI 会话 RAG 凭据、S3 存储配置、直连上传三处路径 KB-aware（`/kb/rag` + `Authorization` + `X-KB-Tenant/User`，不再发 `X-Intellect-*`）；③ RAG Settings 面板：`kb.key → INTELLECT_KB_KEY`、KB 模式 banner、`server.base_url`/`server.api_key` 只读派生、autosave 跳过只读字段；④ Plugins 面板（Gateway W1/W2）：env 覆盖徽标只读、secret 不回显 `(set)` 占位、`kb.*` 归入 KB 分组、保存提示 env 未覆盖/忽略字段；⑤ 部署 `deploy/k8s/webui-python.yaml` 注入 `INTELLECT_KB_URL/KEY/TENANT`（旧 RAG 两项保留回退）；⑥ 测试：`tests/test_kb_unified_endpoint_webui.py` 7 项 + 面板接线/代理用例。
 > - rev7（2026-08-07）：① **Phase 4d 前端落地**——RAG 设置面板新增 Providers / Knowledge Bases 双 tab；KB 列表、创建、删除、文档列表/上传/删除、统计按钮；② **后端代理**——`api/routes.py` 新增 `/api/rag/kb*` 代理（GET/POST/PUT/DELETE + multipart 上传转发），`RemoteAgentClient` 补 `raw_put/raw_delete/raw_post_bytes`；依赖远程 agent 网关模式（否则 503）；③ 测试：`tests/test_rag_kb_proxy.py` 13 项 + 原面板 21 项，共 34 项全绿；④ 完整闭环仍需远程网关可访问（引擎镜像未发布，E2E 待复跑）。
 > - rev6（2026-08-07）：① P3 修复——`_rag_env_is_set` 改为经 `_rag_secret_env_vars` 候选列表同时检查进程 env 与 `~/.intellect/.env`，`LIGHTRAG_API_KEY` / `LIGHTRAG_SERVER_API_KEY` 仅存于 `.env` 时面板不再误报未设置；② 死代码清理——删除已无生产调用的单数 helper `_rag_secret_env_var`，测试改断言候选列表；③ 测试 19 → 21 项（webui）。
 > - rev5（2026-08-07）：① 状态同步——intellect-team 缺口评审 v4 已把 B2/B3/B4/B5/B6/B7/B8/B9/B11/B12/B13/B14/B15/B16 全部关闭（B3 关闭为「引擎外部化 + 部署前提文档化」决策），§四.3 剩余阻塞清单同步为 v4 状态，§六「执行状态」刷新为 rev5；② 修订元数据更新——修订日期、章节标题与修订记录保持一致。
@@ -188,3 +189,16 @@ initialize() → system_prompt_block() → prefetch()
 - ⏳ **5. 跨仓库闭环（T5）**：webui 本分析文档（rev3）、team 设计文档 Phase 4d 注记、gap review B1 状态更新，已在两仓库文档中完成（见下）。
 - ✅ **原「仍待修复」清单已全部关闭（2026-08-06，见 intellect-team gap review v4）**：B2 网关原生 multipart 上传、B4 chat/completions 会话 RAG 配置透传/取回、B11 liveness + prefetch 降级标记、B12 rerank_id 进检索、B3 引擎外部化部署决策、B5 File 所有权列（engine migration 012）、B14 k8s/compose RAG 部署、B6 会话 hook 实现、B7 注入位置统一 user 消息、B8 工具命名映射、B9 `.env.example` 文档、B13/B15 `tenant_model_config` 消费、B16 RAG 代理端点身份/RBAC。
 - ✅ **Phase 4d（rev7 已实现，待真机验证）**：RAG 设置面板新增 Knowledge Bases tab——KB 列表/创建/删除、文档列表/上传/删除、统计按钮；webui 后端 `/api/rag/kb*` 代理到 agent 网关（依赖远程网关模式，未启用时 503）；4c 的 9 个 `/v1/rag/knowledge-bases*` REST 端点由网关承载。剩余：引擎镜像发布后跑通真实网关闭环 E2E。
+
+### rev8：统一 KB 入口改造（2026-12-27）
+
+方案事实源：`intellect-team/docs/plans/kb-unified-endpoint-team-changes-2026-12-26.md`（v3）。
+
+- **kb 字段双源**：`intellect-team` 侧 `plugins/rag/intellect-rag/plugin.yaml config_schema` 与 `config.py get_config_schema()` 同步新增 `kb.url` / `kb.key`（secret）/ `kb.tenant`，`server.base_url`/`server.api_key` 标 `deprecated`；WebUI RAG 面板渲染 `kb` 分组（`_ragSectionLabel` → `Unified KB Entry`）。
+- **env 覆盖展示**：`GET /api/rag/providers/intellect-rag` 返回 `kb` 信息（模式/探针/派生）与 `readonly_keys`；`kb.key` secret 映射 `INTELLECT_KB_KEY`（`_rag_secret_env_vars` / `_rag_save_env_var`），面板显示 env 徽标与只读；KB 模式下 `server.base_url`/`server.api_key` 只读并提示由 `kb.url` 派生。
+- **autosave 不回写派生值**：`static/rag-settings.js` `_ragCollectPluginFields` 跳过 `dataset.ragReadonly === '1'` 与 disabled 字段；`_handle_rag_provider_save` 在 KB 模式剔除 `server.base_url`/`server.api_key`/`SERVER_API_KEY`；插件侧 `save_config` 同步剥离。
+- **KB 面板 banner**：`_ragKbBanner(kb)` 展示门面 KB / 旧直连回退 / 不可用，回退时提示 `_meta` 404 告警。
+- **直连路径 KB-aware**：`_intellect_rag_service_base`、`_fetch/_push_intellect_rag_storage`、`_rag_direct_base_url/_rag_direct_service_token`、`_rag_direct_call` 统一走 `api/kb_endpoint.py`；KB 模式过滤 `X-Intellect-*`/`X-MEM-*`，映射 `X-Intellect-User → X-KB-User`；unavailable 返回 503 `kb_door_unavailable`。
+- **Plugins 面板（配合 Gateway W1/W2）**：env 覆盖字段只读 + `via env: VAR` 徽标、secret 不回填显示 `(set)` 占位、`kb.*` 归入 `KB` 分组、保存 toast 提示 env 覆盖保留与 `ignored_fields`。
+- **部署**：`deploy/k8s/webui-python.yaml` 增 `INTELLECT_KB_URL`/`INTELLECT_KB_TENANT`/`INTELLECT_KB_KEY`（secretKeyRef `intellect-kb-access/tenant-key`, optional），旧 `INTELLECT_RAG_SERVICE_URL`/`INTELLECT_RAG_API_KEY` 保留回退。
+- **测试**：`tests/test_kb_unified_endpoint_webui.py`（7 项）、`test_rag_settings_panel_wiring.py`（+1）、`test_plugins_panel.py`（+1）、`test_plugins_manage_runtime.py`（+1）。

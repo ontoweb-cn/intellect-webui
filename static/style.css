@@ -5385,6 +5385,16 @@ main.main.showing-logs > #mainLogs{display:flex;}
   padding:6px 8px;font-size:12px;color:var(--text);
 }
 .config-field input:focus,.config-field select:focus{outline:none;border-color:var(--accent);}
+.config-field-readonly input,.config-field-readonly select,
+.config-field-env-locked input,.config-field-env-locked select{opacity:.65;cursor:not-allowed;}
+.config-readonly-badge{
+  background:rgba(148,163,184,.18);color:var(--muted);padding:1px 6px;
+  border-radius:4px;font-size:10px;margin-left:4px;
+}
+.config-env-badge{
+  background:rgba(59,130,246,.15);color:#2563eb;padding:1px 6px;
+  border-radius:4px;font-size:10px;margin-left:4px;
+}
 
 .btn-primary{
   background:var(--accent,#3b82f6);color:#fff;border:none;border-radius:4px;

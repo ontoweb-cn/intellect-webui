@@ -175,7 +175,9 @@ async function _expandRagProvider(key) {
     const schema = Array.isArray(data.schema) ? data.schema : [];
     const values = data.values || {};
     const envValues = data.env_values || {};
-    _renderRagProviderFields(schema, values, envValues);
+    const readonlyKeys = Array.isArray(data.readonly_keys) ? data.readonly_keys : [];
+    _renderRagProviderFields(schema, values, envValues, readonlyKeys);
+    _ragKbBanner(data.kb);
     _ragStorageOverlayHint(data.storage_overlay, data.storage_impl);
   } catch (e) {
     fields.innerHTML = '<div style="color:var(--error);padding:12px;font-size:13px">'
@@ -214,10 +216,34 @@ function _ragStorageOverlayHint(overlay, impl) {
   else sec.appendChild(hint);
 }
 
-function _renderRagProviderFields(schema, values, envValues) {
+// W3: KB mode banner (facade / legacy fallback / door unavailable).
+function _ragKbBanner(kb) {
+  const container = $('ragProviderConfigFields');
+  if (!container || !kb) return;
+  const old = container.querySelector('.rag-kb-banner');
+  if (old) old.remove();
+  let msg = '';
+  if (kb.mode === 'kb') {
+    msg = 'KB mode active: ' + (kb.door_url || '') + '/kb/rag (legacy Base URL / API Key are derived and read-only)';
+  } else if (kb.mode === 'unavailable') {
+    msg = 'KB facade unavailable (kb_door_unavailable): ' + (kb.door_url || '') + ' — requests will fail with 503 until the facade recovers';
+  } else if (kb.reason === 'kb_endpoint_fallback') {
+    msg = 'KB facade not deployed (kb_endpoint_fallback): using legacy direct config';
+  }
+  if (!msg) return;
+  const banner = document.createElement('div');
+  banner.className = 'rag-kb-banner';
+  banner.style.cssText = 'margin:8px 0;padding:8px 10px;border-radius:6px;font-size:12px;'
+    + 'border:1px solid var(--border);background:var(--input-bg);color:var(--text)';
+  banner.textContent = msg;
+  container.parentNode.insertBefore(banner, container);
+}
+
+function _renderRagProviderFields(schema, values, envValues, readonlyKeys) {
   const container = $('ragProviderConfigFields');
   if (!container) return;
   container.innerHTML = '';
+  const readonly = new Set(readonlyKeys || []);
 
   // Group by section
   const sections = {};
@@ -251,7 +277,14 @@ function _renderRagProviderFields(schema, values, envValues) {
       if (field.secret && envValues[key]) {
         val = envValues[key]; // "(set)" or null
       }
-      grid.appendChild(_buildRagField(field, val, field.secret));
+      const cell = _buildRagField(field, val, field.secret);
+      if (readonly.has(key)) {
+        cell.querySelectorAll('input, select').forEach(function (el) {
+          el.disabled = true;
+          el.dataset.ragReadonly = '1';
+        });
+      }
+      grid.appendChild(cell);
     }
     secDiv.appendChild(grid);
     container.appendChild(secDiv);
@@ -511,6 +544,7 @@ function _ragCollectPluginFields() {
   if (!container) return { fields: fields, secrets: secrets };
 
   container.querySelectorAll('[data-rag-key]').forEach(function (el) {
+    if (el.dataset.ragReadonly === '1' || el.disabled) return;
     var key = el.dataset.ragKey;
     var isSecret = el.type === 'password';
     var val;
@@ -610,6 +644,7 @@ function _setRagAutosaveStatus(elId, msg, isError) {
 
 function _ragSectionLabel(name) {
   var labels = {
+    'kb': 'Unified KB Entry',
     'server': 'Server Connection',
     'workspace': 'Workspace',
     'llm': 'LLM / Embedding',

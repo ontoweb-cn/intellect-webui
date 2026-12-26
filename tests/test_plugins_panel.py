@@ -248,3 +248,34 @@ class TestPluginsSettingsUi:
 
         assert "plugins_active_provider:" in i18n
         assert "plugins_provider_no_hooks:" in i18n
+
+    def test_plugins_config_form_env_badge_secret_and_kb_group(self):
+        """W2: env override badge/readonly, secret (set) placeholder, KB group."""
+        js = read("static/plugins-manage.js")
+        css = read("static/style.css")
+
+        # env-overridden fields are locked, badged, and never submitted.
+        assert "const envLocked = source === 'env';" in js
+        assert "config-env-badge" in js
+        assert "via env:" in js
+        assert 'data-env-locked="1"' in js
+        assert "el.closest('[data-env-locked=\"1\"]')" in js
+        # env-locked fields stay readonly under conditional-readonly sync.
+        assert "if (field.getAttribute('data-env-locked') === '1') return;" in js
+
+        # secrets are never backfilled; placeholder shows (set).
+        assert "const isSecret = prop.secret === true" in js
+        assert "data-secret=\"1\"" in js
+        assert "plugins_config_secret_set_placeholder" in js
+        assert "(set)" in js
+        assert "el.dataset.secret === '1' && el.value === ''" in js
+
+        # kb.* auto-groups under uppercase "KB".
+        assert "head.toLowerCase() === 'kb'" in js
+        assert "? 'KB'" in js
+
+        # save toast reports env overrides kept and ignored readonly fields.
+        assert "ignored_fields" in js
+        assert "plugins_config_env_unchanged" in js
+
+        assert ".config-env-badge" in css

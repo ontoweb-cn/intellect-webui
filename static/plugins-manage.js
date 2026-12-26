@@ -624,6 +624,9 @@
       const data = await _api(`/api/plugins/manage/${encodeURIComponent(key)}/config`);
       const schema = data.schema || { type: 'object', properties: {} };
       const current = data.config || {};
+      const effective = data.effective || {};
+      const sources = data.sources || {};
+      const envVars = data.env_vars || {};
       const props = schema.properties || {};
 
       // Build a single field element.  Recognizes:
@@ -633,11 +636,32 @@
       //                        only when the referenced field equals value.
       //                        The frontend re-evaluates on store_backend change.
       //   prop.enum          → <select>
-      //   prop.format==='password' or name==='password' → password input
+      //   prop.format==='password' / prop.secret / name==='password' → secret
+      //                        (never backfilled; placeholder shows "(set)")
+      //   sources[name]==='env' → env override: readonly + `via env: VAR` badge
       //   prop.type==='number' → number input
       const buildField = (name) => {
         const prop = props[name] || {};
-        let val = current[name] !== undefined ? current[name] : (prop.default !== undefined ? prop.default : '');
+        const source = sources[name] || '';
+        const envVar = envVars[name] || prop.env_var || '';
+        const envLocked = source === 'env';
+        const isSecret = prop.secret === true || prop.format === 'password' || name === 'password';
+        const storedVal = current[name];
+        const effVal = effective[name];
+        const secretSet = isSecret && (storedVal === '(set)' || effVal === '(set)' || envLocked);
+        let val;
+        if (isSecret) {
+          // Never backfill secrets — leave blank; server keeps existing when empty.
+          val = '';
+        } else if (envLocked) {
+          val = effVal !== undefined ? effVal : (storedVal !== undefined ? storedVal : '');
+        } else if (storedVal !== undefined) {
+          val = storedVal;
+        } else if (effVal !== undefined) {
+          val = effVal;
+        } else {
+          val = prop.default !== undefined ? prop.default : '';
+        }
         // For fields that are readOnly-when-graphdb (base_url, repository,
         // …), don't show the graphdb built-in default on initial render
         // when a different backend is selected and the user hasn't saved
@@ -674,9 +698,12 @@
         // hint).  Without this, a field with both readOnly:true and
         // readOnlyWhen would stay locked forever.
         const readOnly = isCondReadOnly ? condMatched : !!prop.readOnly;
-        const disabledAttr = readOnly ? ' disabled' : '';
-        const readOnlyBadge = readOnly
+        const disabledAttr = (readOnly || envLocked) ? ' disabled' : '';
+        const readOnlyBadge = readOnly && !envLocked
           ? `<span class="config-readonly-badge" title="${esc(_tt('plugins_config_readonly_hint', 'Bundled default — edit config.json to override'))}">${esc(_tt('plugins_config_readonly', 'built-in'))}</span>`
+          : '';
+        const envBadge = envLocked
+          ? `<span class="config-env-badge" title="${esc(_tt('plugins_config_env_hint', 'Environment variable overrides the saved value'))}">${esc(_tt('plugins_config_env_badge', 'via env:'))} ${esc(envVar || 'env')}</span>`
           : '';
         let control;
         if (Array.isArray(prop.enum) && prop.enum.length) {
@@ -710,10 +737,18 @@
           </div>`;
         } else {
           const inputType = (prop.type === 'number') ? 'number'
-            : (name === 'password' || prop.format === 'password') ? 'password'
+            : isSecret ? 'password'
             : 'text';
-          const placeholderAttr = prop.placeholder ? ` placeholder="${esc(prop.placeholder)}"` : '';
-          control = `<input type="${inputType}" name="${esc(name)}" value="${esc(val)}"${disabledAttr}${placeholderAttr}>`;
+          let placeholder = prop.placeholder ? String(prop.placeholder) : '';
+          if (isSecret) {
+            placeholder = secretSet
+              ? _tt('plugins_config_secret_set_placeholder', '(set) — leave blank to keep existing')
+              : _tt('plugins_config_secret_empty_placeholder', 'Not set');
+          }
+          const placeholderAttr = placeholder ? ` placeholder="${esc(placeholder)}"` : '';
+          const secretAttr = isSecret ? ' data-secret="1"' : '';
+          const valueAttr = isSecret ? '' : ` value="${esc(val)}"`;
+          control = `<input type="${inputType}" name="${esc(name)}"${valueAttr}${disabledAttr}${placeholderAttr}${secretAttr}>`;
         }
         // readOnly fields still need to submit their value — mirror the
         // value into a hidden input so savePluginConfig() picks it up.
@@ -725,13 +760,18 @@
         // visible one is enabled, browsers submit only the visible one.
         // When the visible one is disabled, browsers skip it and submit
         // the hidden one.  This gives the desired behaviour.
-        const hidden = readOnly ? `<input type="hidden" name="${esc(name)}" value="${esc(val)}">` : '';
+        // Env-locked fields are NOT submitted: env always wins and saving
+        // them would only pollute config.yaml.
+        const hidden = (readOnly && !envLocked)
+          ? `<input type="hidden" name="${esc(name)}" value="${esc(val)}">`
+          : '';
         // Mark conditional fields so we can toggle them on store_backend change.
         const condAttr = isCondReadOnly
           ? ` data-cond-readonly='${esc(JSON.stringify(prop.readOnlyWhen))}'`
           : '';
-        return `<div class="config-field${readOnly ? ' config-field-readonly' : ''}"${condAttr}>
-          <label>${label} ${readOnlyBadge}</label>
+        const envAttr = envLocked ? ' data-env-locked="1"' : '';
+        return `<div class="config-field${readOnly ? ' config-field-readonly' : ''}${envLocked ? ' config-field-env-locked' : ''}"${condAttr}${envAttr}>
+          <label>${label} ${readOnlyBadge}${envBadge}</label>
           ${control}${hidden}
         </div>`;
       };
@@ -746,9 +786,11 @@
         // when no explicit group is set.  This keeps RAG plugin forms tidy
         // without requiring every plugin.yaml to declare group metadata.
         if (!g && name.includes('.')) {
-          g = name.split('.')[0].replace(/_/g, ' ');
-          // Capitalise first letter of each word
-          g = g.replace(/\b\w/g, (c) => c.toUpperCase());
+          const head = name.split('.')[0].replace(/_/g, ' ');
+          // KB is an acronym — keep it uppercase.
+          g = head.toLowerCase() === 'kb'
+            ? 'KB'
+            : head.replace(/\b\w/g, (c) => c.toUpperCase());
         }
         if (!groupMap.has(g)) {
           groupMap.set(g, []);
@@ -807,6 +849,8 @@
       return String(curVal) === String(v);
     });
     form.querySelectorAll('[data-cond-readonly]').forEach((field) => {
+      // Env-locked fields always stay read-only, regardless of conditions.
+      if (field.getAttribute('data-env-locked') === '1') return;
       const cond = JSON.parse(field.getAttribute('data-cond-readonly') || '{}');
       const matched = _matched(cond);
       // Toggle ALL visible inputs (text + file + button), not just the
@@ -991,11 +1035,25 @@
     // Users who want to force a hot reload can click the existing
     // "Reload" button (window.reloadPlugin).
     try {
-      await _api(`/api/plugins/manage/${encodeURIComponent(key)}/config`, {
+      const resp = await _api(`/api/plugins/manage/${encodeURIComponent(key)}/config`, {
         method: 'POST',
         body: JSON.stringify({ config, reload: false }),
       });
-      _toast(_tt('plugins_config_saved', 'Plugin configuration saved'), 'success');
+      let msg = _tt('plugins_config_saved', 'Plugin configuration saved');
+      // env-overridden fields are read-only and never submitted; tell the
+      // user saving did not (and cannot) override the env value.
+      const envLocked = Array.from(form.querySelectorAll('[data-env-locked="1"]'));
+      if (envLocked.length) {
+        const names = envLocked.map((f) => {
+          const badge = f.querySelector('.config-env-badge');
+          return badge ? badge.textContent.trim() : 'env';
+        });
+        msg += ' — ' + _tt('plugins_config_env_unchanged', 'env overrides kept:') + ' ' + names.join(', ');
+      }
+      if (resp && Array.isArray(resp.ignored_fields) && resp.ignored_fields.length) {
+        msg += ' — ' + _tt('plugins_config_ignored_fields', 'ignored read-only fields:') + ' ' + resp.ignored_fields.join(', ');
+      }
+      _toast(msg, 'success');
     } catch (e) {
       _toast(_tt('error_prefix', 'Error: ') + (e.message || e), 'error');
     }
@@ -1290,6 +1348,10 @@
     form.querySelectorAll('input[name], select[name], textarea[name]').forEach((el) => {
       const name = el.getAttribute('name');
       if (!name) return;
+      // Env-overridden fields are read-only and must not be written back.
+      if (el.closest('[data-env-locked="1"]')) return;
+      // Empty secret input means "keep existing" — do not submit.
+      if (el.dataset && el.dataset.secret === '1' && el.value === '') return;
       if (el.type === 'checkbox') obj[name] = !!el.checked;
       else if (el.type === 'number') obj[name] = el.value === '' ? null : Number(el.value);
       else obj[name] = el.value;
